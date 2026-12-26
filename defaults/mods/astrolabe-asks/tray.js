@@ -1,47 +1,66 @@
-// FORK(astrolabe-asks): the tray beside the sidebar's foot: what needs you and what is parked, as two
-// tabs of one list (Cameron 2026-12-25, "One tray, two tabs"). The sidebar's two foot rows open it on
-// their tab. This file draws it and keeps which row is open; what a row can do is main.js's (`view`).
+// FORK(astrolabe-asks): the lists of what needs you and what is parked. On the astrolabe layout they
+// are part of Home (`home`, Cameron 2026-12-26: one place for it, no popup). A layout without a Home
+// gets them as a tray, two tabs in a popup (`draw`). This file draws them and keeps which row is open;
+// what a row can do is main.js's (`view`).
 //
 // Keys: up and down move, Enter opens a row (or brings a parked one back), Esc closes. No key approves,
 // answers or ends anything.
 
-import { div, svg } from "gpui-kit";
+import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, home, layoutOptions, notify, panes, run, setShared, shared, spaces, terminals, focused } from "herdr";
-import { ageLabel, awaySpan, canApprove, canClear, laterLine, openReviews, changedReviews, recapLine, REVIEW_CHIPS, sourceNotes, spendShown, complete } from "./rows.js";
+import { agents, home, layout, layoutOptions, notify, panes, run, setShared, shared, spaces, terminals, focused } from "herdr";
+import { awaySpan, canApprove, canClear, laterLine, openReviews, changedReviews, recapLine, REVIEW_CHIPS, sourceNotes, spendShown, complete } from "./rows.js";
 import { parkedRows, endedRows, endedAgo, endsIn, limitMs, shortAge, idleShells, SWEEP_FROM, endAsk, refusal } from "./parked.js";
 import { TEXT, RADIUS, lift, sink, liftText, brighten, dim, dimMore } from "./tokens.js";
 import { look, star, statusMark } from "./parts.js"; // FORK(astrolabe-parts)
+import { homeInFront } from "./homeview.js";
 
 export const TRAY_W = 440;
 export const TRAY_H = 626;
 
 // How soon after a question comes up as the open row it is read.
 const TICK_MS = 400;
+// What stands above the lists in Home's scroll (homelook.js): the heading and its line.
+const HOME_ABOVE = 2;
+// How many Parked rows the Parked command brings into view with their line.
+const REVEAL = 5;
 
 // The mark's column, so every row's words start at the same place: 8, the mark's 16, 8.
 const mark = (child) => div().size(16).flex_none().flex().items_center().justify_center().when(Boolean(child), (el) => el.child(child));
 const spot = (color) => mark(div().size(4).rounded(RADIUS.pill).bg(color));
 
 export class Tray {
-  constructor(view, cx) {
+  // `onHome`: drawn on Home, which never takes the keys by itself.
+  constructor(view, cx, onHome = false) {
     this.view = view;
+    this.onHome = onHome;
+    this.unfolded = false; // Home's Parked list is shown
     this.open = undefined; // the open row's key; null: the person closed it; undefined: the first one
     this.at = null; // the row the arrow keys are on
     this.over = null; // the parked row under the pointer
     this.asking = null; // the parked row whose End asks first ("*": all idle shells)
     this.since = Date.now();
     this.rows = []; // the tab's rows as last drawn, for the keys: { key, act(cx) }
+    this.approved = null; // the approvals Home last drew, so a new one is brought into view
+    this.wantsKeys = false; // a person just asked for Home: it takes the keys, as the tray does
     this.first = null; // the open row's question, to read once it is drawn
     this.handle = cx.focus_handle();
-    this.handle.focus();
-    cx.timer.after(200, () => { if (!view.asking) this.handle.focus(); });
+    if (!onHome) {
+      this.handle.focus();
+      cx.timer.after(200, () => { if (!view.asking) this.handle.focus(); });
+    }
     cx.timer.every(TICK_MS, (cx) => this.read(cx));
     cx.timer.every(30_000, (cx) => cx.notify()); // the times count
   }
 
   // Reads the question of the row that is open, when it came to be open by itself.
   read(cx) {
+    if (this.onHome && !homeInFront(layout())) return;
+    if (this.wantsKeys) {
+      this.wantsKeys = false;
+      if (this.view.asking?.typing) this.at = null; // an Enter on its way acts on no row
+      this.handle.focus(); // from an open question's box too: it may have scrolled away, and keeps its draft
+    }
     const key = this.first?.key ?? null;
     if (key === (this.view.asking?.key ?? null)) return;
     this.view.ask(this.first, cx, false, false);
@@ -63,6 +82,8 @@ export class Tray {
     const inbox = this.view.inbox();
     const ending = shared("parked-end.ending");
     const parked = parkedRows(terminals(), panes(), ending, home(), shared("fork.held")); // FORK(held-close)
+    this.rows = [];
+    if (tab === "needs") this.arrived(inbox);
     const body = tab === "parked" ? this.parked(t, parked, ending) : this.needs(t, inbox, parked.length);
     const seg = (id, label, n) => h_flex().id(`tray-${id}`).flex_none().h(28).px(12).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
       .font_medium().text_color(tab === id ? t.foreground : t.muted)
@@ -84,6 +105,56 @@ export class Tray {
       .child(v_flex().id("asks-rows").flex_shrink(1).min_h(0).overflow_y_scrollbar().track_scroll(this.view.rowsAt).children(body));
   }
 
+  // Whether an approval not drawn before is here. The list then goes to its top, since one no one sees
+  // times out as a deny. That and its card move an open question's box, maybe out of sight: a box being
+  // typed in gives up the keys, and only Send sends it from then on (`moved`, main.js). The draft is kept.
+  arrived(inbox) {
+    const ids = inbox.relay.approvals.map((a) => a.id);
+    const fresh = ids.some((id) => !this.approved?.includes(id));
+    this.approved = ids;
+    if (!fresh) return false;
+    this.view.rowsAt.scroll_to_item(0);
+    const a = this.view.asking;
+    if (a) a.moved = true;
+    if (a?.typing) this.wantsKeys = true;
+    return true;
+  }
+
+  // Both lists in one, for Home: what needs you, then Parked, folded to a line.
+  home(t, inbox) {
+    const ending = shared("parked-end.ending");
+    const running = parkedRows(terminals(), panes(), ending, home(), shared("fork.held")); // FORK(held-close)
+    const n = running.length + endedRows(shared("parked-end.ended"), terminals(), ending, home()).length;
+    // The Parked command (astrolabe-asks.parked) shows the list; a fold after it holds.
+    const asked = shared("astrolabe.asks.parked") ?? null;
+    if (asked !== (this.askedFor ?? null)) {
+      this.askedFor = asked;
+      if (asked) this.unfolded = this.reveal = this.wantsKeys = true;
+    }
+    // Asked for, Home starts at its top; for a new approval too, over Parked's rows.
+    const top = shared("astrolabe.asks.top") ?? null;
+    const wanted = top !== null && top !== (this.toppedFor ?? null);
+    this.toppedFor = top;
+    if (this.arrived(inbox)) this.reveal = false;
+    else if (wanted && !this.reveal) this.view.rowsAt.scroll_to_item(0);
+    if (wanted) this.wantsKeys = true;
+    this.rows = [];
+    const out = this.needs(t, inbox, 0, HOME_ABOVE);
+    if (!n && !this.unfolded) return out;
+    const at = HOME_ABOVE + out.length; // the Parked line's place in the scroll
+    out.push(this.section(t, "home-parked", "Parked", this.link(t, "home-parked-show", this.unfolded ? "Hide" : `Show ${n}`, (cx) => {
+      this.unfolded = !this.unfolded;
+      this.at = this.over = this.asking = null;
+      cx.notify();
+    })));
+    if (!this.unfolded) return out;
+    const list = this.parked(t, running, ending, at + 1);
+    // The command brings the line and the first few rows into view.
+    if (this.reveal) this.view.rowsAt.scroll_to_item(at + Math.min(list.length, REVEAL));
+    this.reveal = false;
+    return [...out, ...list];
+  }
+
   show(tab, cx) {
     if (tab === this.tab()) return;
     this.at = this.over = this.asking = this.first = null;
@@ -95,7 +166,7 @@ export class Tray {
   key(e, cx) {
     if (!this.handle.is_focused()) return; // the answer box has the keys while it is typed in
     if (e.key === "escape") {
-      if (!this.asking) return this.view.closePanel();
+      if (!this.asking) return this.onHome ? undefined : this.view.closePanel();
       this.asking = null;
     } else if (e.key === "up" || e.key === "down") {
       const n = this.rows.length;
@@ -187,8 +258,11 @@ export class Tray {
     const body = !open ? null : i.question ? this.view.askBody(t, i.question) : i.acts();
     const empty = Array.isArray(body) && body.length === 0;
     const own = look(t);
-    return v_flex().id(`asks-${i.key}`).flex_none().min_w(0).rounded(RADIUS.card).border_1().border_color(this.at === i.key ? t.border : "#00000000")
-      .when(open, (el) => el.bg(t.hover))
+    // On Home, what is stopped on you is a card in the needs-you color; everything else is a plain row.
+    const card = this.onHome && i.hot, at = this.at === i.key;
+    return v_flex().id(`asks-${i.key}`).flex_none().min_w(0).rounded(RADIUS.card).border_1().border_color(card ? (at ? t.foreground : own?.needs ?? t.accent) : at ? t.border : "#00000000")
+      .when(card, (el) => el.mb(8).bg(t.surface))
+      .when(open && !card, (el) => el.bg(t.hover))
       .child(this.head(t, { ...i, open, end: i.chip ?? i.wait, mark: i.hot ? mark(own ? star(own.needs) : div().size(8).rounded(RADIUS.pill).bg(t.accent)) : spot(t.dim) })
         .cursor_pointer().when(!open, (el) => el.hover(lift(t)).active(sink))
         .on_click((_e, cx) => this.pick(i, cx)))
@@ -196,7 +270,8 @@ export class Tray {
         .child(Array.isArray(body) ? h_flex().gap(8).items_center().flex_wrap().children(body) : body)));
   }
 
-  needs(t, inbox, parked) {
+  // `above`: what stands over these in the scroll.
+  needs(t, inbox, parked, above = 0) {
     const { data, relay, recap } = inbox;
     const groups = this.items(t, inbox);
     const lines = recap ? recap.lines.map(recapLine) : [];
@@ -206,22 +281,21 @@ export class Tray {
     // The first row is open until the person opens another or closes it; once theirs is done with, the
     // first again. An approval's own card is open already, so then none is.
     if (this.open !== null && !all.some((i) => i.key === this.open)) this.open = undefined;
-    const first = relay.approvals.length ? null : groups.hot[0] ?? groups.rest[0];
+    const first = relay.approvals.length ? null : groups.hot[0] ?? (this.onHome ? null : groups.rest[0]);
     this.shown = this.open === undefined ? first?.key ?? null : this.open;
     this.first = all.find((i) => i.key === this.shown)?.question ?? null;
 
     const out = [];
-    this.rows = [];
     const add = (el) => { out.push(el); };
-    const addItem = (i) => { this.rows.push({ key: i.key, i: out.length, act: (cx) => this.pick(i, cx) }); add(this.item(t, i)); };
+    const addItem = (i) => { this.rows.push({ key: i.key, i: above + out.length, act: (cx) => this.pick(i, cx) }); add(this.item(t, i)); };
     const notes = data ? sourceNotes(data.sources, data.failure) : [];
     const note = (id, says) => div().id(id).flex_none().px(8).py(4).text_size(TEXT.meta).text_color(t.dim).child(says);
 
     // An approval no one sees times out as a deny, so each is drawn whole, first, whatever is open.
-    for (const a of relay.approvals) add(this.view.approval(a));
+    for (const a of relay.approvals) add(this.onHome ? div().flex_none().pb(4).child(this.view.approval(a)) : this.view.approval(a));
     groups.hot.forEach(addItem);
     if (groups.rest.length) {
-      if (groups.hot.length || relay.approvals.length) add(this.section(t, "tray-rest", "When you have a minute"));
+      if (this.onHome || groups.hot.length || relay.approvals.length) add(this.section(t, "tray-rest", "Can wait", String(groups.rest.length)));
       groups.rest.forEach(addItem);
     }
     if (groups.later.length) {
@@ -234,11 +308,11 @@ export class Tray {
     }
     if (lines.length) {
       const spend = spendShown(recap.spend);
-      add(this.section(t, "tray-away", `While you were away · ${awaySpan(recap.leftAt, recap.backAt)}${spend !== null ? ` · spent $${spend.toFixed(2)}` : ""}`,
-        this.link(t, "asks-read", "Mark as read", () => setShared("astrolabe.recap", null))));
+      add(this.section(t, "tray-away", `${lines.every((l) => l.status === "done") ? "Finished while" : "While"} you were away · ${awaySpan(recap.leftAt, recap.backAt)}${spend !== null ? ` · spent $${spend.toFixed(2)}` : ""}`,
+        this.link(t, "asks-read", "Clear", () => setShared("astrolabe.recap", null))));
       for (const l of lines) {
         const go = l.pane ? () => { this.view.closePanel(); if (agents().some((a) => a.pane === l.pane)) run("pane.focus", { pane: l.pane }); } : null;
-        if (go) this.rows.push({ key: `away-${l.address}`, i: out.length, act: go });
+        if (go) this.rows.push({ key: `away-${l.address}`, i: above + out.length, act: go });
         add(h_flex().id(`asks-recap-${l.address}`).flex_none().h(32).px(8).gap(8).items_center().rounded(RADIUS.card)
           .border_1().border_color(this.at === `away-${l.address}` ? t.border : "#00000000")
           .when(Boolean(go), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(go))
@@ -249,10 +323,11 @@ export class Tray {
       }
     }
     if (!relay.read) add(note("asks-relay-reading", "Reading the relay's approvals…"));
-    if (!known && !out.length) add(note("asks-reading", data ? "The asks could not be read." : "Reading the asks…"));
+    if (!known && !out.length && (data || !this.onHome)) add(note("asks-reading", data ? "The asks could not be read." : "Reading the asks…"));
     else if (!known && data && !all.length && !relay.approvals.length) add(note("asks-reading", "The asks could not be read."));
     // Never "nothing is waiting" on part of a read.
-    if (!out.length) add(this.empty(t, "Nothing is waiting on you.", parked ? `${parked} parked` : ""));
+    // Home's heading says it.
+    if (!out.length && !this.onHome) add(this.empty(t, "Nothing is waiting on you.", parked ? `${parked} parked` : ""));
     notes.forEach((says, i) => add(note(`asks-note-${i}`, says)));
     return out;
   }
@@ -269,7 +344,7 @@ export class Tray {
 
   // ── Parked ─────────────────────────────────────────────────────────────────
 
-  parked(t, running, ending) {
+  parked(t, running, ending, above = 0) {
     const now = Date.now();
     const clocks = shared("parked-end.since") ?? {};
     const options = layoutOptions();
@@ -287,9 +362,8 @@ export class Tray {
       : r.status === "blocked" ? "needs you" : endsIn(clocks[r.id], r.status ? limits.agent : limits.shell, now) ?? "");
 
     const out = [];
-    this.rows = [];
     const add = (r) => {
-      this.rows.push({ key: r.id, i: out.length, act: () => this.back(r) });
+      this.rows.push({ key: r.id, i: above + out.length, act: () => this.back(r) });
       const why = refusal(refused, r.id, terminals());
       out.push(why || this.asking === r.id ? this.confirm(t, r, why) : this.row(t, r, meta(r)));
     };

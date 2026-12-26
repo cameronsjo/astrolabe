@@ -1861,9 +1861,9 @@ test("palette: typing a task label finds its session, and the recap row opens th
   const rows = agentRows({ ...base, typed: true });
   expect(rows.find((r: any) => r.group === "Sessions" && r.words.includes("flaky sync"))?.args).toEqual({ terminal: "t1" });
   const recap = rows.filter((r: any) => r.title === "What happened while I was away");
-  expect(recap).toEqual([expect.objectContaining({ name: "astrolabe-asks.open", args: {}, group: "Actions" })]);
+  expect(recap).toEqual([expect.objectContaining({ name: "astrolabe-asks.show", args: {}, group: "Actions" })]);
   // Only while typing: the untyped list keeps This agent's rows alone.
-  expect(agentRows(base).some((r: any) => r.name === "astrolabe-asks.open")).toBe(false);
+  expect(agentRows(base).some((r: any) => r.name === "astrolabe-asks.show")).toBe(false);
 });
 
 test("palette: the astrolabe layout reads Search or run; other layouts keep upstream's", async () => {
@@ -2019,16 +2019,13 @@ test("astrolabe layout sits on the one-row frame", async () => {
   // The frame's order: lookups by id find a node anywhere, so pin each container's children.
   const ids = (id: string) => (id === "root" ? doc : find(doc, id)).children.map((c: any) => c.id);  expect(ids("root")).toEqual(["sidebar", "work"]);
   expect(ids("sidebar")).toEqual(["sidebar-top", "sidebar-lists", "asks", "sidebar-footer"]);
-  // FORK(astrolabe-asks): the Asks dock sits right of the sheet, hidden unless the Asks panel option is on.
-  expect(ids("work-body")).toEqual(["sheet-left-margin", "sheet", "sheet-right-margin", "asks-dock"]);
-  expect(content("asks-dock")).toEqual({ mod: "astrolabe-asks", props: { part: "dock" } });
-  expect(find(doc, "asks-dock").hidden).toBe(true);
-  expect(doc.options.asks_panel).toMatchObject({ kind: "switch", default: false, set: { on: { "asks-dock": { hidden: false } } } });
+  // FORK(astrolabe-home): what needs you is on Home alone: nothing sits right of the sheet.
+  expect(ids("work-body")).toEqual(["sheet-left-margin", "sheet", "sheet-right-margin"]);
   // FORK(astrolabe-projects): main shares a stack with the projects view shown while no space has a tab (CAM-2352).
   expect(ids("sheet")).toEqual(["work-main"]);
   expect(ids("work-main")).toEqual(["main", "first-open"]);
   expect(find(doc, "work-main")).toMatchObject({ type: "stack", active: "main" });
-  expect(content("first-open")).toEqual({ mod: "astrolabe-projects", props: { part: "first-open" } });
+  expect(content("first-open")).toEqual({ mod: "astrolabe-asks", props: { part: "home" } });
 
   // Sidebar: 268 px, full height (the root's first child), stock top and foot.
   expect(doc.children[0].id).toBe("sidebar");
@@ -2072,7 +2069,7 @@ test("astrolabe layout sits on the one-row frame", async () => {
   // Root options: no sidebar_button (its Hide would hide the Asks row, where relay approvals show) and no helpers.
   // The tab row's chips each have a switch that defaults on; the tab row reads them, no node changes.
   const chips = ["web", "doc", "diff", "files", "queue", "timeline", "studio", "folio", "cost"].map((k) => `chip_${k}`);
-  expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "desktop_notices", "pane_gaps", "parked_agent_end", "parked_auto_end", "space_marks", "toast_max", "toast_on_finish", "toast_position", "update_line"].sort());
+  expect(Object.keys(doc.options).sort()).toEqual([...chips, "desktop_notices", "pane_gaps", "parked_agent_end", "parked_auto_end", "space_marks", "toast_max", "toast_on_finish", "toast_position", "update_line"].sort());
   // FORK(parked-end): the parked-end mod reads parked_auto_end (hours) itself; 4 h by default.
   expect(doc.options.parked_auto_end).toMatchObject({ kind: "choice", default: "4" });
   expect(doc.options.parked_auto_end.choices.map((c: { value: string }) => c.value)).toEqual(["off", "1", "4", "24"]);
@@ -3697,8 +3694,8 @@ test("astrolabe-agents: a theme with the look's colors changes how rows draw, no
   // A task line starts under the name, past the mark's column.
   const tasked = await treeScene({ folded: [], theme, labels: { d1: { task: "fix the login test" } } });
   expect(find(tasked, "task-d1").css.pl).toBe(33);
-  // Parked is always the row above Needs you there, with no number at none.
-  expect(find(calm, "parked-row")).toBeDefined();
+  // Parked is on Home, so the sidebar's foot has one row, astrolabe-asks' (Cameron 2026-12-26).
+  expect(find(calm, "parked-row")).toBeUndefined();
   const folded = await treeScene({ theme });
   expect(nodesOf(folded.nodes.find((n) => n.id === "folded-needs-s2")).some((n) => n.svg?.endsWith("star.svg"))).toBe(true);
   // The rail draws too, with its star.
@@ -4109,9 +4106,6 @@ test("astrolabe-agents: the tree draws project, tab group and agents; folded pro
   expect(nodes.some((n) => n.id === "needs-o1")).toBe(true);
   // The working helper folds into d1's count; the blocked one doesn't.
   expect(textOf(node("fold-d1"))).toContain("1");
-  // Parked: two helpers with no pane and one terminal no pane shows.
-  expect(row("parked-row")).toContain("Parked");
-  expect(row("parked-row")).toContain("3");
   // No pin mark, no + button, no section header, no sort button.
   expect(nodes.filter((n) => /^pin-/.test(n.id))).toEqual([]);
   expect(nodes.filter((n) => /plus/.test(n.svg ?? ""))).toEqual([]);
@@ -4405,19 +4399,17 @@ test("astrolabe-agents tree.js: looped finds every terminal in a parent loop and
   expect(looped(null).size).toBe(0);
 });
 
-test("astrolabe-agents tree.js: clickFor runs only show, select, focus and the parked list", async () => {
+test("astrolabe-agents tree.js: clickFor runs only show, select and focus", async () => {
   const { clickFor } = await treeJs();
   expect(clickFor({ kind: "project", id: "s1" })).toEqual({ command: "space.select", args: { id: "s1" } });
   expect(clickFor({ kind: "group", id: "t1" })).toEqual({ command: "tab.select", args: { id: "t1" } });
   expect(clickFor({ kind: "agent", pane: "p1" })).toEqual({ command: "pane.focus", args: { pane: "p1" } });
   // The Needs you chip focuses the pane too; it opens no review until CAM-2395.
   expect(clickFor({ kind: "chip", pane: "p1" })).toEqual({ command: "pane.focus", args: { pane: "p1" } });
-  expect(clickFor({ kind: "parked" })).toEqual({ command: "astrolabe-asks.parked", args: {} });
   for (const bad of [null, {}, { kind: "agent" }, { kind: "group" }, { kind: "approve", id: "x" }]) expect(clickFor(bad)).toBeNull();
 });
 
-test("astrolabe-agents tree.js: parkedCount counts what the tray's Parked tab lists as running", async () => {
-  const { parkedCount } = await treeJs();
+test("astrolabe-asks parked.js: Parked lists what runs on this computer with no pane", async () => {
   const { parkedRows } = await import("../defaults/mods/astrolabe-asks/parked.js");
   const terminals = [
     { address: "t1", state: "live" }, { address: "t2", state: "live" }, { address: "t3", state: "exited" },
@@ -4425,15 +4417,13 @@ test("astrolabe-agents tree.js: parkedCount counts what the tray's Parked tab li
   ];
   const panes = [{ pane: "p1", terminal: "t1" }];
   const rows = parkedRows(terminals, panes, null, "/h");
-  expect(parkedCount(terminals, panes)).toBe(3);
   // FORK(parked-end): End warns about sub-agents only on a row that has them.
   expect(rows.map((r: any) => [r.id, r.kids])).toEqual([["t2", false], ["t5", false], ["t6", false]]);
   expect(parkedRows(terminals, [], null, "/h").find((r: any) => r.id === "t1")!.kids).toBe(true);
   // One End was just pressed on is listed as ended, so neither has it here.
   const ending = { t2: { session: "s", at: 1 } };
-  expect(parkedCount(terminals, panes, ending)).toBe(2);
   expect(parkedRows(terminals, panes, ending, "/h")).toHaveLength(2);
-  expect(parkedCount([], [])).toBe(0);
+  expect(parkedRows([], [], null, "/h")).toEqual([]);
 });
 
 // FORK(parked-end): auto-end for parked shells, and End in the parked list.
@@ -4701,10 +4691,10 @@ test("astrolabe-agents: only the Needs you chip and the working spinner move in 
 });
 
 // What run() is really called with, whatever spelling builds the name: every click and mouse-down
-// handler in the tree, fired, runs only show, select, focus, pin, peek, resize and the parked list.
+// handler in the tree, fired, runs only show, select, focus, pin, peek and resize.
 test("astrolabe-agents: every click in the tree runs only allowed commands", async () => {
   // astrolabe-projects.main: a row's click lets go of the home view, which only shows the tabs (CAM-2799).
-  const allowed = new Set(["space.select", "tab.select", "pane.focus", "mod.open", "terminal.pin", "terminal.peek", "layout.resize", "session.flip", "tab.new", "astrolabe-projects.main", "astrolabe-asks.parked"]);
+  const allowed = new Set(["space.select", "tab.select", "pane.focus", "mod.open", "terminal.pin", "terminal.peek", "layout.resize", "session.flip", "tab.new", "astrolabe-projects.main"]);
   const seen = new Set<string>();
   for (const scene of [await busyScene(), await busyScene(60)]) {
     const cx = { stop_propagation() {}, notify() {} };
@@ -4713,9 +4703,9 @@ test("astrolabe-agents: every click in the tree runs only allowed commands", asy
   }
   expect([...seen].filter((c) => !allowed.has(c))).toEqual([]);
   // The fired handlers reach every row kind's command, so the check above is not empty.
-  for (const c of ["space.select", "tab.select", "pane.focus", "astrolabe-asks.parked", "tab.new"]) expect(seen.has(c)).toBe(true);
+  for (const c of ["space.select", "tab.select", "pane.focus", "tab.new"]) expect(seen.has(c)).toBe(true);
   const { clickFor } = await treeJs();
-  for (const kind of ["project", "group", "agent", "chip", "parked", "sub", "other", ""]) {
+  for (const kind of ["project", "group", "agent", "chip", "sub", "other", ""]) {
     const c = clickFor({ kind, id: "x", pane: "p", space: { id: "s" }, tab: { id: "t" } });
     if (c) expect(allowed.has(c.command)).toBe(true);
   }
@@ -7669,7 +7659,7 @@ test("astrolabe motion: spinners only as the sidebar's working mark, no frames; 
       const src = await readFile(new URL(`${mod}/${file}`, root), "utf8");
       expect(src, `${mod}/${file}`).not.toMatch(/\.frames\(/);
       // The home view's rows are sidebar rows, so a working one spins the same (CAM-2799).
-      for (const m of src.matchAll(/\.spin\(([^)]*)\)/g)) expect(["astrolabe-agents/parts.js: 900", "astrolabe-projects/main.js: 900", "astrolabe-studio/boardlook.js: 900", "astrolabe-guide/actions.js: 900"]).toContain(`${mod}/${file}: ${m[1]}`);
+      for (const m of src.matchAll(/\.spin\(([^)]*)\)/g)) expect(["astrolabe-agents/parts.js: 900", "astrolabe-asks/homeview.js: 900", "astrolabe-studio/boardlook.js: 900", "astrolabe-guide/actions.js: 900"]).toContain(`${mod}/${file}: ${m[1]}`);
       for (const m of src.matchAll(/\.(loop|transition|spring)\("(\w+)"/g)) {
         expect(["opacity", "width", "height", "left", "top"], `${mod}/${file}: ${m[0]}`).toContain(m[2]);
       }

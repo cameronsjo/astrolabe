@@ -74,9 +74,10 @@ fn subtree<'a>(tree: &'a str, id: &str) -> Vec<&'a str> {
 fn the_doc_pane_offers_approve_only_on_a_plan_and_lists_docs_when_bare(cx: &mut TestAppContext) {
     let tree = doc(cx, "t2", "this.file = '/fixture/Work/notes/ideas.md';");
     assert!(!tree.contains("doc-approve"), "{tree}");
-    let bare = doc(cx, "t2", "this.file = null; this.tabs = []; this.active = -1; this.folder = '/fixture/Work'; this.picker.folder = this.folder; const doc = (name, title, dir) => ({ file: `/fixture/Work/${name}`, title, where: dir, time: 1, isNew: name === 'plans/b.md' }); this.picker.docs = [doc('a.md', null, '~/Work'), doc('plans/b.md', 'Retry plan', 'plans')]; this.picker.wrote = [this.picker.docs[1]];");
+    let bare = doc(cx, "t2", "this.file = null; this.tabs = []; this.active = -1; this.folder = '/fixture/Work'; this.picker.folder = this.folder; this.picker.reads.drop(); const doc = (name, title, dir) => ({ file: `/fixture/Work/${name}`, title, where: dir, time: 1, isNew: name === 'plans/b.md' }); this.picker.docs = [doc('a.md', null, '~/Work'), doc('plans/b.md', 'Retry plan', 'plans')]; this.picker.wrote = [this.picker.docs[1]]; this.picker.folio = [{ file: '/fixture/.local/state/astrolabe/folio/one.md', title: 'Harbor brief', where: 'Brief, version 2', about: 'x', folio: true, time: 1, isNew: false }];");
+    // The list set here stands: its own look, which finds nothing in the fixture, is dropped first.
     // A doc goes by its title; one with none goes by its file's name.
-    for want in ["\"Open a doc\"", "This session wrote", "\"Retry plan\"", "\"plans\"", "\"New\"", "Changed lately", "\"a.md\"", "All 2 docs, by folder"] {
+    for want in ["\"Open a doc\"", "This session wrote", "\"Retry plan\"", "\"plans\"", "\"New\"", "From Folio", "\"Harbor brief\"", "\"Brief, version 2\"", "astrolabe-doc/folio.svg", "All of Folio", "Changed lately", "\"a.md\"", "All 2 docs, by folder"] {
         assert!(bare.contains(want), "missing {want}: {bare}");
     }
 }
@@ -118,7 +119,7 @@ fn the_doc_pane_outline_scrolls_to_a_heading(cx: &mut TestAppContext) {
 /// The + button lists the folder's docs in place of the doc; the tabs stay.
 #[gpui::test]
 fn the_doc_pane_plus_lists_docs_and_keeps_the_tabs(cx: &mut TestAppContext) {
-    let tree = doc(cx, "t2", "this.picking = true; this.picker.docs = [{ file: '/fixture/Work/a.md', title: null, where: '~/Work', time: 1, isNew: false }];");
+    let tree = doc(cx, "t2", "this.picking = true; this.picker.reads.drop(); this.picker.docs = [{ file: '/fixture/Work/a.md', title: null, where: '~/Work', time: 1, isNew: false }];");
     for want in ["doc-tab-0", "doc-tab-1", "doc-tab-pick-close", "doc-pick", "\"a.md\""] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }

@@ -215,17 +215,17 @@ export function listedRows(raw, now = Date.now()) {
   return blocking.length + yours.length;
 }
 
-// The sidebar row's words for what is listed but not counted: "10 to look at", or "" for none.
+// The sidebar row's words for what is listed but not counted: "10 can wait", or "" for none.
 export function restLine(n) {
-  return n > 0 ? `${n} to look at` : "";
+  return n > 0 ? `${n} can wait` : "";
 }
 
-// The folded line: "9 can wait, 3 are over 2 weeks old".
+// The folded line: "9 optional, 3 over 2 weeks old".
 export function laterLine(later) {
   const list = Array.isArray(later) ? later : [];
   const wait = list.filter((r) => r?.canWait).length;
   const old = list.length - wait;
-  return [wait ? `${wait} can wait` : "", old ? `${old} ${old === 1 ? "is" : "are"} over 2 weeks old` : ""].filter(Boolean).join(", ");
+  return [wait ? `${wait} optional` : "", old ? `${old} over 2 weeks old` : ""].filter(Boolean).join(", ");
 }
 
 // The verb on a row's button: the outcome the click leads to, never a bare "Open". Every row

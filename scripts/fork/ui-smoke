@@ -449,49 +449,44 @@ setup astrolabe-cost.open                                                      #
 sleep 1
 step cost-pane pane.zoom                                                       # the whole pane, down to the History's rows; one step, as only 90 shots are posted
 setup pane.zoom
-step needs-you-pane astrolabe-needs-you.open                                   # opens the inbox (the tray, on Needs you)
-step asks-panel                                                                # 4, still open (astrolabe-asks.open would toggle it shut)
-step approve-card - click 324 458                                              # 3
+step needs-you-pane astrolabe-needs-you.open                                   # goes to Home, where what needs you lists
+step needs-you-back astrolabe-asks.open                                        # 4, from Home the same command goes back to the tabs
+setup astrolabe-asks.open
+step approve-card - click 355 252                                              # 3
 "$sandbox" key Escape >/dev/null 2>&1 || true                                   # the card is not an overlay
 close_overlays
 close_overlays
-# The script detail, opened as a person does: the tray's keys open the Script row, then its Read and run. The stand-in
+# The script detail, opened as a person does: Home's keys open the Script row, then its Read and run. The stand-in
 # forgectl answers as this file says: a script, a forgectl too old to send it, or a missing item.
-# Opens the tray's nth row with the keys: a form, the permission, the question, the PR, the script.
-tray_row() { for _ in $(seq "$1"); do "$sandbox" key Down >/dev/null 2>&1 || true; done; "$sandbox" key Return >/dev/null 2>&1 || true; sleep 1; }
+# Keys on Home's list, which has them after a click on its heading. The rows: a form, the permission, the question, the PR, the script.
+home_keys() { "$sandbox" click 700 100 >/dev/null 2>&1 || true; for k in "$@"; do "$sandbox" key "$k" >/dev/null 2>&1 || true; done; sleep 1; }
+home_keys Down Down Down Down Down Return
 for script in ok:script-detail old:script-old-forgectl gone:script-gone; do
   echo "${script%%:*}" >"$root/bin/forgectl-mode"
-  sleep 1  # the tray ignores an open within 400 ms of its last close (REOPEN_MS)
-  setup astrolabe-asks.open
-  sleep "$settle"
-  tray_row 5
-  step "${script#*:}" - click 350 741
+  sleep 1
+  step "${script#*:}" - click 398 608  # it opens over Home, whose row stays open
   close_overlays
 done
 rm -f "$root/bin/forgectl-mode"
 # FORK(ask-answer): Return on the question's row opens it with the box focused; typing and Enter
 # sends it through the app, which the stand-in forgectl writes down.
-sleep 1
-setup astrolabe-asks.open
-sleep "$settle"
-tray_row 3
+home_keys Up Up Return
 step question-open
 step question-typed - type "cut it from next"
 step question-answered - key Return
 [[ $(cat "$root/bin/forgectl-answer" 2>/dev/null) == "desk respond --via app --json -- ask-0000000a reply cut it from next" ]] \
   || { failed=$((failed + 1)); printf 'check question-answered\tfailed\t\n' >>"$out/steps.tsv"; echo "the answer never reached forgectl: $(cat "$root/bin/forgectl-answer" 2>/dev/null)" >&2; }
-close_overlays
 # What can wait: Show on the folded line.
-sleep 1
-setup astrolabe-asks.open
+setup astrolabe-asks.refresh
 sleep "$settle"
-step later-open - click 684 787
-close_overlays
+step later-open - click 1048 555  # the answered question left the list, so the line moved up
+"$sandbox" click 1048 555 >/dev/null 2>&1 || true  # folded again, so later rows keep their places
+setup astrolabe-projects.main
 # Review items (docs/fork/review-items.md): a stand-in in beta names a folder of items, and the
-# tray lists them, a blocking plan on top.
+# Home lists them, a blocking plan on top.
 review_items
 step review-items astrolabe-asks.open
-close_overlays
+setup astrolabe-projects.main
 # FORK(astrolabe-doc): the plan as Review plan opens it, in a tab of its own: the strip and the answer
 # foot, a note on a step (a drag picks its words), then Send feedback. The answer must be on disk.
 setup tab.new "{\"name\":\"plan\",\"mod\":\"astrolabe-doc\",\"props\":{\"file\":\"$beta/plan.md\",\"untrusted\":true,\"review_dir\":\"$review\",\"review_id\":\"retry-plan\"}}"
@@ -554,7 +549,7 @@ close_overlays
 # FORK(browser-profiles): the browser bar's profile menu. No engine here keeps named profiles, so it lists Personal alone.
 step browser-profiles mod.open '{"name":"browser-profiles"}'
 close_overlays
-# FORK(parked-end): parking a shell nobody used closes it, so the Parked tab lists the server alone.
+# FORK(parked-end): parking a shell nobody used closes it, so Home's Parked list has the server alone.
 # Its buttons show under the pointer, and End asks in the row's place.
 setup tab.new "{\"name\":\"scratch\",\"folder\":\"$beta\"}"  # with an argv the app runs it inside a shell of its own
 sleep "$settle"
@@ -565,9 +560,9 @@ sleep 1
 step park-notice mod.open '{"name":"park-pane"}'
 setup astrolabe-asks.parked
 sleep 1
-step parked-list - move 400 700 420 778
-step parked-end-asks - click 677 778
-close_overlays
+step parked-list - move 500 700 520 787
+step parked-end-asks - click 1042 787
+setup astrolabe-projects.main
 # The chat pane: the conversation the stand-in relay seeds in CI (a local run shows its frame only).
 step chat-pane tab.new '{"mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'
 # The Timeline pane beside a Claude stand-in whose `transcript_path` label names a fixture transcript.
@@ -701,13 +696,13 @@ step toast-long-name tab.new "{\"name\":\"Studio v2 done-check\",\"folder\":\"$a
 step astrolabe-dark app.theme '{"name":"astrolabe-dark"}'
 step astrolabe-dark-state astrolabe-agents.view                                   # its sidebar By state, as the footer's button switches it
 setup astrolabe-agents.view
-step astrolabe-dark-tray astrolabe-asks.open                                    # FORK(astrolabe-asks): the tray in this look
-close_overlays
+step astrolabe-dark-home astrolabe-asks.open                                    # FORK(astrolabe-home): Home in this look: what needs you, the dial, the sky and the corgi
+setup astrolabe-projects.main
 show_space_of "extra tab 6"
 step astrolabe-dark-tab-overflow tab.select "$tab_json"                           # CAM-2811: both fades and "N tabs" in this theme
 step astrolabe-dark-doc tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/$long\"}}"  # FORK(page-track): the doc along its line
 step astrolabe-dark-chat tab.new '{"mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'  # FORK(astrolabe-chat): the chat on its track
-step astrolabe-dark-home astrolabe-projects.home                                 # FORK(astrolabe-home): the dial, the sky and the corgi
+setup astrolabe-projects.home
 setup app.theme '{"name":"astrolabe-light"}'
 appearance light
 step astrolabe-light-home

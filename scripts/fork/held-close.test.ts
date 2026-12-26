@@ -32,7 +32,7 @@ test("the list dialog reads the shared list and counts down to the deadline", as
   expect(detail({ kind: "space", running: 2, agents: 2 })).toBe("space · 2 running, 2 agents");
 });
 
-test("the tray's Parked list, the sidebar's parked count and parked-end leave a listed hold's terminals out", async () => {
+test("the tray's Parked lists and parked-end leave a listed hold's terminals out", async () => {
   const terminals = [
     { address: "t1", state: "live" },
     { address: "t2", state: "live" },
@@ -45,10 +45,6 @@ test("the tray's Parked list, the sidebar's parked count and parked-end leave a 
   // t4's hold is no longer listed (held.json lost): it shows as parked rather than run unseen.
   expect(parkedRows(terminals, panes, null, "/h", held).map((r: any) => r.id)).toEqual(["t2", "t4"]);
   expect(parkedRows(terminals, panes, null, "/h").map((r: any) => r.id)).toEqual(["t2", "t3", "t4"]);
-  const { parkedCount } = await import("../../defaults/mods/astrolabe-agents/tree.js");
-  expect(parkedCount(terminals, panes, null, held)).toBe(2);
-  expect(parkedCount(terminals, panes, { t2: { session: "s", at: 1 } }, held)).toBe(1);
-  expect(parkedCount(terminals, panes)).toBe(3);
   // parked-end clocks, ends and sweeps only what isn't held.
   const src = await readFile(new URL("../../defaults/mods/parked-end/main.js", import.meta.url), "utf8");
   const unheld = new Function("shared", `const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;\n${src.match(/^const unheld = [\s\S]*?^};$/m)![0]}\nreturn unheld;`)(() => held);

@@ -1292,20 +1292,20 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   worktree spaces as one block), `name-sync` (names tabs, see below),
   `auto-sort` (moves a new session into its repo's project, see below), `threads` (labels each
   agent with its repo, thread and Antigravity title, see below), and
-  `astrolabe-needs-you` (`astrolabe-needs-you.open` opens the Asks panel on a layout with the
-  Asks row, else Astrolabe's needs-you queue in a pane beside the focused one, an `agents` copy
+  `astrolabe-needs-you` (`astrolabe-needs-you.open` shows Home on a layout with the
+  Needs you row, else Astrolabe's needs-you queue in a pane beside the focused one, an `agents` copy
   with props `{"view":"needs-you"}`; this copy owns the Dock badge, publishes the one attention
   count as shared `astrolabe.state` `pendingCount`, and toasts each new relay approval; the
-  astrolabe layout's Asks row and panel draw the relay's approvals and forms, a form's Open runs
-  `astrolabe-needs-you.form:<session>`, and `astrolabe-asks.show` opens the panel without
-  closing it; the main layout's Needs you panel,
+  astrolabe layout's Home draws the relay's approvals and forms, a form's Open runs
+  `astrolabe-needs-you.form:<session>`, and `astrolabe-asks.show` shows Home and
+  never leaves it; the main layout's Needs you panel,
   beside Files and Changes, is the same `agents` view and shows once it is turned on in the
   welcome screen's panel list or added to `workspace.panels`;
   `astrolabe-needs-you.oldest-ask`, in the palette as "Go to the oldest ask"
   and on `cmd-shift-j` (macOS) / `ctrl-shift-j` in a new `keys.json` or one still unedited
-  since a release (`src/keys.rs` upgrades only those), opens the Asks panel (or, on a layout
-  without the Asks row, the needs-you pane) while a relay approval or a blocking review item waits,
-  else focuses the blocked agent waiting longest, else opens it when it lists a row above the folded line, or toasts
+  since a release (`src/keys.rs` upgrades only those), shows Home (or, on a layout
+  without the Needs you row, the needs-you pane) while a relay approval or a blocking review item waits,
+  else focuses the blocked agent waiting longest, else shows it when it lists a row above the folded line, or toasts
   "Nothing needs you."; it only moves focus and
   approves nothing, but on a terminal showing a permission prompt the next Enter answers that
   prompt), `outside-agents` (see below), `astrolabe-cost` (cost and limits, below),
@@ -1317,7 +1317,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   in the app only, not in the command's exit. Modes allowed: `manual` (or `default`), `plan`,
   `acceptEdits` for claude; `read-only`, `workspace-write` for codex; none for pi, shown as
   `no permission control`. The schema and a sample sit beside the file, and so does
-  `last-session.json`, the last agent session that finished here, which the first-open view
+  `last-session.json`, the last agent session that finished here, which Home
   offers to reopen as a shell in its folder.
   `astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]` (`<shown>`
   as for start; the dialog always sends it) starts project
@@ -1333,10 +1333,11 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   tab there, with the thought from shared `astrolabe.capture.handoff` (`{terminal, thought,
   at}`, under 30 s old, used once, `<check>` its digest) as the first message after fixed words.
   The box shows the project, harness and mode before Enter.
-  `astrolabe-projects.home` shows the astrolabe layout's home view (where launch lands; it stays until
+  `astrolabe-projects.home` shows the astrolabe layout's Home (where launch lands: what needs you, what can wait, what is parked, then the projects; `astrolabe-asks` draws it; it stays until
   the focus moves or `astrolabe-projects.main` lets go; the focus it waits on is the one at the
   background copy's next look, within half a second). `astrolabe-projects.open:<name>` opens project `<name>` from the projects file (its space, or
   a new one in its folder; a shell, nothing starts): the sidebar's row for a project with no space.
+  `astrolabe-projects.other` picks a folder to open, and `astrolabe-projects.reopen` opens a shell in the last session's folder: Home's two links.
   `astrolabe-projects.remove:<name>` removes project `<name>` from the projects file (the row's
   right-click menu); the space, folder and agents are left alone.
   `astrolabe-trouble` notices a crashed agent (it stopped reporting while working or blocked,
@@ -1347,8 +1348,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   mode), once per crash; `astrolabe-trouble.dismiss:<pane>` forgets a crash, and
   `astrolabe-trouble.retry:<machine>` asks the cores again.
   `astrolabe-asks` (polls `forgectl attention list --json` while the astrolabe layout shows and
-  publishes the rows and their `count` as shared `astrolabe.asks`; `astrolabe-asks.open` opens
-  or closes the tray beside the sidebar's foot on its Needs you tab, the same as a click on the sidebar's Needs you row, and `astrolabe-asks.parked` on its Parked tab; `astrolabe-asks.refresh` polls now; it
+  publishes the rows and their `count` as shared `astrolabe.asks`; `astrolabe-asks.open` goes
+  to Home, or from Home back to the tabs, the same as a click on the sidebar's Needs you row, and `astrolabe-asks.parked` shows Home with its Parked list open; a layout with no Home gets both as a popup beside the sidebar's foot; `astrolabe-asks.refresh` polls now; it
   also keeps the Since you left recap in shared `astrolabe.recap`. What something is stopped on is
   listed first, and `count` is those rows alone; `listed` adds the other rows shown (ready PRs, staged
   scripts, held launches, questions for later). Optional questions, and scripts and questions over two
@@ -1357,10 +1358,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   the folder its terminal's `review_dir` label names (docs/fork/review-items.md in the source):
   Approve, Resume and Clear write that item's answer file with `reviewAnswer`. A desk question
   opens in its row, and Send, Done and Snooze answer it through `askAnswer`, which no other mod
-  may call. Nothing else in it runs or answers an item: a row opens the place where that happens. The tray's keys move, open a row and bring a parked one back; none approves, answers or ends. A script row opens the script
+  may call. Nothing else in it runs or answers an item: a row opens the place where that happens. The list's keys move, open a row and bring a parked one back; none approves, answers or ends. A script row opens the script
   detail, which reads the item with `forgectl desk status` and can Skip it on a click; it has
   no Run, and no mod may pass `desk run` to `exec` (forgectl ADR-0016)). Its block copy, the
-  sidebar's Asks row, reads no commands.
+  sidebar's Needs you row, reads no commands, and neither does its Home copy.
   `parked-end` ends a parked idle shell (core's foreground process is the
   terminal's own, a shell with flags only, no `-c` or script; a job left in its background ends with it; no agent status, no parent, no sub-agents, not pinned, not focused or shown in
   a pane) once it has been parked for the layout option `parked_auto_end`
@@ -1369,7 +1370,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   (`{<terminal>: {at, pid}}`). It also ends a parked Claude Code agent idle (or done) for the
   option `parked_agent_end` (default 1 h), only one it can bring back: its terminal has a
   `transcript_path` label, it is the foreground program, runs in its session's folder and was started with flags the app can carry over, no command it started still runs, and
-  it scheduled none. Ended agents are shared `parked-end.ended`, rows on the tray's Parked tab, and the ones ended in one look share a notice.
+  it scheduled none. Ended agents are shared `parked-end.ended`, rows in Home's Parked list, and the ones ended in one look share a notice.
   Commands: `parked-end.restore:<session>`; `parked-end.end:<terminal>`, which waits 8 s for `parked-end.undo:<terminal>`;
   `parked-end.forget:<session>` and `parked-end.unforget:<session>`; `parked-end.sweep`, which ends every parked idle shell (`parked-end.sweep:<ms>`: only those whose clock started by then).
   Run the commands with `herdr-app do <mod>.<command>`, `run(...)` or a `keys.json`
@@ -1865,7 +1866,7 @@ All of it is in `herdr.d.ts`. In short:
   ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
   clears it.
 - No mod API approves or denies an Astrolabe approval. `astrolabe-needs-you` draws `approvalCard(id)` from `herdr-native`, a read-only summary with Review and Deny; Approve exists only in the review window Herdr draws above every mod. <!-- FORK(astrolabe) -->
-- The astrolabe layout's sidebar is one tree, drawn by `astrolabe-agents`: each space is a project row (click shows it, right click opens `sheet-side`'s space menu), each tab a group row (click shows the tab; a one-agent tab is that agent's row), each agent a row with its harness mark, name and one status (click focuses its pane). Each project opens and folds on its own by its chevron (kept across restarts); a click on a folded project opens and shows it, and never folds another. A folded project keeps a row for each blocked, crashed or pinned agent in it, and its own row says what it hides: a "!" when an agent needs you, how many are working, its total, and a green dot when one has finished. A project's tabs sort with a pinned agent's tab first (its row shows a pin), then as the Agents view's sections do: Needs you, Done, Working, Idle, newest change first, empty tabs last; projects keep their order. A working agent spins. A header over the tree counts the agents and switches the view: Projects (the tree) or State (headed groups with a count: Pinned, Needs you, Working, Idle, which has finished agents first, Frozen: idle agents whose prompt cache ran out, the snowflake on a row, and Idle over 8 h: those that last changed longer ago than that (the shown tab and a finish nobody has looked at stay in Idle); each tab goes under its most urgent agent's group, and each project is named once per group, except in Pinned, when two or more hold agents; a click on a heading folds its group, and Frozen and Idle over 8 h start folded; the view and the folds are kept). The tree sets the order `agent.next` / `agent.prev` walk, keeps `space.colors`, lists helpers whose parent session is gone or loops under a "Helpers with no parent" header (blocked ones always; a click on the header shows the rest; not on the narrow rail), and ends with Elsewhere (agents outside Herdr) and a Parked row that opens the tray on its Parked tab. `astrolabe-agents.view` switches between Projects and State; on a theme with the look's colors that is a button beside the footer's gear, there is no header, and a row's details (why it waits, its steps, its chevron) show under the pointer. Spaces come in `spaces()` order, which `astrolabe-projects` keeps in the projects file's order; to move a space, list it there. <!-- FORK(astrolabe) -->
+- The astrolabe layout's sidebar is one tree, drawn by `astrolabe-agents`: each space is a project row (click shows it, right click opens `sheet-side`'s space menu), each tab a group row (click shows the tab; a one-agent tab is that agent's row), each agent a row with its harness mark, name and one status (click focuses its pane). Each project opens and folds on its own by its chevron (kept across restarts); a click on a folded project opens and shows it, and never folds another. A folded project keeps a row for each blocked, crashed or pinned agent in it, and its own row says what it hides: a "!" when an agent needs you, how many are working, its total, and a green dot when one has finished. A project's tabs sort with a pinned agent's tab first (its row shows a pin), then as the Agents view's sections do: Needs you, Done, Working, Idle, newest change first, empty tabs last; projects keep their order. A working agent spins. A header over the tree counts the agents and switches the view: Projects (the tree) or State (headed groups with a count: Pinned, Needs you, Working, Idle, which has finished agents first, Frozen: idle agents whose prompt cache ran out, the snowflake on a row, and Idle over 8 h: those that last changed longer ago than that (the shown tab and a finish nobody has looked at stay in Idle); each tab goes under its most urgent agent's group, and each project is named once per group, except in Pinned, when two or more hold agents; a click on a heading folds its group, and Frozen and Idle over 8 h start folded; the view and the folds are kept). The tree sets the order `agent.next` / `agent.prev` walk, keeps `space.colors`, lists helpers whose parent session is gone or loops under a "Helpers with no parent" header (blocked ones always; a click on the header shows the rest; not on the narrow rail), and ends with Elsewhere (agents outside Herdr). `astrolabe-agents.view` switches between Projects and State; on a theme with the look's colors that is a button beside the footer's gear, there is no header, and a row's details (why it waits, its steps, its chevron) show under the pointer. Spaces come in `spaces()` order, which `astrolabe-projects` keeps in the projects file's order; to move a space, list it there. <!-- FORK(astrolabe) -->
 - The astrolabe layout's Doc pane is `astrolabe-doc`: `pane.split {direction, pane, mod: "astrolabe-doc", props: {file?, agent?, folder?, on?}}` shows a markdown file (`file` absolute) tied to agent terminal `agent`, with an outline, the notes linking in, Read, Edit and Split, and a comment box that sends a selection and a note to that agent with `hc send`, only while the agent is idle or done. Without `file` it lists docs to open, by title: the ones the agent's session wrote, the ones read lately, then `folder`'s. On that layout a Cmd-click on a local markdown path in a terminal opens one beside it. Docs open in tabs; the agent's Claude Code session journal (found through its `transcript_path` label) is the first tab; a tab's right-click menu has Open beside; the row's Copy menu copies markdown, formatted text (macOS) or HTML. The bar over the text in Read has Full, Brief, Points and Outline, which draw less of the doc in Read, in its own sentences (keys `1` to `4` with the text focused, or a pinch); `+2` opens a cut paragraph, and Claude's picks (a press sends the doc to `claude -p`) keeps the sentences Claude chose. The Aa menu sets the text size, a style (Standard, Compact, Book, Strong, or your own in Customize) and the colors, one choice for every Doc pane, and for agent messages in chat unless Use in chat too is off; the zoom keys change that size while a Doc pane has the keyboard. A doc whose file changed since it was last read tints the new words and shows a strip with Show changes and Mark read; only Mark read clears it, and another open tab whose doc changed has a dot. The text last read of each doc is kept in `<app home>/astrolabe/docs-read.json`. Needs you opens a review item with `review_dir` and `review_id` too: the pane then shows a strip with the item's state, collects notes, and answers with Approve or Send feedback (`docs/fork/review-items.md`). <!-- FORK(astrolabe-doc) -->
 - The astrolabe tab row's Queue toggle opens `astrolabe-queue`, the tracker's tasks for the tab's project. It holds no tracker key: it runs the commands named in `<app home>/astrolabe/queue.json` (`{"tracker": "Linear", "list": ["queue-linear", "list", "{project}"], "start": ["queue-linear", "start", "{id}"]}`), and `list` prints `{"tasks": [{"id", "title", "state": "ready" | "in_progress" | "in_review", "needs_spec"?, "pr"?: {"number", "url"}}]}`. A Ready row's Claude, Pi or Codex opens a tab named "<id> <title>" in the project folder with the task as its first message, then runs `start`. <!-- FORK(astrolabe-queue) -->
 - The astrolabe tab row's Timeline toggle opens `astrolabe-timeline` beside the tab's agent (`pane.split {direction, pane, mod: "astrolabe-timeline", props: {agent}}`): what that Claude Code session was asked, live, one row per message (another session's in a hollow dot), the PRs and issues each created, and compactions. Herdr reads the transcript (`sessionTimeline(path, offset)` from `herdr-native`); the mod finds it through the agent terminal's `transcript_path` label, which the person's Claude Code status line sets: `hc label "$HC_TERMINAL_ID" transcript_path="$(jq -r .transcript_path)"`. Without the label the pane says how to set it. Recap sends a digest of the session (what was asked, a line of each reply, the last 4,000 characters of each of the last five replies; 48 KB at most) to `claude -p --no-session-persistence --model sonnet --setting-sources user --settings '{"disableAllHooks":true}' --tools "" --strict-mcp-config --disallowedTools "mcp__*" -- <prompt>`, which has no tools and can only answer (an `@` goes in as `＠`, or Claude Code would attach the file it names). A command of your own goes in `<app home>/astrolabe/timeline.json` as `{"recap": [argv...]}` with `{transcript}` and `{session}`: `claude -p --resume {transcript} --fork-session --no-session-persistence --tools "" --strict-mcp-config --disallowedTools "mcp__*" -- <prompt>` reads the whole session (Claude Code sessions only), which is slower and costs more (keep the tool flags, or it can act). A command that names no `{transcript}` gets the digest on stdin. The digest is `<app home>/astrolabe/recaps/<session>.digest.txt` (yours alone to read), kept up to date while the pane shows and left there after. The pane has two tabs. Recap is a page in its own color: the first line as a headline, what waits on the person (bullets labelled `Waiting:`), the other bullets by label, and how many things were asked since (`sessionTimeline(...).since(atMs)` draws that count in place of the list). Timeline is the list. It opens on Recap once the session has one. Recap saves the answer in `<app home>/astrolabe/recaps/<session>.md` and `.json`. It uses the model; nothing runs until it is clicked. While it runs, Stop (or closing the pane) ends it and saves nothing; each session's recap runs on its own. <!-- FORK(session-timeline) -->

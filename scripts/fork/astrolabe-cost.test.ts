@@ -12,12 +12,11 @@ const term = (address: string, labels: Record<string, unknown> = {}, extra: Reco
 const NOON = new Date(2026, 11, 7, 12, 0, 0).getTime();
 const sec = (ms: number) => String(Math.floor(ms / 1000));
 
-test("cost.js is copied byte for byte into astrolabe-tabs, sheet-pane, astrolabe-asks and astrolabe-projects", async () => {
+test("cost.js is copied byte for byte into astrolabe-tabs, sheet-pane and astrolabe-asks", async () => {
   const source = await read("astrolabe-cost/cost.js");
   expect(await read("astrolabe-tabs/cost.js")).toBe(source);
   expect(await read("sheet-pane/cost.js")).toBe(source);
   expect(await read("astrolabe-asks/cost.js")).toBe(source);
-  expect(await read("astrolabe-projects/cost.js")).toBe(source); // the home view's top line (CAM-2799)
 });
 
 test("labels count only as plain numbers in range; anything else is not reported", () => {

@@ -115,12 +115,12 @@ test("astrolabe-asks: what is blocking comes first, and what can wait folds into
   // Counted: only what something is stopped on.
   expect(R.countRows(raw, now)).toBe(1);
   expect(R.listedRows(raw, now)).toBe(1 + yours.length);
-  expect(R.laterLine(later)).toBe("2 can wait, 2 are over 2 weeks old");
-  expect(R.laterLine(later.slice(0, 1))).toBe("1 is over 2 weeks old");
+  expect(R.laterLine(later)).toBe("2 optional, 2 over 2 weeks old");
+  expect(R.laterLine(later.slice(0, 1))).toBe("1 over 2 weeks old");
   // Two weeks to the minute still counts; a row with no time never folds for its age.
   expect(R.arrange(R.asksFrom([ask(1, "soon", 14)]), now).yours.length).toBe(1);
   expect(R.arrange(R.asksFrom([{ ...ask(1, "soon", 1), at: "" }]), now).yours.length).toBe(1);
-  expect([R.restLine(0), R.restLine(10)]).toEqual(["", "10 to look at"]);
+  expect([R.restLine(0), R.restLine(10)]).toEqual(["", "10 can wait"]);
   // A PR row's time is the last sweep, so an old sweep never folds the PRs it found.
   expect(R.arrange(R.asksFrom([pr(1, { at: ago(15) })]), now)).toMatchObject({ yours: [{ kind: "pr" }], later: [] });
   expect(R.arrange(undefined, now)).toEqual({ blocking: [], yours: [], later: [] });
@@ -224,9 +224,9 @@ test("astrolabe-asks: its copies, its commands, and where the tray and the scrip
   expect(copyRole({ overlay: "o3" })).toBe("panel");
   expect(copyRole({ overlay: "o4", part: "script", name: "17-a.sh" })).toBe("script");
   expect(copyRole({ part: "row" })).toBe("row");
-  expect(copyRole({ part: "dock" })).toBe("dock");
-  // An overlay is never the dock, whatever part it names.
-  expect(copyRole({ overlay: "o5", part: "dock" })).toBe("panel");
+  expect(copyRole({ part: "home" })).toBe("home");
+  // An overlay is never Home, whatever part it names.
+  expect(copyRole({ overlay: "o5", part: "home" })).toBe("panel");
   expect(commandAction("open")).toBe("open");
   expect(commandAction("refresh:x")).toBe("refresh");
   // show opens and never closes (the oldest-ask jump); it has no palette entry.
@@ -249,7 +249,7 @@ test("astrolabe-asks: its copies, its commands, and where the tray and the scrip
   expect(panelOpen({ closedAt: 5 })).toBeNull();
   expect(panelOpen(null)).toBeNull();
   const manifest = JSON.parse(await readFile(here("mods/astrolabe-asks/mod.json"), "utf8"));
-  expect(manifest.commands.map((c: any) => c.command)).toEqual(["astrolabe-asks.open", "astrolabe-asks.parked", "astrolabe-asks.refresh"]);
+  expect(manifest.commands.map((c: any) => c.command)).toEqual(["astrolabe-asks.show", "astrolabe-asks.parked", "astrolabe-asks.refresh"]);
 });
 
 test("astrolabe-asks: the Asks row sits under the sidebar lists, above the foot, and runs in the background", async () => {
@@ -297,9 +297,10 @@ test("astrolabe-asks: an approval is drawn only as the native card, named by id,
   expect(src).toContain("approvalCard(a.id)");
   expect(src.match(/approvalCard\(/g)?.length).toBe(1);
   const tray = await readFile(here("mods/astrolabe-asks/tray.js"), "utf8");
+  for (const f of ["homeview.js", "homelook.js", "home.js"]) expect(await readFile(here(`mods/astrolabe-asks/${f}`), "utf8"), f).not.toMatch(/approvalCard|herdr-native|askAnswer|reviewAnswer|(?<!\.)\bexec\(|\bhc\(/);
   expect(tray).not.toMatch(/approvalCard|herdr-native|askAnswer|reviewAnswer|\bexec\(|\bhc\(/);
   // Each one is drawn whole, before any row, whatever is open.
-  expect(tray.indexOf("for (const a of relay.approvals) add(this.view.approval(a));")).toBeGreaterThan(0);
+  expect(tray).toContain("for (const a of relay.approvals) add(this.onHome ? div().flex_none().pb(4).child(this.view.approval(a)) : this.view.approval(a));");
   expect(tray.indexOf("for (const a of relay.approvals)")).toBeLessThan(tray.indexOf("groups.hot.forEach(addItem)"));
   // No key ends, answers or approves: they move, open a row, bring one back or close.
   const keys = tray.slice(tray.indexOf("  key(e, cx) {"), tray.indexOf("  section(t, id"));
@@ -669,8 +670,8 @@ test("astrolabe-asks: the background copy publishes the panel's own count, and t
 test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait, never 'Nothing needs you' under a count", async () => {
   const runs: unknown[] = [];
   const toasts: unknown[] = [];
-  let tree: any = { id: "root", children: [{ id: "asks-dock", content: { mod: "astrolabe-asks" } }] };
-  // Nothing is stopped, two rows are listed: "2 to look at" on the sidebar.
+  let tree: any = { id: "root", children: [{ id: "asks", content: { mod: "astrolabe-asks" } }] };
+  // Nothing is stopped, two rows are listed: "2 can wait" on the sidebar.
   const asks = { count: 0, listed: 2 };
   let waitingNow: any[] = [];
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
@@ -829,10 +830,10 @@ test("review items: keys can't collide, a shared folder names no agent, a stuck 
 
 test("review items: what can time out is listed first and never folds, and files open untrusted", async () => {
   const src = await readFile(here("mods/astrolabe-asks/main.js"), "utf8");
-  // Relay approvals and blocking cards come before everything else, and only `later` folds.
-  expect(src).toContain("for (const a of relay.approvals) out.push(");
-  const list = src.slice(src.indexOf("const list = ["), src.indexOf("this.askAt = this.asking"));
-  const order = ["this.reviewCard(t, r)", "this.relayEls(", "waiting.map(", "blocking.map(rowOf)", "...rest", "this.laterEl(", "this.later ? later.map(rowOf)"].map((x) => list.indexOf(x));
+  const tray = await readFile(here("mods/astrolabe-asks/tray.js"), "utf8");
+  // What waits comes before everything else, and only `later` and Parked fold.
+  const needs = tray.slice(tray.indexOf("  needs(t, inbox, parked, above = 0) {"), tray.indexOf("  empty(t, says, more) {"));
+  const order = ["of relay.approvals) add(", "groups.hot.forEach(addItem)", "groups.rest.forEach(addItem)", "later.forEach(addItem)", "groups.changed.forEach(addItem)"].map((x) => needs.indexOf(x));
   expect(order).toEqual([...order].sort((a, b) => a - b));
   expect(Math.min(...order)).toBeGreaterThan(0);
   // A review file opens in the Doc pane with images and raw HTML off.
@@ -842,8 +843,8 @@ test("review items: what can time out is listed first and never folds, and files
   expect(doc).toContain("if (this.untrusted) view = view.raw_html(false);");
   // An open row can be cleared, like the card.
   expect(src).not.toContain("done && canClear(r)");
-  // Open beside keeps it untrusted.
-  expect(doc).toContain("on: this.on, untrusted: this.untrusted } });");
+  // Open beside keeps the pane's own say; a Folio file is untrusted in any pane.
+  expect(doc).toContain("on: this.on, untrusted: this.wary } });");
 });
 
 // FORK(astrolabe-actions): Clear tells the session, so the background copy waits 8 s with Undo first.
@@ -1041,4 +1042,104 @@ test("the tray opens on Parked over a script's detail, and only turns the page o
   expect(calls).toHaveLength(3);
   togglePanel("needs");
   expect(calls.at(-1)).toBe("close o2");
+});
+
+// Cameron 2026-12-26: one place for what needs you, on Home; the sidebar's row goes there and back.
+test("the Needs you row goes to Home and back; Parked opens its list there; a layout with no Home keeps the tray", async () => {
+  const store: Record<string, any> = {}, calls: string[] = [];
+  const stack = (active: string, mod = "astrolabe-asks", part: string | undefined = "home") => ({ id: "root", children: [{ id: "work-main", type: "stack", active, children: [{ id: "main" }, { id: "first-open", type: "block", content: { mod, props: { part } } }] }] });
+  let tree: any = stack("main");
+  const { homeStack, homeInFront } = await import("../../defaults/mods/astrolabe-asks/homeview.js").catch(async () => {
+    const src = (await readFile(here("mods/astrolabe-asks/homeview.js"), "utf8"));
+    const body = src.slice(src.indexOf("const isHome ="), src.indexOf("// By name through the background copy")).replace(/^export /gm, "");
+    return new Function(`${body}; return { homeStack, homeInFront };`)();
+  });
+  const { toggleNeeds } = await load("astrolabe-asks", ["toggleNeeds"], {
+    shared: (k: string) => store[k], setShared: (k: string, v: unknown) => { store[k] = v; }, settings: () => ({}), layout: () => tree,
+    openOverlay: () => { calls.push("tray"); return "o1"; }, closeOverlay: () => {}, run: (c: string) => { if (c !== "astrolabe-asks.refresh") calls.push(c); },
+    homeStack, homeInFront, TRAY_W: 1, TRAY_H: 1,
+  });
+  toggleNeeds();
+  tree = stack("first-open");
+  toggleNeeds();
+  toggleNeeds("needs", true); // a jump never leaves Home
+  expect(calls.splice(0)).toEqual(["astrolabe-projects.home", "astrolabe-projects.main", "astrolabe-projects.home"]);
+  expect(store["astrolabe.asks.parked"]).toBeUndefined();
+  expect(store["astrolabe.asks.top"]).toBeGreaterThan(0); // Home starts at its top, where approvals are
+  toggleNeeds("parked");
+  expect(calls.splice(0)).toEqual(["astrolabe-projects.home"]);
+  expect(store["astrolabe.asks.parked"]).toBeGreaterThan(0);
+  tree = { id: "root", children: [] };
+  toggleNeeds("parked");
+  expect(calls.splice(0)).toEqual(["tray"]);
+  // A copy of the layout from before Home moved draws no approval there: it keeps the tray.
+  tree = stack("main", "astrolabe-projects");
+  store["astrolabe.asks.open"] = null;
+  toggleNeeds();
+  expect(calls).toEqual(["tray"]);
+  // Nor does one whose block names this mod without the part: it draws the sidebar's row.
+  tree = stack("first-open", "astrolabe-asks", "row");
+  expect(homeStack(tree)).toBeNull();
+});
+
+// The list moves for an approval, so an answer being typed gives up the keys: Enter must not send what is out of sight.
+test("Home goes to its top for a new approval or when asked for, and takes the keys from an answer being typed", async () => {
+  const store: Record<string, any> = {}, went: number[] = [];
+  let focused = 0;
+  const source = (await readFile(here("mods/astrolabe-asks/tray.js"), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
+  const none = () => [];
+  const env = { shared: (k: string) => store[k], parkedRows: none, endedRows: none, terminals: none, panes: none, home: () => "/h", layout: none, homeInFront: () => true };
+  const Tray = new Function(...Object.keys(env), `${source}; return Tray;`)(...Object.values(env));
+  const view: any = { asking: null, rowsAt: { scroll_to_item: (n: number) => went.push(n) } };
+  const tray = Object.assign(Object.create(Tray.prototype), { view, onHome: true, approved: null, first: null, handle: { focus: () => { focused++; } },
+    needs: () => ["row"], parked: () => ["p1", "p2"], section: () => "line", link: () => "link" });
+  const draw = (...ids: string[]) => { tray.home({}, { relay: { approvals: ids.map((id) => ({ id })) } }); return went.splice(0); };
+  expect(draw()).toEqual([]);
+  expect(draw("a")).toEqual([0]);
+  expect(draw("a")).toEqual([]);
+  // Typing: the new one shows, the box gives up the keys, and what it holds can't be sent unseen.
+  view.asking = { key: "q", typing: true };
+  tray.first = { key: "q" };
+  expect(draw("a", "b")).toEqual([0]);
+  expect([view.asking.moved, tray.wantsKeys]).toEqual([true, true]);
+  tray.at = "old row";
+  tray.read({});
+  expect(tray.at).toBeNull(); // so an Enter on its way opens nothing
+  expect([focused, tray.wantsKeys]).toEqual([1, false]);
+  // The window was not in front, so the box had let go: nothing takes the keys, and Enter still won't send.
+  view.asking = { key: "q", typing: false };
+  expect(draw("a", "b", "b2")).toEqual([0]);
+  expect([view.asking.moved, Boolean(tray.wantsKeys)]).toEqual([true, false]);
+  // Asked for while typing: to the top, and the list takes the keys from the box on its next look.
+  store["astrolabe.asks.top"] = 1;
+  expect(draw("a", "b")).toEqual([0]);
+  expect(tray.wantsKeys).toBe(true);
+  tray.read({});
+  expect([focused, tray.wantsKeys]).toEqual([2, false]);
+  // Parked: its rows come into view, unless an approval is new: that one shows first.
+  view.asking = null;
+  store["astrolabe.asks.parked"] = 1;
+  expect(draw("a", "b")).toEqual([5]);
+  store["astrolabe.asks.parked"] = 2;
+  expect(draw("a", "b", "c")).toEqual([0]);
+  expect(draw("a", "b", "c")).toEqual([]);
+});
+
+test("Enter in an answer box the list moved away brings it back and says so, and never sends", async () => {
+  const { Asks } = await load("astrolabe-asks", ["Asks"], { InputState: { new: () => { const on: any = {}; return { on: (e: string, f: any) => { on[e] = f; }, value: () => "main", fire: (e: string) => on[e]({}, { notify() {} }) }; } } });
+  const went: number[] = [], sent: string[] = [];
+  const v = Object.assign(Object.create(Asks.prototype), { asking: null, rowsAt: { scroll_to_item: (n: number) => went.push(n) }, tray: { rows: [{ key: "q", i: 4 }] }, sendTyped: (r: any) => sent.push(r.key) });
+  v.ask({ key: "q", open: { id: "x" } }, { notify() {}, spawn() {} });
+  const box = v.asking.box;
+  box.fire("submit");
+  expect([went, sent.splice(0)]).toEqual([[], ["q"]] as any);
+  v.asking.moved = true;
+  box.fire("submit");
+  box.fire("submit");
+  expect([went, sent]).toEqual([[4, 4], []] as any);
+  expect(v.asking.said).toContain("Press Send");
+  v.asking.moved = false;
+  v.tray.wantsKeys = true;
+  box.fire("submit");
+  expect(sent).toEqual([]);
 });
