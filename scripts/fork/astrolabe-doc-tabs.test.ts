@@ -227,7 +227,7 @@ test("astrolabe-doc: a diagram still drawing when a Folio piece comes up draws n
   expect(drew.map((s) => /(\w+)-->/.exec(s)![1])).toEqual(["Mine"]);
   view.diagrams.set(view.diagramKey() + "graph TD; Piece-->B", { url: "data:image/svg+xml,x" });
   view.copy("html", cx);
-  expect(copied[0]).not.toContain("<img");
+  expect(copied[0]).not.toContain("Mermaid diagram");
   view.file = "/r/a.md"; expect(view.untrusted).toBe(false);
-  view.copy("html", cx); expect(copied[1]).toContain("<img"); // the same text in a doc of the person's own
+  view.copy("html", cx); expect(copied[1]).toContain("Mermaid diagram"); // the same text in a doc of the person's own
 });
