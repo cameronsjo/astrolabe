@@ -182,6 +182,7 @@ test("queue: one task, one worker, however the reads fall", async () => {
   expect(p.words).not.toContain("Factory didn't take it.");
   // No answer: Factory may have it, so no agent is offered until the tracker is read again.
   answers["make-it"] = { throws: "make-it took longer than 30s" };
+  p.view.went.clear();
   const late = p.clicks.get("queue-row-A-1-factory");
   late({}, p.cx); await rest(); p.draw();
   expect(p.words).toContain("Couldn't tell if Factory took it. Look there before you send it again.");
@@ -189,6 +190,7 @@ test("queue: one task, one worker, however the reads fall", async () => {
   const again = p.clicks.get("queue-factory-A-1-again");
   p.view.refresh(p.cx); await rest(); p.draw();
   expect(p.ids).toContain("queue-row-A-1-claude");
+  expect(p.view.next()?.id).not.toBe("A-1"); // Start next leaves one that may be taken to its row
   p.clicks.get("queue-row-A-1-claude")({}, p.cx); again({}, p.cx); await rest(); p.draw();
   expect(count("make-it")).toBe(3);
   expect(p.view.sends.of("A-1").state).toBe("ready");

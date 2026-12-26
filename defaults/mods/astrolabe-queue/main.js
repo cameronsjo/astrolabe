@@ -45,7 +45,6 @@ export default class Queue extends View {
     this.starts = actions({ ...tell, id: "queue-start", label: "Update the tracker", doing: "Updating the tracker", run: (go, id, argv) => this.tell(go, id, argv, "Started, but the tracker wasn't updated.", "Started, but couldn't tell if the tracker was updated.") });
     this.sends = actions({ ...tell, id: "queue-factory", label: "Factory", doing: "Sending to Factory", run: async (go, id, argv) => {
       await this.tell(go, id, argv, "Factory didn't take it.", "Couldn't tell if Factory took it. Look there before you send it again.");
-      this.went.add(id);
       this.status = { text: `Sent ${id} to Factory.`, level: "info" };
     } });
     if (checking()) return;
@@ -146,11 +145,11 @@ export default class Queue extends View {
     try { res = await go.exec(argv[0], argv.slice(1), { timeout: 30000 }); } catch (e) {
       const why = String(e?.message ?? e);
       if (why.includes("cannot run ")) throw failure(says, why); // it never started
-      this.handed.set(id, Date.now()); // it may be taken: no second worker until the tracker is read again
+      this.handed.set(id, Date.now()); this.went.add(id); // it may be taken: no second worker until the tracker is read again
       throw failure(unsure, why);
     }
     if (res.code !== 0) throw failure(says, (res.stderr || res.stdout).trim() || `exit ${res.code}`);
-    this.handed.set(id, Date.now());
+    this.handed.set(id, Date.now()); this.went.add(id);
     this.refresh(go.cx);
   }
 
