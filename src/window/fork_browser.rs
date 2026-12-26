@@ -659,6 +659,9 @@ impl AppWindow {
         if let Some((opener, url)) = u.child {
             return self.adopt_page(&u.browser, &opener, url, window, cx);
         }
+        if let Some(url) = u.open_behind {
+            return self.open_behind(&u.browser, &url, window, cx);
+        }
         if let Some(opener) = u.downloaded_for {
             return self.drop_download_page(&u.browser, &opener, window, cx);
         }

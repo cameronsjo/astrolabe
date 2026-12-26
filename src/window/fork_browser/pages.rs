@@ -229,6 +229,30 @@ impl AppWindow {
         self.fork.browsers.drop_child(browser);
     }
 
+    /// A link the person ⌘-clicked in `opener`: a page right of it, which stays on
+    /// screen. In a tab of its own where the opener is in no pane. Only from the page
+    /// on screen, as no one can click in one behind it.
+    pub(super) fn open_behind(&mut self, opener: &str, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // As in `adopt_page`: with no opener there is no saying whose sign-ins to use.
+        if !self.fork.browsers.knows(opener) {
+            return;
+        }
+        let r = match self.browser_pane(opener).and_then(|p| self.pages_of(&p)) {
+            Some(pages) if pages.shown().browser != opener || pages.list().len() >= UNSEEN_MAX => {
+                tracing::warn!("browser {}: a link opened no page: behind another, or too many pages", crate::browser::log_safe(opener));
+                return;
+            }
+            Some(_) => self.run_as("browser.page_new", json!({ "browser": opener, "url": url, "focus": false }), true, window, cx),
+            None => {
+                let profile = self.fork.browsers.named_of(opener);
+                self.run_as("browser.open", json!({ "url": url, "place": "tab", "focus": false, "profile": profile.as_deref().unwrap_or("person") }), true, window, cx)
+            }
+        };
+        if let Some(e) = r.get("error") {
+            tracing::warn!("browser {}: no place for the page a link opened: {e}", crate::browser::log_safe(opener));
+        }
+    }
+
     /// A page a browser extension asks for: beside the page in use, else a tab of
     /// its own.
     pub(super) fn open_extension_page(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) -> Value {
@@ -557,6 +581,16 @@ mod tests {
             // Behind the page on screen, it stays behind.
             this.adopt_page("b8", "b1", "https://eight.test/".into(), window, cx);
             assert_eq!((strip(this), this.fork.adopting.is_none()), (is("b1 b8 b7", "b7"), true));
+            // A ⌘-clicked link opens behind the page it is in, and never from a page behind others.
+            this.open_behind("b1", "https://no.test/", window, cx);
+            assert_eq!(strip(this), is("b1 b8 b7", "b7"));
+            this.open_behind("b7", "https://yes.test/", window, cx);
+            let pages = this.pages_of("p1").unwrap();
+            assert_eq!((pages.list().len(), pages.shown().browser.as_str()), (3 + usize::from(crate::browser::AVAILABLE), "b7"));
+            if let Some(behind) = pages.list().get(3).map(|p| p.browser.clone()) {
+                this.run_as("browser.page_close", json!({ "browser": behind }), false, window, cx);
+            }
+            assert_eq!(strip(this), is("b1 b8 b7", "b7"));
             // A page behind can't fill the strip.
             for n in 0..super::UNSEEN_MAX + 5 {
                 this.adopt_page(&format!("b{}", 1000 + n), "b1", "https://many.test/".into(), window, cx);

@@ -34,6 +34,8 @@ pub enum Event {
     Notice { browser: String, title: String, body: String, error: bool },
     /// A WebExtension requested opening a new person-profile browser tab.
     OpenTab { url: String },
+    /// FORK(browser-tabs): the person ⌘-clicked a link to `url` in this page.
+    OpenBehind { browser: String, url: String },
     /// Loaded person-profile WebExtensions changed; refresh browser pane toolbars.
     ExtensionsChanged,
     /// `browser.markdown`'s converter answered (`markdown.rs`).
@@ -364,6 +366,7 @@ impl Browsers {
             Event::ChildDownloaded { browser, opener } => Update { browser, downloaded_for: Some(opener), ..Update::default() },
             Event::ClickedHerdr => Update { clicked_herdr: true, ..Update::default() },
             Event::Notice { browser, title, body, error } => Update { browser, notice: Some((title, body, error)), ..Update::default() },
+            Event::OpenBehind { browser, url } => Update { browser, open_behind: Some(url), ..Update::default() },
             Event::OpenTab { url } => Update { open_tab: Some(url), ..Update::default() },
             Event::ExtensionsChanged => Update::default(),
             // The address in the front matter is Herdr's record of the page.
