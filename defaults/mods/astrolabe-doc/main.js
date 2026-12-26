@@ -65,7 +65,7 @@ export default class Doc extends View {
     // FORK(review-items): a file a session raised for review (props {untrusted: true}) is drawn
     // with images and raw HTML off, so opening it fetches nothing (docs/fork/review-items.md).
     this.untrusted = p.untrusted === true;
-    this.mode = "Read";
+    this.mode = "Read"; this.split = false; // split: the person's last pick was Split, which the next doc keeps
     this.text = null; this.error = null; this.reads = 0;
     this.selection = null; this.status = null; this.readStatus = null; this.coveredStatus = null;
     this.epubCache = createChapterCache(); this.epubMeta = null; this.epubChapter = null; this.epubIndex = 0; this.epubLoading = false; this.epubReq = 0;
@@ -546,7 +546,11 @@ export default class Doc extends View {
         if (this.review?.holds(file)) this.review.cut = this.truncated;
         // An unsaved edit wins over the disk: its save meets the stale check and says so.
         if (this.dirty) { this.planAtFull(next); this.preview(this.editor.value(), cx); this.text = next; }
-        else this.adopt(next, cx);
+        else {
+          const opened = this.text === null; // not a doc read again because it changed
+          this.adopt(next, cx);
+          if (opened) this.keepSplit(cx);
+        }
         this.error = null;
         if (this.editor && !this.dirty) { this.saved = next; this.editor.set_value(next); this.dirty = false; }
       }
@@ -878,6 +882,7 @@ export default class Doc extends View {
 
   setMode(mode, cx) {
     if (!this.modes().includes(mode)) return;
+    if (this.modes().includes("Split") && (mode !== "Split" || this.splitRoom)) this.split = mode === "Split";
     if (mode === this.mode || (mode === "Split" && !this.splitRoom)) return;
     this.selection = null; this.jump = null;
     this.hideChanges();
@@ -886,6 +891,14 @@ export default class Doc extends View {
     if (mode !== "Read" && !this.readOnly() && !this.editor && this.text !== null) this.editor = this.makeEditor();
     if (mode !== "Edit" && this.previewed != null) this.preview(this.previewed, cx); // draws what Edit skipped
     cx.notify();
+  }
+
+  // A doc opens in Split while that was the last view picked. Edit isn't kept: it hides the doc.
+  keepSplit(cx) {
+    if (!this.split || this.mode !== "Read" || !this.splitRoom || !this.modes().includes("Split")) return;
+    this.editor ??= this.makeEditor();
+    this.mode = "Split";
+    this.preview(this.previewed, cx); // whole: Split never folds
   }
 
   // Saves the edit only if the file still holds what was loaded; else says so and keeps the edit.
@@ -1221,6 +1234,7 @@ export default class Doc extends View {
     }
     if (layout === this.layout && room === this.splitRoom) return;
     this.layout = layout; this.splitRoom = room;
+    if (room && this.text !== null) this.keepSplit(cx); // a doc opened while there was no room
     this.railOver = false; this.copyOpen = false; this.lookOpen = false; this.menuTab = null;
     this.outlineOpen = false; this.tabsOpen = false; this.modeOpen = false; this.moreOpen = false;
     cx.notify();
