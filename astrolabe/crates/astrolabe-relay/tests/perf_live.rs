@@ -10,7 +10,8 @@
 //! Knobs: `PERF_SESSIONS` (registry rows, default 300), `PERF_EVENTS` (events already in
 //! `events.jsonl`, default 200000), `PERF_STALE_PCT` (percent of those past the 30-day
 //! window, default 0), `PERF_TURNS` (sessions that each run one turn, default
-//! 20), `PERF_DELTAS` (text deltas per turn, default 200).
+//! 20), `PERF_DELTAS` (text deltas per turn, default 200), `PERF_PACE_MS` (the fake model
+//! prints one frame every this many ms, as a model streams; default 0, all at once).
 
 use astrolabe_protocol::{ClientCommand, HarnessKind, LoggedEvent, RelayEvent};
 use astrolabe_relay::peer_auth::ApproverPolicy;
@@ -236,18 +237,29 @@ fn fake_claude(dir: &Path, deltas: usize) -> PathBuf {
     let log = dir.join("stdin.log");
     fs::write(&log, "").unwrap();
     let wrapper = dir.join("harness.sh");
-    fs::write(
-        &wrapper,
+    let pace_ms = knob("PERF_PACE_MS", 0);
+    let script = if pace_ms == 0 {
         format!(
             "#!/bin/bash\nexport FAKE_FRAMES='{}' FAKE_STDIN_LOG='{}' FAKE_MODE=serve\nexec '{}' \"$@\"\n",
             frames.display(),
             log.display(),
             fixtures().join("fake-harness.sh").canonicalize().unwrap().display()
-        ),
-    )
-    .unwrap();
+        )
+    } else {
+        // One frame every `PERF_PACE_MS`, as a model streams, then serve stdin.
+        format!(
+            "#!/bin/bash\nwhile IFS= read -r l; do printf '%s\\n' \"$l\"; sleep {}; done < '{}'\nwhile IFS= read -r l; do :; done\n",
+            pace_ms as f64 / 1000.0,
+            frames.display()
+        )
+    };
+    fs::write(&wrapper, script).unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
     wrapper
+}
+
+fn lines_in(p: &Path) -> usize {
+    fs::read_to_string(p).map(|s| s.lines().count()).unwrap_or(0)
 }
 
 fn start(dir: &Path, harness: &Path) -> SharedRelay {
@@ -331,6 +343,7 @@ async fn perf_turns_on_a_large_account() {
     std::thread::sleep(Duration::from_millis(50));
     watch.take();
 
+    let lines0 = lines_in(&dir.join("events.jsonl"));
     let cpu0 = cpu_secs();
     let t = Instant::now();
     for sid in ids.iter().take(turns) {
@@ -373,8 +386,17 @@ async fn perf_turns_on_a_large_account() {
         file_kib(&dir.join("state.json")),
         file_kib(&dir.join("sessions.json"))
     );
+    let appended = lines_in(&dir.join("events.jsonl")) - lines0;
+    eprintln!(
+        "PERF   events.jsonl lines appended: {appended} ({:.1} per turn)",
+        appended as f64 / turns as f64
+    );
     for (k, v) in keys {
-        eprintln!("PERF   {k}: {v} ({:.1} per turn)", *v as f64 / turns as f64);
+        eprintln!(
+            "PERF   {k}: {v} ({:.1} per turn, {:.1}/s)",
+            *v as f64 / turns as f64,
+            *v as f64 / wall.as_secs_f64()
+        );
     }
     relay::shutdown(&state).await;
     let _ = fs::remove_dir_all(&dir);
