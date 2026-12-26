@@ -157,6 +157,12 @@ pub struct RelayState {
     /// [`PreSpawnBarrier`]. Absent from release builds.
     #[cfg(any(test, feature = "test-seams"))]
     pub post_spawn_barrier: Option<PreSpawnBarrier>,
+    /// Test seam: stops `handle_client_command` after a prompt reached the child and the
+    /// state lock was let go, before the command returns, so a test can land the child's
+    /// turn-end report there. Same handshake as [`PreSpawnBarrier`]. Absent from release
+    /// builds.
+    #[cfg(any(test, feature = "test-seams"))]
+    pub post_prompt_barrier: Option<PreSpawnBarrier>,
 }
 
 /// Stops `handle_client_command` after it has planned a spawn and before it takes the locks
@@ -487,6 +493,8 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         pre_spawn_barrier: None,
         #[cfg(any(test, feature = "test-seams"))]
         post_spawn_barrier: None,
+        #[cfg(any(test, feature = "test-seams"))]
+        post_prompt_barrier: None,
     }));
     // The first write is direct (nothing else holds the state yet), so a relay that cannot
     // write `state.json` at all fails to start.
@@ -1975,7 +1983,7 @@ async fn dispatch_client_command(
     // The state lock is held from the mode check through the spawn (state, then runtime:
     // the order every other nested take uses), so a handoff either runs before and the
     // command is refused, or after and kills the child spawned here.
-    let (cmd_res, live_after) = {
+    let cmd_res = {
         let mut st = lock(state);
         if let Some(sid) = terminal_bound(&st, &cmd) {
             drop(st);
@@ -2024,35 +2032,44 @@ async fn dispatch_client_command(
                 .and_then(|p| backfill::snapshot_offset(&p));
             st.sessions.set_terminal_handoff_offset(session_id, offset);
         }
-        (res, live)
+        // Recorded in the same hold as the prompt's write: the child's own reports (a turn's
+        // end, its exit) take this lock too, so a fast child's report lands after `Working`
+        // and stands, never before it and overwritten.
+        if let Some((sid, live)) = &live {
+            if res.is_ok()
+                && let ClientCommand::PromptSend { text, .. } = &cmd
+            {
+                st.sessions.set_topic_if_unset(sid, text);
+            }
+            match (&cmd, *live) {
+                (_, false) if spawning.is_some() => {
+                    st.sessions.observe(sid, Observed::Gone);
+                }
+                (ClientCommand::PromptSend { .. }, true) => {
+                    // `live` was read in this hold, so the child is still the runtime's.
+                    let event = Observed::PromptSent {
+                        alive: true,
+                        spawned: spawning.is_some(),
+                        approval_pending: st.approvals.has_pending_for(sid),
+                    };
+                    st.sessions.observe(sid, event);
+                }
+                _ => {}
+            }
+            st.write_state_file();
+        }
+        res
     };
-    let Some((sid, live)) = live_after else {
-        return cmd_res.map_err(RelayError::from);
-    };
-    if cmd_res.is_ok()
-        && let ClientCommand::PromptSend { text, .. } = &cmd
+    #[cfg(any(test, feature = "test-seams"))]
     {
-        lock(state).sessions.set_topic_if_unset(&sid, text);
-    }
-    match (&cmd, live) {
-        (_, false) if spawning.is_some() => {
-            lock(state).sessions.observe(&sid, Observed::Gone);
+        let barrier = lock(state).post_prompt_barrier.clone();
+        if let Some(b) = barrier
+            && matches!(cmd, ClientCommand::PromptSend { .. })
+        {
+            b.reached.notify_one();
+            b.release.notified().await;
         }
-        (ClientCommand::PromptSend { .. }, true) => {
-            let mut st = lock(state);
-            // The child may have exited since the command went out: on a spawn, ask the
-            // runtime again (state, then runtime).
-            let alive = spawning.is_none() || lock_runtime(&runtime).is_live(&sid);
-            let event = Observed::PromptSent {
-                alive,
-                spawned: spawning.is_some(),
-                approval_pending: st.approvals.has_pending_for(&sid),
-            };
-            st.sessions.observe(&sid, event);
-        }
-        _ => {}
     }
-    lock(state).write_state_file();
     cmd_res.map_err(RelayError::from)
 }
 
