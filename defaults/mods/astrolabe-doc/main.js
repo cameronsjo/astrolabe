@@ -94,7 +94,7 @@ export default class Doc extends View {
     this.carets = 0; // how many times the outline moved the editor's caret
     // The zoom level Read draws at (fold.js), the blocks opened in it, and the last `fold` (null at Full). A new pane
     // starts at Full; the level holds for every doc this pane shows.
-    this.level = 1; this.opened = new Set(); this.folded = null; this.levelOpen = false;
+    this.level = 1; this.opened = new Set(); this.folded = null;
     this.claude = false; this.choosing = new Map(); // a fold keeps Claude's picks; the docs Claude is reading, and whether to show its picks when it is done
     this.reading = null; // when the shown doc began to load
     // What the pane runs for the person (actions.js). Claude's picks are one per doc.
@@ -1221,7 +1221,7 @@ export default class Doc extends View {
     }
     if (layout === this.layout && room === this.splitRoom) return;
     this.layout = layout; this.splitRoom = room;
-    this.railOver = false; this.copyOpen = false; this.lookOpen = false; this.levelOpen = false; this.menuTab = null;
+    this.railOver = false; this.copyOpen = false; this.lookOpen = false; this.menuTab = null;
     this.outlineOpen = false; this.tabsOpen = false; this.modeOpen = false; this.moreOpen = false;
     cx.notify();
   }
@@ -1507,45 +1507,30 @@ export default class Doc extends View {
       .content(this.menuBox(t, "doc-look-items", LOOK_W).children(this.lookItems(t)));
   }
 
-  // The zoom levels: side by side in a wide pane's row, else a menu named for the one shown.
-  levels(t) {
-    if (this.layout === "wide") {
-      return h_flex().id("doc-levels").flex_none().gap(2).p(2).mr(4).rounded(RADIUS.control).bg(t.surface)
-        .children(LEVELS.map((name, i) => {
-          const on = this.level === i + 1, chip = div().id(`doc-level-${name}`).flex_none().px(8).py(2).rounded(RADIUS.control).tooltip(this.levelTip(i));
-          return (on ? chip.bg(t.selected).text_color(t.foreground) : chip.cursor_pointer().text_color(t.muted).hover(liftText(t)).active(sink).on_click((_e, cx) => { this.zoom(i + 1, cx); this.handle?.focus(); })).child(name);
-        }));
-    }
-    return Popover.new("doc-level-pop").anchor("top_right").open(this.levelOpen)
-      .on_open_change((open, cx) => { this.levelOpen = open; cx.notify(); })
-      .trigger(h_flex().id("doc-level").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
-        .text_color(look(t) ? t.muted : t.accent).when(this.levelOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
-        .tooltip("How much of the doc to show").child(LEVELS[this.level - 1]).child(div().text_color(t.dim).child("⌄")))
-      .content(this.menuBox(t, "doc-level-items", 260).children(this.levelItems(t, () => { this.levelOpen = false; })));
-  }
-
   levelTip(i) { return `${SAYS[i][0].toUpperCase()}${SAYS[i].slice(1)} (key ${i + 1})`; }
 
-  levelItems(t, close) {
-    return LEVELS.map((name, i) => this.checkItem(t, `doc-level-item-${name}`, `${name}: ${SAYS[i]}`, this.level === i + 1, (cx) => { close(); if (this.level === i + 1) return; this.zoom(i + 1, cx); this.handle?.focus(); }));
-  }
-
-  // Under folded text: what is shown of the doc, so a short page is never taken for the whole one.
-  foldLine(t) {
-    const { shown, total, level } = this.folded;
-    const picks = this.using, asking = this.picksFor.of(this.docKey()), says = asking.line(t);
-    const source = (id, name, on, tip, act) => {
-      const chip = div().id(id).flex_none().px(8).py(2).rounded(RADIUS.control).tooltip(tip).on_click((_e, cx) => act(cx));
-      return (on ? chip.bg(t.selected).text_color(t.foreground) : chip.cursor_pointer().text_color(t.muted).hover(liftText(t)).active(sink)).child(name);
+  // The bar on the pane's frame, over the text: how much of the doc Read shows, and, under Full, which sentences those
+  // are and how much is left out, so a short page is never taken for the whole one.
+  zoomBar(t) {
+    const chip = (id, name, on, tip, act) => {
+      const el = h_flex().id(id).h(24).flex_none().px(8).gap(4).items_center().rounded(RADIUS.control).tooltip(tip);
+      return (on ? el.bg(t.selected).text_color(t.foreground) : el.cursor_pointer().text_color(t.muted).hover(liftText(t)).active(sink).on_click((_e, cx) => act(cx))).child(name);
     };
-    const row = h_flex().id("doc-fold").flex_none().when(Boolean(this.track(t)), (el) => el.pl(TRACK)).flex_wrap().gap(4).items_center().text_size(TEXT.meta).text_color(t.dim)
-      .child(div().min_w(0).truncate().child(`${LEVELS[level - 1]}: ${SAYS[level - 1]} · ${shown} of ${total} words · ${readingTime(shown)}`))
-      .child(div().flex_1())
-      .when(Boolean(picks) && !asking.busy() && this.uncovered, (el) => el.child(source("doc-picks-again", "Pick again", false, "The doc changed since Claude read it", (cx) => this.choose(true, cx, true))))
-      .child(source("doc-picks-first", "First ones", !picks, "Keep how each paragraph starts", (cx) => this.choose(false, cx)))
+    const row = () => h_flex().gap(4).items_center().min_w(0), narrow = this.layout === "narrow";
+    const levels = row().id("doc-levels").flex_none().children(LEVELS.map((name, i) => chip(`doc-level-${name}`, name, this.level === i + 1, this.levelTip(i), (cx) => { this.zoom(i + 1, cx); this.handle?.focus(); })));
+    const bar = (narrow ? v_flex().gap(4) : row()).id("doc-bar").flex_none().mx(8).mb(4).px(8).py(6).rounded(RADIUS.card).bg(look(t) ? t.chrome : t.surface)
+      .when(!look(t), (el) => el.border_1().border_color(t.border)).text_size(TEXT.meta).font_medium().child(levels);
+    if (!this.folded) return bar;
+    const { shown, total } = this.folded, picks = this.using, asking = this.picksFor.of(this.docKey()), says = asking.line(t);
+    const star = svg("mods/astrolabe-doc/picks.svg").size(12).flex_none().text_color(tint(t));
+    // The words shown stand by the levels in a wide bar, and on their own row with the picks in a narrow one.
+    bar.child(row().flex_1()
+      .child(div().id("doc-fold").flex_1().min_w(0).px(8).truncate().font_normal().text_color(t.dim).child(narrow ? `${shown} of ${total}` : `${shown} of ${total} words · ${readingTime(shown)}`))
+      .when(Boolean(picks) && !asking.busy() && this.uncovered, (el) => el.child(chip("doc-picks-again", "Pick again", false, "The doc changed since Claude read it", (cx) => this.choose(true, cx, true))))
+      .child(chip("doc-picks-first", "First sentences", !picks, "Keep how each paragraph starts", (cx) => this.choose(false, cx)))
       .child(asking.busy() ? asking.button(t, { small: true })
-        : source("doc-picks-claude", "Claude's picks", Boolean(picks), "Sends this doc to Claude, which picks the sentences", (cx) => this.choose(true, cx)));
-    return says === null ? row : v_flex().flex_none().gap(8).child(row).child(div().when(Boolean(this.track(t)), (el) => el.pl(TRACK)).child(says));
+        : chip("doc-picks-claude", row().child(star).child("Claude's picks"), Boolean(picks), "Sends this doc to Claude, which picks the sentences", (cx) => this.choose(true, cx))));
+    return says === null ? bar : v_flex().flex_none().gap(4).child(bar).child(div().px(16).pb(4).child(says));
   }
 
   // A tab's right-click menu.
@@ -1605,7 +1590,7 @@ export default class Doc extends View {
       .child(div().flex_1())
       .when(!this.railOpen && Boolean(where) && !this.picking, (el) => el.child(div().id("doc-where").min_w(0).flex_shrink(1).truncate().font_normal().text_color(t.dim).child(where)))
       .when(this.dirty, (el) => el.child(div().flex_none().font_normal().text_color(t.dim).child("Unsaved")))
-      .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.when(this.folds(), (x) => x.child(this.levels(t))).when(this.readable(), (x) => x.child(this.lookMenu(t))).child(this.copyMenu(t)))
+      .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.when(this.readable(), (x) => x.child(this.lookMenu(t))).child(this.copyMenu(t)))
       .when(Boolean(this.file) && this.text !== null && !this.picking && this.modes().length > 1, (el) => el.children(this.modes().map((m) => m === this.shownMode()
         ? div().id(`doc-mode-${m}`).flex_none().px(8).py(3).rounded(RADIUS.control).bg(t.selected).text_color(t.foreground).child(m)
         : m === "Split" && !this.splitRoom
@@ -1621,7 +1606,7 @@ export default class Doc extends View {
       .when(ready, (el) => el.child(this.outlineMenu(t)))
       .child(this.tabSwitcher(t))
       .child(div().flex_1())
-      .when(ready, (el) => el.when(this.modes().length > 1 || this.folds(), (x) => x.child(this.modeMenu(t))).child(this.moreMenu(t)));
+      .when(ready, (el) => el.when(this.modes().length > 1, (x) => x.child(this.modeMenu(t))).child(this.moreMenu(t)));
   }
 
   outlineMenu(t) {
@@ -1668,9 +1653,8 @@ export default class Doc extends View {
       .on_open_change((open, cx) => { this.modeOpen = open; cx.notify(); })
       .trigger(h_flex().id("doc-mode").flex_none().px(8).py(4).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
         .text_color(look(t) ? t.muted : t.accent).when(this.modeOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
-        .child(this.folded && this.shownMode() === "Read" ? LEVELS[this.level - 1] : this.shownMode()).child(div().text_color(t.dim).child("⌄")))
-      .content(this.menuBox(t, "doc-mode-items", this.folds() ? 260 : 180).children(this.modeItems(t, close, "mode-item"))
-        .when(this.folds(), (el) => el.child(this.menuRule(t, "doc-mode-rule-level")).children(this.levelItems(t, close))));
+        .child(this.shownMode()).child(div().text_color(t.dim).child("⌄")))
+      .content(this.menuBox(t, "doc-mode-items", 180).children(this.modeItems(t, close, "mode-item")));
   }
 
   moreMenu(t) {
@@ -1806,8 +1790,9 @@ export default class Doc extends View {
     }
     const { family, line } = textBox(look, settings().font_family);
     if (look.code) for (const [name, color] of codeColors(t)) view = view.code_color(name, color);
-    for (const [kind, color] of activeWordColors(t, look)) view = view.word_color(kind, color);
-    if (look.stock) view = view.mark_phrases(STOCK_PHRASES, t.ansi1);
+    // Word colors and stock phrases are for reading closely. A shorter level is for a quick look, so it goes without.
+    if (!this.folded) for (const [kind, color] of activeWordColors(t, look)) view = view.word_color(kind, color);
+    if (look.stock && !this.folded) view = view.mark_phrases(STOCK_PHRASES, t.ansi1);
     if (this.untrusted) view = view.raw_html(false);
     if (isEpub(this.file) || isPdf(this.file)) view = view.raw_html(false);
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
@@ -1824,8 +1809,7 @@ export default class Doc extends View {
         .children(props.map((p, i) => h_flex().id(`doc-prop-${i}`).gap(4).px(9).py(2).rounded(RADIUS.pill).bg(t.surface)
           .child(div().text_color(t.dim).child(p.key)).child(div().text_color(t.foreground).font_medium().child(p.value))))))
       .child(div().id("doc-body").flex_1().min_h(0).text_size(look.size)
-        .when(Boolean(family), (el) => el.font_family(family)).when(Boolean(line), (el) => el.line_height(`${line * 100}%`)).child(view))
-      .when(Boolean(this.folded), (el) => el.child(this.foldLine(t)));
+        .when(Boolean(family), (el) => el.font_family(family)).when(Boolean(line), (el) => el.line_height(`${line * 100}%`)).child(view));
     return this.capped(column);
   }
 
@@ -1934,11 +1918,12 @@ export default class Doc extends View {
           .child(this.reader(t).h_full())
         : changes ? this.capped(changes) : this.reader(t);
     const says = this.review?.holds(this.file) ? null : this.sendLine(t)
-      // Claude's picks speak under the folded text; with that off screen, here.
+      // Claude's picks speak under the bar; with that off screen, here.
       ?? (this.folded && mode !== "Edit" && !changes ? null : this.picksFor.of(this.docKey()).line(t));
     const strip = (this.review?.holds(this.file) ? this.review : this.marks)?.strip(t);
     return root
       .when(Boolean(strip), (el) => el.child(strip))
+      .when(this.folds() && !changes, (el) => el.child(this.zoomBar(t)))
       .when(Boolean(this.status), (el) => el.child(h_flex().id("doc-status").flex_none().px(16).py(6).gap(8).items_center().text_size(TEXT.meta)
         .text_color(this.status.level === "error" ? t.blocked : t.dim).child(div().min_w(0).child(this.status.text))
         .when(Boolean(this.status.again), (el) => el.child(plain(t, "doc-status-again", "Try again", (_e, cx) => { const { again } = this.status; this.status = null; again(cx); })))))

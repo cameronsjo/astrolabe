@@ -4,7 +4,8 @@
 //
 //   1 Full     the text as it is (never folded)
 //   2 Brief    two sentences a paragraph or list item, one a table cell
-//   3 Points   one sentence a paragraph or list item, one a table cell; long code folds to a link
+//   3 Points   one sentence a paragraph or list item, one a table cell; long code, and what is
+//              nested in a list item, fold to a link
 //   4 Outline  the headings, with one sentence (or a table's first two columns) under each and a
 //              link that opens the rest of the section
 //
@@ -203,6 +204,16 @@ const hard = (block) => block.lines.some((l, i) => i < block.lines.length - 1 &&
 const bodyOf = (block) => block.lines.join("\n").slice(block.lead.length);
 const unquoted = (block) => block.lines.map((l) => l.replace(/^\s*>\s?/, "")).join("\n");
 
+const columns = (lead) => lead.replaceAll("\t", "    ").length;
+// The text nested in the list item at `i`: the items and paragraphs after it that start under its own text or further
+// in, up to code, a table or the like, which Points shows wherever it stands.
+function inside(blocks, i) {
+  const from = columns(blocks[i].lead);
+  let n = i + 1;
+  while (n < blocks.length && blocks[n].kind === "text" && indent(blocks[n].lines[0]) >= from) n++;
+  return blocks.slice(i + 1, n);
+}
+
 // What there is to choose from, in order: each heading as { heading }, and each paragraph or item
 // `fold` can cut as { key, sentences }, its text and that text in sentences.
 export function paragraphs(markdown, depth = 0) {
@@ -335,9 +346,22 @@ export function fold(markdown, level, opened = new Set(), picks = null, depth = 
       for (const b of definitions) put(b, b.lines.join("\n"));
     }
   } else {
-    for (const block of blocks) {
-      const { kind, lead } = block, whole = block.lines.join("\n"), open = opened.has(whole);
-      if (kind === "text") {
+    for (let i = 0; i < blocks.length; i++) {
+      const block = blocks[i], { kind, lead } = block, whole = block.lines.join("\n"), open = opened.has(whole);
+      // Points keeps a list to its own items: what is nested in one opens with it.
+      const nested = level === 3 && kind === "text" && lead.trim() ? inside(blocks, i) : [];
+      if (nested.length) {
+        const last = nested.at(-1), key = `item\n${markdown.slice(block.start, last.start + last.lines.join("\n").length)}`;
+        if (opened.has(key)) {
+          for (const b of [block, ...nested]) put(b, b.lines.join("\n"));
+          put({ ...last, gap: true }, `${" ".repeat(columns(lead))}${cut(key, "close")}`);
+          apart = true;
+        } else {
+          const { drawn, more, upto } = sentences(block, 1);
+          put(block, `${drawn} ${cut(key, `+${more + nested.reduce((n, b) => n + (hard(b) ? 1 : sentenceEnds(bodyOf(b)).length), 0)}`)}`, upto);
+        }
+        i += nested.length;
+      } else if (kind === "text") {
         const { drawn, more, upto } = sentences(block, level === 2 ? 2 : 1);
         put(block, !more ? drawn : open ? `${whole.trimEnd()} ${cut(whole, "close")}` : `${drawn} ${cut(whole, `+${more}`)}`, open ? undefined : upto);
       } else if (kind === "table") {

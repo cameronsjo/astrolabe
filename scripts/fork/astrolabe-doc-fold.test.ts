@@ -56,7 +56,7 @@ Last one. Last two.
 test("each level keeps a doc's own first sentences and says how many it left out", () => {
   expect(at(DOC, 2)).toContain("Intro one. Intro two. [+1]");
   const points = at(DOC, 3);
-  for (const want of ["Intro one. [+2]", "- Item one. [+2]\n  - Nested. [+1]\n- [ ] Short\n1. Num one. [+1]", "# not a heading. Really.", "| one | Two. | four |\n\n[whole table]\n\nLast one. [+1]"]) expect(points).toContain(want);
+  for (const want of ["Intro one. [+2]", "- Item one. [+4]\n- [ ] Short\n1. Num one. [+1]", "# not a heading. Really.", "| one | Two. | four |\n\n[whole table]\n\nLast one. [+1]"]) expect(points).toContain(want);
   expect(at(DOC, 4)).toBe("# Title\n\nIntro one. [+4 words]\n\n## List\n\n- Item one. [+13 words]\n\n## Code\n\nAfter code. [+7 words]\n\n## Table\n\n| A | B |\n| --- | --- |\n| one | Two. |\n\n[+7 words]");
   // With no headings there is nothing to outline: it reads as Points.
   expect(at("One. Two.\n\nThree. Four.", 4)).toBe("One. [+1]\n\nThree. [+1]");
@@ -127,6 +127,13 @@ test("no level writes, reorders or loses a word, and every heading stays", async
       expect(squash(withoutFolds(fold(text, level, new Set(folded.keys)).text)) === whole).toBe(true);
     }
   }
+});
+
+test("Points keeps a list to its own items, and one link opens what is nested in it", () => {
+  const text = "- One. Two.\n  - In. Side.\n    - Deep.\n\n  More text.\n- Next.\n  ```sh\n  run\n  ```\n  - After code.\n\n[a]: http://x", folded = fold(text, 3);
+  expect(plain(folded.text)).toBe("- One. [+5]\n- Next.\n  ```sh\n  run\n  ```\n  - After code.\n\n[a]: http://x");
+  expect(plain(fold(text, 3, new Set(folded.keys)).text)).toBe("- One. Two.\n  - In. Side.\n    - Deep.\n\n  More text.\n\n  [close]\n\n- Next.\n  ```sh\n  run\n  ```\n  - After code.\n\n[a]: http://x");
+  expect(at(text, 2)).toContain("  - In. Side.\n    - Deep.");
 });
 
 test("a place in the doc is found again at another level", () => {
