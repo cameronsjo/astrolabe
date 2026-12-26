@@ -178,7 +178,7 @@ export default class ParkedEnd extends View {
   }
 
   look(path, limit) {
-    return exec("sh", ["-c", LOOK, "sh", path, String(Math.ceil(limit / 60_000))]);
+    return exec("sh", ["-c", LOOK, "sh", path, String(Math.ceil(limit / 60_000))], { timeout: 10_000 });
   }
 
   // Checks an agent whose time is up, then keeps its record and ends it.
@@ -232,7 +232,7 @@ export default class ParkedEnd extends View {
   // so a start that fails can be tried again.
   async restore(session, cx) {
     let b;
-    while ((b = bringBack(shared(ENDED), terminals(), session, Date.now())).act === "wait") await cx.sleep(200);
+    while ((b = bringBack(shared(ENDED), terminals(), session, Date.now())).act === "wait") await cx.sleep(500);
     if (b.act === "busy") return;
     if (b.act === "none") return void notify({ title: "Parked", body: "That agent is no longer in the list. `claude --resume` in its folder still finds it.", level: "warning" });
     const here = spaces(), at = here.find((s) => s.id === focused()?.space && !s.machine) ?? here.find((s) => !s.machine);
@@ -245,6 +245,11 @@ export default class ParkedEnd extends View {
     }
     // Read now, not at the end: Claude Code writes a mode changed after the last message as it closes.
     const look = await this.look(b.record.path, HOUR).catch(() => null);
+    if (look?.code !== 0) { // starting it anyway could be in a looser mode; the row stays, to try again
+      setShared(ENDED, prune(shared(ENDED), terminals()).map((r) => (r.session === session ? { ...r, opening: undefined } : r)));
+      console.log(`parked-end: session ${session} could not be read at ${b.record.path}`);
+      return void notify({ title: "Parked", body: `Couldn't read ${b.record.name}'s saved session, so it wasn't started.`, level: "error", timeout: 86_400_000, verb: "Try again", action: { name: `parked-end.restore:${session}` } });
+    }
     const { name, cwd, argv } = inMode(b.record, look);
     console.log(`parked-end: bringing back session ${session} in ${cwd}: ${JSON.stringify(argv)}`);
     run("tab.new", { space: at.id, folder: cwd, name, argv });

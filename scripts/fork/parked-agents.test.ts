@@ -58,7 +58,6 @@ test("parked agents: it comes back with the flags it had, never a bypass mode or
   expect(now('mode "permissionMode":"plan"\n', ["claude", "--permission-mode", "auto", "--resume", S])).toEqual(["claude", "--permission-mode", "plan", "--resume", S]);
   expect(now('mode "permissionMode":"bypassPermissions"\n', ["claude", "--permission-mode", "auto", "--resume", S])).toEqual(["claude", "--resume", S]);
   expect(now("", ["claude", "--permission-mode", "auto", "--resume", S])).toEqual(["claude", "--permission-mode", "auto", "--resume", S]);
-  expect(inMode({ argv: ["claude", "--permission-mode", "auto", "--resume", S] }, null).argv).toEqual(["claude", "--resume", S]);
   expect(back(["claude", "--", "--model", "opus"])).toEqual(["claude", "--resume", S]);
   expect(back(["claude"], ["/bin/zsh", "-lic", '"$@"; exec "$0" -li', "/bin/zsh", "command", "claude"])).toEqual(["command", "claude", "--resume", S]);
 });
@@ -139,7 +138,7 @@ function app(over: any = {}) {
     layoutOptions: () => ({ parked_auto_end: "4", parked_agent_end: "1" }), run: (...a: any[]) => { runs.push(a); }, notify: (n: any) => { notes.push(n); },
     shared: (k: string) => store[k], setShared: (k: string, v: any) => { store[k] = v; }, checking: () => false,
     nextCommand: () => new Promise(() => {}), console: { log: () => {} }, Date: { now: () => w.now },
-    exec: async (cmd: string) => { w.during?.(); return cmd === "ps" ? { code: 0, stdout: "10 1 -zsh\n20 10 claude\n" } : w.look; },
+    exec: async (cmd: string, args: string[]) => { w.during?.(); if (cmd === "sh") expect(args[3]).toBe(path); return cmd === "ps" ? { code: 0, stdout: "10 1 -zsh\n20 10 claude\n" } : w.look; },
   };
   return w;
 }
@@ -163,6 +162,11 @@ test("parked agents: an hour idle ends it once with two windows, and restore ope
   a.tick(w.cx);
   expect(w.store[ENDED]).toHaveLength(1);
   // The mode it was switched to just before it ended, which only its exit wrote down.
+  // An unreadable session starts nothing, says so, and can be tried again at once.
+  w.look = { code: 3, stdout: "" };
+  await a.restore(S, w.cx);
+  expect(w.runs).toHaveLength(1);
+  expect(w.notes.at(-1)).toMatchObject({ level: "error", action: { name: `parked-end.restore:${S}` } });
   w.look = { code: 0, stdout: 'recent\nmode "permissionMode":"plan"\n' };
   await Promise.all([a, b].map((v) => v.restore(S, w.cx)));
   expect(w.runs.slice(1)).toEqual([["tab.new", { space: "s1", folder: "/h/code/my.app", name: "Fix login", argv: ["claude", "--model", "opus", "--permission-mode", "plan", "--resume", S] }]]);
