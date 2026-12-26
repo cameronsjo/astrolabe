@@ -114,7 +114,7 @@ test.skipIf(process.platform === "win32")("picker: another folder never shows th
     view.folder = folder; p.start(cx); await settled(p);
     expect([asked.includes(folder), p.docs]).toEqual([false, []]);
     words.length = 0; p.draw({}); expect(words).toContain("Open the Doc pane from a project's terminal to list its docs.");
-    p.key({ key: "down" }, cx); expect(p.at).toBe(0);
+    p.read = []; p.key({ key: "down" }, cx); expect(p.at).toBe(0); // no rows: the first to come is lit
   }
 });
 
