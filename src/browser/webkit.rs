@@ -2596,6 +2596,18 @@ define_class!(
                     }
                     return;
                 }
+                // FORK(browser-tabs): ⌘-click opens the link in a page behind this one. A link that
+                // asks for a new page itself (no target frame) goes through `popup` as ever.
+                // SAFETY: main-thread reads of the same action.
+                let cmd_click = target.is_some()
+                    && !download
+                    && unsafe { action.navigationType() == WKNavigationType::LinkActivated && action.modifierFlags().contains(NSEventModifierFlags::Command) }
+                    && is_person_page(raw_id, *generation, *agent_profile);
+                if cmd_click && webkit_helpers::opens_as_page(&url, None, None) {
+                    handler.call((WKNavigationActionPolicy::Cancel,));
+                    send(Event::OpenBehind { browser: raw_id.clone(), url });
+                    return;
+                }
                 let policy = if download {
                     if is_person_page(raw_id, *generation, *agent_profile) {
                         tracing::info!("browser: {id} starting download from {}", agent::loggable(&url));
