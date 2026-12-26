@@ -14,7 +14,7 @@
 // Known limits: a park that lands after the 3 s wait is reported as not parked
 // yet; once its pane goes, the parked mod (Cmd+Shift+T) lists it.
 // A mod or browser pane has no process to save, so it is closed (pane.close). So is a shell nobody
-// used: unnamed, at its prompt, with nothing in its scrollback but that prompt. Parking those only
+// used: unnamed, at its prompt, with nothing on it but that prompt. Parking those only
 // filled the list and said so each time (Cameron, 2026-12-25). An unnamed shell at its prompt that was
 // used still parks, without a notice: nothing runs in it, and the Parked row counts it.
 //
@@ -39,12 +39,15 @@ function idleShell() {
   return plain && atPrompt && !all.some((x) => x.parent === id) ? { terminal: id, pane: f.pane, pid: t.pid } : null;
 }
 
-// Whether nobody used the shell: its text (`hc read`) is only a prompt, one or two lines past the login
-// line, and it has no child (`ps`'s parent ids), such as a job in the background. Any doubt: false.
+// Whether nobody used the shell: its text (`hc read`) is one prompt, one or two lines past the login line,
+// that ends in the prompt's sign with nothing typed after it, and it has no child (`ps`'s parent ids), such
+// as a job in the background. Any doubt: false. A cleared screen looks the same as a new one.
+const TYPED = /[$%#>❯➜λ»]\s+\S/; // a command after a prompt's sign: `~ $ cd work`
 function unused(read, ps, pid) {
   if (read?.code !== 0 || ps?.code !== 0) return false;
-  const lines = read.stdout.split("\n").filter((l) => l.trim() && !l.startsWith("Last login:")).length;
-  return lines > 0 && lines <= 2 && !ps.stdout.split("\n").some((p) => Number(p) === pid);
+  const lines = read.stdout.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("Last login:"));
+  const prompt = lines.length > 0 && lines.length <= 2 && /[$%#>❯➜λ»]$/.test(lines.at(-1)) && !lines.some((l) => TYPED.test(l));
+  return prompt && !ps.stdout.split("\n").some((p) => Number(p) === pid);
 }
 
 function act() {

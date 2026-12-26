@@ -4,6 +4,8 @@
 // away, plus any sub-agent nobody gave a pane. A remote address is "<machine>/<id>".
 // FORK(parked-end): and the agents that ended and can come back with their conversation.
 
+import { clean } from "./rows.js";
+
 const HOUR = 3_600_000;
 const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
 const local = (id) => !String(id).includes("/");
@@ -28,8 +30,8 @@ export function parkedRows(terminals, panes, ending, home) {
     .filter((t) => idOf(t) && local(idOf(t)) && live(t) && !shown.has(idOf(t)) && !ending?.[idOf(t)])
     .map((t) => ({
       id: idOf(t), status: t.status ?? null, shell: t.program?.shell === true, kids: parents.has(idOf(t)),
-      title: t.name || t.template || t.title || t.program?.name || idOf(t),
-      sub: [about(t.program, t.cwd, home), t.parent ? `under ${t.parent}` : ""].filter(Boolean).join(" · "),
+      title: clean(t.name || t.template || t.title || t.program?.name || idOf(t), 80),
+      sub: clean([about(t.program, t.cwd, home), t.parent ? `under ${t.parent}` : ""].filter(Boolean).join(" · ")),
     }));
 }
 
@@ -39,7 +41,7 @@ export function endedRows(ended, terminals, ending, home) {
   const running = new Map(listed(terminals).filter(live).map((t) => [idOf(t), t.pid ?? null]));
   return listed(ended)
     .filter((r) => ending?.[r.terminal]?.session === r.session || !(running.has(r.terminal) && running.get(r.terminal) === r.pid))
-    .map((r) => ({ id: r.session, ended: r.at, title: r.name, sub: about({ agent: true, ...r.program }, r.cwd, home) }));
+    .map((r) => ({ id: r.session, ended: r.at, title: clean(r.name, 80), sub: clean(about({ agent: true, ...r.program }, r.cwd, home)) }));
 }
 
 // "6m", "2h", "3d", for the right end of a row; "" under a minute.
@@ -62,7 +64,7 @@ export function limitMs(options, key = "parked_auto_end") {
 export function endsIn(clock, limit, now) {
   if (!limit || !clock || typeof clock.at !== "number") return null;
   const left = Math.max(0, limit - (now - clock.at));
-  if (left === 0 && clock.why) return `stays: ${clock.why}`; // an agent parked-end checked and left
+  if (left === 0 && clock.why) return `stays: ${clean(clock.why)}`; // an agent parked-end checked and left
   const m = Math.ceil(left / 60_000);
   if (m < 1) return "ends soon";
   return m < 60 ? `ends in ${m}m` : `ends in ${Math.round(m / 60)}h`;
@@ -75,7 +77,7 @@ export const idleShells = (rows, clocks) => rows.filter((r) => r.shell && !r.sta
 // What End asks before it ends this row → { title, says }, or null when it can be undone: an agent that
 // can come back. `cant`: why parked-end said it can't.
 export function endAsk(row, cant = null) {
-  if (cant) return { title: `End ${row.title}?`, says: `It can't be brought back: ${cant}.` };
+  if (cant) return { title: `End ${row.title}?`, says: `It can't be brought back: ${clean(cant)}.` };
   if (row.status && !row.kids) return null;
   if (row.kids) return { title: `End ${row.title} and its helpers?`, says: "The helpers can't be brought back." };
   return { title: `End ${row.title}?`, says: row.shell ? "A shell can't be brought back." : "What runs in it stops, and can't be brought back." };

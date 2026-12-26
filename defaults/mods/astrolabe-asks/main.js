@@ -838,7 +838,8 @@ export default class Asks extends View {
       // Once it is drawn: the whole question in view, and, since the person clicked Answer, the box takes the keys.
       cx.timer.after(60, () => {
         if (this.asking !== a) return;
-        if (this.askAt >= 0) this.rowsAt.scroll_to_item(this.askAt);
+        const at = this.tray ? this.tray.rows.find((x) => x.key === a.key)?.i ?? -1 : this.askAt;
+        if (at >= 0) this.rowsAt.scroll_to_item(at);
         if (focus && a.view?.open && this.canAnswer && answerHint(a.view.allow)) a.box.focus();
       });
     });
@@ -876,7 +877,10 @@ export default class Asks extends View {
         this.drafts?.delete(r.key);
         // The tray drops the row at once, so what it would have said is a notice.
         if (this.tray && done.unheard) notify({ title: "Needs you", body: `${said}. Its agent could not be told right away.`, level: "warning" });
-        if (this.asking === a) this.asking = null;
+        if (this.asking === a) {
+          this.asking = null;
+          this.tray?.handle.focus(); // the box goes with its row; the arrow keys go on from here
+        }
         run("astrolabe-asks.refresh", {});
       } else {
         a.said = `Not sent: ${done.why}`;

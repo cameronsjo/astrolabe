@@ -63,7 +63,11 @@ export function backArgv(t, session) {
     const eq = words[i].startsWith("--") ? words[i].indexOf("=") : -1;
     const flag = eq < 0 ? words[i] : words[i].slice(0, eq);
     if (flag === "--add-dir") {
-      if (eq > 0) dirs.push(words[i].slice(eq + 1));
+      if (eq > 0) {
+        const dir = words[i].slice(eq + 1);
+        if (dir.startsWith("-")) return { why: "it was started with an added folder that can't be passed on" }; // it would read as a flag
+        dirs.push(dir);
+      }
       else while (i + 1 < words.length && !words[i + 1].startsWith("-")) dirs.push(words[++i]);
     } else if (Object.hasOwn(KEEP, flag)) {
       const value = eq < 0 ? words[++i] : words[i].slice(eq + 1);

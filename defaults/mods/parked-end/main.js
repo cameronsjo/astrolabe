@@ -49,6 +49,7 @@ import { CANT, ENDED, ENDING, LOOK, PS, UNDO_MS, add, bringBack, comeback, comma
 const KEY = "parked-end.since";
 const EVERY = 60_000;
 const HOUR = 3_600_000;
+const LEFT = 20_000; // an end by hand this old was left behind: its window closed or the app quit
 const AGAIN = 10 * 60_000; // how long an agent that had to stay is left before the next check
 
 const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
@@ -153,19 +154,25 @@ export default class ParkedEnd extends View {
         if (c?.action === "restore") cx.spawn((cx) => this.restore(c.session, cx));
         if (c?.action === "forget") this.forget(c.session);
         if (c?.action === "unforget") this.unforget(c.session);
-        if (c?.action === "sweep") this.sweep();
+        if (c?.action === "sweep") cx.spawn(() => this.sweep());
       }
     });
   }
 
   // An end the app quit in the middle of never happened: that agent still runs, so it isn't an ended one.
+  // A newer one may be another window's, which is still counting.
   settle() {
-    for (const e of Object.values(shared(ENDING) ?? {})) setShared(ENDED, forget(shared(ENDED), e?.session));
-    setShared(ENDING, null);
-    setShared(CANT, null);
+    const old = (x) => !(Date.now() - x?.at < LEFT);
+    const all = shared(ENDING) ?? {}, left = Object.entries(all).filter(([, e]) => !old(e));
+    if (left.length < Object.keys(all).length) {
+      for (const e of Object.values(all)) if (old(e)) setShared(ENDED, forget(shared(ENDED), e?.session));
+      setShared(ENDING, Object.fromEntries(left));
+    }
+    if (shared(CANT) && old(shared(CANT))) setShared(CANT, null);
   }
 
   tick(cx) {
+    this.settle();
     const before = shared(KEY);
     const limit = limitMs(layoutOptions());
     const ending = shared(ENDING) ?? {};
@@ -206,14 +213,19 @@ export default class ParkedEnd extends View {
       : { title: `Ended ${ended.length} idle agents`, level: "info", verb: "Show", action: { name: "astrolabe-asks.parked" } });
   }
 
-  // Every idle shell parked now.
-  sweep() {
+  // Every idle shell the tray counted: the ones with a clock. One with a job in its background stays.
+  async sweep() {
+    const ps = await exec("ps", PS).catch(() => null);
+    if (ps?.code !== 0) return void notify({ title: "Parked", body: "Couldn't check what the shells run, so none was ended.", level: "warning" });
+    const parents = new Set(ps.stdout.split("\n").map((l) => Number(l.trim().split(/\s+/)[1])));
     const { ...clocks } = shared(KEY) ?? {};
-    const ids = shells(terminals(), panes(), focused()).map(idOf);
+    const all = shells(terminals(), panes(), focused()).filter((t) => clocks[idOf(t)]);
+    const ids = all.filter((t) => !parents.has(t.pid)).map(idOf), busy = all.length - ids.length;
     for (const id of ids) delete clocks[id];
     setShared(KEY, clocks);
-    console.log(`parked-end: ending ${ids.length} idle shells, asked from the tray`);
+    console.log(`parked-end: ending ${ids.length} idle shells, asked from the tray; ${busy} with a job stay`);
     for (const terminal of ids) run("terminal.kill", { terminal });
+    if (busy) notify({ title: `Kept ${busy} ${busy === 1 ? "shell" : "shells"} with a job in the background`, level: "info" });
   }
 
   forget(session) {
@@ -265,14 +277,18 @@ export default class ParkedEnd extends View {
   }
 
   async endNow(terminal, cx) {
-    const t = terminals().find((x) => idOf(x) === terminal && (x.state ?? "live") === "live");
-    if (!t || shared(ENDING)?.[terminal]) return;
+    // Still parked, and the same process: it may be brought back while its session is read, or before Undo runs out.
+    const parked = (pid) => terminals().find((x) => idOf(x) === terminal && (x.state ?? "live") === "live" && (pid === undefined || x.pid === pid)
+      && !panes().some((p) => p.terminal === terminal));
+    const t = parked();
+    if (!t) return;
     const r = comeback(t);
     if (r.record) {
       const look = await this.look(r.path, HOUR).catch(() => null);
       if (look?.code !== 0) r.why = "its session was never saved, or could not be read";
       else if (look.stdout.split("\n").includes("config")) r.why = "its session is in another config folder";
     }
+    if (!parked(t.pid) || shared(ENDING)?.[terminal]) return; // or pressed twice
     if (r.why) return setShared(CANT, { terminal, why: r.why, at: Date.now() });
     const { session, name } = r.record;
     setShared(ENDED, add(shared(ENDED), r.record, Date.now()));
@@ -281,6 +297,7 @@ export default class ParkedEnd extends View {
     await cx.sleep(UNDO_MS);
     const { [terminal]: still, ...others } = shared(ENDING) ?? {};
     if (still?.session !== session) return; // kept
+    if (!parked(t.pid)) return void this.undo(terminal);
     setShared(ENDING, others);
     // Its time to go starts now (bringBack's "wait"), unless it was forgotten meanwhile.
     if ((shared(ENDED) ?? []).some((x) => x.session === session)) setShared(ENDED, add(shared(ENDED), r.record, Date.now()));

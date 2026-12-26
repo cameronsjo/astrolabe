@@ -86,7 +86,7 @@ export class Tray {
 
   show(tab, cx) {
     if (tab === this.tab()) return;
-    this.at = this.over = this.asking = null;
+    this.at = this.over = this.asking = this.first = null;
     this.view.ask(null, cx);
     setShared("astrolabe.asks.open", { ...shared("astrolabe.asks.open"), tab });
     cx.notify();
@@ -281,6 +281,8 @@ export class Tray {
     // An agent End was pressed on here that parked-end won't end without asking.
     const cant = shared("parked-end.cant");
     const refused = cant && cant.at >= this.since ? cant : null;
+    // A question whose row went is not asked again.
+    if (this.asking && !(this.asking === "*" ? many : running.some((r) => r.id === this.asking))) this.asking = null;
     const meta = (r) => (r.ended ? endedAgo(r.ended, now) : r.status === "working" ? "working"
       : r.status === "blocked" ? "needs you" : endsIn(clocks[r.id], r.status ? limits.agent : limits.shell, now) ?? "");
 
@@ -289,7 +291,7 @@ export class Tray {
     const add = (r) => {
       this.rows.push({ key: r.id, i: out.length, act: () => this.back(r) });
       const why = refused?.terminal === r.id ? refused.why : null;
-      out.push(why || this.asking === r.id ? this.confirm(t, r, endAsk(r, why)) : this.row(t, r, meta(r)));
+      out.push(why || this.asking === r.id ? this.confirm(t, r, why) : this.row(t, r, meta(r)));
     };
     loose.forEach(add);
     if (many) {
@@ -325,10 +327,11 @@ export class Tray {
       .on_click(() => this.back(r));
   }
 
-  confirm(t, r, says) {
-    return this.ask(t, r.id, says ?? endAsk({ ...r, status: null }), "End it", "Keep it",
-      () => run(...(r.status && shared("parked-end.cant")?.terminal !== r.id ? [`parked-end.end:${r.id}`] : ["terminal.kill", { terminal: r.id }])),
-      () => { if (shared("parked-end.cant")?.terminal === r.id) setShared("parked-end.cant", null); });
+  // `why`: parked-end just said this agent can't come back, so End it means for good.
+  confirm(t, r, why) {
+    const forget = () => { if (shared("parked-end.cant")?.terminal === r.id) setShared("parked-end.cant", null); };
+    return this.ask(t, r.id, endAsk(r, why) ?? endAsk({ ...r, status: null }), "End it", "Keep it",
+      () => { forget(); run(...(r.status && !why ? [`parked-end.end:${r.id}`] : ["terminal.kill", { terminal: r.id }])); }, forget);
   }
 
   // A question in a row's place, with verbs for answers.

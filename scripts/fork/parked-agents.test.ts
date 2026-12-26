@@ -47,6 +47,7 @@ test("parked agents: only a Claude Code agent at rest that can come back is ende
 test("parked agents: it comes back with the flags it had, never a bypass mode or its first message", () => {
   const back = (argv: string[], start: string[] = ["-zsh"]) => backArgv({ argv: start, foreground: { argv } }, S).argv;
   expect(back(["claude", "--effort=high", "--permission-mode", "auto", "--add-dir", "/x", "/y", "--verbose", "do it"])).toEqual(["claude", "--add-dir", "/x", "/y", "--effort", "high", "--permission-mode", "auto", "--resume", S]);
+  expect(back(["claude", "--add-dir=--dangerously-skip-permissions"])).toBeUndefined();
   expect(back(["claude", "--dangerously-skip-permissions", "--permission-mode", "bypassPermissions"])).toEqual(["claude", "--resume", S]);
   expect(back(["claude", "--permission-mode", "plan", "--permission-mode", "bypassPermissions"])).toEqual(["claude", "--resume", S]);
   expect(back(["claude", "--permission-mode", "dontAsk", "-r", "old", "--continue"])).toEqual(["claude", "--permission-mode", "dontAsk", "--resume", S]);
@@ -252,14 +253,25 @@ test("parked agents: End by hand waits for Undo, and one that can't come back is
   expect(w.runs).toEqual([["terminal.kill", { terminal: "t1" }]]);
   expect(w.store[ENDED]).toMatchObject([{ session: S, at: 8000 }]);
   // The app quit in those seconds: it never ended.
+  // (A newer one is another window's, still counting.)
   w.store["parked-end.ending"] = { t1: { session: S, at: 0 } };
   v.settle();
-  expect([w.store[ENDED], w.store["parked-end.ending"]]).toEqual([[], null]);
+  expect(w.store[ENDED]).toHaveLength(1);
+  w.now = 20_000;
+  v.settle();
+  expect([w.store[ENDED], w.store["parked-end.ending"]]).toEqual([[], {}]);
+  // Given a pane again some other way before the time is up: it stays, and isn't listed as ended.
+  w.runs.length = 0;
+  end = v.endNow("t1", cx);
+  await Bun.sleep(0);
+  w.panes = [{ pane: "p1", terminal: "t1" }];
+  wake(); await end;
+  expect([w.runs, w.store[ENDED], w.store["parked-end.ending"]]).toEqual([[], [], {}]);
 });
 
 test("parked agents: Forget can be undone, and End all ends the idle shells alone", async () => {
   const shell = (address: string, over = {}) => ({ address, state: "live", pid: 5, status: null, program: { shell: true }, foreground: { pid: 5, argv: ["-zsh"] }, ...over });
-  const w = app({ all: [agent(), shell("t5"), shell("t6"), shell("t7", { foreground: { pid: 9, argv: ["bun", "dev"] } })] }), [v] = await views(w);
+  const w = app({ all: [agent(), shell("t5"), shell("t6"), shell("t7", { foreground: { pid: 9, argv: ["bun", "dev"] } }), shell("t8"), shell("t9", { pid: 10, foreground: { pid: 10, argv: ["zsh"] } })] }), [v] = await views(w);
   w.store[ENDED] = add([], comeback(agent()).record, 7);
   v.forget(S);
   expect(w.store[ENDED]).toEqual([]);
@@ -267,10 +279,12 @@ test("parked agents: Forget can be undone, and End all ends the idle shells alon
   v.unforget(S);
   v.unforget(S);
   expect(w.store[ENDED]).toMatchObject([{ session: S, at: 7 }]);
-  w.store["parked-end.since"] = { t5: { at: 0 }, t6: { at: 0 }, t1: { at: 0 } };
-  v.sweep();
+  // Only what the tray counted (t8 was parked since its last look), and never one with a job (t9).
+  w.store["parked-end.since"] = { t5: { at: 0 }, t6: { at: 0 }, t9: { at: 0 }, t1: { at: 0 } };
+  await v.sweep();
   expect(w.runs).toEqual([["terminal.kill", { terminal: "t5" }], ["terminal.kill", { terminal: "t6" }]]);
-  expect(w.store["parked-end.since"]).toEqual({ t1: { at: 0 } });
+  expect(w.store["parked-end.since"]).toEqual({ t9: { at: 0 }, t1: { at: 0 } });
+  expect(w.notes.at(-1).title).toBe("Kept 1 shell with a job in the background");
 });
 
 test("parked agents: an ended one is listed once, after its terminal is gone", () => {
