@@ -748,7 +748,7 @@ mkdir -p "$folio"
 printf '{"items":[{"id":"retry-brief","kind":"brief","title":"Retry failed webhooks, a brief","summary":"What changes and who needs to know.","version":2,"updatedAtMs":2000},{"id":"schema-walk","kind":"walkthrough","title":"The event table, walked through","summary":"Each column and why it is there.","version":1,"updatedAtMs":1000}]}' >"$folio/index.json"
 printf '# Retry failed webhooks\n\nThe worker waits and sends the event again. After six tries it stops and flags the event.\n' >"$folio/retry-brief.md"
 cp "$folio/retry-brief.md" "$folio/schema-walk.md"
-narrow() { setup pane.split "$2"; setup pane.resize '{"direction":"right","px":180}'; sleep 1; step "$1" "${@:3}"; }
+narrow() { setup pane.split "$2"; sleep 1; setup pane.resize '{"direction":"right","px":180}'; sleep 1; step "$1" "${@:3}"; }
 narrow narrow-usage '{"direction":"right","mod":"astrolabe-cost","props":{"view":"pane"}}'
 setup pane.close
 narrow narrow-diff "$(pane_mod astrolabe-diff)"
