@@ -1049,6 +1049,7 @@ impl AppWindow {
             w.update_success = crate::update_notes::changed();
         }
         fork_update_line::publish(w.update_success); // FORK(update-line)
+        crate::fork::astrolabe::publish_acp_presets(); // FORK(astrolabe): installed ACP presets for the palette
         crate::telemetry::window_open();
         w
     }
@@ -5063,6 +5064,7 @@ impl AppWindow {
         self.polls += 1;
         if self.polls.is_multiple_of(25) {
             self.observe();
+            crate::fork::astrolabe::publish_acp_presets(); // FORK(astrolabe): refresh installed ACP presets
         }
         if self.file_events.is_none() || self.polls.is_multiple_of(25) {
             self.reload_config(window, cx);

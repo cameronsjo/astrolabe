@@ -130,6 +130,24 @@ pub fn resolve_preset_on_path(name: Option<&str>) -> Result<(PathBuf, Vec<String
     Ok((bin, args))
 }
 
+/// Returns ordered [`ACP_PRESETS`] names whose binary is executable in `path_var`.
+pub fn installed_presets_in_path(path_var: Option<&std::ffi::OsStr>) -> Vec<String> {
+    let Some(path_var) = path_var else {
+        return Vec::new();
+    };
+    ACP_PRESETS
+        .iter()
+        .filter(|spec| find_in_path_env(spec.bin, path_var).is_some())
+        .map(|spec| spec.name.to_owned())
+        .collect()
+}
+
+/// Returns ordered [`ACP_PRESETS`] names whose binary is executable on the current `PATH`.
+pub fn installed_presets() -> Vec<String> {
+    let path_var = std::env::var_os("PATH");
+    installed_presets_in_path(path_var.as_deref())
+}
+
 /// Builds the ACP v1 `initialize` JSON-RPC request.
 pub fn initialize_request(id: u64) -> String {
     json!({
@@ -687,6 +705,35 @@ mod tests {
         assert!(resolve_preset(Some("/bin/sh")).is_err());
         assert!(resolve_preset(Some("unknown")).is_err());
         assert!(find_in_path_env("../sh", std::ffi::OsStr::new("/bin")).is_none());
+    }
+
+    #[test]
+    fn installed_presets_in_path_filters_to_executables_in_order() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "am-acp-presets-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let write_bin = |name: &str, mode: u32| {
+            let path = dir.join(name);
+            std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        write_bin("claude-agent-acp", 0o755);
+        write_bin("agy", 0o755);
+        write_bin("gemini", 0o644);
+        assert_eq!(
+            installed_presets_in_path(Some(dir.as_os_str())),
+            vec!["agy", "claude-acp"]
+        );
+        assert!(installed_presets_in_path(None).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
