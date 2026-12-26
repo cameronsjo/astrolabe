@@ -6,6 +6,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Fixed
 
+- The relay wrote `events.jsonl` once per streamed delta, tens of times a second per session, and the app pays about 0.76 ms of its main thread for each write in the state folder. Text, thinking and tool-input deltas now reach the file in batches at most 100 ms apart (about 10 writes a second however many sessions stream, from about 45 a second for one session and 90 to 190 for five); every other event is still written at once, and subscribers still get every event as it happens.
 - The relay installer and `astrolabe-ctl stack` (cameronsjo/herdr-app#466):
   - An install or rollback killed between its three renames no longer leaves a mixed trio that reads as a dev build forever. A `started` line goes into `~/.local/state/astrolabe/installed` before any file changes (when it can't be written, nothing is changed), and the next install repairs a mix of the two releases. A mix that holds a dev build is still never replaced without `--force-dev`. `stack status` shows `mixed`.
   - A rename that fails puts every file back, `.prev` included, in an install and in a rollback. A rollback that could not put them back keeps the hold.

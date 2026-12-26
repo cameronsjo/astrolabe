@@ -229,6 +229,10 @@ impl ConnTasks {
     }
 }
 
+fn lock_log(log: &Mutex<EventLog>) -> MutexGuard<'_, EventLog> {
+    log.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 fn lock(state: &SharedRelay) -> MutexGuard<'_, RelayState> {
     match state.lock() {
         Ok(g) => g,
@@ -503,6 +507,12 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
     let mut tasks = vec![
         tokio::spawn(run_notice_loop(notice_rx, Arc::clone(&state))),
     ];
+    let event_log = lock(&state).event_log.clone();
+    if let Some(log) = event_log {
+        let wake = Arc::new(Notify::new());
+        lock_log(&log).set_flush_wake(Arc::clone(&wake));
+        tasks.push(tokio::spawn(crate::event_log::run_flusher(log, wake)));
+    }
     if let Some(listener) = session_listener {
         tasks.push(tokio::spawn(run_session_sock_loop(
             listener,
@@ -1641,6 +1651,12 @@ pub async fn shutdown(state: &SharedRelay) -> usize {
         st.write_state_file();
         if let Some(path) = &st.session_sock_path {
             let _ = std::fs::remove_file(path);
+        }
+        // Streamed deltas still waiting in the event log's buffer go to disk now.
+        if let Some(log) = &st.event_log
+            && let Err(e) = lock_log(log).flush_pending()
+        {
+            crate::relay_log!("[astrolabe-relay] shutdown: event log not flushed. Error: {e}");
         }
     }
     // Wait, bounded, for the last write (the one that says nothing is live) to reach disk;
