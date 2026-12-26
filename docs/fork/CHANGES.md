@@ -71,6 +71,16 @@ Open upstream PRs the fork took before upstream merged them, each with `git cher
 
 Conflict decisions per sync, under a dated heading: file, what each side changed, what was kept and why.
 
+### 2026-12-26: `b0e6d7d` → `3178841` (5 commits)
+
+Replaces the earlier sync PRs #490 and #500, which stopped at `11ca88f`. Supply-chain review: **CLEAN**. `.github/workflows/release.yml` adds a `macos-x86_64` matrix entry (an Intel build checked under Rosetta, and `Herdr-x86_64.dmg` uploaded next to `Herdr.dmg`); only matrix values change, with no new secrets, permissions or triggers. `scripts/package` and `distribution/install.sh` drop their Intel Mac refusals. Upstream also forwards Wayland activation tokens on notification clicks (`vendor/gpui-pre-linux`), opens a terminal at its pane's real size (`sync_with_launch`), draws git branch-drawing glyphs (U+F5D0 to U+F60D) as sprites, and animates div opacity loops at present time (`vendor/gpui-pre`, `crates/herdr-shell`). No `Cargo.lock`, `build.rs` or `THIRD-PARTY-NOTICES` change. `log_safe` in `src/browser/`: unchanged (upstream doesn't touch it).
+
+| File | Upstream | Fork | Kept |
+|---|---|---|---|
+| `src/window.rs` | `sync()` now only calls the new `sync_with_launch(None, ..)`, which holds the old body | The #1539 cherry-pick's tab-opener block at the top of `sync()` | Upstream's split; the tab-opener block moves to the top of `sync_with_launch`, so both callers run it. |
+| `src/sprites.rs` | `BRANCH` range added to `is_sprite` | `FORK(terminal-perf)`: `is_sprite` is a byte-check and scalar `matches!`; upstream's old body is `is_sprite_legacy` (test-only, compared over every scalar in `src/fork/terminal_perf.rs`) | Upstream's `BRANCH` const and its `is_sprite_legacy` line; `0xF5D0..=0xF60D` added to the fork's fast `matches!`, so the parity test still holds. |
+| `src/fork/terminal_perf.rs` (no textual conflict) | — | `FORK(terminal-perf)`: the terminal paints sprites with its own `paint_sprite`, which hands only a fixed list to `sprites::paint` and draws nothing for any other shape | U+F5D0 to U+F60D join that list (now `delegates_to_sprites`), else branch glyphs would count as sprites, skip the font and draw blank. New test `paint_sprite_draws_every_sprite` fails for any sprite neither path draws. |
+
 ### 2026-12-11 (second): `97a21d5` → `b0e6d7d` (9 commits)
 
 Supply-chain review: **CLEAN**. No workflow, `build.rs`, `Cargo.toml`, lock, signing, agent-configuration or install-script change. Upstream adds system notification delivery for alerts (`src/alert.rs`; Settings > Alerts picks In-app or System; mods get `systemNotify`, `withdrawSystemNotification`, `nextSystemNotificationClick`), splits the Settings window into `defaults/frame/settings/pages/*.js` with a shared `ui.js` and `store.js` (the telemetry text in `pages/privacy.js` moved from `main.js` unchanged), and perf work (terminal rows rebuilt only when changed, `setShared` redraws only readers, mod svg sprites). Vendor changes: Linux system notifications, a one-line macOS notification fix, and an svg cache in `gpui-pre`. New process or thread spawns are test-only. `Cargo.lock` and `THIRD-PARTY-NOTICES`: upstream's are unchanged, so the fork's are kept as they were (the script's re-resolution had bumped fork-only crates and added `aws-lc-rs`). `log_safe` in `src/browser/`: 125 before and after.
