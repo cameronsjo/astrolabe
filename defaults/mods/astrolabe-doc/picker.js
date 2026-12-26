@@ -138,7 +138,7 @@ export class Picker {
       view.on ? null : readTextFile(`${folioFolder()}/index.json`).catch(() => null)]);
     const kept = parseDocs(await readTextFile(readDocsFile(appHome())).catch(() => null)), prefix = `${view.on ?? ""}:`;
     const opened = kept.filter((d) => d.key.startsWith(prefix)).map((d) => d.key.slice(prefix.length)).reverse();
-    const mine = writtenOf(wrote.stdout).filter((f) => !isJournal(f)).slice(0, 40);
+    const mine = writtenOf(wrote.stdout).filter((f) => !isJournal(f) && !onShelf(f)).slice(0, 40);
     const lately = opened.filter((f) => f.startsWith("/") && !isJournal(f) && !onShelf(f)).slice(0, 12);
     // A file name can hold a new line, and the rest of it would read as another file.
     const within = (file) => file.startsWith(`${folder.replace(/\/$/, "")}/`);

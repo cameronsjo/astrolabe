@@ -460,4 +460,4 @@ export function movedPlace(before, after, offset) {
 }
 
 // Any text on the shelf is an agent's, maybe from another machine. However it is opened, it is drawn untrusted.
-export const onShelf = (file) => /\/astrolabe\/folio\//i.test(file ?? "");
+export const onShelf = (file) => typeof file === "string" && /\/astrolabe\/folio\//i.test(normal(file));

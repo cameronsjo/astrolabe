@@ -156,7 +156,7 @@ test.skipIf(process.platform === "win32")("picker: the newest Folio pieces have 
   p.query = "";
   const far = new Picker({ ...view, on: "harbor" }, (text: string) => ({ plain: text, props: [] }), (text: string) => text);
   far.start(cx); await settled(far); expect(far.folio).toEqual([]);
-  expect([join(shelf, "piece-1.md"), "/Volumes/x/state/Astrolabe/folio/./a.md", "/r/folio/a.md", null].map(onShelf)).toEqual([true, true, false, false]);
+  expect([join(shelf, "piece-1.md"), "/x/Astrolabe/folio/./a.md", "/x/astrolabe//folio/a.md", "/x/astrolabe/y/../folio/a.md", "/r/folio/a.md", null].map(onShelf)).toEqual([true, true, true, true, false, false]);
 });
 
 test("doc: a Folio piece is untrusted however it was opened, and the shelf's rules are Folio's own bytes", async () => {

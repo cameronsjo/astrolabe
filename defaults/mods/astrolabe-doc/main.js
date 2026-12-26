@@ -748,7 +748,7 @@ export default class Doc extends View {
         for (;;) {
           if (this.mode === "Split") while (Date.now() - this.typedAt < DIAGRAM_QUIET_MS) await cx.sleep(DIAGRAM_QUIET_MS);
           // Follows whatever the pane shows now: another tab's text, once loaded, is drawn next.
-          if (this.previewed == null || this.mode === "Edit") return;
+          if (this.previewed == null || this.mode === "Edit" || this.untrusted) return;
           const key = this.diagramKey(), text = forReading(withWikilinks(this.previewed)).text;
           const source = this.wantedDiagram(text, key);
           if (source == null) return;
@@ -1160,7 +1160,7 @@ export default class Doc extends View {
     // HTML and formatted copies carry the drawings (formatted only while it fits); markdown keeps
     // the diagram text.
     const key = this.diagramKey();
-    const drawn = (source) => { const d = this.diagrams.get(key + source); return d?.url ? d : null; };
+    const drawn = (source) => { const d = this.untrusted ? null : this.diagrams.get(key + source); return d?.url ? d : null; };
     const isDrawing = (url) => this.diagramSources.has(url);
     let html = toHtml(withDiagrams(markdown.replace(/\r\n?/g, "\n"), drawn), isDrawing);
     if (how === "html") { cx.write_to_clipboard(html); this.status = { level: "info", text: `${what} is on the clipboard as HTML.` }; return; }
@@ -1184,7 +1184,7 @@ export default class Doc extends View {
   // A second Doc pane beside this one, on the same doc and agent: two docs side by side.
   // The split goes beside the focused pane, which is this one after the click that asked.
   openBeside(file) {
-    run("pane.split", { direction: "right", mod: "astrolabe-doc", props: { ...(this.review?.holds(file) ? this.review.props() : {}), file, agent: this.agent, folder: this.folder, on: this.on, untrusted: this.untrusted } });
+    run("pane.split", { direction: "right", mod: "astrolabe-doc", props: { ...(this.review?.holds(file) ? this.review.props() : {}), file, agent: this.agent, folder: this.folder, on: this.on, untrusted: this.wary } });
   }
 
   // The + button: a tab with the docs to open; a pick takes its place.
