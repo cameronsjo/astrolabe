@@ -1,16 +1,16 @@
-// FORK(astrolabe-asks): the Asks panel and the sidebar's Asks row (Linear CAM-2359).
+// FORK(astrolabe-asks): what needs you, on Home and in the sidebar's row (Linear CAM-2359).
 //
-// Three kinds of copy (copyRole):
+// Five kinds of copy (copyRole):
 // - the background copy (src/window/fork_mods.rs): polls `forgectl attention list --json`
 //   while the astrolabe layout shows, publishes the rows as shared "astrolabe.asks", keeps the
 //   Since you left recap as shared "astrolabe.recap", and takes astrolabe-asks.open,
 //   .parked and .refresh;
-// - the sidebar block (props {part: "row"}): one Asks row with the count, which opens the panel;
-// - the dock (props {part: "dock"}): the panel's list kept open right of the sheet, a layout
-//   block shown only while the layout's Asks panel option is on;
-// - the panel (an overlay): the tray beside the sidebar's foot, Needs you and Parked as its two
-//   tabs (tray.js): the relay's waiting approvals first (CAM-2541), then one row per ask, the first
-//   open with its buttons;
+// - the sidebar block (props {part: "row"}): one row with the count, which goes to Home and back;
+// - Home (props {part: "home"}, the `first-open` child of the layout's work stack, homeview.js): the
+//   relay's waiting approvals first (CAM-2541), then one row per ask, the first open with its
+//   buttons, then what is parked, then every project;
+// - the panel (an overlay), on a layout with no Home: the same lists as a tray, Needs you and Parked
+//   as its two tabs (tray.js);
 // - the script detail (an overlay, props {part: "script", name}, CAM-2361): a staged desk
 //   script, its hash and Skip. It has no Run: see rows.js.
 //
@@ -25,19 +25,19 @@ import { View, div } from "gpui-kit";
 import { approvalCard } from "herdr-native";
 import { v_flex, h_flex, InputState, Input, ScrollHandle, TextView } from "gpui-base";
 import { agents, askAnswer, askAnswerReady, checking, closeOverlay, exec, layout, nextCommand, notify, openOverlay, panes, props, reviewAnswer, reviewFile, run, settings, setShared, shared, spaces, theme, window } from "herdr";
-import { arrange, countRows, listedRows, restLine, laterLine, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, snapshot, recapLines, recapLine, awayLabel, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, waitingRows, inboxCount, inboxLine, ageLabel, agentName, askView, askLinkConfirm, typedAnswer, answerHint, answerResult, tidied, clean, reviewRows, openReviews, changedReviews, REVIEW_CHIPS, reviewVerb, canApprove, canClear } from "./rows.js";
+import { arrange, countRows, listedRows, restLine, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, snapshot, recapLines, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, relayAsks, waitingRows, inboxCount, ageLabel, agentName, askView, askLinkConfirm, typedAnswer, answerHint, answerResult, tidied, clean, reviewRows, openReviews, reviewVerb } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
-import { TEXT, RADIUS, rise, riseSoon, lift, sink, liftText, brighten, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, rise, riseSoon, lift, sink, dim, dimMore } from "./tokens.js";
 import { look, star } from "./parts.js"; // FORK(astrolabe-parts)
 import { Tray, TRAY_W, TRAY_H } from "./tray.js";
+import { HomeView, homeInFront, homeStack } from "./homeview.js"; // FORK(astrolabe-home)
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
 const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
 // Fewer borders (polish pass, item 10): a border only where it holds input or a warning. A floating
-// panel gets a faint ring over its shadow; a row or block inside it sits on one fill step instead.
+// panel gets a faint ring over its shadow.
 const hexFg = (t) => /^#[0-9a-f]{6}$/i.test(t.foreground ?? "");
 const ring = (t) => (hexFg(t) ? `${t.foreground}14` : t.border);
-const fill = (t) => (hexFg(t) ? `${t.foreground}0a` : t.hover);
 
 const ASKS = "astrolabe.asks";
 const RECAP = "astrolabe.recap";
@@ -51,7 +51,6 @@ const SENT_HOLD_MS = 15000;
 // The same for an answered question: forgectl is polled every 30 s, and once right after the answer.
 const ANSWERED_HOLD_MS = 45000;
 const ROW_NODE = "asks";
-const DOCK_NODE = "asks-dock";
 
 // forgectl is polled this often while the astrolabe layout shows and the window is up.
 const POLL_MS = 30000;
@@ -71,10 +70,6 @@ const STATUS_TIMEOUT_MS = 10000;
 const SHEET_TOP = 46;
 const INSET = 8;
 
-// The mascot, standing, from the all-clear screen: a body layer and a scarf layer.
-const MASCOT_BODY = ["         ▗▙▗▙", "▗▄▄▄▄▄▄▄▄▟▛██▄", "█████████████▀▀", "▝▜▛▜▛▀▀▀▀▜▛▜▖"];
-const MASCOT_SCARF = [" ", "      ▀▀▀▙▖", "         █▌", " "];
-
 function find(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {
@@ -87,12 +82,11 @@ function find(node, id) {
 export function copyRole(p) {
   if (p?.background === true) return "background";
   if (typeof p?.overlay === "string" && p.overlay) return p.part === "script" ? "script" : "panel";
-  return p?.part === "dock" ? "dock" : "row";
+  return p?.part === "home" ? "home" : "row";
 }
 
-// What an astrolabe-asks.<command> asks of the background copy, or null. "open" toggles the tray on
-// Needs you and "parked" on Parked; "show" opens Needs you and never closes it (the oldest-ask jump,
-// CAM-2541).
+// What an astrolabe-asks.<command> asks of the background copy, or null. "open" goes to
+// Home and back, "parked" to its Parked list; "show" never leaves Home (the oldest-ask jump, CAM-2541).
 export function commandAction(command) {
   const name = String(command ?? "").split(":")[0];
   return name === "open" || name === "refresh" || name === "show" || name === "parked" ? name : null;
@@ -124,6 +118,23 @@ const REOPEN_MS = 400;
 // closed. tab: "needs" or "parked", which the sidebar's two rows read to draw the open one lit.
 export function panelOpen(value) {
   return typeof value?.id === "string" && value.id ? value.id : null;
+}
+
+// The Parked command's last use, which Home's Parked list opens on (tray.js).
+const PARKED = "astrolabe.asks.parked";
+// The last time a person asked for Needs you: Home then starts at its top, where approvals are (tray.js).
+const TOP = "astrolabe.asks.top";
+
+// Goes to Home, or, from Home, back to the tabs; `tab` "parked" shows Home's Parked list, and `keep`
+// never leaves Home. A layout with no Home opens the tray instead.
+function toggleNeeds(tab = "needs", keep = false) {
+  const tree = layout();
+  if (!homeStack(tree)) return togglePanel(tab, keep);
+  if (tab === "parked") setShared(PARKED, Date.now());
+  else if (homeInFront(tree) && !keep) return run("astrolabe-projects.main", {});
+  if (tab !== "parked") setShared(TOP, Date.now());
+  run("astrolabe-projects.home", {});
+  run("astrolabe-asks.refresh", {});
 }
 
 // Opens the tray on a tab, turns an open one to it, or closes one that is on it already. `keep`: an
@@ -173,7 +184,8 @@ export default class Asks extends View {
     this.later = false; // the folded rows are shown
     this.rowsAt = ScrollHandle.new(); // so an opened question is scrolled into view
     if (checking()) return;
-    if (this.role === "panel") this.tray = new Tray(this, cx);
+    if (this.role === "panel" || this.role === "home") this.tray = new Tray(this, cx, this.role === "home");
+    if (this.role === "home") this.home = new HomeView(this);
     if (this.role === "script") {
       this.sel = String(props().name ?? "");
       this.view = null;
@@ -189,15 +201,17 @@ export default class Asks extends View {
 
     // A panel open when the app last quit is gone now.
     setShared(OPEN, null);
+    setShared(PARKED, null);
+    setShared(TOP, null);
     this.polling = false;
     this.leftAt = null;
     this.before = null;
     cx.spawn(async (cx) => {
       for (;;) {
         const action = commandAction(await nextCommand());
-        if (action === "open") togglePanel();
-        else if (action === "parked") togglePanel("parked");
-        else if (action === "show") togglePanel("needs", true);
+        if (action === "open") toggleNeeds();
+        else if (action === "parked") toggleNeeds("parked");
+        else if (action === "show") toggleNeeds("needs", true);
         else if (action === "refresh") await this.poll(true);
       }
     });
@@ -211,7 +225,7 @@ export default class Asks extends View {
   // shown or the window is hidden, unless `force` (the panel just opened).
   async poll(force) {
     if (this.polling) return;
-    if (!force && ((!find(layout(), ROW_NODE) && !find(layout(), DOCK_NODE)) || window()?.visible === false)) return;
+    if (!force && (!find(layout(), ROW_NODE) || window()?.visible === false)) return;
     this.polling = true;
     const was = shared(ASKS);
     // A failed poll keeps the rows it last read and says why; it never empties the list.
@@ -233,7 +247,7 @@ export default class Asks extends View {
   // `desk tidy` withdraws each question whose named pull requests have all merged (closed, never
   // answered). Best effort: a forgectl without it, or GitHub not answering, leaves the list as it is.
   async tidy() {
-    if (!find(layout(), ROW_NODE) && !find(layout(), DOCK_NODE)) return;
+    if (!find(layout(), ROW_NODE)) return;
     try {
       const r = await exec("forgectl", ["desk", "tidy", "--json"], { timeout: TIDY_TIMEOUT_MS });
       if (tidied(r) > 0) await this.poll(true);
@@ -273,7 +287,7 @@ export default class Asks extends View {
     const t = theme();
     if (this.role === "panel") return rise(this.tray ? this.tray.draw(t) : div(), this.risen);
     if (this.role === "script") return rise(this.script(t), this.risen);
-    if (this.role === "dock") return this.dock(t);
+    if (this.role === "home") return this.home ? this.home.draw(t) : div();
     return this.row(t);
   }
 
@@ -295,7 +309,7 @@ export default class Asks extends View {
   }
 
   // The sidebar's Needs you row (CAM-2797): a dot, "Needs you" and the one count; "· N changes
-  // while away" after an absence; "· 10 to look at", quiet, when only uncounted rows are listed;
+  // while away" after an absence; "· 10 can wait", quiet, when only uncounted rows are listed;
   // "· all clear" with nothing listed above the folded line. On the rail, the count alone.
   row(t) {
     const { data, relay, uncounted, n, recap } = this.inbox();
@@ -305,7 +319,7 @@ export default class Asks extends View {
     const changes = recap ? recap.lines.length : 0;
     const side = find(layout(), "sidebar");
     const narrow = (side?.size?.px ?? Infinity) < 160;
-    const open = Boolean(panelOpen(shared(OPEN))) && shared(OPEN).tab !== "parked";
+    const open = homeInFront(layout()) || (Boolean(panelOpen(shared(OPEN))) && shared(OPEN).tab !== "parked");
     const apr = relay.approvals.length;
     // The row's words beyond the count: an approval times out as a deny, so it is named
     // (under a look in the tooltip: there the row is filled and says only how many).
@@ -319,7 +333,7 @@ export default class Asks extends View {
         div().id("asks-rail").size(22).rounded(RADIUS.control).flex().items_center().justify_center().cursor_pointer()
           .bg(n > 0 ? look(t)?.fill ?? t.accent : t.raised).text_color(n > 0 ? look(t)?.ink ?? ink : t.dim).text_size(TEXT.meta).font_semibold()
           .tooltip(tip)
-          .on_click(() => togglePanel())
+          .on_click(() => toggleNeeds())
           .child(known || n > 0 ? String(n) : "?"),
       );
     }
@@ -328,7 +342,7 @@ export default class Asks extends View {
     const dot = (on) => (own && on ? star(own.ink) : div().size(8).rounded(RADIUS.pill).flex_none().bg(on ? t.accent : t.border));
     const row = h_flex().id("asks-row").h(34).px(own ? 8 : 12).rounded(RADIUS.card).items_center().gap(8).cursor_pointer()
       .text_size(TEXT.body)
-      .on_click(() => togglePanel());
+      .on_click(() => toggleNeeds());
     const quietRow = (el) => el.hover(lift(t)).active(sink);
     // The row's words after "Needs you", and the tooltip that has them in full with the count.
     const notes = () => {
@@ -342,7 +356,7 @@ export default class Asks extends View {
     };
     let styled;
     if (own) {
-      // The look's two foot rows (Parked, in astrolabe-agents, is the other): filled only while something
+      // The look's foot row: filled only while something
       // is stopped on you; else a plain row with one number for all there is to look at.
       const { tip } = notes();
       const name = div().flex_1().min_w(0).truncate().child("Needs you");
@@ -352,11 +366,11 @@ export default class Asks extends View {
         styled = row.tooltip(tip).bg(own.fill).border_1().border_color(open ? own.ink : own.fill).text_color(own.ink).hover(dim).active(dimMore)
           .child(dot(true)).child(name.font_semibold()).child(end(String(n)).id("asks-count").font_semibold());
       } else {
-        const total = restLine(uncounted + changes);
-        // No full read: never "all clear".
-        const says = [total, known ? "" : why || (data && relay.read ? "could not read" : "reading…")].filter(Boolean).join(", ") || "all clear";
-        styled = quietRow(row).tooltip(total ? tip : `Needs you: ${says}`).when(open, (el) => el.bg(t.selected))
-          .child(name.text_color(total ? t.foreground : t.dim)).child(end(says).text_color(t.dim));
+        // No full read: never "nothing".
+        const says = [rest, known ? "" : why || (data && relay.read ? "could not read" : "reading…")].filter(Boolean).join(", ");
+        styled = quietRow(row).tooltip(known && !rest && !changes ? (open ? "Back to your tabs" : "Go to Home") : tip).when(open, (el) => el.bg(t.selected))
+          .child(div().flex_1().min_w(0).truncate().text_color(rest ? t.foreground : t.dim).child(known ? "Nothing needs you" : "Needs you"))
+          .when(Boolean(says), (el) => el.child(end(says).text_color(t.dim)));
       }
     } else if (n > 0 || changes > 0) {
       // Something waits, or changed while away: the mock's gold-edged row with the count.
@@ -517,6 +531,7 @@ export default class Asks extends View {
               const now = askTarget(this.view, agents());
               if (!now) return;
               this.closePanel();
+              run("astrolabe-projects.main", {}); // Home, under this, lets go too
               run("pane.focus", { pane: now.pane });
             })
             : this.quiet(t, "script-ask", "Ask its agent about it", "The agent that staged it isn't open here, or it is waiting on a prompt."))
@@ -580,77 +595,11 @@ export default class Asks extends View {
       .text_color(t.dim).text_size(TEXT.meta).font_medium().tooltip(why).child(label);
   }
 
-  // The dock is a layout block, not an overlay: a row's verb leaves it where it is.
+  // A row's verb leaves the list for where it goes: Home lets go of the sheet, the tray closes.
   closePanel() {
-    if (this.role === "dock") return;
+    if (this.role === "home") return run("astrolabe-projects.main", {});
     closeOverlay(props().overlay);
     setShared(OPEN, { closedAt: Date.now(), tab: shared(OPEN)?.tab });
-  }
-
-  // The dock: the attention inbox (CAM-2797) as one list that fills its block, with no Close (the
-  // layout option hides it).
-  dock(t) {
-    const { data, relay, waiting, blocking, yours, later, reviews, recap, n, uncounted } = this.inbox();
-    // Everything listed above the folded line; the sidebar's count is `n` alone.
-    const total = n + uncounted;
-    const changed = changedReviews(reviews);
-    const lines = recap ? recap.lines.map(recapLine) : [];
-    const known = complete(data);
-    const notes = data ? sourceNotes(data.sources, data.failure) : [];
-    const mono = settings()?.font ?? "JetBrains Mono";
-
-    const frame = v_flex().id("asks-dock-body").size_full().min_w(0).p(16).gap(12)
-      .bg(t.background).border_1().border_color(t.border).rounded(RADIUS.card).text_size(TEXT.body).text_color(t.foreground);
-    // It sits right of the sheet's 8 px margin, on the chrome; its own 8 px keeps it off the window's edge.
-    const placed = (el) => v_flex().id("asks-dock").size_full().min_w(0).pr(8).pb(8).child(el);
-    // "Needs you  1 blocking · 3 for you": everything listed above the folded line.
-    const header = (line) => h_flex().flex_none().items_center().gap(12)
-      .child(div().flex_none().text_size(TEXT.title).font_semibold().child("Needs you"))
-      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).text_color(t.muted).child(line));
-
-    if (total === 0 && later.length === 0 && lines.length === 0 && reviews.length === 0 && known && relay.read) {
-      return placed(frame.gap(16)
-        .child(header("nothing waiting"))
-        .child(v_flex().flex_1().items_center().justify_center().gap(24)
-          .child(this.mascot(t, mono))
-          .child(div().text_size(TEXT.body).text_color(t.muted).child("Nothing is waiting on you."))
-          .children(notes.map((note, i) => div().id(`asks-note-${i}`).text_size(TEXT.meta).text_color(t.muted).child(note)))));
-    }
-
-    // One list: what something is stopped on, then the rest, then one line for what can wait.
-    // The relay's approvals and forms (an unanswered approval is a deny) and its unreadable-file line
-    // are in the first part, so nothing that can time out sits below or folds.
-    const open = openReviews(reviews);
-    const rowOf = (r) => ({ key: r.key, el: r.open?.kind === "ask" ? this.askEl(t, r) : this.rowEl(t, r) });
-    const plain = (els) => els.map((el) => ({ el }));
-    const section = (text) => div().flex_none().mt(8).text_size(TEXT.meta).text_color(t.muted).child(text);
-    const rest = [...plain(open.filter((r) => !r.blocking).map((r) => this.reviewEl(t, r))), ...yours.map(rowOf)];
-    const titled = n > 0 && rest.length > 0;
-    const list = [
-      ...(titled ? plain([section("Blocking")]) : []),
-      // FORK(review-items): a review item the session can't go on without is a card on top.
-      ...plain(open.filter((r) => r.blocking).map((r) => this.reviewCard(t, r))),
-      ...plain(this.relayEls(t, relay)),
-      ...plain(waiting.map((r) => this.rowEl(t, r))),
-      ...blocking.map(rowOf),
-      ...(lines.length > 0 ? plain([this.recap(t, recap, lines)]) : []),
-      ...(titled ? plain([section("For you")]) : []),
-      ...rest,
-      ...(later.length > 0 ? plain([this.laterEl(t, later)]) : []),
-      ...(this.later ? later.map(rowOf) : []),
-    ];
-    // The open question's place in the list, for ask() to scroll to.
-    this.askAt = this.asking ? list.findIndex((x) => x.key === this.asking.key) : -1;
-
-    return placed(frame
-      .child(header((known && relay.read) || total > 0 ? inboxLine(total, n) : ""))
-      .when(total === 0 && !(known && relay.read), (el) => el.child(div().flex_none().text_color(t.muted).child(data ? "The asks could not be read." : "Reading the asks…")))
-      .when(!relay.read, (el) => el.child(div().id("asks-relay-reading").flex_none().text_size(TEXT.meta).text_color(t.muted).child("Reading the relay's approvals…")))
-      .child(v_flex().id("asks-rows").gap(4).flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.rowsAt)
-        .children(list.map((x) => x.el))
-        // FORK(review-items): what changed since the person looked: sent, changed, ended, expired.
-        .when(changed.length > 0, (el) => el.child(section("Changed since you looked")).children(changed.map((r) => this.reviewEl(t, r)))))
-      .children(notes.map((note, i) => div().id(`asks-note-${i}`).flex_none().text_size(TEXT.meta).text_color(t.muted).child(note))));
   }
 
   // A relay approval, as the app's own card, named by id and nothing else.
@@ -663,26 +612,7 @@ export default class Asks extends View {
     return f.session ? { label: "Fill in", click: () => { this.closePanel(); run(`astrolabe-needs-you.form:${f.session}`); } } : { label: "Fill in", why: "The relay named no session for this form." };
   }
 
-  // The relay's part of the list: each approval as its card; each form as a row whose Fill in asks the background needs-you copy to open the relay's
-  // page for that session (it checks the session against the file it read); a line when the
-  // relay's file won't parse.
-  relayEls(t, relay) {
-    const out = [];
-    for (const a of relay.approvals) out.push(this.approval(a));
-    for (const f of relay.forms) {
-      const row = { key: `form-${f.id}`, label: "Form", title: f.title, detail: "the relay's form" };
-      out.push(this.rowEl(t, row, this.formAct(f)));
-    }
-    // Counted as one waiting item, so it is a row with a verb: Read again asks the needs-you copy
-    // to read the file now.
-    if (relay.unreadable) {
-      const row = { key: "relay-unreadable", label: "Relay", title: "The relay's state could not be read", detail: "an approval may be waiting that is not listed here" };
-      out.push(this.rowEl(t, row, { label: "Read again", click: () => run("astrolabe-needs-you.refresh", {}) }));
-    }
-    return out;
-  }
-
-  // A button's outline: the tray's fill is lighter than the dock's, so there it takes the stronger one.
+  // A button's outline: the lists' is stronger than the script detail's.
   edge(t) {
     return this.tray ? t.input ?? t.border : t.border;
   }
@@ -700,42 +630,6 @@ export default class Asks extends View {
     return h_flex().id(id).flex_none().h(28).px(12).rounded(RADIUS.control).items_center().border_1().border_color(this.edge(t))
       .text_color(t.muted).text_size(TEXT.meta).font_medium().cursor_pointer()
       .hover(lift(t)).active(sink).on_click(click).child(label);
-  }
-
-  // What can wait, on one line.
-  laterEl(t, later) {
-    return h_flex().id("asks-later").flex_none().py(8).px(12).gap(12).items_center()
-      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.muted).child(laterLine(later)))
-      .child(this.quietButton(t, "asks-later-show", this.later ? "Hide" : "Show", (_e, cx) => { this.later = !this.later; cx.notify(); }));
-  }
-
-  // One row of the inbox, drawn flat over a hairline, not as a card inside the panel's card.
-  // It holds the kind, the ask as a title over who asked and where, and one verb. Every row has a verb (CAM-2797); one that can't act here is drawn
-  // quiet with why. `verb`: { label, click } or { label, why }, else rowVerb's for the row.
-  // The dock is narrow, so the kind stacks over the words and the title keeps its width.
-  // `plain`: inside a card that draws its own fill.
-  rowEl(t, r, verb = null, plain = false) {
-    const act = verb ?? this.rowAction(r);
-    const words = v_flex().flex_1().min_w(0).gap(2)
-      .child(div().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label))
-      .child(div().min_w(0).font_medium().whitespace_normal().child(r.title))
-      .when(Boolean(r.detail), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(r.detail)));
-    const id = `asks-open-${r.key}`;
-    return h_flex().id(`asks-${r.key}`).flex_none().gap(12).items_center().py(12).px(12).rounded(RADIUS.card)
-      .when(!plain, (el) => el.bg(fill(t)))
-      .child(words)
-      .child(act.click ? this.button(t, id, act.label, act.click) : this.quiet(t, id, act.label, act.why));
-  }
-
-  // FORK(ask-answer): a desk question. Answer opens it in place: the asker's steps and links, a box,
-  // and only the answers the ask takes. One is open at a time; its draft stays while the panel is up.
-  askEl(t, r) {
-    const sent = this.answeredNow(r.key);
-    if (sent) return this.rowEl(t, { ...r, detail: sent.said }, { label: "Answered", why: "forgectl has it. The row leaves at the next read." });
-    if (this.asking?.key !== r.key) return this.rowEl(t, r, { label: rowVerb(r), click: (_e, cx) => this.ask(r, cx) });
-    return v_flex().id(`ask-${r.key}`).flex_none().rounded(RADIUS.card).bg(fill(t))
-      .child(this.rowEl(t, r, { label: "Close", click: (_e, cx) => this.ask(null, cx) }, true))
-      .child(div().px(12).pb(12).min_w(0).child(this.askBody(t, r)));
   }
 
   // What was answered here, until forgectl's next read shows it: { at, said }, else null.
@@ -818,7 +712,17 @@ export default class Asks extends View {
     if (!r || (was?.key === r.key && !again)) { this.asking = null; cx.notify(); return; }
     const a = { key: r.key, view: null, why: null, busy: false, said: null, pendingLink: null,
       box: InputState.new({ value: this.drafts.get(r.key) ?? "", placeholder: "Your answer" }) };
-    a.box.on("submit", (_e, cx) => this.sendTyped(r, cx));
+    a.box.on("focus", (_e, cx) => { a.typing = true; cx.notify(); });
+    a.box.on("blur", (_e, cx) => { a.typing = false; cx.notify(); });
+    // Enter never sends from a box the list moved away (`moved`, tray.js), as it may be out of sight: Send
+    // does, which takes a look.
+    a.box.on("submit", (_e, cx) => {
+      if (this.tray?.wantsKeys) return;
+      if (!a.moved) return this.sendTyped(r, cx);
+      a.said = "An approval came in while you typed. Press Send to answer.";
+      this.toRow(a);
+      cx.notify();
+    });
     this.asking = a;
     cx.notify();
     cx.spawn(async (cx) => {
@@ -840,11 +744,17 @@ export default class Asks extends View {
       // Once it is drawn: the whole question in view, and, since the person clicked Answer, the box takes the keys.
       cx.timer.after(60, () => {
         if (this.asking !== a) return;
-        const at = this.tray ? this.tray.rows.find((x) => x.key === a.key)?.i ?? -1 : this.askAt;
-        if (at >= 0) this.rowsAt.scroll_to_item(at);
-        if (focus && a.view?.open && this.canAnswer && answerHint(a.view.allow)) a.box.focus();
+        if (a.moved) return; // an approval came meanwhile, and shows first
+        this.toRow(a);
+        // A long question's box may be below the edge: with a draft in it, Enter would send that unseen.
+        if (focus && !a.box.value() && a.view?.open && this.canAnswer && answerHint(a.view.allow)) a.box.focus();
       });
     });
+  }
+
+  toRow(a) {
+    const at = this.tray?.rows.find((x) => x.key === a.key)?.i ?? -1;
+    if (at >= 0) this.rowsAt.scroll_to_item(at);
   }
 
   sendTyped(r, cx) {
@@ -892,48 +802,6 @@ export default class Asks extends View {
     });
   }
 
-  // FORK(review-items): a review item the session waits on, as a card over the list: kind, title,
-  // who and how long, then its verb and, for a plan or a risk call, Approve.
-  reviewCard(t, r) {
-    const age = r.at ? ageLabel(Date.now() - r.at) : "";
-    return v_flex().id(`asks-${r.key}`).flex_none().gap(8).p(12).rounded(RADIUS.card).bg(fill(t)).border_1().border_color(r.clearing ? t.border : t.accent + "40")
-      .child(h_flex().gap(8).items_center()
-        .child(div().flex_none().text_size(TEXT.meta).text_color(r.clearing ? t.muted : t.accent).child(r.label))
-        .child(div().flex_1().min_w(0).truncate().font_medium().text_color(r.clearing ? t.muted : t.foreground).child(r.title))
-        .when(Boolean(age) && !r.clearing, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.muted).child(`blocking · ${age}`))))
-      .child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(r.detail))
-      .when(Boolean(r.clearing), (el) => el.child(this.reviewCleared(t, r)))
-      .when(!r.clearing, (el) => el.child(h_flex().gap(8).items_center()
-        .child(this.reviewVerbEl(t, r))
-        .when(canApprove(r), (el) => el.child(this.reviewApprove(t, r)))
-        .child(div().flex_1())
-        .when(canClear(r), (el) => el.child(this.reviewClear(t, r)))));
-  }
-
-  // FORK(review-items): a review item as a row: waiting ones take their verb; changed ones are dimmed
-  // with a chip saying what happened, and Clear wherever the item still allows it.
-  reviewEl(t, r) {
-    const done = r.state !== "open" || Boolean(r.clearing);
-    const words = v_flex().flex_1().min_w(0).gap(2)
-      .child(div().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label))
-      .child(div().min_w(0).font_medium().truncate().text_color(done ? t.muted : t.foreground).child(r.title))
-      .child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(r.detail));
-    const chip = r.clearing ? null : REVIEW_CHIPS[r.state];
-    return h_flex().id(`asks-${r.key}`).flex_none().gap(12).items_center().py(12).px(12).rounded(RADIUS.card).bg(fill(t))
-      .child(words)
-      .when(Boolean(chip), (el) => el.child(div().flex_none().px(8).rounded(RADIUS.pill).border_1().border_color(t.border).text_size(TEXT.meta).text_color(t.muted).child(chip)))
-      .when(Boolean(r.clearing), (el) => el.child(this.reviewCleared(t, r)))
-      .when(!r.clearing && (r.state === "open" || r.state === "superseded"), (el) => el.child(this.reviewVerbEl(t, r)))
-      .when(!r.clearing && canClear(r), (el) => el.child(this.reviewClear(t, r)));
-  }
-
-  // Opens the item: a handoff resumes (an answer); anything else opens its file in the Doc pane
-  // beside the session's agent, where notes go to that agent.
-  reviewVerbEl(t, r) {
-    const id = `asks-open-${r.key}`, act = this.reviewAct(r);
-    return act.click ? this.button(t, id, act.label, act.click) : this.quiet(t, id, act.label, act.why);
-  }
-
   // The verb itself, { label, click } or { label, why } while it can't act.
   reviewAct(r) {
     const label = r.state === "superseded" ? "Review" : reviewVerb(r);
@@ -946,15 +814,6 @@ export default class Asks extends View {
   approveAct(r) {
     return this.answering?.has(r.key) ? { label: "Sending…", why: "The answer is being written." }
       : { label: "Approve", tip: "Approves the plan as it is in its file now. Notes go from the Doc pane.", click: (_e, cx) => this.answerReview(r, { choice: "approve" }, cx) };
-  }
-
-  reviewApprove(t, r) {
-    const id = `asks-approve-${r.key}`, act = this.approveAct(r);
-    if (!act.click) return this.quiet(t, id, act.label, act.why);
-    return h_flex().id(id).flex_none().h(28).px(12).rounded(RADIUS.control).items_center().bg(t.accent)
-      .text_color(t.accent_foreground ?? t.background).text_size(TEXT.meta).font_medium().cursor_pointer()
-      .tooltip(act.tip)
-      .hover(lift(t)).active(sink).on_click(act.click).child(act.label);
   }
 
   // The background needs-you copy waits 8 s, then tells the session: until then Undo takes it back.
@@ -1032,35 +891,7 @@ export default class Asks extends View {
         else if (o.terminal && agents().some((a) => a.address === o.terminal)) run("pane.focus", { terminal: o.terminal });
       } };
     }
-    return { label, click: () => { this.closePanel(); openRow(r); } };
-  }
-
-  // Since you left: a card with a faint gold outline above the list; each line has its own verb.
-  recap(t, recap, lines) {
-    const spend = spendShown(recap.spend);
-    const label = `${awayLabel(recap.leftAt, recap.backAt)}${spend !== null ? ` · spent $${spend.toFixed(2)}` : ""}`;
-    const dotColor = { blocked: t.accent, done: t.done ?? t.ansi2, working: t.accent, gone: t.blocked };
-    return v_flex().flex_none().my(4).gap(8).px(16).py(12).rounded(RADIUS.card).bg(t.surface).border_1().border_color(faintAccent(t))
-      .child(h_flex().items_center().gap(8)
-        .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(label))
-        .child(div().id("asks-read").text_size(TEXT.meta).text_color(t.muted).cursor_pointer().on_click(() => setShared(RECAP, null)).child("Mark as read")))
-      .children(lines.map((l) => h_flex().id(`asks-recap-${l.address}`).gap(12).items_center()
-        .child(div().size(8).rounded(RADIUS.pill).flex_none().bg(dotColor[l.status] ?? t.border))
-        .child(h_flex().flex_1().min_w(0).gap(8)
-          .child(div().min_w(0).truncate().font_medium().child(l.name))
-          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(l.text))
-          .when(Boolean(l.wait), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.muted).child(l.wait))))
-        .when(Boolean(l.pane) && Boolean(l.go), (el) => el.child(this.quietButton(t, `asks-go-${l.address}`, l.go, () => {
-          this.closePanel();
-          // Only a pane an agent is in now: a pane named in an old recap may be gone or reused.
-          if (agents().some((a) => a.pane === l.pane)) run("pane.focus", { pane: l.pane });
-        })))));
-  }
-
-  mascot(t, mono) {
-    const layer = (lines, color) => v_flex().children(lines.map((s, i) => div().id(`sp-${color}-${i}`).h(26).whitespace_nowrap().text_color(color).child(s.replace(/ /g, " "))));
-    return div().relative().font_family(mono).text_size(TEXT.title).line_height("26px")
-      .child(layer(MASCOT_BODY, t.accent))
-      .child(div().absolute().top_0().left_0().child(layer(MASCOT_SCARF, t.ansi5)));
+    // A script opens over the list, which stays for the next one.
+    return { label, click: () => { if (this.role !== "home" || r.open?.kind !== "script") this.closePanel(); openRow(r); } };
   }
 }

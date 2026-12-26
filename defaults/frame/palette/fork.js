@@ -14,10 +14,10 @@
 //   "Sessions" row per agent while typing; "Hand <agent> to another agent…" (the astrolabe-projects
 //   dialog), "Move <agent> to its own tab" (move-pane) and "Arrange panes side by
 //   side" (tab.arrange). With nothing typed, the focused agent's rows are "This agent".
-//   Typing also offers "What happened while I was away" (the Asks panel). The field
+//   Typing also offers "What happened while I was away" (Home). The field
 //   reads "Search or run" (`searchWords`). tidy.js arranges and draws all of it there.
 
-import { appHome, readTextFile, openOverlay, commands, exec, shared, window as win, agents, spaces, focused, terminals, panes } from "herdr";
+import { appHome, readTextFile, openOverlay, commands, exec, shared, window as win, agents, spaces, focused, terminals, panes, layout, run } from "herdr";
 import * as fs from "fs/promises";
 
 // Commands the palette names once per direction, gathered into one row.
@@ -63,7 +63,7 @@ export const projectShown = (p) => `=${encodeURIComponent(JSON.stringify([p?.har
 // that decides what starts, so a terminal start and a chat start join only when they agree.
 const projectOf = (p, name, meta) => ({
   key: JSON.stringify([name, p.harness ?? null, p.mode ?? null, p.model ?? null, p.folder ?? null, p.machine ?? null]),
-  name, folder: text(p.folder, 80), meta: meta.filter(Boolean).join(" · "),
+  name, folder: text(p.folder, 80), root: p.folder, here: p.machine == null, meta: meta.filter(Boolean).join(" · "),
 });
 
 // FORK(astrolabe-session): harnesses and safe Claude Code permission modes that
@@ -174,8 +174,8 @@ export function agentRows(s) {
       out.push({ name: "fork.move", args: {}, group, title: `Move ${name} to its own tab`, words: "move own tab new tab", fork: "move", pane: a.pane, terminal: a.address, id: `fork.move:${a.address}` });
     }
   }
-  // The recap: the Asks panel opens on "Since you left" when there is one.
-  if (s.typed) out.push({ name: "astrolabe-asks.open", args: {}, group: "Actions", title: "What happened while I was away", words: "recap since you left away missed summary asks", id: "astrolabe-asks.open:recap" });
+  // The recap: Home lists what finished meanwhile.
+  if (s.typed) out.push({ name: "astrolabe-asks.show", args: {}, group: "Actions", title: "What happened while I was away", words: "recap since you left away missed summary asks", id: "astrolabe-asks.show:recap" });
   const here = tabs.get(s.focused?.tab);
   if ((Number(here?.panes) || 0) >= 2) {
     const args = { how: "side-by-side" };
@@ -269,7 +269,7 @@ let loads = 0;
 export const PICKED = "fork.palette.picked";
 
 // One line, control and format characters dropped, cut to `max` code points.
-const text = (v, max) => {
+export const text = (v, max) => {
   if (typeof v !== "string") return null;
   const s = v.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, " ").trim();
   return s ? Array.from(s).slice(0, max).join("") : null;
@@ -387,7 +387,7 @@ function shippedCopyUrl(e, fromMods) {
 // so ACP rows refuse any unhashed `p.preset` override and always start the fixed `agy` preset.
 const SAFE_CODEX_CHAT_MODES = new Set(["read-only", "workspace-write"]);
 
-function extraChatStartRows(data, layoutName) {
+export function extraChatStartRows(data, layoutName) {
   if (layoutName !== "astrolabe") return [];
   const out = [];
   for (const p of (Array.isArray(data?.projects) ? data.projects : []).slice(0, 50)) {
@@ -452,9 +452,21 @@ export function entries(list, query, recent = []) {
   return out;
 }
 
+// Home covers the shown tab: "Close tab" and "Close pane" then mean Home, as the keys do (src/window/fork_home.rs).
+// One that names its tab or pane keeps its meaning.
+const closes = (e) => (e?.name === "tab.close" && !e.args?.id) || (e?.name === "pane.close" && !e.args?.pane);
+function homeInFront(node) {
+  if (node?.id === "work-main") return node.active === "first-open" && (node.children ?? []).some((c) => c.id === "first-open" && c.content?.mod === "astrolabe-asks" && c.content.props?.part === "home");
+  return (node?.children ?? []).some(homeInFront);
+}
+
 // Runs what the palette chose when it's the fork's: a family opens the chooser, a
 // hand-off opens the astrolabe-projects dialog, a move opens move-pane moving at once.
 export function go(e) {
+  if (closes(e) && homeInFront(layout())) {
+    run("astrolabe-projects.home_close", {});
+    return true;
+  }
   if (e?.fork === "handoff") {
     openOverlay({ mod: "astrolabe-projects", kind: "dialog", width: 560, height: 480, props: { part: "handoff", terminal: e.terminal } });
     return true;

@@ -1,4 +1,4 @@
-// FORK(move): what the tray's Parked tab lists. Pure: no herdr import, so the tests run it on fixtures.
+// FORK(move): what Parked lists. Pure: no herdr import, so the tests run it on fixtures.
 //
 // Parked: terminals on this computer that are running with no pane, the ones park-pane (Cmd+W) put
 // away, plus any sub-agent nobody gave a pane. A remote address is "<machine>/<id>".
@@ -16,18 +16,21 @@ const tilde = (p, home) => (p && home && (p === home || p.startsWith(`${home}/`)
 // "Claude · astrolabe": the program, and the folder an agent works in by its name alone.
 const about = (program, cwd, home) => {
   const agent = Boolean(program?.agent);
-  const name = program?.shell ? "shell" : (program?.name ?? "").replace(/^Claude Code$/, "Claude");
+  const name = program?.shell ? "shell" : String(program?.name ?? "").replace(/^Claude Code$/, "Claude");
   return [name, agent ? tilde(cwd, home).split("/").pop() : tilde(cwd, home)].filter(Boolean).join(" · ");
 };
 
 // The running ones → [{ id, status, shell, kids, title, sub }]. `ending`: shared `parked-end.ending`; an
 // agent in its last seconds is listed as ended already.
-export function parkedRows(terminals, panes, ending, home) {
+// FORK(held-close): `held` is shared "fork.held": a listed hold's terminals come back with held.reopen;
+// one whose hold is lost (held.json gone) shows here, so it never runs unseen.
+export function parkedRows(terminals, panes, ending, home, held = null) {
+  const holding = new Set(listed(held?.items).flatMap((i) => i.terminals ?? []));
   const shown = new Set(listed(panes).map((p) => p.terminal).filter(Boolean));
   const all = listed(terminals);
   const parents = new Set(all.map((t) => t.parent).filter(Boolean));
   return all
-    .filter((t) => idOf(t) && local(idOf(t)) && live(t) && !shown.has(idOf(t)) && !ending?.[idOf(t)])
+    .filter((t) => idOf(t) && local(idOf(t)) && live(t) && !shown.has(idOf(t)) && !ending?.[idOf(t)] && !holding.has(idOf(t)))
     .map((t) => ({
       id: idOf(t), status: t.status ?? null, shell: t.program?.shell === true, kids: parents.has(idOf(t)),
       title: clean(t.name || t.template || t.title || t.program?.name || idOf(t), 80),
@@ -40,8 +43,9 @@ export function parkedRows(terminals, panes, ending, home) {
 export function endedRows(ended, terminals, ending, home) {
   const running = new Map(listed(terminals).filter(live).map((t) => [idOf(t), t.pid ?? null]));
   return listed(ended)
+    .filter((r) => r && typeof r === "object")
     .filter((r) => ending?.[r.terminal]?.session === r.session || !(running.has(r.terminal) && running.get(r.terminal) === r.pid))
-    .map((r) => ({ id: r.session, ended: r.at, title: clean(r.name, 80), sub: clean(about({ agent: true, ...r.program }, r.cwd, home)) }));
+    .map((r) => ({ id: r.session, ended: r.at, title: clean(r.name, 80), sub: clean(about({ agent: true, ...r.program }, typeof r.cwd === "string" ? r.cwd : "", home)) }));
 }
 
 // "6m", "2h", "3d", for the right end of a row; "" under a minute.

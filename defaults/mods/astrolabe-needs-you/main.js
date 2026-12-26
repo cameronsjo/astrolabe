@@ -274,12 +274,9 @@ function dedupeNeedsYou(relayItems, forms, herdrAgents) {
   return out;
 }
 
-// FORK(astrolabe-inbox): whether this layout draws the Asks list (its row or its dock): there
-// the Asks panel is the one list (Linear CAM-2797).
-function asksShown(tree) {
-  const onLayout = (id) => find(tree, id)?.content?.mod === "astrolabe-asks";
-  return onLayout("asks") || onLayout("asks-dock");
-}
+// FORK(astrolabe-inbox): whether this layout has the sidebar's Needs you row: there Home is
+// the one list (Linear CAM-2797).
+const asksShown = (tree) => find(tree, "asks")?.content?.mod === "astrolabe-asks";
 
 // FORK(astrolabe-inbox): the forgectl rows something is stopped on, as the Asks background copy
 // counted them in shared "astrolabe.asks" `count`. Counted only where Asks is drawn; elsewhere

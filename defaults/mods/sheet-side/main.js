@@ -7,6 +7,7 @@ import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 import { settingsTip } from "./build-fork.js"; // FORK(update-line)
 import { homeMark, withView } from "./look-fork.js"; // FORK(astrolabe-head)
+import { heldChip } from "./held-fork.js"; // FORK(held-close)
 
 export default class SheetSide extends View {
   init(_props, cx) {
@@ -105,8 +106,10 @@ export default class SheetSide extends View {
     const { app, mode } = updates();
     const settings = this.button(t, "sheet-settings", "settings", settingsTip(), () => run("app.settings")) // FORK(update-line): which build runs, on the astrolabe layout
       .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
+    const held = heldChip(t, narrow); // FORK(held-close)
     if (narrow) return h_flex().size_full().items_center().justify_center()
       .child(this.button(t, "sheet-machines", machine ? "server" : "monitor", label, openMachines).w(22))
+      .when(Boolean(held), el => el.child(held)) // FORK(held-close)
       .child(settings.w(22));
 
     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
@@ -115,6 +118,7 @@ export default class SheetSide extends View {
         .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
         .child(icon(machine ? "server" : "monitor", 15))
         .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 13)))
+      .when(Boolean(held), el => el.child(held)) // FORK(held-close)
       .child(withView(t, settings)); // FORK(astrolabe-head)
   }
 

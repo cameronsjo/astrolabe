@@ -102,7 +102,7 @@ impl AppWindow {
     }
 
     /// Live terminals with no pane whose `herdr.tab` label names one of `tabs`.
-    fn labeled_for(&self, tabs: &[String]) -> Vec<String> {
+    pub(super) fn labeled_for(&self, tabs: &[String]) -> Vec<String> { // pub(super): FORK(held-close) holds these too
         self.live
             .iter()
             .filter(|(a, _)| self.model.pane_of(a).is_none())

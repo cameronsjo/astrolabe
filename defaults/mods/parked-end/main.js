@@ -54,6 +54,13 @@ const AGAIN = 10 * 60_000; // how long an agent that had to stay is left before 
 
 const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
 const local = (id) => !String(id).includes("/");
+// FORK(held-close): a held space's or tab's terminals (shared "fork.held") wait for held.reopen or
+// their hold's own deadline, so they are never parked ones to clock, end or sweep.
+const unheld = (all) => {
+  const items = shared("fork.held")?.items;
+  const holding = new Set((Array.isArray(items) ? items : []).flatMap((i) => i.terminals ?? []));
+  return (Array.isArray(all) ? all : []).filter((t) => !holding.has(idOf(t)));
+};
 
 // The option's hours as ms, or null (off, missing, not a number).
 function limitMs(options, key = "parked_auto_end") {
@@ -176,7 +183,7 @@ export default class ParkedEnd extends View {
     const before = shared(KEY);
     const limit = limitMs(layoutOptions());
     const ending = shared(ENDING) ?? {};
-    const all = terminals().filter((t) => !ending[idOf(t)]); // one ended by hand has its own few seconds
+    const all = unheld(terminals()).filter((t) => !ending[idOf(t)]); // one ended by hand has its own few seconds; FORK(held-close): unheld
     const shown = panes(), focus = focused(), now = Date.now(), prev = this.prev ?? new Set();
     const { since: shellClocks, end, parked } = plan(all, shown, before, limit, now, focus, prev);
     const rest = planAgents(all, shown, before, limitMs(layoutOptions(), "parked_agent_end"), now, focus, prev);
@@ -220,7 +227,7 @@ export default class ParkedEnd extends View {
     if (ps?.code !== 0) return void notify({ title: "Parked", body: "Couldn't check what the shells run, so none was ended.", level: "warning" });
     const parents = new Set(ps.stdout.split("\n").map((l) => Number(l.trim().split(/\s+/)[1])));
     const { ...clocks } = shared(KEY) ?? {};
-    const all = shells(terminals(), panes(), focused()).filter((t) => { const c = clocks[idOf(t)]; return c && (by == null || c.at <= by); });
+    const all = shells(unheld(terminals()), panes(), focused()).filter((t) => { const c = clocks[idOf(t)]; return c && (by == null || c.at <= by); }); // FORK(held-close): unheld
     const ids = all.filter((t) => !parents.has(t.pid)).map(idOf), busy = all.length - ids.length;
     for (const id of ids) delete clocks[id];
     setShared(KEY, clocks);
@@ -261,7 +268,7 @@ export default class ParkedEnd extends View {
     }
     // The checks took a moment: it may have been opened, given work, or ended by another window.
     const now = Date.now(), since = shared(KEY) ?? {}, clock = since[id];
-    const one = planAgents(terminals(), panes(), since, limitMs(layoutOptions(), "parked_agent_end"), now, focused(), new Set([id])).due.find((d) => d.id === id);
+    const one = planAgents(unheld(terminals()), panes(), since, limitMs(layoutOptions(), "parked_agent_end"), now, focused(), new Set([id])).due.find((d) => d.id === id); // FORK(held-close): unheld
     if (!clock || !one || one.agent !== agent || one.path !== path) return;
     if (shared(ENDING)?.[id]) return; // End was pressed meanwhile: its Undo comes first
     if (why) {
