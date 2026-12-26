@@ -1,4 +1,5 @@
 mod install;
+mod mcp;
 mod stack;
 
 use astrolabe_protocol::{HarnessKind, OperatorRequest, OperatorResponse};
@@ -10,11 +11,15 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 fn state_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("ASTROLABE_STATE_DIR") {
+    if let Some(dir) = std::env::var_os("ASTROLABE_STATE_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(dir);
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    PathBuf::from(home).join(".local/state/astrolabe")
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(mcp::passwd_home)
+        .unwrap_or_else(|| PathBuf::from("/"));
+    home.join(".local/state/astrolabe")
 }
 
 fn socket_path() -> PathBuf {
@@ -400,9 +405,12 @@ fn stack_main(args: &[String]) -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // The stack verbs never reach socket_path() or connect_or_autostart below.
+    // The stack and mcp verbs never reach socket_path() or connect_or_autostart below.
     if args.first().map(String::as_str) == Some("stack") {
         return stack_main(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("mcp") {
+        return mcp::mcp_main(&args[1..]);
     }
     let req = match parse_args(&args) {
         Ok(r) => r,

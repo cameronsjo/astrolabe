@@ -125,9 +125,35 @@ pub struct StudyPromptConfig {
     pub model_shims: BTreeMap<String, String>,
 }
 
+/// Built-in Study MCP roles served by `astrolabe-ctl mcp --role <role>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BuiltinStudyConnector {
+    Folio,
+    Panes,
+}
+
+impl BuiltinStudyConnector {
+    pub fn role_arg(self) -> &'static str {
+        match self {
+            Self::Folio => "folio",
+            Self::Panes => "panes",
+        }
+    }
+
+    pub fn server_name(self) -> &'static str {
+        match self {
+            Self::Folio => "study-folio",
+            Self::Panes => "study-panes",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StudyAcpPolicy {
+    #[serde(default)]
+    pub builtin_connectors: Vec<BuiltinStudyConnector>,
     #[serde(default)]
     pub mcp_servers: Vec<McpServerSpec>,
     #[serde(default)]
@@ -455,6 +481,21 @@ impl StudyAcpPolicy {
                 return Err(format!("duplicate MCP server name {:?}", server.name));
             }
         }
+        let mut seen_builtins = HashSet::new();
+        for role in &self.builtin_connectors {
+            if !seen_builtins.insert(*role) {
+                return Err(format!(
+                    "duplicate builtin_connectors role {:?}",
+                    role.role_arg()
+                ));
+            }
+            if seen.contains(role.server_name()) {
+                return Err(format!(
+                    "builtin connector {:?} collides with mcp_servers entry of the same name",
+                    role.server_name()
+                ));
+            }
+        }
         self.validate_prompt_config(euid)
     }
 
@@ -463,7 +504,38 @@ impl StudyAcpPolicy {
     /// A `privileged` server (or any server declaring `allowed_spaces`) is included strictly
     /// when `space` is `Some(s)` and appears in `allowed_spaces`.
     pub fn mcp_servers_for_session(&self, space: Option<&str>) -> Vec<Value> {
+        self.mcp_servers_for_session_with_builtins(space, None, None)
+    }
+
+    /// Same as [`Self::mcp_servers_for_session`], additionally injecting configured
+    /// `builtin_connectors` backed by `ctl_bin` (`astrolabe-ctl mcp --role <role>`) when
+    /// `ctl_bin` is supplied.
+    pub fn mcp_servers_for_session_with_builtins(
+        &self,
+        space: Option<&str>,
+        ctl_bin: Option<&Path>,
+        state_dir: Option<&Path>,
+    ) -> Vec<Value> {
         let mut out = Vec::new();
+        if let Some(ctl) = ctl_bin {
+            let cmd = ctl.to_string_lossy().into_owned();
+            let env: Vec<Value> = state_dir
+                .map(|dir| {
+                    vec![json!({
+                        "name": "ASTROLABE_STATE_DIR",
+                        "value": dir.to_string_lossy(),
+                    })]
+                })
+                .unwrap_or_default();
+            for role in &self.builtin_connectors {
+                out.push(json!({
+                    "name": role.server_name(),
+                    "command": cmd,
+                    "args": ["mcp", "--role", role.role_arg()],
+                    "env": env,
+                }));
+            }
+        }
         for server in &self.mcp_servers {
             let allowed = match (&server.tier, &server.allowed_spaces) {
                 (McpTier::Privileged, Some(spaces)) => {
@@ -1018,6 +1090,47 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(compiled.contains("Use crisp bullet lists."));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builtin_connectors_inject_ctl_mcp_and_reject_duplicates_or_collisions() {
+        let dir = temp_dir("builtins");
+        let ctl = dir.join("astrolabe-ctl");
+        std::fs::write(&ctl, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&ctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let raw = json!({
+            "builtin_connectors": ["folio", "panes"]
+        });
+        let policy_path = dir.join(POLICY_FILE_NAME);
+        std::fs::write(&policy_path, raw.to_string()).unwrap();
+        std::fs::set_permissions(&policy_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let (policy, err) = load_study_policy(&policy_path, euid());
+        assert!(err.is_none(), "{err:?}");
+        assert!(policy.mcp_servers_for_session(Some("desk")).is_empty());
+
+        let injected = policy.mcp_servers_for_session_with_builtins(Some("desk"), Some(&ctl), Some(&dir));
+        assert_eq!(injected.len(), 2);
+        assert_eq!(injected[0]["name"], "study-folio");
+        assert_eq!(injected[0]["args"], json!(["mcp", "--role", "folio"]));
+        assert_eq!(injected[0]["env"][0]["name"], "ASTROLABE_STATE_DIR");
+        assert_eq!(injected[1]["name"], "study-panes");
+        assert_eq!(injected[1]["args"], json!(["mcp", "--role", "panes"]));
+
+        // Duplicate role refused
+        let dup = json!({ "builtin_connectors": ["folio", "folio"] });
+        std::fs::write(&policy_path, dup.to_string()).unwrap();
+        assert!(load_study_policy(&policy_path, euid()).1.is_some());
+
+        // Collision with mcp_servers entry refused
+        let col = json!({
+            "builtin_connectors": ["folio"],
+            "mcp_servers": [{ "name": "study-folio", "command": "other" }]
+        });
+        std::fs::write(&policy_path, col.to_string()).unwrap();
+        assert!(load_study_policy(&policy_path, euid()).1.is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

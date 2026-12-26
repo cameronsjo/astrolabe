@@ -2070,7 +2070,7 @@ test("astrolabe layout sits on the one-row frame", async () => {
 
   // Root options: no sidebar_button (its Hide would hide the Asks row, where relay approvals show) and no helpers.
   // The tab row's chips each have a switch that defaults on; the tab row reads them, no node changes.
-  const chips = ["web", "doc", "diff", "files", "queue", "timeline", "studio", "cost"].map((k) => `chip_${k}`);
+  const chips = ["web", "doc", "diff", "files", "queue", "timeline", "studio", "folio", "cost"].map((k) => `chip_${k}`);
   expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "desktop_notices", "pane_gaps", "parked_auto_end", "space_marks", "toast_max", "toast_on_finish", "toast_position", "update_line"].sort());
   // FORK(parked-end): the parked-end mod reads parked_auto_end (hours) itself; 4 h by default.
   expect(doc.options.parked_auto_end).toMatchObject({ kind: "choice", default: "4" });
@@ -2533,10 +2533,10 @@ const person = (browser: string) => ({ browser, profile: "person", chrome: "full
 
 test("astrolabe-tabs: only built toggles have a row, no Music, and Web only on macOS", async () => {
   const { TOGGLES, shownToggles } = await tabsModule("toggles.js");
-  expect(TOGGLES.map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue", "timeline", "studio"]);
-  expect(shownToggles("macos").map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue", "timeline", "studio"]);
-  expect(shownToggles("linux").map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue", "timeline", "studio"]);
-  expect(shownToggles("windows").map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue", "timeline", "studio"]);
+  expect(TOGGLES.map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue", "timeline", "studio", "folio"]);
+  expect(shownToggles("macos").map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue", "timeline", "studio", "folio"]);
+  expect(shownToggles("linux").map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue", "timeline", "studio", "folio"]);
+  expect(shownToggles("windows").map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue", "timeline", "studio", "folio"]);
   expect(TOGGLES.find((t: any) => t.key === "doc").mod).toBe("astrolabe-doc");
   expect(TOGGLES.find((t: any) => t.key === "diff").mod).toBe("astrolabe-diff");
   expect(TOGGLES.find((t: any) => t.key === "files").mod).toBe("files");
@@ -2546,9 +2546,9 @@ test("astrolabe-tabs: only built toggles have a row, no Music, and Web only on m
 
 test("astrolabe-tabs: a chip switched off in the layout's options is not shown; a missing option shows it", async () => {
   const { shownToggles, chipShown } = await tabsModule("toggles.js");
-  expect(shownToggles("macos", { chip_web: false, chip_diff: false, chip_timeline: false }).map((t: any) => t.key)).toEqual(["doc", "files", "queue", "studio"]);
-  expect(shownToggles("macos", { chip_web: true }).map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue", "timeline", "studio"]);
-  expect(shownToggles("linux", {}).map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue", "timeline", "studio"]);
+  expect(shownToggles("macos", { chip_web: false, chip_diff: false, chip_timeline: false }).map((t: any) => t.key)).toEqual(["doc", "files", "queue", "studio", "folio"]);
+  expect(shownToggles("macos", { chip_web: true }).map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue", "timeline", "studio", "folio"]);
+  expect(shownToggles("linux", {}).map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue", "timeline", "studio", "folio"]);
   expect(chipShown("cost", undefined)).toBe(true);
   expect(chipShown("cost", { chip_cost: false })).toBe(false);
   // Only false hides: a stray value from another layout is not a no.
@@ -3256,7 +3256,7 @@ test("astrolabe-tabs: the row's other states (sidebar hidden, Windows, narrow, a
 test("astrolabe-tabs: a toggle the host refuses says so in a toast", async () => {
   const { calls, notes } = await tabRowScene({ panes: [tp("p1", "t1", { terminal: "1", focused: true })], fail: "pane.split" });
   expect(calls.filter((c) => c.command === "pane.split")).toEqual([]);
-  expect(notes.map((n) => [n.title, n.level])).toEqual([["Doc: the pane did not change", "error"], ["Diff: the pane did not change", "error"], ["Files: the pane did not change", "error"], ["Queue: the pane did not change", "error"], ["Timeline: the pane did not change", "error"], ["Studio: the pane did not change", "error"]]);
+  expect(notes.map((n) => [n.title, n.level])).toEqual([["Doc: the pane did not change", "error"], ["Diff: the pane did not change", "error"], ["Files: the pane did not change", "error"], ["Queue: the pane did not change", "error"], ["Timeline: the pane did not change", "error"], ["Studio: the pane did not change", "error"], ["Folio: the pane did not change", "error"]]);
 });
 
 test("astrolabe-tabs: a Files or Changes pane a toggle opened stays on the folder it was opened for", async () => {

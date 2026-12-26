@@ -317,6 +317,7 @@ pub fn session_entries(
                 topic: s.topic.clone(),
                 state: Some(s.state),
                 created_at_ms: s.created_at_ms,
+                node_id: None,
             };
             (s.session_id.clone(), entry)
         })

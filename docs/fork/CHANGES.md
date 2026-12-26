@@ -247,6 +247,10 @@ No upstream renames or deletions of fork-touched files. 18 conflict hunks in 10 
 | `Cargo.lock` | | | upstream's, then `cargo metadata` |
 | `THIRD-PARTY-NOTICES` | | | upstream's, then `bun scripts/notices.ts` (cargo-about 0.9.3 needs `--features cli` to install the binary) |
 
+## Study Folio shelf, `astrolabe-ctl mcp`, and ACP project starts (`FORK(astrolabe-folio)`, `CAM-3631`)
+
+Added 2026-12-25 (part of `CAM-3627`, `CAM-3631`, `CAM-3673`). Adds the `study-folio` and `study-panes` stdio MCP servers inside `astrolabe-ctl` (`astrolabe-ctl mcp --role <folio|panes>`), `builtin_connectors` support in `acp-study.json`, optional `SessionEntry.node_id` / `LOCAL_NODE_ID` in `astrolabe-protocol`, `opt("preset")` on `session.start` (`src/commands.rs`, `defaults/AGENTS.md`, `defaults/COMMANDS.md`, `docs/commands.md`), Chat-only `"acp"` support in `astrolabe-projects` (`projects.js`, `projects.schema.json`, `defaults/frame/palette/fork.js`), and the `astrolabe-folio` shelf mod + `chip_folio` tab toggle (`defaults/mods/astrolabe-folio/`, `defaults/mods/astrolabe-tabs/toggles.js`, `defaults/layouts/astrolabe.json`).
+
 ## Policy-filtered ACP `mcpServers` and 4-block Study prompt compiler (`FORK(astrolabe)`, CAM-3628)
 
 Added 2026-12-25. `astrolabe-relay` loads an optional private `<state dir>/acp-study.json` (max 64 KiB, regular file, non-symlink ancestors, owned by the relay uid, non-group/other-writable) at start and on each ACP spawn/respawn. Validated `mcp_servers` are filtered strictly by session `space` (requiring non-empty `allowed_spaces` for `tier: "privileged"`) and sent on both `session/new` and `session/load` (pipelined after `initialize`; agents without `mcpCapabilities.http`/`.sse` reject unsupported entries agent-side). An optional deterministic four-block `<study-context>` preamble (`voice_core`, `room_charter`, `memory_index`, `model_shim`) is prepended once to the first prompt of a fresh session without modifying `TrackedSession.topic` or repeating on turn 2 or `session/load`. Invalid or unsafe policy files fail closed to empty defaults. `permission_mode` remains refused for ACP and `allow_once`-only approval rules are unchanged.

@@ -1422,7 +1422,41 @@ impl SessionRuntime {
                         crate::relay::log_text(&reason)
                     );
                 }
-                let servers = policy.mcp_servers_for_session(plan.space.as_deref());
+                let ctl_bin = if !policy.builtin_connectors.is_empty() {
+                    let candidate = std::env::var_os("ASTROLABE_CTL_BIN")
+                        .filter(|v| !v.is_empty())
+                        .map(PathBuf::from)
+                        .or_else(|| {
+                            std::env::current_exe()
+                                .ok()
+                                .and_then(|exe| exe.parent().map(|d| d.join("astrolabe-ctl")))
+                        });
+                    match candidate {
+                        Some(path) => match crate::start_policy::check_private_executable(&path, euid) {
+                            Ok(resolved) => Some(resolved),
+                            Err(reason) => {
+                                crate::relay_log!(
+                                    "[astrolabe-relay] builtin_connectors skipped: astrolabe-ctl failed check. SessionId: {session_id}, Reason: {}",
+                                    crate::relay::log_text(&reason)
+                                );
+                                None
+                            }
+                        },
+                        None => {
+                            crate::relay_log!(
+                                "[astrolabe-relay] builtin_connectors skipped: astrolabe-ctl path unavailable. SessionId: {session_id}"
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let servers = policy.mcp_servers_for_session_with_builtins(
+                    plan.space.as_deref(),
+                    ctl_bin.as_deref(),
+                    Some(state_dir.as_path()),
+                );
                 let preamble = if rpc_resume_id.is_none() {
                     match policy.compile_preamble(
                         plan.space.as_deref(),

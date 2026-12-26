@@ -31,6 +31,8 @@ export const HARNESSES = {
   // Pi has no permission or sandbox flag: it runs at its own config, so the
   // file may give it no mode, and it is shown as having no permission control.
   pi: { label: "Pi", modes: {}, fallback: null, aliases: {}, unrestricted: "no permission control" },
+  // ACP sessions start exclusively in Chat (`astrolabe-session`) via the relay.
+  acp: { label: "ACP (agy)", modes: {}, fallback: null, aliases: {}, unrestricted: "chat only", chatOnly: true },
 };
 
 // The allowed modes per harness, as the file may write them (aliases included).
@@ -217,6 +219,7 @@ export function startArgv(p) {
     if (p.mode != null) throw new Error("pi takes no mode");
     return ["command", "pi", ...m];
   }
+  if (h.chatOnly) throw new Error(`${harness} starts in Chat only`);
   if (typeof p.mode !== "string" || !own(h.modes, p.mode)) throw new Error(`mode ${quoted(p.mode)} is not allowed for ${harness}`);
   if (harness === "claude") return ["command", "claude", ...m, "--permission-mode", p.mode];
   return ["command", "codex", "--no-daemon", ...m, "--sandbox", p.mode, "--ask-for-approval", "on-request"];

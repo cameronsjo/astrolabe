@@ -40,6 +40,7 @@ export const PROJECT_WORDS = {
   claude: { label: "Claude Code", modes: { manual: "asks first", plan: "plan only", acceptEdits: "accepts edits" } },
   codex: { label: "Codex", modes: { "read-only": "read-only", "workspace-write": "writes as Codex config allows" } },
   pi: { label: "Pi", modes: {}, unrestricted: "no permission control" },
+  acp: { label: "ACP (agy)", modes: {}, unrestricted: "chat only" },
 };
 
 // `astrolabe-projects/projects.js` grant(): FNV-1a of the grant's 5 fields (a test pins the two equal).
@@ -76,6 +77,8 @@ export function projectStarts(data, layoutName) {
   const out = [];
   for (const p of (Array.isArray(data?.projects) ? data.projects : []).slice(0, 50)) {
     if (p?.startable !== true || typeof p.grant !== "string" || !/^[0-9a-f]{8}$/.test(p.grant)) continue;
+    // ACP projects start exclusively via extraChatStartRows (Chat only, never a terminal start).
+    if (p.harness === "acp") continue;
     // The words shown come from the same fields as the digest the start checks.
     // Own keys only: an inherited name ("toString", "__proto__") is not a harness or a mode.
     const words = typeof p.harness === "string" && Object.hasOwn(PROJECT_WORDS, p.harness) ? PROJECT_WORDS[p.harness] : null;

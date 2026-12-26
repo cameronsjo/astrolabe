@@ -23,6 +23,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Added
 
+- `astrolabe-ctl mcp --role <folio|panes>` stdio JSON-RPC 2.0 MCP servers, `builtin_connectors` injection in `acp-study.json`, and optional `SessionEntry.node_id` / `is_valid_node_id` protocol seam (`CAM-3631`, `CAM-3673`).
 - `<state dir>/acp-study.json` policy-filtered ACP `mcpServers` injection on `session/new` and `session/load` (`standard` vs space-gated `privileged` tiers) plus a deterministic, single-shot four-block `<study-context>` preamble prepended only on turn 1 of fresh ACP sessions (`CAM-3628`).
 - The relay accepts approvals from, and `astrolabe-ctl` reads the version of, an Astrolabe.app whose executable is `Contents/MacOS/Astrolabe`, as well as today's `Contents/MacOS/Herdr`. No build has it yet.
 - `astrolabe-relay --version` prints `astrolabe-relay <version> (<rev12>, <commit time>)` and exits 0; `--help` or `-h` prints usage and exits 2, as does any other argument (usage on stderr). All of this happens before any socket, lock or runtime exists, so a probe never starts a relay (cameronsjo/herdr-app#463).

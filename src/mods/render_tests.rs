@@ -286,6 +286,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                     if first == "/fixture/app/settings.json"
                         || first == "/fixture/.ssh/config"
                         || first == "/fixture/.claude/plugins/installed_plugins.json" // FORK(astrolabe-studio)
+                        || first == "/fixture/.local/state/astrolabe/folio/index.json" // FORK(astrolabe-folio)
                         || first == "/fixture/.local/state/astrolabe/state.json" => // FORK(astrolabe)
                 {
                     Some(Value::Null)
