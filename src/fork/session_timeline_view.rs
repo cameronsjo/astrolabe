@@ -15,9 +15,8 @@
 //! so the mod's Recap button can pipe it to a tool-less `claude -p` over stdin without
 //! reading the raw transcript.
 //!
-//! A recap: `.since(atMs)` and children pin a card above the list. Herdr draws the card's
-//! frame and its "Recap · HH:MM" line with how many asks came after `atMs`; the children
-//! (the recap's text, drawn by the mod) are its body.
+//! `.since(atMs)` draws one line in place of the list: how many things were asked after a
+//! recap made then. The mod draws the recap itself, on a page of its own.
 
 use std::{
     cell::RefCell,
@@ -84,8 +83,8 @@ pub fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryError> {
             .with_methods(vec![
                 MethodDescriptor::new("since", vec![ArgumentDescriptor::new("atMs", ArgumentSchema::Number)], since_payload)
                     .with_documentation(
-                        "Pins a recap card above the list: Herdr draws \"Recap · HH:MM\" for `atMs` (ms since the epoch) \
-                         and how many asks came after it; the element's children are the card's body.",
+                        "Draws one line in place of the list: how many things were asked after `atMs` (ms since the epoch; 0 \
+                         counts them all), in the text color and size around it.",
                     ),
             ])
             .with_documentation(
@@ -166,7 +165,7 @@ impl ComponentMaterializer for Materializer {
         let (label, offset_min) = (args.path.clone(), args.offset_min);
         let since = request.methods().filter(|m| m.name() == "since").filter_map(|m| m.payload().downcast_ref::<Since>().copied()).last();
         let _ = request.take_style();
-        let body = request.take_children()?;
+        let _ = request.take_children()?;
         if label.trim().is_empty() {
             return Ok(note_element("No transcript for this agent yet."));
         }
@@ -179,7 +178,7 @@ impl ComponentMaterializer for Materializer {
                         cx.notify();
                     }
                 });
-                return Ok(with_recap(view, since, body, cx));
+                return Ok(list_or_count(view, since, cx));
             }
             let window_id = key.0;
             if CLOSE_HOOKS.with_borrow(|hooks| !hooks.contains_key(&window_id)) {
@@ -205,76 +204,57 @@ impl ComponentMaterializer for Materializer {
                 }
                 map.insert(key, view.clone());
             });
-            Ok(with_recap(view, since, body, cx))
+            Ok(list_or_count(view, since, cx))
         })
     }
 }
 
-/// The list, with the recap card pinned above it when the mod gave one.
-fn with_recap(view: Entity<TimelineView>, since: Option<Since>, body: Vec<AnyElement>, cx: &mut gpui::App) -> AnyElement {
+/// The list, or with `since` the line that counts what was asked after it. The line keeps the
+/// session read, so a recap asked for from a pane that shows no list still has its digest.
+fn list_or_count(view: Entity<TimelineView>, since: Option<Since>, cx: &mut gpui::App) -> AnyElement {
     let Some(Since(at)) = since else {
         return view.into_any_element();
     };
-    let head = match view.read(cx).head.clone() {
-        Some(head) => {
-            head.update(cx, |h, cx| {
-                if h.at != at {
-                    h.at = at;
-                    cx.notify();
-                }
-            });
-            head
-        }
-        None => {
-            let list = view.clone();
-            let head = cx.new(|cx| RecapHead { _redraw: cx.observe(&list, |_, _, cx| cx.notify()), list: list.downgrade(), at });
-            view.update(cx, |v, _| v.head = Some(head.clone()));
-            head
-        }
-    };
-    let card = div()
-        .flex_none()
-        .flex()
-        .flex_col()
-        .mx(px(8.))
-        .mt(px(8.))
-        .p(px(10.))
-        .rounded(tokens::radius::CARD)
-        .border_1()
-        .border_color(crate::settings::color("border"))
-        .bg(crate::settings::color("raised"))
-        .child(head)
-        .children(body);
-    div().size_full().min_h(px(0.)).flex().flex_col().child(card).child(div().flex_1().min_h(px(0.)).child(view)).into_any_element()
+    if let Some(count) = view.read(cx).count.clone() {
+        count.update(cx, |c, cx| {
+            if c.at != at {
+                c.at = at;
+                cx.notify();
+            }
+        });
+        return count.into_any_element();
+    }
+    let list = view.clone();
+    let count = cx.new(|cx| AsksSince { _redraw: cx.observe(&list, |_, _, cx| cx.notify()), list: list.downgrade(), at });
+    view.update(cx, |v, _| v.count = Some(count.clone()));
+    count.into_any_element()
 }
 
-/// The recap card's "Recap · HH:MM" line and how many asks came after it.
-struct RecapHead {
+/// "You've asked 6 more things since": how much a recap made at `at` is missing.
+struct AsksSince {
     list: WeakEntity<TimelineView>,
     at: i64,
     _redraw: Subscription,
 }
 
-impl Render for RecapHead {
+impl Render for AsksSince {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (after, offset_min) = self.list.read_with(cx, |v, _| (asks_after(&v.shown, self.at), v.offset_min)).unwrap_or((0, 0));
-        let mut head = div()
-            .flex()
-            .flex_row()
-            .gap(px(8.))
-            .text_size(tokens::text::META)
-            .text_color(crate::settings::color("dim"))
-            .mb(px(6.))
-            .child(div().flex_1().min_w(px(0.)).child(SharedString::from(format!("Recap · {}", clock(self.at, offset_min)))));
-        if after > 0 {
-            head = head.child(
-                div()
-                    .flex_none()
-                    .text_color(crate::settings::color("accent"))
-                    .child(SharedString::from(format!("{after} {} since", if after == 1 { "ask" } else { "asks" }))),
-            );
-        }
-        head
+        let at = self.at;
+        let words = self.list.update(cx, |v, _| {
+            v.keep_reading();
+            if v.resolving { "Reading the session…".to_owned() } else { since_words(asks_after(&v.shown, at), at) }
+        });
+        div().child(SharedString::from(words.unwrap_or_default()))
+    }
+}
+
+fn since_words(n: usize, at: i64) -> String {
+    let things = if n == 1 { "thing" } else { "things" };
+    match (n, at) {
+        (0, 0) => "Nothing asked yet".to_owned(),
+        (0, _) => "Nothing asked since".to_owned(),
+        (_, 0) => format!("{n} {things} asked so far"),
+        _ => format!("{n} more {things} asked since"),
     }
 }
 
@@ -360,7 +340,7 @@ pub struct TimelineView {
     drawn: Instant,
     parked: bool,
     wake_tx: async_channel::Sender<()>,
-    head: Option<Entity<RecapHead>>,
+    count: Option<Entity<AsksSince>>,
     _poll: Task<()>,
 }
 
@@ -487,8 +467,17 @@ impl TimelineView {
             drawn: Instant::now(),
             parked: false,
             wake_tx,
-            head: None,
+            count: None,
             _poll: poll,
+        }
+    }
+
+    /// Something of this session is on screen: the reader goes on, or starts again.
+    fn keep_reading(&mut self) {
+        self.drawn = Instant::now();
+        if self.parked {
+            self.parked = false;
+            let _ = self.wake_tx.try_send(());
         }
     }
 
@@ -659,7 +648,7 @@ impl TimelineView {
                         .border_color(border)
                         .text_size(tokens::text::META)
                         .text_color(muted)
-                        .child(SharedString::from(reply.to_owned())),
+                        .child(SharedString::from(without_marks(reply))),
                 );
             }
             if !ask.files_touched.is_empty() {
@@ -825,11 +814,7 @@ impl TimelineView {
 
 impl Render for TimelineView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.drawn = Instant::now();
-        if self.parked {
-            self.parked = false;
-            let _ = self.wake_tx.try_send(());
-        }
+        self.keep_reading();
         if self.unresolved {
             return note_element("That isn't a recognized Claude Code, Pi, Antigravity, Codex, or Relay session source.");
         }
@@ -939,7 +924,30 @@ fn outcome_stats(ask: &Ask) -> Option<String> {
 }
 
 fn outcome_subtitle(ask: &Ask) -> Option<String> {
-    outcome_stats(ask).or_else(|| ask.reply_summary.clone())
+    outcome_stats(ask).or_else(|| ask.reply_summary.as_deref().map(without_marks))
+}
+
+/// One line of a reply with its Markdown marks off: `**`, backticks, a heading's `#`s, and links
+/// down to their words, one cut short by the line's limit too. The digest keeps the marks, so a
+/// recap can still link.
+fn without_marks(line: &str) -> String {
+    let line = line.trim_start_matches('#').trim_start().replace("**", "").replace('`', "");
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line.as_str();
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let link = after.find("](").filter(|end| !after[..*end].contains('['));
+        let Some(end) = link else {
+            out.push_str(&rest[..=open]);
+            rest = after;
+            continue;
+        };
+        out.push_str(&rest[..open]);
+        out.push_str(&after[..end]);
+        let target = &after[end + 2..];
+        rest = target.find(')').map_or("", |close| &target[close + 1..]);
+    }
+    out + rest
 }
 
 fn made_chip(i: usize, j: usize, m: &Made) -> AnyElement {
@@ -1029,6 +1037,18 @@ mod tests {
         };
         assert_eq!(asks_after(&t, 1_000), 1);
         assert_eq!(asks_after(&t, 0), 3);
+        assert_eq!(since_words(0, 5), "Nothing asked since");
+        assert_eq!(since_words(1, 5), "1 more thing asked since");
+        assert_eq!(since_words(6, 5), "6 more things asked since");
+        assert_eq!(since_words(3, 0), "3 things asked so far");
+        assert_eq!(since_words(0, 0), "Nothing asked yet");
+    }
+
+    #[test]
+    fn a_reply_line_shows_words_not_marks() {
+        assert_eq!(without_marks("## **Merged** [the fix](https://x.test/1) and `b.rs`"), "Merged the fix and b.rs");
+        assert_eq!(without_marks("see [the long one](https://x.te…"), "see the long one");
+        assert_eq!(without_marks("a [1] b [é](u) [x"), "a [1] b é [x");
     }
 
     #[test]
