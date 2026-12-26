@@ -3,6 +3,7 @@
   "title": "Asks",
   "commands": [
     { "command": "astrolabe-asks.open", "title": "Astrolabe: Open Needs you (the Asks panel)", "words": "astrolabe needs you inbox asks prs scripts factory orders waiting since you left" },
+    { "command": "astrolabe-asks.parked", "title": "Astrolabe: Open Parked", "words": "astrolabe parked terminals agents sessions ended bring back end" },
     { "command": "astrolabe-asks.refresh", "title": "Astrolabe: Refresh Needs you (the Asks panel)", "words": "astrolabe asks refresh forgectl attention" }
   ]
 }

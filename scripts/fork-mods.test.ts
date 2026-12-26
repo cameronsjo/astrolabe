@@ -4307,25 +4307,27 @@ test("astrolabe-agents tree.js: clickFor runs only show, select, focus and the p
   expect(clickFor({ kind: "agent", pane: "p1" })).toEqual({ command: "pane.focus", args: { pane: "p1" } });
   // The Needs you chip focuses the pane too; it opens no review until CAM-2395.
   expect(clickFor({ kind: "chip", pane: "p1" })).toEqual({ command: "pane.focus", args: { pane: "p1" } });
-  expect(clickFor({ kind: "parked" })).toEqual({ command: "mod.open", args: { name: "parked" } });
+  expect(clickFor({ kind: "parked" })).toEqual({ command: "astrolabe-asks.parked", args: {} });
   for (const bad of [null, {}, { kind: "agent" }, { kind: "group" }, { kind: "approve", id: "x" }]) expect(clickFor(bad)).toBeNull();
 });
 
-test("astrolabe-agents tree.js: parkedCount counts what the parked list shows", async () => {
+test("astrolabe-agents tree.js: parkedCount counts what the tray's Parked tab lists as running", async () => {
   const { parkedCount } = await treeJs();
+  const { parkedRows } = await import("../defaults/mods/astrolabe-asks/parked.js");
   const terminals = [
     { address: "t1", state: "live" }, { address: "t2", state: "live" }, { address: "t3", state: "exited" },
     { address: "vps/t4", state: "live" }, { terminal: "t5" }, { address: "t6", state: "live", parent: "t1" },
   ];
   const panes = [{ pane: "p1", terminal: "t1" }];
-  const env = { terminals: () => terminals, panes: () => panes, home: () => "/h" };
-  const { parked } = await load("parked", ["parked"], env);
-  expect(parkedCount(terminals, panes)).toBe(parked().length);
+  const rows = parkedRows(terminals, panes, null, "/h");
   expect(parkedCount(terminals, panes)).toBe(3);
   // FORK(parked-end): End warns about sub-agents only on a row that has them.
-  expect(parked().map((r: { id: string; kids: boolean }) => [r.id, r.kids])).toEqual([["t2", false], ["t5", false], ["t6", false]]);
-  const { parked: withKid } = await load("parked", ["parked"], { ...env, panes: () => [] });
-  expect(withKid().find((r: { id: string }) => r.id === "t1").kids).toBe(true);
+  expect(rows.map((r: any) => [r.id, r.kids])).toEqual([["t2", false], ["t5", false], ["t6", false]]);
+  expect(parkedRows(terminals, [], null, "/h").find((r: any) => r.id === "t1")!.kids).toBe(true);
+  // One End was just pressed on is listed as ended, so neither has it here.
+  const ending = { t2: { session: "s", at: 1 } };
+  expect(parkedCount(terminals, panes, ending)).toBe(2);
+  expect(parkedRows(terminals, panes, ending, "/h")).toHaveLength(2);
   expect(parkedCount([], [])).toBe(0);
 });
 
@@ -4412,45 +4414,43 @@ test("parked-end: a look drops a clock before ending it, so a second window's co
   a.tick();
   expect(calls).toEqual([]);
   a.tick();
-  // A notice says who ended it, then the kill, with the clock already gone.
-  expect(calls).toEqual([
-    ["notify", { title: "Parked", body: "Ended scratch (t1): an idle shell parked for 1 h.", level: "info" }],
-    ["terminal.kill", { terminal: "t1" }, {}],
-  ]);
+  // The kill, with the clock already gone, and no notice: nothing was running.
+  expect(calls).toEqual([["terminal.kill", { terminal: "t1" }, {}]]);
   // The other window looks before the kill lands: no clock, so it starts one and ends nothing.
   b.tick();
   b.tick();
-  expect(calls.length).toBe(2);
+  expect(calls.length).toBe(1);
   live = false;
   b.tick();
   expect(store["parked-end.since"]).toEqual({});
 });
 
-test("parked: End arms on the first press and ends on the second; the time left reads parked-end's clock", async () => {
-  const runs: unknown[] = [];
-  const { Parked, limitMs, endsIn } = await load("parked", ["Parked", "limitMs", "endsIn"], { run: (...a: unknown[]) => runs.push(a), checking: () => true });
+test("the tray's Parked tab: what each row says, and what End asks first", async () => {
+  const { limitMs, endsIn, endedAgo, shortAge, endAsk, idleShells, parkedRows } = await import("../defaults/mods/astrolabe-asks/parked.js") as any;
   const { limitMs: theirs } = await load("parked-end", ["limitMs"]);
   for (const v of ["off", "1", "4", "24", undefined, "x", "0"]) expect(limitMs({ parked_auto_end: v })).toBe(theirs({ parked_auto_end: v }));
   const H = 3_600_000;
-  expect(endsIn({ at: 0 }, 4 * H, 20 * 60_000)).toBe("ends in 3h 40m");
+  expect(endsIn({ at: 0 }, 4 * H, 20 * 60_000)).toBe("ends in 4h");
   expect(endsIn({ at: 0 }, 4 * H, 4 * H - 12 * 60_000)).toBe("ends in 12m");
   expect(endsIn({ at: 0 }, 4 * H, 5 * H)).toBe("ends soon");
+  expect(endsIn({ at: 0, why: "it has scheduled work" }, H, H)).toBe("stays: it has scheduled work");
   expect(endsIn(undefined, 4 * H, 0)).toBeNull();
   expect(endsIn({ at: 0 }, null, 0)).toBeNull();
-  const timers: ((cx: unknown) => void)[] = [];
-  const cx = { notify: () => {}, timer: { after: (_ms: number, f: (cx: unknown) => void) => timers.push(f) } };
-  const view = Object.assign(new Parked(), { armed: null, gen: 0 });
-  view.end({ id: "t9", label: "zsh" }, cx);
-  expect(runs).toEqual([]);
-  expect(view.armed?.id).toBe("t9");
-  view.end({ id: "t9", label: "zsh" }, cx);
-  expect(runs).toEqual([["terminal.kill", { terminal: "t9" }]]);
-  // Armed and left alone: after 3 s it disarms.
-  view.end({ id: "t7", label: "bun dev" }, cx);
-  timers[timers.length - 1](cx);
-  expect(view.armed).toBeNull();
-  view.end({ id: "t7", label: "bun dev" }, cx);
-  expect(runs.length).toBe(1);
+  expect([endedAgo(0, 5), endedAgo(0, 5 * 60_000), endedAgo(0, 3 * H), endedAgo(0, 50 * H)]).toEqual(["ended just now", "ended 5m ago", "ended 3h ago", "ended 2d ago"]);
+  expect([shortAge(0), shortAge(59 * 60_000), shortAge(47 * H)]).toEqual(["", "59m", "47h"]);
+  const claude = { name: "Claude Code", agent: true }, zsh = { name: "zsh", shell: true };
+  const rows = parkedRows([
+    { address: "t1", program: claude, status: "idle", cwd: "/h/code/forgectl", name: "docs outline" },
+    { address: "t2", program: zsh, cwd: "/h/code", title: "zsh" }, { address: "t3", program: { name: "bun" }, cwd: "/srv", title: "bun dev" },
+  ], [], null, "/h");
+  expect(rows.map((r: any) => r.sub)).toEqual(["Claude · forgectl", "shell · ~/code", "bun · /srv"]);
+  // An agent ends with Undo, so it asks nothing, unless helpers end with it or parked-end said it can't come back.
+  expect(endAsk(rows[0])).toBeNull();
+  expect(endAsk({ ...rows[0], kids: true }).title).toBe("End docs outline and its helpers?");
+  expect(endAsk(rows[0], "it is not in the folder its session belongs to").says).toContain("can't be brought back: it is not in");
+  expect(endAsk(rows[1])).toEqual({ title: "End zsh?", says: "A shell can't be brought back." });
+  expect(endAsk(rows[2]).says).toContain("What runs in it stops");
+  expect(idleShells(rows, { t1: { at: 0 }, t2: { at: 0 } }).map((r: any) => r.id)).toEqual(["t2"]);
 });
 
 test("astrolabe-agents tree.js: its palette and strong colors are sheet-side's, and colors are kept the same way", async () => {
@@ -4599,7 +4599,7 @@ test("astrolabe-agents: only the Needs you chip and the working spinner move in 
 // handler in the tree, fired, runs only show, select, focus, pin, peek, resize and the parked list.
 test("astrolabe-agents: every click in the tree runs only allowed commands", async () => {
   // astrolabe-projects.main: a row's click lets go of the home view, which only shows the tabs (CAM-2799).
-  const allowed = new Set(["space.select", "tab.select", "pane.focus", "mod.open", "terminal.pin", "terminal.peek", "layout.resize", "session.flip", "tab.new", "astrolabe-projects.main"]);
+  const allowed = new Set(["space.select", "tab.select", "pane.focus", "mod.open", "terminal.pin", "terminal.peek", "layout.resize", "session.flip", "tab.new", "astrolabe-projects.main", "astrolabe-asks.parked"]);
   const seen = new Set<string>();
   for (const scene of [await busyScene(), await busyScene(60)]) {
     const cx = { stop_propagation() {}, notify() {} };
@@ -4608,7 +4608,7 @@ test("astrolabe-agents: every click in the tree runs only allowed commands", asy
   }
   expect([...seen].filter((c) => !allowed.has(c))).toEqual([]);
   // The fired handlers reach every row kind's command, so the check above is not empty.
-  for (const c of ["space.select", "tab.select", "pane.focus", "mod.open", "tab.new"]) expect(seen.has(c)).toBe(true);
+  for (const c of ["space.select", "tab.select", "pane.focus", "astrolabe-asks.parked", "tab.new"]) expect(seen.has(c)).toBe(true);
   const { clickFor } = await treeJs();
   for (const kind of ["project", "group", "agent", "chip", "parked", "sub", "other", ""]) {
     const c = clickFor({ kind, id: "x", pane: "p", space: { id: "s" }, tab: { id: "t" } });
@@ -4802,23 +4802,24 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   // app.whats_new: the update line's "What's new" (update.js).
   // tab.rename and pane.rename: FORK(tab-batch) a name edited in its row; nextCommand hears the menu's Rename.
   // app.update: the update line's "Quit to update" (update.js), the pill's Restart (CAM-2829).
-  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette", "session.flip", "tab.new", "astrolabe-projects.main", "astrolabe-projects.home", "app.whats_new", "tab.rename", "pane.rename", "app.update"];
+  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "astrolabe-asks.parked", "app.palette", "session.flip", "tab.new", "astrolabe-projects.main", "astrolabe-projects.home", "app.whats_new", "tab.rename", "pane.rename", "app.update"];
   // astrolabe.projects: read only, for projects with no space yet (CAM-2610).
   // astrolabe.session: read only, to offer Flip/Open in Chat on relay-backed sessions.
   // astrolabe.sessions: read only, the relay's live sessions for the Chats section (no approval state).
   // name-sync.kept: read only, tabs named like their program on purpose (display only, CAM-2593).
   // fork.updated: the version just updated to, cleared once "What's new" is clicked (update.js).
   // astrolabe.picked: FORK(tab-batch) the picked rows' tabs, which astrolabe-tab-batch reads and clears.
-  // parked-end.ended: read only, the ended agents the Parked row counts.
+  // parked-end.ended, parked-end.ending: read only, whether the Parked row has anything to lead to and its count.
+  // astrolabe.asks.open: read only, whether the tray is open on Parked.
   // fork.update_ready: read only, the build waiting for the app to quit (update.js, CAM-2829).
-  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "astrolabe.sessions", "name-sync.kept", "fork.updated", "fork.update_ready", "astrolabe.picked", "parked-end.ended"];
+  const KEYS = ["parked-end.ending", "astrolabe.asks.open", "space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "astrolabe.sessions", "name-sync.kept", "fork.updated", "fork.update_ready", "astrolabe.picked", "parked-end.ended"];
   for (const [f, src] of Object.entries({ main, tree })) {
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
   }
   // run() takes a literal command or clickFor's result; the only `mod.open` is the parked list.
   // The one template: a project row's open, by the name the projects mod looks up itself (CAM-2610).
   for (const [, arg] of main.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(arg.startsWith('"') || arg === "c.command" || arg === "`astrolabe-projects.open:${q.name}`").toBe(true);
-  expect([...tree.matchAll(/command: "mod\.open", args: (\{[^}]*\})/g)].map((m) => m[1])).toEqual(['{ name: "parked" }']);
+  expect(tree).not.toContain("mod.open");
   // Shared keys written: the space colors, the rail flag, this layout's sidebar width, the
   // cleared update line and the picked rows (PICKS_KEY, FORK(tab-batch)).
   expect([...main.matchAll(/\bsetShared\(\s*([^,]+),/g)].map((m) => m[1].trim()).sort()).toEqual(['"fork.updated"', '"sidebar.collapsed"', '"space.colors"', "PICKS_KEY", "STEPS_KEY", "key"]);
@@ -5659,36 +5660,30 @@ test("move-pane's close() shows the terminal's own machine before keeping a remo
   expect(w.calls.slice(-2)).toEqual(["space.select", "terminal.keep"]);
 });
 
-test("parked lists this computer's terminals by address, and shows a local space before keeping", async () => {
-  const calls: [string, any][] = [];
-  const notes: any[] = [];
-  let all = [{ id: "s1", machine: null }, { id: "vps/s2", machine: "vps" }];
-  let focus = "vps/s2";
-  const { parked, Parked } = await load("parked", ["parked", "Parked"], {
-    run: (n: string, a: any) => calls.push([n, a]), notify: (x: any) => notes.push(x), props: () => ({}), closeOverlay: () => {},
-    home: () => "/home/me", focused: () => ({ space: focus }), spaces: () => all,
-    panes: () => [{ terminal: "t1" }],
-    // Core records may carry no machine: the address says where a terminal runs.
-    terminals: () => [{ address: "t1" }, { address: "t2", cwd: "/home/me/x" }, { address: "vps/t3" }, { address: "t4", state: "exited" }],
-  });
-  expect(parked().map((r: any) => r.id)).toEqual(["t2"]);
-  expect(parked()[0].detail).toBe("~/x");
-  const p = new Parked();
-  p.keep({ id: "t2" });
+test("the tray brings a parked terminal back in a space on this computer", async () => {
+  const calls: [string, any][] = [], notes: any[] = [];
+  let all: any[] = [{ id: "s1", machine: null }, { id: "vps/s2", machine: "vps" }], focus = "vps/s2", closed = 0;
+  const source = inlineTokens(await readFile(new URL("../defaults/mods/astrolabe-asks/tray.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
+  const Tray = new Function("run", "notify", "focused", "spaces", `${source}; return Tray;`)(
+    (n: string, a: any) => calls.push([n, a]), (x: any) => notes.push(x), () => ({ space: focus }), () => all);
+  const tray = Object.assign(Object.create(Tray.prototype), { view: { closePanel: () => { closed++; } } });
+  tray.back({ id: "t2" });
   expect(calls).toEqual([["space.select", { id: "s1" }], ["terminal.keep", { terminal: "t2", place: "tab" }]]);
-  // With no space on this computer it says so and sends nothing.
+  expect(closed).toBe(1);
+  // With no space on this computer it says so, sends nothing and stays open.
   calls.length = 0;
   all = [{ id: "vps/s2", machine: "vps" }];
-  p.keep({ id: "t2" });
-  expect(calls).toEqual([]);
-  expect(notes[0].level).toBe("warning");
+  tray.back({ id: "t2" });
+  expect([calls.length, closed, notes[0].level]).toEqual([0, 1, "warning"]);
   // The focused space gone counts as not local: still no keep into a remote space.
   focus = "gone";
-  p.keep({ id: "t2" });
-  expect(calls).toEqual([]);
   all = [{ id: "vps/s2", machine: "vps" }, { id: "s3", machine: null }];
-  p.keep({ id: "t2" });
+  tray.back({ id: "t2" });
   expect(calls).toEqual([["space.select", { id: "s3" }], ["terminal.keep", { terminal: "t2", place: "tab" }]]);
+  calls.length = 0;
+  tray.back({ id: "a-session", ended: 5 });
+  expect(calls).toEqual([["parked-end.restore:a-session", undefined]] as any);
 });
 
 test("park-pane says Parked only once the park applies, and reports one that doesn't", async () => {
@@ -5698,12 +5693,13 @@ test("park-pane says Parked only once the park applies, and reports one that doe
     const { act, settle } = await load("park-pane", ["act", "settle"], {
       run: (n: string) => { if (n === "terminal.park" && lands) ps = []; },
       notify: (x: any) => notes.push(x), focused: () => ({ pane: "p1" }), panes: () => ps,
-      spaces: () => [{ id: "s1", machine: null, tabs: [{ id: "tb1" }] }],
+      spaces: () => [{ id: "s1", machine: null, tabs: [{ id: "tb1" }] }], terminals: () => [],
     });
     const parking = act();
     expect(notes).toEqual([]);
     expect(await settle({ sleep: async () => {} }, parking)).toBe(lands);
-    expect(notes.map((x) => x.title)).toEqual([lands ? "Parked" : "Park pane"]);
+    expect(notes.map((x) => x.title)).toEqual([lands ? "Parked build" : "Park pane"]);
+    if (lands) expect(notes[0].verb).toBe("Undo");
     if (lands) expect(notes[0].action).toEqual({ name: "terminal.keep", args: { terminal: "t1", place: "tab" } });
     else expect(notes[0].body).toContain("hasn't parked yet");
   }
@@ -5717,7 +5713,7 @@ test("park-pane's init parks the focused terminal, toasts once it applies, then 
   const env = {
     run: (n: string) => calls.push(n), notify: (x: any) => notes.push(x), focused: () => ({ pane: "p1" }), panes: () => ps,
     spaces: () => [{ id: "s1", machine: null, tabs: [{ id: "tb1" }] }], props: () => ({ overlay: "o1" }),
-    closeOverlay: (id: string) => closed.push(id), checking: () => false,
+    closeOverlay: (id: string) => closed.push(id), checking: () => false, terminals: () => [],
   };
   const { ParkPane } = await load("park-pane", ["ParkPane"], env);
   const tasks: Promise<unknown>[] = [];
@@ -5732,7 +5728,7 @@ test("park-pane's init parks the focused terminal, toasts once it applies, then 
   pp.init({}, cx);
   expect(calls).toEqual(["terminal.park"]);
   await Promise.all(tasks);
-  expect(notes.map((x) => x.title)).toEqual(["Parked"]);
+  expect(notes.map((x) => x.title)).toEqual(["Parked build"]);
   expect(closed).toEqual(["o1"]);
 
   // Under herdr-app check, init parks nothing and closes at once.
@@ -5748,14 +5744,14 @@ test("park-pane's popup closed before the park settles still toasts its Undo, on
   let ps = [{ pane: "p1", tab: "tb1", terminal: "t1", name: "build" }];
   const notes: any[] = [];
   const { act, settle, ParkPane } = await load("park-pane", ["act", "settle", "ParkPane"], {
-    run: () => {}, notify: (x: any) => notes.push(x), focused: () => ({ pane: "p1" }), panes: () => ps,
+    run: () => {}, notify: (x: any) => notes.push(x), focused: () => ({ pane: "p1" }), panes: () => ps, terminals: () => [],
     spaces: () => [{ id: "s1", machine: null, tabs: [{ id: "tb1" }] }],
   });
   const pp = new ParkPane();
   pp.parking = act();
   // A second Cmd+W toggles the popup closed mid-wait.
   await pp.close();
-  expect(notes.map((x) => x.title)).toEqual(["Parking…"]);
+  expect(notes.map((x) => x.title)).toEqual(["Parking build…"]);
   // Undo pressed before the park lands does nothing; the toast says so.
   expect(notes[0].body).toContain("Once its pane goes, Undo brings it back");
   expect(notes[0].action).toEqual({ name: "terminal.keep", args: { terminal: "t1", place: "tab" } });
@@ -5763,6 +5759,42 @@ test("park-pane's popup closed before the park settles still toasts its Undo, on
   await settle({ sleep: async () => {} }, pp.parking);
   await pp.close();
   expect(notes.length).toBe(1);
+});
+
+// Cameron, 2026-12-25: closing empty tabs filled the list and sent a notice each.
+test("park-pane closes a shell nobody used, parks a used one without a notice, and tells about the rest", async () => {
+  const zsh = { address: "t1", pid: 7, name: "", status: null, program: { shell: true }, foreground: { pid: 7, argv: ["-zsh"] } };
+  const go = async (over: any = {}) => {
+    const { term = zsh, text = "\n~/code \n❯ \n\n", ps = " 1\n 1\n 42\n", during = () => {}, code = 0 } = over;
+    const world: any = { panes: [{ pane: "p1", tab: "tb1", terminal: "t1", name: "zsh" }], focus: "p1", terms: [term, ...(over.more ?? [])] };
+    const calls: any[] = [], notes: any[] = [], tasks: Promise<unknown>[] = [];
+    let closed = 0;
+    const { ParkPane } = await load("park-pane", ["ParkPane"], {
+      run: (...a: any[]) => { calls.push(a); if (a[0] === "terminal.park") world.panes = []; }, notify: (x: any) => notes.push(x.title), focused: () => ({ pane: world.focus }),
+      panes: () => world.panes, terminals: () => world.terms, spaces: () => [{ id: "s1", machine: null, tabs: [{ id: "tb1" }] }],
+      props: () => ({ overlay: "o1" }), closeOverlay: () => { closed++; }, checking: () => false,
+      hc: async (args: string[]) => { expect(args.slice(0, 2)).toEqual(["read", "t1"]); during(world); return { code, stdout: text }; },
+      exec: async () => ({ code: 0, stdout: ps }),
+    });
+    new ParkPane().init({}, { spawn: (f: any) => tasks.push(f({ sleep: async () => {} })), timer: { after: (_ms: number, f: () => void) => f() } });
+    await Promise.all(tasks);
+    expect(closed).toBe(1);
+    return { calls, notes };
+  };
+  const closes = { calls: [["pane.close", { pane: "p1" }]], notes: [] }, quiet = { calls: [["terminal.park", { terminal: "t1" }]], notes: [] };
+  const told = { ...quiet, notes: ["Parked zsh"] };
+  expect(await go()).toEqual(closes);
+  expect(await go({ text: "Last login: Fri Dec 25 on ttys001\n❯\n" })).toEqual(closes);
+  // Used, unreadable, blank or with a job in the background: never ended.
+  expect(await go({ text: "❯ make\nok\n❯\n" })).toEqual(quiet);
+  for (const over of [{ code: 1 }, { text: "\n\n" }, { ps: " 1\n 7\n" }]) expect(await go(over)).toEqual(quiet);
+  // Named, running something, an agent, pinned or a parent of one: parked, and said.
+  for (const term of [{ ...zsh, name: "deploys" }, { ...zsh, foreground: { pid: 9, argv: ["bun", "dev"] } }, { ...zsh, foreground: { pid: 7, argv: ["bash", "x.sh"] } },
+    { ...zsh, foreground: { pid: 7, argv: ["sh", "-c", "x"] } }, { ...zsh, status: "idle" }, { ...zsh, labels: { "herdr.pinned": "1" } }]) expect(await go({ term })).toEqual(told);
+  expect(await go({ more: [{ address: "t2", parent: "t1" }] })).toEqual(told);
+  // Something started, or another pane took the focus, while it was read.
+  expect(await go({ during: (w: any) => { w.terms = [{ ...zsh, foreground: { pid: 9, argv: ["vim"] } }]; } })).toEqual(told);
+  expect(await go({ during: (w: any) => { w.focus = "p2"; } })).toEqual({ calls: [], notes: [] });
 });
 
 test("move-pane's close() gives the recovery command when the terminal's machine has no space", async () => {

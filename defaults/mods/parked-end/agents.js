@@ -10,6 +10,11 @@
 // `opening` is when it was last asked back. A record goes once its session runs in a terminal again.
 
 export const ENDED = "parked-end.ended";
+// Shared, the agents ended by hand that can still be kept: { [terminal]: { session, at } }.
+export const ENDING = "parked-end.ending";
+// Shared, the last agent asked to end that can't come back: { terminal, why, at }. The tray asks first.
+export const CANT = "parked-end.cant";
+export const UNDO_MS = 8000; // docs/fork/interactions.md
 const MOST = 50; // records kept; an older session still comes back with `claude --resume`
 const DYING_MS = 10_000; // how long a terminal may take to go after its end
 const OPENING_MS = 30_000; // a second press this soon is the same press
@@ -181,10 +186,12 @@ export function bringBack(ended, all, session, now) {
   return { act: "start", record, ended: list(ended).map((r) => (r === record ? { ...r, opening: now } : r)) };
 }
 
-// `restore:<session>`, `forget:<session>` and `end:<terminal>` → { action, session | terminal }, else null.
+// `end:<terminal>`, `undo:<terminal>`, `restore:<session>`, `forget:<session>`, `unforget:<session>` and
+// `sweep` → { action, session | terminal }, else null.
 export function commandOf(text) {
-  const end = /^end:([A-Za-z0-9_-]{1,64})$/.exec(String(text ?? ""));
-  if (end) return { action: "end", terminal: end[1] };
-  const m = /^(restore|forget):([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(String(text ?? ""));
+  if (text === "sweep") return { action: "sweep" };
+  const end = /^(end|undo):([A-Za-z0-9_-]{1,64})$/.exec(String(text ?? ""));
+  if (end) return { action: end[1], terminal: end[2] };
+  const m = /^(restore|forget|unforget):([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(String(text ?? ""));
   return m ? { action: m[1], session: m[2] } : null;
 }

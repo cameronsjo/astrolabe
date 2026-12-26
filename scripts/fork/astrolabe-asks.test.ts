@@ -204,7 +204,7 @@ test("astrolabe-asks: Since you left lists each agent that changed, blocked firs
   expect(R.clean("a\ud800b")).toBe("a b");
   expect(R.AWAY_MS).toBe(15 * 60000);
   // A recap line from shared state is cleaned again and its pane checked.
-  expect(R.recapLine({ address: "t1", pane: "bad pane", name: "a\u202eb", text: "x", go: "" })).toEqual({ address: "t1", pane: null, name: "a b", mark: { letter: "?", color: null }, status: "", text: "x", wait: "", go: "Go to" });
+  expect(R.recapLine({ address: "t1", pane: "bad pane", name: "a\u202eb", text: "x", go: "" })).toEqual({ address: "t1", pane: null, name: "a b", mark: { letter: "?", color: null }, status: "", at: null, text: "x", wait: "", go: "Go to" });
   // What a blocked agent asked for, from its reason, and its harness mark.
   expect(R.askedFor({ reason: "permission" })).toBe("Asked to run a command.");
   expect(R.askedFor({ reason: "question" })).toBe("Asked you a question.");
@@ -218,8 +218,8 @@ test("astrolabe-asks: Since you left lists each agent that changed, blocked firs
   expect(R.recapLine({ address: "t1", mark: { letter: "X", color: "ansi6" } }).mark).toEqual({ letter: "X", color: "ansi6" });
 });
 
-test("astrolabe-asks: three copies, two commands, and the panel opens at the sheet's top left", async () => {
-  const { copyRole, commandAction, panelSpot, panelOpen } = await load("astrolabe-asks", ["copyRole", "commandAction", "panelSpot", "panelOpen"]);
+test("astrolabe-asks: its copies, its commands, and where the tray and the script detail open", async () => {
+  const { copyRole, commandAction, panelSpot, traySpot, panelOpen } = await load("astrolabe-asks", ["copyRole", "commandAction", "panelSpot", "traySpot", "panelOpen"]);
   expect(copyRole({ background: true })).toBe("background");
   expect(copyRole({ overlay: "o3" })).toBe("panel");
   expect(copyRole({ overlay: "o4", part: "script", name: "17-a.sh" })).toBe("script");
@@ -231,6 +231,7 @@ test("astrolabe-asks: three copies, two commands, and the panel opens at the she
   expect(commandAction("refresh:x")).toBe("refresh");
   // show opens and never closes (the oldest-ask jump); it has no palette entry.
   expect(commandAction("show")).toBe("show");
+  expect(commandAction("parked")).toBe("parked");
   expect(commandAction("run")).toBeNull();
   const tree = (side: object) => ({ id: "root", children: [{ id: "sidebar", ...side }] });
   expect(panelSpot(tree({ size: { px: 268 } }))).toEqual({ x: 276, y: 54 });
@@ -242,11 +243,13 @@ test("astrolabe-asks: three copies, two commands, and the panel opens at the she
   expect(panelSpot(banner(true))).toEqual({ x: 276, y: 54 });
   const huge = { id: "root", children: [{ id: "sidebar", size: { px: -40 } }, { id: "trouble-banner", size: { px: 99999 } }] };
   expect(panelSpot(huge)).toEqual({ x: 8, y: 254 });
+  // The tray: right of the sidebar, asked for below the window, which the app moves up to fit.
+  expect(traySpot(tree({ size: { px: 268 } }))).toEqual({ x: 276, y: 100000 });
   expect(panelOpen({ id: "o3" })).toBe("o3");
   expect(panelOpen({ closedAt: 5 })).toBeNull();
   expect(panelOpen(null)).toBeNull();
   const manifest = JSON.parse(await readFile(here("mods/astrolabe-asks/mod.json"), "utf8"));
-  expect(manifest.commands.map((c: any) => c.command)).toEqual(["astrolabe-asks.open", "astrolabe-asks.refresh"]);
+  expect(manifest.commands.map((c: any) => c.command)).toEqual(["astrolabe-asks.open", "astrolabe-asks.parked", "astrolabe-asks.refresh"]);
 });
 
 test("astrolabe-asks: the Asks row sits under the sidebar lists, above the foot, and runs in the background", async () => {
@@ -293,6 +296,14 @@ test("astrolabe-asks: an approval is drawn only as the native card, named by id,
   const rows = await readFile(here("mods/astrolabe-asks/rows.js"), "utf8");
   expect(src).toContain("approvalCard(a.id)");
   expect(src.match(/approvalCard\(/g)?.length).toBe(1);
+  const tray = await readFile(here("mods/astrolabe-asks/tray.js"), "utf8");
+  expect(tray).not.toMatch(/approvalCard|herdr-native|askAnswer|reviewAnswer|\bexec\(|\bhc\(/);
+  // Each one is drawn whole, before any row, whatever is open.
+  expect(tray.indexOf("for (const a of relay.approvals) add(this.view.approval(a));")).toBeGreaterThan(0);
+  expect(tray.indexOf("for (const a of relay.approvals)")).toBeLessThan(tray.indexOf("groups.hot.forEach(addItem)"));
+  // No key ends, answers or approves: they move, open a row, bring one back or close.
+  const keys = tray.slice(tray.indexOf("  key(e, cx) {"), tray.indexOf("  section(t, id"));
+  expect(keys).not.toMatch(/run\(|\.end\(|\.answer|sendTyped|approve/i);
   for (const word of ["astrolabeResolve", "option_label", "astrolabe-ctl", "operator.sock", "\"deny\""]) {
     expect(`${word}: ${src.includes(word) || rows.includes(word)}`).toBe(`${word}: false`);
   }

@@ -1190,7 +1190,9 @@ export default class Agents extends View {
       this.scroll.scroll_to_item(shownAt);
     }
 
-    const parked = collapsed ? 0 : parkedCount(all, panes(), shared("parked-end.ended"));
+    const parked = collapsed ? 0 : parkedCount(all, panes(), shared("parked-end.ending"));
+    const tray = shared("astrolabe.asks.open"); // the tray these rows open (astrolabe-asks): its row is lit
+    const parkedOpen = Boolean(tray?.id) && tray.tab === "parked";
     // FORK(update-line): a waiting build's "Quit to update" runs the pill's Restart (app.update);
     // "What's new" opens the notes and clears the line.
     const update = updateState(shared("fork.updated"), shared("fork.update_ready"), layoutOptions());
@@ -1292,7 +1294,8 @@ export default class Agents extends View {
           .when(inSight.length > 0, (strip) => strip.child(button("picks-actions", () => batchMenu(inSight[0])).child("Actions…")))
           .child(button("picks-clear", (_e, cx) => clearPicks(cx)).child("Clear")));
       })
-      .when(!skin && parked > 0, (el) => el.child(
+      // Ended agents aren't counted, but the row still leads to them.
+      .when(!skin && !collapsed && (parked > 0 || (shared("parked-end.ended") ?? []).length > 0), (el) => el.child(
         h_flex()
           .id("parked-row")
           .mx(8)
@@ -1311,7 +1314,7 @@ export default class Agents extends View {
           .hover(liftText(t)).active(sink)
           .on_click(() => go({ kind: "parked" }))
           .child(div().flex_1().child("Parked"))
-          .child(div().text_size(TEXT.meta).text_color(t.dim).child(String(parked))),
+          .when(parked > 0, (row) => row.child(div().text_size(TEXT.meta).text_color(t.dim).child(String(parked)))),
       ))
       .when(Boolean(update), (el) => el.child(collapsed ? updateDot(t, update, updateAct) : updateLine(t, update, updateAct)))
       .when(Boolean(skin) && !collapsed, (el) => el
@@ -1319,7 +1322,7 @@ export default class Agents extends View {
         // are the sidebar's foot, under one line.
         .child(div().mx(8).h(1).flex_none().bg(t.border))
         .child(h_flex().id("parked-row").mx(8).mt(4).mb(2).px(8).h(34).flex_none().rounded(RADIUS.card).items_center().gap(8).text_color(t.foreground)
-          .cursor_pointer().hover(lift(t)).active(sink)
+          .cursor_pointer().when(parkedOpen, (row) => row.bg(t.selected)).hover(lift(t)).active(sink)
           .on_click(() => go({ kind: "parked" }))
           .child(div().flex_1().child("Parked"))
           .when(parked > 0, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(String(parked))))))

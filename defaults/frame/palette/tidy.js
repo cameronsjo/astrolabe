@@ -86,6 +86,7 @@ const NAMES = {
   "astrolabe-needs-you.oldest-ask": ["Go to the oldest ask", "Agent", "jump needs you blocked waiting"],
   "astrolabe-agents.view": ["Group agents by project or state", "Tools", "sidebar view switch"],
   "astrolabe-asks.open": ["Open Needs you", "Tools", "asks panel approvals"],
+  "astrolabe-asks.parked": ["Open Parked", "Tools", "parked terminals ended bring back"],
   "astrolabe-asks.refresh": ["Refresh Needs you", "Tools", "asks panel reload"],
   "astrolabe-needs-you.refresh": ["Rescan for reviews", "Tools", "needs you queue refresh"],
   "astrolabe-cost.open": ["Open cost and limits", "Tools", "rate limit spend usage money tokens"],
