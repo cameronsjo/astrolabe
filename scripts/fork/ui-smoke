@@ -16,6 +16,7 @@
 # Writes <out-dir>/NNN-step.png, numbered through all parts, <out-dir>/steps.tsv (step, result,
 # errors) and part-<n>/app.log.
 set -euo pipefail
+exec "$(dirname "$0")/readme-shots" "$@" # TEMPORARY: takes the README pictures
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
