@@ -771,6 +771,12 @@ appearance dark
 setup app.theme '{"name":"astrolabe-dark"}'
 setup app.theme '{"name":"artificer-dark"}'
 setup app.theme '{"name":"artificer-light"}'
+# FORK(held-close): a person closes a space (its last tab: the app asks), it is held with its
+# agent still running, and Undo brings it back. Keys, not `app do`: a script's close ends at once.
+setup space.new "{\"name\":\"gamma\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"held close\"]}"
+step held-close-asks - key w Control_L Shift_L                                 # tab.close on a space's last tab asks
+step held-space - key Return                                                   # held: toast with Undo, "Held 1" in the footer
+step held-undo - key t Control_L Alt_L Shift_L                                 # held.reopen: gamma is back, same terminal
 
 app ls >"$out/ls.json" 2>&1 || true
 # Last: on the main layout (no Asks panel) the Needs you pane lists the review items as cards.

@@ -31,13 +31,13 @@ pub const COMMANDS: &[Command] = &[
     // What exists.
     cmd("space.new", &[opt("name"), opt("folder"), opt("tab"), opt("argv"), opt("task"), opt("machine"), opt("focus")],
         "Make a space: its name (default: none, so it's called after where its first terminal is), the folder its terminals start in (default: the focused terminal's), its first tab's name (default: none, so it's called by its number), optionally an agent (argv) and its first message (task), and the machine it lives on (`hc machine ls`; default the focused space's machine for keys and clicks, this computer for scripts; empty string: this computer; its terminals start in that machine's home unless folder). It is shown at once; focus false keeps the shown space and tab (with no space shown, the new space is shown)."),
-    cmd("space.close", &[opt("id"), opt("confirmed")], "Close a space and end its terminals (asks first unless confirmed)."),
+    cmd("space.close", &[opt("id"), opt("confirmed")], "Close a space and end its terminals (asks first unless confirmed). When the person answers that question, the space is held instead: its terminals keep running for `hold_close_s` (default 10 minutes) and `held.reopen` brings it back; then they end. A close passing confirmed: true ends them now."), // FORK(held-close): held, not ended, for a person
     cmd("space.rename", &[opt("id"), opt("name")], "Rename a space (asks the person when no name; an empty name: called after where its first terminal is again)."),
     cmd("space.move", &[req("id"), req("index")], "Move a space to a position (1 = first)."),
     // FORK(caller): note caller-pane default for tab.new, pane.split, terminal.open, terminal.keep, browser.open.
     cmd("tab.new", &[opt("name"), opt("space"), opt("folder"), opt("argv"), opt("task"), opt("mod"), opt("props"), opt("focus")],
         "Make a tab in a space (default: the caller's space when run via `herdr-app do` from a Herdr terminal, else the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new)."),
-    cmd("tab.close", &[opt("id"), opt("confirmed")], "Close a tab and end its terminals."),
+    cmd("tab.close", &[opt("id"), opt("confirmed")], "Close a tab and end its terminals. Closed by the person (a key, a click, a menu) without confirmed: true, the tab is held instead: its terminals keep running for `hold_close_s` (default 10 minutes) and `held.reopen` brings it back; then they end. Agents and scripts, and any close passing confirmed: true, end them now."), // FORK(held-close): held, not ended, for a person
     cmd("tab.rename", &[opt("id"), opt("name")], "Rename a tab (asks the person when no name; an empty name: called by its number again)."),
     cmd("tab.move", &[opt("id"), opt("index"), opt("by")], "Move a tab (the active one if no id) to a position in its space (1 = first), or `by` places left (-) or right (+), wrapping."),
     // FORK(spaces): run by src/window/fork_spaces.rs.
@@ -139,6 +139,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("terminal.paste", &[], "Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it)."),
     cmd("terminal.paste_image", &[], "Ctrl+V: the clipboard's image as a file on the focused terminal's machine, when that's another one; on Windows, paste clipboard text; otherwise Ctrl+V goes to the terminal."),
     cmd("terminal.search", &[], "Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal."),
+    // FORK(held-close): run by src/window/fork_held.rs.
+    cmd("held.reopen", &[opt("id")], "Reopen a closed space or tab that is still held (its tab tree and terminals, same addresses). No id: the newest; the person gets a list when several are held. `herdr-app ls` lists them under `held`."),
     // FORK(attention): run by src/window/fork_attention.rs.
     cmd("agent.dismiss", &[req("terminal")], "Put away an agent's error, or the note that it stopped waiting on you, so it leaves Needs you for Idle; an error in a later turn needs you again. Approvals and questions are answered in the agent."),
     cmd("agent.focus", &[req("terminal")], "Show an agent (sub-agents too)."),

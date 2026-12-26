@@ -81,7 +81,7 @@ export class Tray {
     const tab = this.tab();
     const inbox = this.view.inbox();
     const ending = shared("parked-end.ending");
-    const parked = parkedRows(terminals(), panes(), ending, home());
+    const parked = parkedRows(terminals(), panes(), ending, home(), shared("fork.held")); // FORK(held-close)
     this.rows = [];
     if (tab === "needs") this.arrived(inbox);
     const body = tab === "parked" ? this.parked(t, parked, ending) : this.needs(t, inbox, parked.length);
@@ -123,7 +123,7 @@ export class Tray {
   // Both lists in one, for Home: what needs you, then Parked, folded to a line.
   home(t, inbox) {
     const ending = shared("parked-end.ending");
-    const running = parkedRows(terminals(), panes(), ending, home());
+    const running = parkedRows(terminals(), panes(), ending, home(), shared("fork.held")); // FORK(held-close)
     const n = running.length + endedRows(shared("parked-end.ended"), terminals(), ending, home()).length;
     // The Parked command (astrolabe-asks.parked) shows the list; a fold after it holds.
     const asked = shared("astrolabe.asks.parked") ?? null;

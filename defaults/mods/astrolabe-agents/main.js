@@ -17,6 +17,7 @@ import { look, projectHue, star, statusMark, stepLine } from "./parts.js"; // FO
 import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
 import { RowDrag, pickFill } from "./drag.js"; // FORK(tab-batch): rows dragged onto a project
 import { STEPS_KEY, STEPS_EVERY_MS, pollSteps } from "./steps.js"; // FORK(astrolabe-steps)
+import { heldLabel, heldLine, heldDot } from "./held.js"; // FORK(held-close): the foot's Held line
 
 // FORK(tab-batch): the most the tab menu's popup takes; it is as tall as its items (that mod's mod.json says the same).
 const BATCH_MENU_H = 460;
@@ -1187,6 +1188,9 @@ export default class Agents extends View {
       this.scroll.scroll_to_item(shownAt);
     }
 
+    // FORK(held-close): closed spaces and tabs still held; Reopen brings back the newest, or lists them.
+    const held = heldLabel(shared("fork.held"));
+    const heldAct = () => run("held.reopen");
     // FORK(update-line): a waiting build's "Quit to update" runs the pill's Restart (app.update);
     // "What's new" opens the notes and clears the line.
     const update = updateState(shared("fork.updated"), shared("fork.update_ready"), layoutOptions());
@@ -1294,6 +1298,7 @@ export default class Agents extends View {
           .child(act("picks-clear", (_e, cx) => clearPicks(cx)).px(4).text_color(t.dim).tooltip("Done picking").accessibility_label("Done picking").child(svg("mods/workspace-chrome/x.svg").size(12).flex_none().text_color(t.dim))));
       })
       .when(Boolean(update), (el) => el.child(collapsed ? updateDot(t, update, updateAct) : updateLine(t, update, updateAct)))
+      .when(Boolean(held), (el) => el.child(collapsed ? heldDot(t, held, heldAct) : heldLine(t, held, heldAct))) // FORK(held-close)
       // The line over the sidebar's foot: the Needs you row under it is astrolabe-asks'.
       .when(Boolean(skin) && !collapsed, (el) => el.child(div().mx(8).h(1).flex_none().bg(t.border)))
       .when(collapsed, (el) =>

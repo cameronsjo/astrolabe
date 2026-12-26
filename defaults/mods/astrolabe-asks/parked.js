@@ -22,12 +22,15 @@ const about = (program, cwd, home) => {
 
 // The running ones → [{ id, status, shell, kids, title, sub }]. `ending`: shared `parked-end.ending`; an
 // agent in its last seconds is listed as ended already.
-export function parkedRows(terminals, panes, ending, home) {
+// FORK(held-close): `held` is shared "fork.held": a listed hold's terminals come back with held.reopen;
+// one whose hold is lost (held.json gone) shows here, so it never runs unseen.
+export function parkedRows(terminals, panes, ending, home, held = null) {
+  const holding = new Set(listed(held?.items).flatMap((i) => i.terminals ?? []));
   const shown = new Set(listed(panes).map((p) => p.terminal).filter(Boolean));
   const all = listed(terminals);
   const parents = new Set(all.map((t) => t.parent).filter(Boolean));
   return all
-    .filter((t) => idOf(t) && local(idOf(t)) && live(t) && !shown.has(idOf(t)) && !ending?.[idOf(t)])
+    .filter((t) => idOf(t) && local(idOf(t)) && live(t) && !shown.has(idOf(t)) && !ending?.[idOf(t)] && !holding.has(idOf(t)))
     .map((t) => ({
       id: idOf(t), status: t.status ?? null, shell: t.program?.shell === true, kids: parents.has(idOf(t)),
       title: clean(t.name || t.template || t.title || t.program?.name || idOf(t), 80),

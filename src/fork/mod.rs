@@ -17,6 +17,7 @@ pub mod astrolabe_requester;
 pub mod astrolabe_session;
 pub mod hardware;
 pub mod harness_alerts;
+pub mod held_close; // FORK(held-close)
 pub mod attention;
 pub mod ask_host; // FORK(ask-answer)
 pub mod bold;
