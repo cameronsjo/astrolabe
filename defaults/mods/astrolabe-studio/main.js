@@ -779,11 +779,13 @@ export default class Studio extends View {
         go: (who, way, cx) => this.bring(who, way.id, cx, (cx) => { if (this.open === open && this.node(id) && this.node(way.id)) { this.edit(moved(this.board, id, way), cx); if (this.live && (this.sel === id || !this.sel)) this.sel = way.id; } }) } });
   }
 
-  // The head's button: it names the part Claude would start on, and picks it.
+  // The head's button: it names the part Claude would start on, and picks it. A start on another board leaves it
+  // pressable: the press then says what is still under way.
   startButton(crew, narrow) {
-    if (this.starting) return { label: "Starting…", busy: true };
+    const named = (id) => { const n = this.node(id); return `“${tidy(n?.label, narrow ? 10 : 20) || partOf(n?.kind, this.extra).label}”`; };
+    if (this.starting?.file === this.open.file) return { label: `Starting${narrow ? "" : ` on ${named(this.starting.id)}`}…`, busy: true };
     const node = startsOn(this.board, this.sel, crew);
-    return node && { label: narrow ? "Start Claude" : `Start Claude on “${tidy(node.label, 20) || partOf(node.kind, this.extra).label}”`, busy: false, onClick: (cx) => { this.sel = node.id; this.start(node.id, cx); } };
+    return node && { label: `Start ${narrow ? "" : "Claude "}on ${named(node.id)}`, busy: false, onClick: (cx) => { this.sel = node.id; this.start(node.id, cx); } };
   }
 
   hueOf(t) { const colors = shared("space.colors"); return (space) => spaceHue(t, space, colors) ?? look(t)?.hues[0] ?? t.accent; }
@@ -804,7 +806,7 @@ export default class Studio extends View {
     const title = board ? tidy(board.board.title, LIMITS.title) || this.open.file : this.open?.file ?? "Studio";
     root.child(head(t, { title, open: this.menu === "boards", undo: !this.live && (this.open?.past.length ?? 0) > 0, fit: board ? this.view !== null : null,
       start: crew && this.startButton(crew, width < 560),
-      send: board && agent ? { label: this.sending ? "Sending…" : `Send to ${agent.brand}`, busy: this.sending, onClick: (cx) => this.send(cx) } : null,
+      send: board && agent ? { label: this.sending ? "Sending…" : this.live && width < 560 ? "Send" : `Send to ${agent.brand}`, busy: this.sending, onClick: (cx) => this.send(cx) } : null,
       live: this.live, narrow: width < 560, onLive: (on, cx) => this.setLive(on, cx), onBoards: (cx) => this.toggleBoards(cx), onUndo: (cx) => this.undo(cx), onFit: (cx) => { this.view = null; cx.notify(); } }));
     const stage = div().id("studio-stage").relative().flex_1().min_h(0).w_full().overflow_hidden()
       .on_size_change((size, cx) => { this.size = { width: size.width / z, height: size.height / z }; cx.notify(); });

@@ -652,6 +652,7 @@ test("live: the work goes on along a wire, or back, and lights the wires it went
 test("live: with nothing picked, Claude starts on the first part, left to right, that has work and nobody on it", () => {
   const b = sample(), on = (sel: string | null, crew: string[] = [], board = b) => L.startsOn(board, sel, new Map(crew.map((id) => [id, [1]])))?.id ?? null;
   expect([on(null), on(null, ["idea"]), on(null, [], B.setNode(b, "idea", { state: "done" }))]).toEqual(["idea", "spec", "spec"]);
+  expect(on(null, [], { ...b, nodes: [...b.nodes].reverse() })).toBe("idea"); // by place, not by the file's order
   // A picked part wins, unless someone is on it.
   expect([on("merge"), on("merge", ["merge"]), on("gone")]).toEqual(["merge", "idea", "idea"]);
   // A box, a note and what waits for you are only started on when picked.
@@ -732,6 +733,32 @@ test("pane: Live offers only agents on this computer, and a late start says so o
   expect([crew.ran, p.view.said.text]).toEqual([[], "Not started: the board isn't saved yet."]);
   const was = p.view.open; p.view.open = { ...was, file: "other", board: was.board }; p.view.tell(was, "late");
   expect(p.view.trouble).toContain(": late");
+  crew.agents = [];
+});
+
+test("pane: Live's head names the part Claude starts on, picks it, and is busy only on that board", async () => {
+  const tick = () => new Promise((done) => setTimeout(done, 5));
+  crew.agents = [claude({ address: "t8", title: "Other", labels: {} })]; crew.sent = []; crew.ran = [];
+  const p = await pane();
+  expect(p.draw()).toContain("Undo");
+  p.press("studio-mode-live");
+  expect(p.draw()).not.toContain("Undo");
+  p.view.size = { width: 420, height: 700 };
+  expect(p.draw()).toContain("Start on “idea”"); // short, but still says where
+  p.view.size = { width: 900, height: 700 };
+  p.press("studio-start");
+  expect(p.view.sel).toBe("idea"); // nothing was picked before the press
+  const said = p.draw();
+  expect(said).toEqual(expect.arrayContaining(["Starting on “idea”…", "Claude is starting here."]));
+  expect(said).not.toContain("Bring one over");
+  p.press("studio-start");
+  await tick();
+  expect(crew.ran).toHaveLength(1);
+  // Another board isn't busy, and a press there says what is.
+  p.view.starting = { file: "other", id: "x", name: "Elsewhere" };
+  expect(p.draw()).toContain("Start Claude on “idea”");
+  p.press("studio-start");
+  expect([crew.ran.length, p.view.said.text]).toEqual([1, "Claude is still starting on Elsewhere. Try again in a moment."]);
   crew.agents = [];
 });
 
