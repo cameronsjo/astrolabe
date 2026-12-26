@@ -592,6 +592,7 @@ impl ApprovalQueue {
             shown_versions: SHOWN_VERSIONS.to_vec(),
             deny_reason: true,
             option_allow: true,
+            acp_presets: None,
         }
     }
 }
