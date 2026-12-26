@@ -140,7 +140,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("terminal.paste_image", &[], "Ctrl+V: the clipboard's image as a file on the focused terminal's machine, when that's another one; on Windows, paste clipboard text; otherwise Ctrl+V goes to the terminal."),
     cmd("terminal.search", &[], "Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal."),
     // FORK(held-close): run by src/window/fork_held.rs.
-    cmd("held.reopen", &[opt("id")], "Reopen a closed space or tab that is still held (its tab tree and terminals, same addresses). No id: the newest; the person gets a list when several are held. `herdr-app ls` lists them under `held`."),
+    cmd("held.reopen", &[opt("id"), opt("ids")], "Reopen a closed space or tab that is still held (its tab tree and terminals, same addresses), or every hold in `ids`. No id: the newest; the person gets a list when several are held. `herdr-app ls` lists them under `held`."),
+    cmd("tab.end", &[req("ids")], "Close the person's tabs together, after a dialog of a mod's own asked them: `ids` is a list of tab ids. They are held as `tab.close` holds one, a space losing every tab goes whole, and one toast undoes it all. Tabs on another machine, or with `hold_close_s` 0, end their terminals now. Agents and scripts use `tab.close`. Refused on the control socket."),
     // FORK(attention): run by src/window/fork_attention.rs.
     cmd("agent.dismiss", &[req("terminal")], "Put away an agent's error, or the note that it stopped waiting on you, so it leaves Needs you for Idle; an error in a later turn needs you again. Approvals and questions are answered in the agent."),
     cmd("agent.focus", &[req("terminal")], "Show an agent (sub-agents too)."),
