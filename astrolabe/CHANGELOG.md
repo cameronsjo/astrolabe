@@ -66,6 +66,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 - `state.json` is no longer rewritten when only an item's countdown would change.
 - A session-scope egress grant for the session's current child is recorded before the allow is written to the requester, and the relay waits up to 1 s for `state.json` to list it. An allow that could not be written takes its grant back, unless another delivered answer allowed the same host (CAM-2594).
 - `sessions.json` rows whose `sessionId` fails the client session-id check are dropped on load like other unreadable rows: logged, the original file set aside, the other rows kept (CAM-2594).
+- Each `state.json` and `sessions.json` write cloned, sorted and serialized every session the relay ever made, under its state lock, so a turn's relay CPU grew with the account: 4.4 ms at 300 sessions, 34 ms at 3,000, 138 ms at 10,000. The relay now keeps each session's serialized `state.json` entry and registry row and rebuilds only those that changed (and those of live children), and the writer thread joins the kept pieces, so the lock holds no whole-file copy: 1.5, 3.1 and 7.6 ms. A prompt that restarts a session holds its `starting` write up to 40 ms, so the prompt's `working` write a few milliseconds later carries both (the app draws `starting` as working): 2 `state.json` and 3 `sessions.json` writes per such turn instead of 3 and 4. The files' bytes are unchanged.
 
 ### Removed
 
