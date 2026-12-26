@@ -356,7 +356,7 @@ sleep "$settle"
 "$sandbox" click 1000 781 >/dev/null 2>&1 || true
 step doc-pane                                                                  # 7, narrow
 setup pane.close
-# Wide, with more tabs than the row holds, in Split: + lists the folder's docs, and each pick opens a tab.
+# Wide, with more tabs than the row holds, in Split: + asks which doc, and each one named opens a tab.
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/$long\"}}"
 sleep "$settle"
 step doc-look - click 1211 102                                                 # the Aa menu, over a doc with code
@@ -378,10 +378,13 @@ sleep 1
 pointer_or_sandbox click 900 660 >/dev/null 2>&1 || true
 step doc-size - key equal Control_L                                             # one more by the key: 18, and the app's own size stays
 "$sandbox" key 0 Control_L >/dev/null 2>&1 || true
-for at in "489 174" "691 208" "757 242" "757 276"; do  # the + button's x after each tab, the doc's row
-  "$sandbox" click "${at% *}" 64 >/dev/null 2>&1 || true
+step doc-picker - click 489 64                                                 # +: the docs to open, by title
+for at in "- retry-plan" "691 ideas" "757 release-notes" "757 session-tokens"; do  # the + button's x after each tab, words of the doc
+  [[ $at == -* ]] || "$sandbox" click "${at% *}" 64 >/dev/null 2>&1 || true  # the first is open already
   sleep 1
-  "$sandbox" click 600 "${at#* }" >/dev/null 2>&1 || true
+  "$sandbox" type "${at#* }" >/dev/null 2>&1 || true
+  sleep 1
+  "$sandbox" key Return >/dev/null 2>&1 || true
   sleep 1
 done
 step doc-tabs - click 1165 102
@@ -422,7 +425,9 @@ step doc-marks-list - click 1122 138                                           #
 # Another doc in front: the tab just left, still unread, has a dot.
 "$sandbox" click 403 64 >/dev/null 2>&1 || true
 sleep 1
-step doc-tab-dot - click 600 174
+"$sandbox" type "hard things" >/dev/null 2>&1 || true                           # a title, not a file name
+sleep 1
+step doc-tab-dot - key Return
 setup tab.close
 fi
 if [[ $only == 2 ]]; then # ---- part 2: the working panes, asks and reviews ----

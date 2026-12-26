@@ -134,7 +134,7 @@ async function loadDocClass(overrides: {
   const plan = await import(new URL("../../defaults/mods/astrolabe-doc/plan.js", import.meta.url).href);
   const fold = await import(new URL("../../defaults/mods/astrolabe-doc/fold.js", import.meta.url).href);
   const picks = await import(new URL("../../defaults/mods/astrolabe-doc/picks.js", import.meta.url).href);
-  const env = { OtherTabs: class { look() {} }, ...ui, ...overrides.ui, ...herdr, ...doc, ...epub, ...fold, ...picks, cut: plan.cut, localStorage };
+  const env = { OtherTabs: class { look() {} }, Picker: class { start() {} focus() {} }, ...ui, ...overrides.ui, ...herdr, ...doc, ...epub, ...fold, ...picks, cut: plan.cut, localStorage };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
   const view = new Doc();
   const pending: Promise<unknown>[] = [];
@@ -943,7 +943,7 @@ describe("EPUB/PDF pure helpers and link routing", () => {
       "Comment on books/a.epub (Chapter 2 — Second Chapter):\n> Line one\n\nCheck this"
     );
 
-    const recent = recentDocs("20 /docs/a.md\n50 /books/b.epub\n40 /docs/c.pdf\n10 /docs/d.txt\n");
+    const recent = recentDocs("20 /docs/a.md\n50 /books/b.epub\n40 /docs/c.pdf\n10 /docs/d.txt\n").map((d) => d.file);
     expect(recent).toEqual(["/books/b.epub", "/docs/c.pdf", "/docs/a.md"]);
   });
 

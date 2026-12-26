@@ -213,12 +213,12 @@ export function commentMessage(path, highlight, comment) {
 // The message Approve plan sends: a plain chat message, never an answer to a harness prompt.
 export const approveMessage = (path) => `Plan approved: ${clean(path)}. Go ahead.`;
 
-// The markdown files a bare Doc pane offers, newest first: one "<mtime> <path>" per line.
+// The docs a list command found, [{ time, file }] with `time` in seconds, newest first: one "<mtime> <path>" per line.
 export function recentDocs(stdout, limit = 40) {
   return stdout.split("\n").filter(Boolean).map((row) => {
     const at = row.indexOf(" ");
     return { time: Number(row.slice(0, at)), file: row.slice(at + 1) };
-  }).filter((r) => Number.isFinite(r.time) && DOC.test(r.file)).sort((a, b) => b.time - a.time).slice(0, limit).map((r) => r.file);
+  }).filter((r) => Number.isFinite(r.time) && DOC.test(r.file)).sort((a, b) => b.time - a.time).slice(0, limit);
 }
 
 // Tabs: the docs open in one pane, as absolute paths, and which one shows. `where` is "here"
