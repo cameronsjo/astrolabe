@@ -216,6 +216,47 @@ test("folio: a piece the folder watch missed shows within a minute", async () =>
   expect(p.ids).toContain("folio-item-wait");
 });
 
+const ask = (id: string, seq: number) => JSON.stringify({ id, seq });
+
+test("folio: a piece an agent asks for opens in the pane that is up, once", async () => {
+  const files: Record<string, string> = { ...FILES, "open.json": ask("crew", 5) }, p = await pane(files);
+  p.draw(); await p.rest();
+  expect(p.view.selectedId).toBe("wait"); // asked before this pane opened
+  files["open.json"] = ask("crew", 6);
+  await p.view.reload(p.cx);
+  expect(p.view.selectedId).toBe("wait"); // not until it draws
+  p.draw(); await p.rest(); p.draw();
+  expect(p.words).toContain("North: 14.");
+  // The same request again leaves the piece picked since then.
+  p.clicks.get("folio-item-wait")({}, p.cx); await p.view.reload(p.cx); p.draw(); await p.rest();
+  expect(p.view.selectedId).toBe("wait");
+});
+
+test("folio: only the Folio pane on screen moves", async () => {
+  const files: Record<string, string> = { ...FILES }, p = await pane(files), hidden = new p.view.constructor();
+  hidden.init({}, p.cx); await p.rest();
+  files["open.json"] = ask("crew", 6);
+  await hidden.reload(p.cx); await p.view.reload(p.cx);
+  p.draw(); await p.rest();
+  hidden.render(); await p.rest(); // its tab comes up later
+  expect([p.view.selectedId, hidden.selectedId]).toEqual(["crew", "wait"]);
+});
+
+test("folio: a piece asked for shows over a kind or a search that hid it, and one just published is found", async () => {
+  const files: Record<string, string> = { ...FILES }, p = await pane(files);
+  p.draw(); p.clicks.get("folio-kind-brief")({}, p.cx);
+  files["open.json"] = ask("crew", 1); await p.view.reload(p.cx); p.draw(); await p.rest(); p.draw();
+  expect([p.view.kind, p.view.selectedId]).toEqual(["all", "crew"]);
+  p.clicks.get("folio-find")({}, p.cx); p.box.text = "crew"; p.box.change({ value: "crew" }, p.cx);
+  files["index.json"] = JSON.stringify({ items: [...SHELF.items, { id: "z", kind: "note", title: "Zebra", version: 1, updatedAtMs: 1 }] });
+  files["z.md"] = "Stripes."; files["open.json"] = ask("z", 2);
+  await p.view.readRequest(p.cx); p.draw(); await p.rest(); p.draw();
+  expect([p.view.finding, p.box.text, p.words.includes("Stripes.")]).toEqual([false, "", true]);
+  // A piece that isn't on the shelf changes nothing.
+  files["open.json"] = ask("gone", 3); await p.view.reload(p.cx); p.draw(); await p.rest();
+  expect(p.view.selectedId).toBe("z");
+});
+
 test("folio: how old a piece is, in words", async () => {
   const { ago } = await pane(), now = new Date(2026, 11, 26, 12).getTime(), min = 60_000;
   expect([0, now, now - 5 * min, now - 3 * 60 * min, new Date(2026, 11, 23).getTime(), new Date(2025, 0, 2).getTime()].map((ms) => ago(ms, now)))

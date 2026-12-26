@@ -1483,7 +1483,7 @@ Added 2026-12-26. The Doc, Diff and Queue panes have the same two rows as a brow
 - Doc: Copy moved into ⋯. The zoom levels have no bar of their own, and a narrow pane has its views under ⋯.
 - Diff: the three ways to review, GitHub and Merge are in the second row. Merge's second press names the branch it goes into, since a narrow row may cut it. The bottom bar keeps what GitHub says and Ask agent to fix.
 - Queue: the states are in the second row. Start next hands Claude the first ready task that has a spec, as that row's Claude button does, and never one already sent from this pane. It rests for 3 s after a press, and is absent when there is nothing to start.
-- Folio (added 2026-12-26): which piece is open, then the kinds on the shelf, Find and Open in Doc. Find takes the kinds' place while it is open. A narrow pane shows the shelf, or one piece with a way back. The shelf looks every 5 s for its folder until an agent publishes the first piece, so an open pane fills by itself.
+- Folio (added 2026-12-26): which piece is open, then the kinds on the shelf, Find and Open in Doc. Find takes the kinds' place while it is open. A narrow pane shows the shelf, or one piece with a way back. The shelf looks every 5 s for its folder until an agent publishes the first piece, so an open pane fills by itself. When an agent opens a piece and a Folio pane is already up (`open.json`, `CAM-3692`), that pane shows it, clearing a kind or a search that hides it. Every Folio pane reads the request, and the first one drawn answers it, so one in another tab keeps its place.
 
 ## Home as a tab (`FORK(astrolabe-tabs)`, `FORK(astrolabe-home)`)
 
