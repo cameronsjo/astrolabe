@@ -341,9 +341,11 @@ const MAX_LABEL = 24;
 const MAX_TEXT = 600;
 const MAX_ITEMS = 8;
 
-// `[words](address)`, whose address may hold one pair of parentheses, or a bare https address.
+// `[words](address)`, whose address may hold one pair of parentheses, or a bare https address,
+// which may hold pairs of either bracket (`?ids[]=1`).
 const ADDRESS = String.raw`(?:[^\s()]|\([^\s()]*\))+`;
-const BARE = String.raw`https:\/\/(?:[^\s()<>[\]"\`]|\([^\s()<>[\]"\`]*\))+`;
+const CHAR = "[^\\s()<>[\\]\"`*]";
+const BARE = String.raw`https:\/\/(?:${CHAR}|\(${CHAR}*\)|\[${CHAR}*\])+`;
 const LINK = new RegExp(String.raw`\[([^\[\]]+)\]\((${ADDRESS})\)|${BARE}`, "g");
 const MARKS = new RegExp(String.raw`(\]\(${ADDRESS}\)|${BARE})|\*\*|__|${"`"}`, "g");
 
@@ -354,8 +356,13 @@ function plain(s, max) {
   const chars = [...t];
   if (chars.length <= max) return t;
   let end = chars.slice(0, max - 1).join("").length;
-  for (const m of t.matchAll(LINK)) if (m.index < end && m.index + m[0].length > end) end = m.index;
-  return `${t.slice(0, end).trimEnd()}…`;
+  let gap = "";
+  for (const m of t.matchAll(LINK)) {
+    const last = m.index + m[0].length;
+    if (m.index < end && last > end) end = m.index;
+    else if (t.slice(last, end).trim() === "" && last <= end) gap = " "; // or the … joins the address
+  }
+  return `${t.slice(0, end).trimEnd()}${gap}…`;
 }
 
 // A line of a recap with each link down to its words, for text that can't hold a link.
@@ -363,7 +370,7 @@ export const unlinked = (text) => text.replace(LINK, (m, words) => words ?? m);
 
 // A line of a recap as Markdown that can hold only words and https links: the model wrote it from
 // the session, so every other mark (an image, HTML, math, a heading, a list) shows as it is typed.
-// A link says where it goes when its words look like an address, so it can't name another site.
+// A link says where it goes when its words look like an address.
 export function linked(text) {
   // All of ASCII's punctuation, or the text view finds addresses of its own (`www.`, `a@b.c`) in the words.
   const words = (s) => s.replace(/[!-/:-@[-`{-~]/g, "\\$&");
@@ -373,13 +380,13 @@ export function linked(text) {
     const host = /^https:\/\/([^/?#\\@]+)(?:[/?#]|$)/.exec(url)?.[1]; // none with a name before an `@`: it could pass for the host
     if (!host) return words(label);
     const says = /^https?:\/\//i.test(label) ? words(url.replace(/^https:\/\//, ""))
-      : words(/:\/\/|[\p{L}\p{N}-]\.\p{L}{2,}/u.test(label) ? `${label} (${host})` : label);
+      : words(label !== host && /:\/\/|[\p{L}\p{N}-]\.\p{L}{2,}|:\d{2,5}\b|\d\.\d+\.\d+\.\d/u.test(label) ? `${label} (${host})` : label);
     return `[${says}](${target(url)})`;
   };
   let out = "", at = 0;
   for (const m of text.matchAll(LINK)) {
     const bare = m[1] === undefined;
-    const url = bare ? m[0].replace(/[.,;:!?'*_]+$/, "") : m[2]; // the sentence's marks, not the address's
+    const url = bare ? m[0].replace(/(__|[.,;:!?'])+$/, "") : m[2]; // the sentence's marks, not the address's
     out += words(text.slice(at, m.index)) + link(bare ? url : m[1], url);
     at = m.index + (bare ? url.length : m[0].length);
   }
@@ -415,7 +422,7 @@ export function parseRecap(text) {
   let lead = "";
   const items = [];
   for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
+    const line = raw.slice(0, 8192).trim();
     if (!line || /^#{1,6}\s/.test(line) || /^(-{3,}|\*{3,})$/.test(line)) continue;
     const bullet = /^(?:[-*+]|\d{1,2}[.)])\s+(.*)$/.exec(line);
     if (bullet) {

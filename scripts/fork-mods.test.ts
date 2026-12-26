@@ -2837,19 +2837,24 @@ test("astrolabe-timeline: a recap line holds words and https links, and every ot
   expect(seen("PR https://x.example/my_repo/3#a-1.")).toBe("PR [x.example/my_repo/3#a-1](https://x.example/my_repo/3#a-1).");
   expect(seen("<https://x.example/a>")).toBe("<[x.example/a](https://x.example/a)>");
   expect(seen("[A](https://x.example/A_(b))")).toBe("[A](https://x.example/A_(b))");
+  expect(seen("https://x.example/s?ids[]=1&n=2 https://x.example/Xc_")).toBe("[x.example/s?ids[]=1&n=2](https://x.example/s?ids%5B%5D=1&n=2) [x.example/Xc_](https://x.example/Xc_)");
+  expect(parseRecap("L\n- Merged **https://x.example/5** today")?.items[0].text).toBe("Merged https://x.example/5 today");
   // Words that look like an address say where the link goes, and one that hides its host is no link.
   expect(seen("[https://good.example/1](https://other.example/2)")).toBe("[other.example/2](https://other.example/2)");
   expect(seen("[good.example/login](https://other.example/2)")).toBe("[good.example/login (other.example)](https://other.example/2)");
+  expect(seen("[localhost:3000/a](https://other.example/2) [1.1.1.1](https://other.example/2) [other.example](https://other.example/2)"))
+    .toBe("[localhost:3000/a (other.example)](https://other.example/2) [1.1.1.1 (other.example)](https://other.example/2) [other.example](https://other.example/2)");
   expect(seen("[(https://good.example)](https://other.example/2)")).toBe("[(https://good.example) (other.example)](https://other.example/2)");
   expect(seen("[a](https://good.example@other.example/2)")).toBe("a");
   // Nothing in an address closes the link, opens math or an image, or is read as an entity.
   expect(linked("[a](https://x.example/$![)")).toBe("[a](https://x.example/%24%21%5B)");
   expect(linked("[a](https://x.example/?a=1&b=2)")).toBe("[a](https://x.example/?a=1\\&b=2)");
   expect(seen("https://www.x.example](https://other.example/)")).toBe("[www.x.example](https://www.x.example)]([other.example/](https://other.example/))");
-  // A cut leaves out the whole link it goes through.
+  // The mark of a cut never joins an address before it. A cut leaves out the whole link it goes through.
   for (const link of ["https://x.example/pull/1234567", "[A](https://x.example/A_(bcdefgh))"]) {
     expect(parseRecap(`${"y".repeat(280)} ${link} z ${"z".repeat(50)}`)?.lead).toBe(`${"y".repeat(280)}…`);
   }
+  expect(parseRecap(`${"y".repeat(272)} https://x.example/pull/12 and more words`)?.lead).toBe(`${"y".repeat(272)} https://x.example/pull/12 …`);
 });
 
 test("astrolabe-tabs: Web opens a blank person browser with only url, place and pane", async () => {
