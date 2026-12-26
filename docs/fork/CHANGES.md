@@ -737,6 +737,12 @@ Added 2026-12-05 (cameronsjo/herdr-app#159). The mod runtime cuts off a render o
 - Seam: the `render` field of `Budgets::default` picks 400 ms when `herdr-shell`'s `render-test-support` feature is on, marked `FORK(render-test-budget)`. That feature comes only from `herdr-app`'s `[dev-dependencies]`, so release and install builds (resolver 2) never see it; a dev binary from `cargo build --all-targets` does.
 - If upstream changes its budgets or measures CPU time instead of wall-clock time, take upstream's and drop the seam.
 
+## The style part of `gpui-kit.d.ts` is built once (`FORK(typings-once)`)
+
+Added 2026-12-25. herdr-shell writes `gpui-kit.d.ts` beside each mod it loads, and built the whole file again for each one. About 650 style methods made up most of that work: each is looked up, probed for its argument type and given its doc comment, from tables that never change while the app runs. In the unoptimized test build it took about half of the unit tests' CPU time. The style part is now built on first use and kept. The file is byte for byte the same (`tests/api_lock.rs` compares it with `api/gpui-kit.d.ts`).
+
+- Seam: `crates/herdr-shell/src/typings.rs`, one `static` in `declarations_with_components`.
+
 ## Panel bench (`FORK(panel-bench)`)
 
 Added 2026-12-22 (Linear CAM-3349). `scripts/fork/panel-bench` opens each Astrolabe panel beside an agent and measures the main thread at rest, while scrolling and while that agent streams, then counts what a relay write costs. How to run and read it: `docs/fork/panel-bench.md`. Fork-only files: `scripts/fork/panel-bench`, `scripts/fork/panel-bench-fixtures/`, `src/fork/panel_bench.rs`, `crates/herdr-shell/src/fork_bench.rs`, `.github/workflows/fork-panel-bench.yml`. The script reuses `scripts/bench.py` (its CPU, core and `do` helpers), so an upstream change to those names breaks it, not the app. Seams, one-line calls that do nothing unless `HERDR_APP_BENCH` is set: two in `src/bench.rs` (each frame's time, the writer's start), one in `src/files.rs` `next_change` (a watch woke), two in `crates/herdr-shell/src/engine/quickjs/mod.rs` `build_snapshot` (a mod's render began and ended) and the `mod` line for `fork_bench.rs`.
