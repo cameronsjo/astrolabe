@@ -5,13 +5,13 @@
 
 use crate::approvals::{
     ApprovalBinding, ApprovalQueue, Decision, PendingApproval, approval_response_frame,
-    check_shown, deny_reason_delivered, deny_response_frame, deny_response_frame_with, state_bytes,
+    check_shown, deny_reason_delivered, deny_response_frame, deny_response_frame_with,
 };
 use crate::auth::{PaneAuthStore, PaneScope};
 use crate::backfill;
 use crate::egress::{deny_response, egress_operator_response, egress_request_to_needs_you};
 use crate::event_log::{EventBus, EventLog, LoggedEvent, ReplayWindow, emit_event as log_and_broadcast};
-use crate::network::{ChildKey, NetworkLedger, Revoked, attribute_peer, session_entries};
+use crate::network::{ChildKey, NetworkLedger, Revoked, attribute_peer};
 use crate::peer_auth::{self, ApproverPolicy, PeerIdentity, decide_approver};
 use crate::phase::Observed;
 use crate::runtime::{
@@ -129,7 +129,13 @@ pub struct RelayState {
     /// The last snapshot handed to the `state.json` writer, countdowns zeroed. A write that
     /// would change only countdowns is skipped: the file's countdown is stale between writes
     /// anyway.
+    /// The last snapshot written, without its `sessions` (kept in `session_entries`) or
+    /// countdowns.
     last_state: Option<StateSnapshot>,
+    /// `state.json`'s `sessions` map, entry by entry.
+    session_entries: crate::state_file::SessionEntries,
+    /// An entry changed since `state.json` was last posted.
+    entries_unwritten: bool,
     /// Writes `state.json` on its own thread, so no fsync runs under the state lock; it
     /// retries a failed write every second (CAM-2820).
     pub state_writer: FileWriter,
@@ -237,39 +243,54 @@ fn lock(state: &SharedRelay) -> MutexGuard<'_, RelayState> {
 }
 
 impl RelayState {
-    /// The one `state.json` builder: pending items from the queue, and a `sessions` entry
-    /// per registry row from the registry, the live children, and the grant ledger. Takes the
-    /// runtime lock itself (state, then runtime), so a caller must not hold a runtime guard.
-    fn build_snapshot(&mut self) -> StateSnapshot {
-        let (children, spawned) = {
+    /// The one `state.json` builder: pending items from the queue (the snapshot it returns,
+    /// whose `sessions` is empty), and a `sessions` entry per registry row from the
+    /// registry, the live children, and the grant ledger, brought up to date in
+    /// [`Self::session_entries`]: true when an entry changed, an error when one could not be
+    /// serialized. Takes the runtime lock itself (state, then runtime), so a caller must not
+    /// hold a runtime guard.
+    fn build_snapshot(&mut self) -> (StateSnapshot, serde_json::Result<bool>) {
+        let mut changed = self.sessions.take_changed();
+        let children = {
             let rt = match self.runtime.lock() {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            (rt.live_children(), rt.spawned_sessions().clone())
+            for sid in rt.spawned_sessions() {
+                if self.network.note_spawn(sid) {
+                    changed.insert(sid.clone());
+                }
+            }
+            rt.live_children()
         };
-        for sid in &spawned {
-            self.network.note_spawn(sid);
-        }
+        let entries_changed =
+            self.session_entries
+                .update(&self.sessions, changed, &children, &self.network);
         let mut snap = self
             .approvals
             .snapshot(std::process::id(), self.port, Instant::now());
-        snap.sessions = session_entries(&self.sessions.list(), &children, &self.network);
         snap.acp_presets = Some(crate::acp::installed_presets());
-        snap
+        (snap, entries_changed)
     }
 
     /// Hands the current snapshot to the `state.json` writer thread. Never blocks on disk.
     fn write_state_file(&mut self) {
-        let snap = self.build_snapshot();
-        let key = without_countdowns(snap.clone());
-        if self.last_state.as_ref() == Some(&key) {
+        let (head, entries_changed) = self.build_snapshot();
+        // A failed entry counts as changed: the file is behind until it is written.
+        self.entries_unwritten |= !matches!(entries_changed, Ok(false));
+        let key = without_countdowns(head.clone());
+        if !self.entries_unwritten && self.last_state.as_ref() == Some(&key) {
             return;
         }
-        match state_bytes(&snap) {
-            Ok(bytes) => {
-                self.state_writer.post(bytes);
+        let bytes = match entries_changed {
+            Ok(_) => self.session_entries.file_parts(&head),
+            Err(e) => Err(e.into()),
+        };
+        match bytes {
+            Ok(parts) => {
+                self.state_writer.post_parts(parts);
                 self.last_state = Some(key);
+                self.entries_unwritten = false;
             }
             Err(e) => crate::relay_log!(
                 "[astrolabe-relay] state.json not written: could not serialize it. Path: {}, Error: {e}",
@@ -461,6 +482,8 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         sessions,
         network,
         last_state: None,
+        session_entries: Default::default(),
+        entries_unwritten: false,
         state_writer: FileWriter::start(config.state_dir.join("state.json"), "state.json"),
         runtime,
         auth: Arc::new(Mutex::new(PaneAuthStore::default())),
@@ -492,8 +515,9 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
     // write `state.json` at all fails to start.
     let (first_path, first_bytes) = {
         let mut st = lock(&state);
-        let snap = st.build_snapshot();
-        let bytes = state_bytes(&snap)?;
+        let (snap, entries) = st.build_snapshot();
+        entries?;
+        let bytes = crate::writer::concat(&st.session_entries.file_parts(&snap)?);
         st.last_state = Some(without_countdowns(snap));
         (st.state_writer.path().to_path_buf(), bytes)
     };

@@ -5,7 +5,7 @@
 //! [`RETRY`] until it works or newer bytes replace it.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -13,6 +13,35 @@ use std::time::{Duration, Instant};
 
 /// How often a failed write is tried again.
 pub const RETRY: Duration = Duration::from_secs(1);
+
+/// One piece of a file's bytes. A file goes to the writer as pieces written one after
+/// another, so pieces kept between writes (a registry row, a `state.json` entry) are shared
+/// with the writer thread rather than copied into one buffer under the state lock.
+#[derive(Debug, Clone)]
+pub enum Part {
+    Static(&'static [u8]),
+    Shared(Arc<[u8]>),
+    Owned(Vec<u8>),
+}
+
+impl AsRef<[u8]> for Part {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Part::Static(b) => b,
+            Part::Shared(b) => b,
+            Part::Owned(b) => b,
+        }
+    }
+}
+
+/// The bytes `parts` add up to.
+pub fn concat(parts: &[Part]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(parts.iter().map(|p| p.as_ref().len()).sum());
+    for p in parts {
+        out.extend_from_slice(p.as_ref());
+    }
+    out
+}
 
 /// A handle to one file's writer thread. Clones share the thread. The thread stops once
 /// every handle is gone and the last bytes posted are written (or fail once more).
@@ -31,7 +60,7 @@ struct Shared {
 #[derive(Default)]
 struct Slot {
     /// Bytes waiting to be written, with the number `post` gave them.
-    next: Option<(u64, Vec<u8>)>,
+    next: Option<(u64, Vec<Part>)>,
     /// The number of the last bytes posted.
     posted: u64,
     /// The number of the last bytes on disk.
@@ -105,9 +134,14 @@ impl FileWriter {
 
     /// Queues `bytes` to be written, replacing any bytes still waiting. Never blocks on disk.
     pub fn post(&self, bytes: Vec<u8>) {
+        self.post_parts(vec![Part::Owned(bytes)]);
+    }
+
+    /// Queues the file `parts` add up to, as [`Self::post`] does.
+    pub fn post_parts(&self, parts: Vec<Part>) {
         let mut slot = self.shared.lock();
         slot.posted += 1;
-        slot.next = Some((slot.posted, bytes));
+        slot.next = Some((slot.posted, parts));
         drop(slot);
         self.shared.changed.notify_all();
     }
@@ -192,7 +226,7 @@ fn run(shared: &Shared, what: &str) {
             continue;
         };
         drop(slot);
-        let result = write_atomic(&shared.path, &bytes);
+        let result = write_atomic_parts(&shared.path, &bytes);
         slot = shared.lock();
         match result {
             Ok(()) => {
@@ -233,6 +267,18 @@ fn run(shared: &Shared, what: &str) {
 
 /// Writes `bytes` to `path` with mode `0600`: a temp file beside it, fsync, rename.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_slices(path, [bytes])
+}
+
+/// [`write_atomic`] for the file `parts` add up to.
+pub fn write_atomic_parts(path: &Path, parts: &[Part]) -> std::io::Result<()> {
+    write_atomic_slices(path, parts.iter().map(AsRef::as_ref))
+}
+
+fn write_atomic_slices<'a>(
+    path: &Path,
+    slices: impl IntoIterator<Item = &'a [u8]>,
+) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
     let open_tmp = || {
         OpenOptions::new()
@@ -252,10 +298,15 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         }
         Err(e) => return Err(e),
     };
-    let written = f
-        .write_all(bytes)
-        .and_then(|()| f.sync_all())
-        .and_then(|()| fs::rename(&tmp, path));
+    let written = (|| {
+        let mut w = BufWriter::with_capacity(256 * 1024, &mut f);
+        for b in slices {
+            w.write_all(b)?;
+        }
+        w.flush()
+    })()
+    .and_then(|()| f.sync_all())
+    .and_then(|()| fs::rename(&tmp, path));
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }

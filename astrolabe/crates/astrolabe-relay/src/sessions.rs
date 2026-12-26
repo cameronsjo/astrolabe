@@ -7,14 +7,15 @@ use crate::adapters::is_session_file_ready_for_handoff;
 use crate::lease::{LeaseHolder, LeaseTable, SessionKey};
 use crate::phase::{Observed, next_state};
 use crate::error::{ErrorCode, RelayError};
-use crate::writer::FileWriter;
+use crate::writer::{FileWriter, Part};
 use astrolabe_protocol::{HarnessKind, SessionMode};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How far a session got (`astrolabe_protocol::SessionPhase`, which `state.json` shows too).
@@ -234,6 +235,44 @@ pub struct SessionManager {
     /// Writes the registry on its own thread. `None` keeps it in memory only: unit tests, and
     /// a relay whose registry file it could not read or set aside.
     writer: Option<FileWriter>,
+    /// Each row as `sessions.json` holds it, so a save serializes only the rows that changed.
+    rows: RegistryRows,
+    /// Rows added, changed or dropped since `state.json` last took them
+    /// ([`Self::take_changed`]).
+    changed_for_state: HashSet<String>,
+}
+
+/// The registry file kept row by row: each row's serialized bytes, indented as they sit in
+/// the file's `sessions` array, in the file's order (oldest first, ties by id). A save
+/// re-serializes the rows marked dirty and hands the writer thread the rest as they are,
+/// shared, which gives the same bytes as serializing every row at once.
+#[derive(Debug, Default)]
+struct RegistryRows {
+    /// Each kept row's bytes, from the newline before it, in the file's order.
+    order: BTreeMap<(u64, String), Arc<[u8]>>,
+    /// Each kept row's key in `order`.
+    keys: HashMap<String, (u64, String)>,
+    dirty: HashSet<String>,
+}
+
+/// Serde's pretty output of `value`, indented `levels` deeper (two spaces each), as it
+/// reads nested that deep in a pretty-printed file. A JSON string holds no raw newline, so
+/// every newline in the output is formatting.
+pub(crate) fn pretty_nested<T: Serialize + ?Sized>(
+    value: &T,
+    levels: usize,
+) -> serde_json::Result<Vec<u8>> {
+    let flat = serde_json::to_vec_pretty(value)?;
+    let pad = "  ".repeat(levels);
+    let mut out = Vec::with_capacity(flat.len() + flat.len() / 8 + pad.len());
+    out.extend_from_slice(pad.as_bytes());
+    for &b in &flat {
+        out.push(b);
+        if b == b'\n' {
+            out.extend_from_slice(pad.as_bytes());
+        }
+    }
+    Ok(out)
 }
 
 impl SessionManager {
@@ -321,6 +360,7 @@ impl SessionManager {
             if !(s.mode == SessionMode::Ui && live_ids.contains(&s.session_id)) {
                 s.state = next_state(s.state, Observed::Restored);
             }
+            mgr.touch(&s.session_id);
             mgr.sessions.insert(s.session_id.clone(), s);
         }
         if persistent {
@@ -337,15 +377,27 @@ impl SessionManager {
     /// Queues the registry for its writer thread (mode 0600, atomic rename), so no fsync runs
     /// under the relay's state lock. A failed write is logged, never fatal, and tried again
     /// every second until it works or a newer save replaces it.
-    pub fn save(&self) {
+    pub fn save(&mut self) {
         let Some(writer) = &self.writer else { return };
-        match registry_bytes(&self.list()) {
-            Ok(bytes) => writer.post(bytes),
+        match self.rows.parts_for(&self.sessions) {
+            Ok(parts) => writer.post_parts(parts),
             Err(e) => crate::relay_log!(
                 "[astrolabe-relay] session registry not saved: could not serialize it. Path: {}, Error: {e}",
                 writer.path().display()
             ),
         }
+    }
+
+    /// Marks a row added, changed or dropped, for the next save and `state.json`.
+    fn touch(&mut self, session_id: &str) {
+        self.rows.dirty.insert(session_id.to_string());
+        self.changed_for_state.insert(session_id.to_string());
+    }
+
+    /// The ids of rows added, changed or dropped since the last call (every row, the first
+    /// time), so `state.json` rebuilds only their entries.
+    pub fn take_changed(&mut self) -> HashSet<String> {
+        std::mem::take(&mut self.changed_for_state)
     }
 
     /// The registry's writer, if it has one (for waiting on it without the state lock).
@@ -357,6 +409,7 @@ impl SessionManager {
     #[cfg(test)]
     pub fn forget_for_test(&mut self, session_id: &str) {
         self.sessions.remove(session_id);
+        self.touch(session_id);
     }
 
     /// Waits up to `timeout` for the last save to reach disk. True once it has, or when the
@@ -374,6 +427,7 @@ impl SessionManager {
     pub fn register(&mut self, session: TrackedSession) -> TrackedSession {
         self.sessions
             .insert(session.session_id.clone(), session.clone());
+        self.touch(&session.session_id);
         self.save();
         session
     }
@@ -408,6 +462,7 @@ impl SessionManager {
             && let Some(topic) = topic_from_prompt(prompt)
         {
             s.topic = Some(topic);
+            self.touch(session_id);
             self.save();
         }
         true
@@ -437,6 +492,7 @@ impl SessionManager {
         let next = next_state(s.state, event);
         if s.state != next {
             s.state = next;
+            self.touch(session_id);
             self.save();
         }
         true
@@ -478,6 +534,7 @@ impl SessionManager {
             changed = true;
         }
         if changed {
+            self.touch(session_id);
             self.save();
         }
         changed
@@ -495,6 +552,7 @@ impl SessionManager {
         };
         if s.terminal_handoff_offset != offset {
             s.terminal_handoff_offset = offset;
+            self.touch(session_id);
             self.save();
         }
         true
@@ -569,6 +627,7 @@ impl SessionManager {
             .map_err(|h| format!("lease held by {h:?}"))?;
         sess.mode = SessionMode::Terminal;
         let cwd = sess.cwd.to_string_lossy().into_owned();
+        self.touch(session_id);
         self.save();
 
         Ok(TerminalHandoffSpec { argv, cwd })
@@ -583,6 +642,7 @@ impl SessionManager {
         };
         if s.mode != SessionMode::Terminal {
             s.mode = SessionMode::Terminal;
+            self.touch(session_id);
             self.save();
         }
         true
@@ -611,6 +671,7 @@ impl SessionManager {
             .map_err(|h| format!("lease held by {h:?}"))?;
         sess.mode = SessionMode::Ui;
         let out = sess.clone();
+        self.touch(session_id);
         self.save();
         Ok(out)
     }
@@ -626,12 +687,16 @@ pub fn topic_from_prompt(prompt: &str) -> Option<String> {
     Some(line.chars().take(TOPIC_MAX_CHARS).collect())
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 struct RegistryFileRef<'a> {
     version: u32,
     sessions: &'a [TrackedSession],
 }
 
+/// The registry file for `sessions`, serialized whole: what [`RegistryRows::bytes_for`]
+/// must equal byte for byte.
+#[cfg(test)]
 fn registry_bytes(sessions: &[TrackedSession]) -> serde_json::Result<Vec<u8>> {
     serde_json::to_vec_pretty(&RegistryFileRef {
         version: REGISTRY_VERSION,
@@ -639,11 +704,98 @@ fn registry_bytes(sessions: &[TrackedSession]) -> serde_json::Result<Vec<u8>> {
     })
 }
 
+impl RegistryRows {
+    /// Re-serializes the dirty rows, then lists the whole file's pieces. A row that fails to
+    /// serialize stays dirty, and the save fails as a whole save did.
+    fn parts_for(
+        &mut self,
+        sessions: &HashMap<String, TrackedSession>,
+    ) -> serde_json::Result<Vec<Part>> {
+        let mut failed = None;
+        let dirty: Vec<String> = self.dirty.drain().collect();
+        for id in dirty {
+            if let Some(key) = self.keys.remove(&id) {
+                self.order.remove(&key);
+            }
+            let Some(row) = sessions.get(&id) else {
+                continue;
+            };
+            match pretty_nested(row, 2) {
+                Ok(bytes) => {
+                    let mut line = Vec::with_capacity(bytes.len() + 1);
+                    line.push(b'\n');
+                    line.extend_from_slice(&bytes);
+                    let key = (row.created_at_ms, id.clone());
+                    self.order.insert(key.clone(), line.into());
+                    self.keys.insert(id, key);
+                }
+                Err(e) => {
+                    self.dirty.insert(id);
+                    failed = Some(e);
+                }
+            }
+        }
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        let mut parts = Vec::with_capacity(self.order.len() * 2 + 2);
+        parts.push(Part::Owned(
+            format!("{{\n  \"version\": {REGISTRY_VERSION},\n  \"sessions\": [").into_bytes(),
+        ));
+        if self.order.is_empty() {
+            parts.push(Part::Static(b"]\n}"));
+            return Ok(parts);
+        }
+        for (i, row) in self.order.values().enumerate() {
+            if i > 0 {
+                parts.push(Part::Static(b","));
+            }
+            parts.push(Part::Shared(Arc::clone(row)));
+        }
+        parts.push(Part::Static(b"\n  ]\n}"));
+        Ok(parts)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
     use std::time::Duration;
+
+    /// The registry kept row by row gives exactly the bytes of every row serialized at
+    /// once, through adds, changes, a replaced row with another start time, and a drop.
+    #[test]
+    fn the_registry_file_is_byte_for_byte_every_row_serialized_at_once() {
+        let mut mgr = SessionManager::default();
+        let check = |mgr: &mut SessionManager| {
+            let got = crate::writer::concat(&mgr.rows.parts_for(&mgr.sessions).unwrap());
+            assert_eq!(
+                String::from_utf8(got).unwrap(),
+                String::from_utf8(registry_bytes(&mgr.list()).unwrap()).unwrap()
+            );
+        };
+        check(&mut mgr);
+        let mut a = TrackedSession::new("cc-a", HarnessKind::ClaudeCode, PathBuf::from("/w"));
+        a.created_at_ms = 5;
+        a.topic = Some("quote \" backslash \\ newline \n tab \t ✓".into());
+        let mut b = TrackedSession::new("pi-b", HarnessKind::Pi, PathBuf::from("/w/ü"));
+        b.created_at_ms = 5;
+        let mut c = TrackedSession::new("cc-c", HarnessKind::ClaudeCode, PathBuf::from("/w"));
+        c.created_at_ms = 1;
+        for s in [a, b, c.clone()] {
+            mgr.register(s);
+        }
+        check(&mut mgr);
+        mgr.observe("pi-b", Observed::Spawning);
+        mgr.set_topic_if_unset("pi-b", "a topic");
+        check(&mut mgr);
+        c.created_at_ms = 9;
+        mgr.register(c);
+        check(&mut mgr);
+        mgr.forget_for_test("cc-a");
+        check(&mut mgr);
+    }
 
     #[test]
     fn a_failed_save_is_retried_until_it_works() {
