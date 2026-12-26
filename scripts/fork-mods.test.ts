@@ -2854,7 +2854,11 @@ test("astrolabe-timeline: a recap line holds words and https links, and every ot
   for (const link of ["https://x.example/pull/1234567", "[A](https://x.example/A_(bcdefgh))"]) {
     expect(parseRecap(`${"y".repeat(280)} ${link} z ${"z".repeat(50)}`)?.lead).toBe(`${"y".repeat(280)}…`);
   }
-  expect(parseRecap(`${"y".repeat(272)} https://x.example/pull/12 and more words`)?.lead).toBe(`${"y".repeat(272)} https://x.example/pull/12 …`);
+  expect(parseRecap(`${"y".repeat(272)} https://x.example/pull/12 and more words`)?.lead).toBe(`${"y".repeat(272)} https://x.example/pull/12…`);
+  for (const by of [" ", ", "]) {
+    const cut = parseRecap(`${"y".repeat(250)} https://x.example/12${by}https://x.example/${"3".repeat(40)} and more`)!.lead;
+    expect(seen(cut)).toBe(`${"y".repeat(250)} [x.example/12](https://x.example/12)${by.trim()}…`);
+  }
 });
 
 test("astrolabe-tabs: Web opens a blank person browser with only url, place and pane", async () => {

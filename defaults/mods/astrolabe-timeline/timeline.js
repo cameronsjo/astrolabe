@@ -342,9 +342,9 @@ const MAX_TEXT = 600;
 const MAX_ITEMS = 8;
 
 // `[words](address)`, whose address may hold one pair of parentheses, or a bare https address,
-// which may hold pairs of either bracket (`?ids[]=1`).
+// which may hold pairs of either bracket (`?ids[]=1`) but not the … of a cut.
 const ADDRESS = String.raw`(?:[^\s()]|\([^\s()]*\))+`;
-const CHAR = "[^\\s()<>[\\]\"`*]";
+const CHAR = "[^\\s()<>[\\]\"`*…]";
 const BARE = String.raw`https:\/\/(?:${CHAR}|\(${CHAR}*\)|\[${CHAR}*\])+`;
 const LINK = new RegExp(String.raw`\[([^\[\]]+)\]\((${ADDRESS})\)|${BARE}`, "g");
 const MARKS = new RegExp(String.raw`(\]\(${ADDRESS}\)|${BARE})|\*\*|__|${"`"}`, "g");
@@ -356,13 +356,8 @@ function plain(s, max) {
   const chars = [...t];
   if (chars.length <= max) return t;
   let end = chars.slice(0, max - 1).join("").length;
-  let gap = "";
-  for (const m of t.matchAll(LINK)) {
-    const last = m.index + m[0].length;
-    if (m.index < end && last > end) end = m.index;
-    else if (t.slice(last, end).trim() === "" && last <= end) gap = " "; // or the … joins the address
-  }
-  return `${t.slice(0, end).trimEnd()}${gap}…`;
+  for (const m of t.matchAll(LINK)) if (m.index < end && m.index + m[0].length > end) end = m.index;
+  return `${t.slice(0, end).trimEnd()}…`;
 }
 
 // A line of a recap with each link down to its words, for text that can't hold a link.
