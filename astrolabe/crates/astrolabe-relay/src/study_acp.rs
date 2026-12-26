@@ -158,12 +158,22 @@ pub const DEFAULT_BUILTIN_CONNECTORS: &[BuiltinStudyConnector] = &[
     BuiltinStudyConnector::Panes,
 ];
 
+fn deserialize_non_null_builtins<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<BuiltinStudyConnector>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::<BuiltinStudyConnector>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StudyAcpPolicy {
     /// Optional explicit built-in connector list. `None` (file missing or field omitted)
-    /// enables [`DEFAULT_BUILTIN_CONNECTORS`]; `Some(vec![])` opts out.
-    #[serde(default)]
+    /// enables [`DEFAULT_BUILTIN_CONNECTORS`]; `Some(vec![])` opts out. Explicit JSON `null`
+    /// is rejected so a malformed or tampered opt-out file fails closed.
+    #[serde(default, deserialize_with = "deserialize_non_null_builtins")]
     pub builtin_connectors: Option<Vec<BuiltinStudyConnector>>,
     #[serde(default)]
     pub mcp_servers: Vec<McpServerSpec>,
@@ -1222,6 +1232,12 @@ mod tests {
             "mcp_servers": [{ "name": "study-folio", "command": "other" }]
         });
         std::fs::write(&policy_path, col_default.to_string()).unwrap();
+        let (refused, err) = load_study_policy(&policy_path, euid());
+        assert!(err.is_some());
+        assert!(refused.effective_builtin_connectors().is_empty());
+
+        // Explicit JSON null fails closed so a broken opt-out never enables tools.
+        std::fs::write(&policy_path, r#"{"builtin_connectors":null}"#).unwrap();
         let (refused, err) = load_study_policy(&policy_path, euid());
         assert!(err.is_some());
         assert!(refused.effective_builtin_connectors().is_empty());
