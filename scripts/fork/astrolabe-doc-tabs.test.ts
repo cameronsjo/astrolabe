@@ -77,15 +77,16 @@ test("astrolabe-doc: a long name shrinks inside its tab, so the close mark stays
   expect(has(close.at(-1)!, "flex_none")).toBe(true);
 });
 
-test("astrolabe-doc: narrow, a long name leaves room for the view menu and ⋯", async () => {
-  const { head } = await pane([LONG], 0, "narrow");
+test("astrolabe-doc: narrow, a long name shrinks in its row, and ⋯ is in the second", async () => {
+  const { head, view } = await pane([LONG], 0, "narrow");
   const row = head();
   const path = trail(row, "doc-tab-switch")!;
   const box = path[path.findIndex((n) => n.kind === "Popover") - 1];
   expect(has(box, "min_w", 0) && has(box, "flex_shrink", 1)).toBe(true);
   expect(row.kids).toContain(box);
-  expect(trail(row, "doc-mode")).not.toBeNull();
-  expect(trail(row, "doc-more")).not.toBeNull();
+  const bar = trail(view.render({}), "doc-bar")!.at(-1)!;
+  expect(["doc-more", "doc-more-mode-Edit", "doc-rail"].every((id) => trail(bar, id))).toBe(true);
+  expect(trail(bar, "doc-modes")).toBeNull();
 });
 
 test("astrolabe-doc: the tab row scrolls, and the shown tab comes into view once per change", async () => {
@@ -121,14 +122,14 @@ test("astrolabe-doc: Split gives the editor and the drawing the pane's full heig
 });
 
 test("astrolabe-doc: the narrow outline menu scrolls inside its box, so the box keeps its bottom edge", async () => {
-  const { head } = await pane([LONG], 0, "narrow");
-  const path = trail(head(), "doc-outline")!;
+  const { view } = await pane([LONG], 0, "narrow");
+  const path = trail(view.render({}), "doc-outline")!;
   expect(has(path.at(-1)!, "overflow_y_scrollbar")).toBe(true);
   expect(path.at(-2)!.key).toBe("doc-outline-box");
   expect(has(path.at(-2)!, "overflow_y_scrollbar")).toBe(false);
 });
 
-test("astrolabe-doc: the zoom bar sits over the text in Read, in every width, and says who picked the words once some are left out", async () => {
+test("astrolabe-doc: the zoom levels are in the second row in Read, in every width, and it says who picked the words once some are left out", async () => {
   for (const layout of ["wide", "medium", "narrow"]) {
     const { view } = await pane(["/r/a.md"], 0, layout);
     const bar = () => { const at = trail(view.render({}), "doc-bar"); return at && at.at(-1)!; };
@@ -139,9 +140,9 @@ test("astrolabe-doc: the zoom bar sits over the text in Read, in every width, an
     expect(at.findIndex((k: any) => k.key === "doc-bar")).toBe(at.length - 2);
     Object.assign(view, { folded: { shown: 40, total: 200, level: 3 }, level: 3 });
     expect(find("doc-fold")!.at(-1)!.kids[0]).toStartWith("40 of 200");
-    expect(Boolean(find("doc-picks-first") && find("doc-picks-claude"))).toBe(true);
+    expect(Boolean(find("doc-picks-claude"))).toBe(true);
     Object.assign(view, { mode: "Edit", editor: {}, folded: null });
-    expect(bar()).toBeNull();
+    expect([find("doc-levels"), find("doc-fold"), find("doc-picks-claude")]).toEqual([null, null, null]);
   }
 });
 

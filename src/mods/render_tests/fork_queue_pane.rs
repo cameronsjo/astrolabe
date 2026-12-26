@@ -39,7 +39,7 @@ const FILLED: &str = "this.config = {tracker:'Linear', list:['q'], start:null, f
 fn the_queue_shows_the_tracker_chips_and_a_row_per_task(cx: &mut TestAppContext) {
     let tree = queue(cx, &format!("{FILLED}{TASKS};"));
     for want in [
-        "\"Work queue\"", "Tracker on this Mac: Linear · project herdr-app", "\"Ready 2\"", "\"In progress 1\"", "\"In review 1\"",
+        "\"Queue\"", "4 open · herdr-app, from Linear", "queue-next", "\"Start next\"", "\"Ready 2\"", "\"In progress 1\"", "\"In review 1\"",
         "\"Task\"", "\"Title\"", "\"State\"", "\"Hand to\"",
         "\"CAM-41\"", "\"Group asks by repo\"", "queue-row-CAM-41-claude", "queue-row-CAM-41-pi", "queue-row-CAM-41-codex",
         "\"Ready · needs a spec\"", "queue-row-CAM-30-spec", "\"Write the spec first\"",

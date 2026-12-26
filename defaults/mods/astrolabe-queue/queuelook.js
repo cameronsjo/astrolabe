@@ -4,22 +4,12 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { TEXT, RADIUS, brighten, dimMore, liftText, sink } from "./tokens.js";
+import { TEXT, brighten, dimMore } from "./tokens.js";
 import { HEADLINE, look, stepLine } from "./parts.js";
 import { STATES, STATE_LABEL, agentFor, counts, headline, ordered, trackOf } from "./queue.js";
 
-// From these widths up a row holds: its actions beside its title, the track, a longer track. Above
-// the rows, the states sit beside the headline from HEAD up.
-const BESIDE = 560, TRACK = 700, LONG = 960, HEAD = 880;
-
-function filter(t, { tasks, only, onFilter }) {
-  const n = counts(tasks);
-  const tab = (state, label, count) => div().id(`queue-chip-${state ?? "all"}`).flex_none().h(32).px(12).flex().items_center().rounded(RADIUS.control).cursor_pointer()
-    .when(only === state, (el) => el.bg(t.raised).font_semibold().text_color(t.foreground))
-    .when(only !== state, (el) => el.text_color(t.dim).hover(liftText(t)).active(sink))
-    .on_click((_e, cx) => onFilter(state, cx)).child(`${label} ${count}`);
-  return h_flex().id("queue-filter").flex_none().gap(4).flex_wrap().child(tab(null, "All", tasks.length)).children(STATES.map((s) => tab(s, STATE_LABEL[s], n[s])));
-}
+// From these widths up a row holds: its actions beside its title, the track, a longer track.
+const BESIDE = 560, TRACK = 700, LONG = 960;
 
 // What the row says about its task, and the ways on from it.
 function ways(t, task, agent, id, { offers, prLabel, onAgent, onPr, agentTip }) {
@@ -51,13 +41,13 @@ function row(t, task, view, last) {
 
 // The pane under a theme with the look's colors.
 //   tasks, only, all: the tasks, the state shown alone or null, the agents. width: at zoom 1.
-//   where: the line under the headline. notes: [{ id, text, error }] above the rows. foot: a line under them, or null.
+//   rows: the two at the top (main.js). notes: [{ id, text, error }] above the rows. foot: a line under them, or null.
 //   stale: what the last read says when it failed or is slow (actions.js), or null.
 //   offers(task): a ready task's buttons. The rest: what a click does, and the words behind a link.
 export function queueLook(t, held) {
   // The ids' column fits the longest one shown, within reason (13 px mono is about 8 px a letter).
   const view = { ...held, idWidth: Math.min(160, Math.max(72, ...held.tasks.map((task) => task.id.length * 8 + 4))) };
-  const { tasks, only, where, notes, stale, foot, width } = view, wide = width >= TRACK;
+  const { tasks, only, notes, stale, foot, width } = view, wide = width >= TRACK;
   const pad = wide ? 32 : 16, shown = ordered(tasks, only);
   const size = wide ? HEADLINE.size : TEXT.display, line = wide ? HEADLINE.line : 40;
   const section = (state) => {
@@ -65,11 +55,8 @@ export function queueLook(t, held) {
     return rows.length ? [div().id(`queue-section-${state}`).flex_none().pt(24).pb(8).font_semibold().text_color(view.hue).border_b(1).border_color(t.border).child(STATE_LABEL[state]), ...rows.map((task, i) => row(t, task, view, i === rows.length - 1))] : [];
   };
   return v_flex().size_full().min_h(0)
-    .child(h_flex().id("queue-head").flex_none().px(pad).pt(24).gap(16).items_start().when(width < HEAD, (el) => el.flex_col())
-      .child(v_flex().min_w(0).when(width >= HEAD, (el) => el.flex_1()).when(width < HEAD, (el) => el.w_full())
-        .child(div().font_family(HEADLINE.face).font_medium().text_size(size).line_height(`${line}px`).child(headline(counts(tasks).ready)))
-        .child(div().truncate().text_color(t.dim).child(where)))
-      .child(filter(t, view)))
+    .children(held.rows)
+    .child(div().id("queue-title").flex_none().px(pad).pt(24).font_family(HEADLINE.face).font_medium().text_size(size).line_height(`${line}px`).child(headline(counts(tasks).ready)))
     .children(notes.map((n) => div().id(n.id).flex_none().px(pad).pt(8).text_color(n.error ? t.blocked : t.dim).child(n.text)))
     .children(stale ? [div().id("queue-stale").flex_none().px(pad).pt(8).child(stale)] : [])
     .child(v_flex().id("queue-rows").flex_1().min_h(0).overflow_y_scrollbar().px(pad).pb(24)

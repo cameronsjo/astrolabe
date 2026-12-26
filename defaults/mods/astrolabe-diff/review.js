@@ -336,8 +336,8 @@ export function fixBatch(notes, pr) {
 // Returns { from, to, note } or { empty } when nothing is new.
 export const MODES = [
   { key: "whole", label: "Whole PR" },
-  { key: "since", label: "Since your last look" },
-  { key: "commits", label: "One commit at a time" },
+  { key: "since", label: "Since you looked" },
+  { key: "commits", label: "One commit" },
 ];
 export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 export function rangeFor(mode, s) {

@@ -59,7 +59,7 @@ test("queue look: the count of what is ready, in words", () => {
 test("queue look: each state's tasks, and the way on from each", async () => {
   const p = await pane({ ...THEME, ...LOOK });
   p.view.width = 1180; p.draw();
-  for (const w of ["Two ready to start", "app, from Tracker", "All 5", "Ready 2", "In progress 2", "In review 1", "Needs you", "No agent here", "Open PR 7", "Write the spec first"]) expect(p.words).toContain(w);
+  for (const w of ["Two ready to start", "5 open · app, from Tracker", "All 5", "Ready 2", "In progress 2", "In review 1", "Needs you", "No agent here", "Open PR 7", "Write the spec first"]) expect(p.words).toContain(w);
   // A finished agent on a task in review doesn't make the task read as done.
   expect(p.words).not.toContain("Done");
   p.clicks.get("queue-row-A-3-agent")({}, p.cx);
@@ -77,6 +77,18 @@ test("queue look: each state's tasks, and the way on from each", async () => {
   expect(p.words).toContain("Nothing in review.");
 });
 
+test("queue: Start next hands Claude the first ready task that has a spec, and goes away when there is none", async () => {
+  const p = await pane({ ...THEME, ...LOOK });
+  const next = p.view.next();
+  expect([next.state, Boolean(next.needsSpec)]).toEqual(["ready", false]);
+  p.draw(); p.clicks.get("queue-next")({}, p.cx);
+  expect(p.ran[0][0]).toBe("tab.new");
+  p.draw();
+  expect(p.view.next()?.id).not.toBe(next.id);
+  p.view.tasks = TASKS.filter((t: any) => t.state !== "ready"); p.draw();
+  expect(p.ids).not.toContain("queue-next");
+});
+
 test("queue look: status, a failed read and skipped tasks still show", async () => {
   const p = await pane({ ...THEME, ...LOOK });
   p.view.status = { text: "Started.", level: "info" }; p.view.dropped = 2;
@@ -88,7 +100,7 @@ test("queue look: status, a failed read and skipped tasks still show", async () 
 test("queue look: any other theme, and a pane with no tracker yet, draw as before", async () => {
   const p = await pane(THEME);
   p.draw();
-  expect([p.words.includes("Work queue"), p.words.includes("Two ready to start")]).toEqual([true, false]);
+  expect([p.words.includes("5 open · app, from Tracker") && p.ids.includes("queue-chip-ready"), p.words.includes("Two ready to start")]).toEqual([true, false]);
   const bare = await pane({ ...THEME, ...LOOK });
   bare.view.tasks = null; bare.view.config = null; bare.view.missing = true; bare.draw();
   expect(bare.words).toContain("No tracker on this Mac yet.");

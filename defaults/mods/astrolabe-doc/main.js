@@ -26,6 +26,7 @@ import { Marks, OtherTabs } from "./marks.js";
 import { HEADLINE, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
 import { Review } from "./review.js";
 import { action, actions, commands, failure, plain, pulse, waiting } from "./actions.js";
+import { headRow, segments, toolButton, toolRow, topTab } from "./toolbar.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
 const LIMIT = 400000;
@@ -78,7 +79,6 @@ export default class Doc extends View {
     this.remoteHome = undefined; // the home folder on `on`, asked once: undefined, then a path or null
     this.menuTab = null; // the tab whose right-click menu is open
     this.tabScroll = ScrollHandle.new(); this.tabInView = null; // the tab row scrolls; the shown tab stays in view
-    this.copyOpen = false; // the Copy menu
     this.lookOpen = false; // the Aa menu
     this.lookPage = "main"; // its page: main, customize or words; it opens on main
     // Mermaid drawings by colors + source (newest last, at most MAX_DIAGRAMS), and by image URL.
@@ -90,7 +90,7 @@ export default class Doc extends View {
     // above is the wide layout's and survives a trip through narrow. Until the first size, wide.
     this.width = null; this.layout = "wide"; this.splitRoom = true; this.folding = false; this.foldRefused = false;
     this.railOver = false; // medium: the rail open over the text
-    this.outlineOpen = false; this.tabsOpen = false; this.modeOpen = false; this.moreOpen = false; // narrow's menus
+    this.outlineOpen = false; this.tabsOpen = false; this.moreOpen = false; // narrow's menus
     this.carets = 0; // how many times the outline moved the editor's caret
     // The zoom level Read draws at (fold.js), the blocks opened in it, and the last `fold` (null at Full). A new pane
     // starts at Full; the level holds for every doc this pane shows.
@@ -1235,8 +1235,8 @@ export default class Doc extends View {
     if (layout === this.layout && room === this.splitRoom) return;
     this.layout = layout; this.splitRoom = room;
     if (room && this.text !== null) this.keepSplit(cx); // a doc opened while there was no room
-    this.railOver = false; this.copyOpen = false; this.lookOpen = false; this.menuTab = null;
-    this.outlineOpen = false; this.tabsOpen = false; this.modeOpen = false; this.moreOpen = false;
+    this.railOver = false; this.lookOpen = false; this.menuTab = null;
+    this.outlineOpen = false; this.tabsOpen = false; this.moreOpen = false;
     cx.notify();
   }
 
@@ -1341,8 +1341,7 @@ export default class Doc extends View {
     const journal = file === this.journal;
     const name = journal ? "Journal" : file.split("/").pop();
     // The name and the close mark are siblings, so a click on the mark never also opens the tab.
-    return h_flex().id(`doc-tab-${i}`).h(26).max_w(200).flex_none().pr(4).gap(2).items_center().rounded(RADIUS.control)
-      .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover(lift(t)).active(sink))
+    return topTab(t, `doc-tab-${i}`, on)
       .child(this.shrinking(`doc-tab-name-${i}`, Popover.new(`doc-tab-pop-${i}`).anchor("top_left").mouse_button("right").open(this.menuTab === i)
         // A right-click opens the menu; a press outside or Escape closes it.
         .on_open_change((open, cx) => { if (open) this.menuTab = i; else if (this.menuTab === i) this.menuTab = null; cx.notify(); })
@@ -1371,26 +1370,16 @@ export default class Doc extends View {
     return v_flex().id(id).w(w).mt(4).p(4).gap(1).text_size(TEXT.meta).bg(t.popover).border_1().border_color(t.border).rounded(RADIUS.card).shadow_md();
   }
 
-  // The Copy menu's rows, also in narrow's ⋯ menu.
+  // Copy's rows, in the ⋯ menu.
   copyItems(t, close) {
     return [["markdown", "Copy as markdown"], ["formatted", "Copy as formatted text"], ["html", "Copy as HTML source"]]
       .map(([how, text]) => this.menuItem(t, `doc-copy-${how}`, text, (cx) => { close(); this.copy(how, cx); }));
   }
 
-  // Read, Edit and Split as menu rows (narrow); Split says why it's off while the pane is too narrow.
+  // Read, Edit and Split as menu rows (narrow's ⋯); Split says why it's off while the pane is too narrow.
   modeItems(t, close, menu) {
     return this.modes().map((m) => this.menuItem(t, `doc-${menu}-${m}`, m === this.shownMode() ? `${m} ✓` : m,
       (cx) => { close(); this.setMode(m, cx); }, m === "Split" && !this.splitRoom ? "wider pane" : null));
-  }
-
-  // The Copy menu in the pane's row.
-  copyMenu(t) {
-    return Popover.new("doc-copy-pop").anchor("top_right").open(this.copyOpen)
-      .on_open_change((open, cx) => { this.copyOpen = open; cx.notify(); })
-      .trigger(h_flex().id("doc-copy").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
-        .text_color(look(t) ? t.muted : t.accent).when(this.copyOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
-        .tooltip(this.selection ? "Copy the highlighted part" : "Copy the doc").child("Copy").child(div().text_color(t.dim).child("⌄")))
-      .content(this.menuBox(t, "doc-copy-items", 210).children(this.copyItems(t, () => { this.copyOpen = false; })));
   }
 
   // A menu row that is on or off. The menu stays open, so the text shows each change.
@@ -1511,40 +1500,46 @@ export default class Doc extends View {
     return mode === "Split" || (mode === "Read" && !this.listsChanges());
   }
 
-  // The Aa menu in the pane's row; narrow has its rows under ⋯.
+  // The Aa menu in the second row; narrow has its rows under ⋯.
   lookMenu(t) {
     return Popover.new("doc-look-pop").anchor("top_right").open(this.lookOpen)
       .on_open_change((open, cx) => { this.lookOpen = open; this.lookPage = "main"; cx.notify(); })
-      .trigger(h_flex().id("doc-look").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
-        .text_color(look(t) ? t.muted : t.accent).when(this.lookOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
-        .tooltip("Text size and style").child("Aa").child(div().text_color(t.dim).child("⌄")))
+      .trigger(toolButton(t, "doc-look", this.lookOpen).tooltip("Text size and style").child("Aa"))
       .content(this.menuBox(t, "doc-look-items", LOOK_W).children(this.lookItems(t)));
   }
 
   levelTip(i) { return `${SAYS[i][0].toUpperCase()}${SAYS[i].slice(1)} (key ${i + 1})`; }
 
-  // The bar on the pane's frame, over the text: how much of the doc Read shows, and, under Full, which sentences those
-  // are and how much is left out, so a short page is never taken for the whole one.
+  // The levels, Claude's picks and how much is left out, so a short page is never taken for the whole one.
   zoomBar(t) {
-    const chip = (id, name, on, tip, act) => {
-      const el = h_flex().id(id).h(24).flex_none().px(8).gap(4).items_center().rounded(RADIUS.control).tooltip(tip);
-      return (on ? el.bg(t.selected).text_color(t.foreground) : el.cursor_pointer().text_color(t.muted).hover(liftText(t)).active(sink).on_click((_e, cx) => act(cx))).child(name);
-    };
-    const row = () => h_flex().gap(4).items_center().min_w(0), narrow = this.layout === "narrow";
-    const levels = row().id("doc-levels").flex_none().children(LEVELS.map((name, i) => chip(`doc-level-${name}`, name, this.level === i + 1, this.levelTip(i), (cx) => { this.zoom(i + 1, cx); this.handle?.focus(); })));
-    const bar = (narrow ? v_flex().gap(4) : row()).id("doc-bar").flex_none().mx(8).mb(4).px(8).py(6).rounded(RADIUS.card).bg(look(t) ? t.chrome : t.surface)
-      .when(!look(t), (el) => el.border_1().border_color(t.border)).text_size(TEXT.meta).font_medium().child(levels);
-    if (!this.folded) return bar;
-    const { shown, total } = this.folded, picks = this.using, asking = this.picksFor.of(this.docKey()), says = asking.line(t);
+    const narrow = this.layout === "narrow";
+    const levels = segments(t, "doc-levels", LEVELS.map((label, i) => ({ id: `doc-level-${label}`, label, on: this.level === i + 1, tip: this.levelTip(i), press: (cx) => { this.zoom(i + 1, cx); this.handle?.focus(); } })));
+    if (!this.folded) return [levels];
+    const { shown, total } = this.folded, picks = Boolean(this.using), asking = this.picksFor.of(this.docKey());
+    const short = narrow || !this.splitRoom; // under 720 px or so the star stands alone
     const star = svg("mods/astrolabe-doc/picks.svg").size(12).flex_none().text_color(tint(t));
-    // The words shown stand by the levels in a wide bar, and on their own row with the picks in a narrow one.
-    bar.child(row().flex_1()
-      .child(div().id("doc-fold").flex_1().min_w(0).px(8).truncate().font_normal().text_color(t.dim).child(narrow ? `${shown} of ${total}` : `${shown} of ${total} words · ${readingTime(shown)}`))
-      .when(Boolean(picks) && !asking.busy() && this.uncovered, (el) => el.child(chip("doc-picks-again", "Pick again", false, "The doc changed since Claude read it", (cx) => this.choose(true, cx, true))))
-      .child(chip("doc-picks-first", "First sentences", !picks, "Keep how each paragraph starts", (cx) => this.choose(false, cx)))
-      .child(asking.busy() ? asking.button(t, { small: true })
-        : chip("doc-picks-claude", row().child(star).child("Claude's picks"), Boolean(picks), "Sends this doc to Claude, which picks the sentences", (cx) => this.choose(true, cx))));
-    return says === null ? bar : v_flex().flex_none().gap(4).child(bar).child(div().px(16).pb(4).child(says));
+    // Off means the first sentence of each paragraph.
+    const claude = asking.busy() ? asking.button(t, { small: true })
+      : toolButton(t, "doc-picks-claude", picks).tooltip(picks ? "Claude picked these sentences. Press for the first ones instead" : "Sends this doc to Claude, which picks the sentences")
+        .on_click((_e, cx) => this.choose(!picks, cx)).child(star).when(!short, (el) => el.child("Claude's picks"));
+    return [levels, claude,
+      ...(picks && !asking.busy() && this.uncovered ? [toolButton(t, "doc-picks-again", false).tooltip("The doc changed since Claude read it").on_click((_e, cx) => this.choose(true, cx, true)).child("Pick again")] : []),
+      div().id("doc-fold").flex_shrink(1).min_w(0).truncate().font_normal().text_color(t.dim).tooltip(`${shown} of ${total} words · ${readingTime(shown)}`).child(this.layout === "wide" ? `${shown} of ${total} words · ${readingTime(shown)}` : `${shown} of ${total}`)];
+  }
+
+  // The second row: the outline and how much of the doc Read shows on the left; the view, its look and
+  // the rest on the right.
+  tools(t, changes) {
+    const narrow = this.layout === "narrow", modes = this.modes();
+    const railOn = this.layout === "wide" ? this.railOpen : this.railOver;
+    return toolRow(t, "doc-bar")
+      .child(narrow ? this.outlineMenu(t) : this.railIcon(t, railOn).tooltip("Outline").on_click((_e, cx) => this.toggleRail(cx)))
+      .children(this.folds() && !changes ? this.zoomBar(t) : [])
+      .child(div().flex_1())
+      .when(modes.length > 1 && !narrow, (el) => el.child(segments(t, "doc-modes", modes.map((m) => ({ id: `doc-mode-${m}`, label: m, on: m === this.shownMode(),
+        off: m === "Split" && !this.splitRoom ? "Split needs a wider pane" : null, press: (cx) => this.setMode(m, cx) })))))
+      .when(this.readable() && !narrow, (el) => el.child(this.lookMenu(t)))
+      .child(this.moreMenu(t));
   }
 
   // A tab's right-click menu.
@@ -1579,48 +1574,23 @@ export default class Doc extends View {
       .child(svg("mods/astrolabe-doc/rail.svg").size(14).text_color(on ? t.foreground : t.dim));
   }
 
-  // A quiet 24 px button holding a glyph: narrow's ⋯.
-  glyphButton(t, id, glyph, on) {
-    return h_flex().id(id).size(24).flex_none().items_center().justify_center().rounded(RADIUS.control).cursor_pointer()
-      .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).hover(lift(t)).active(sink).child(glyph);
-  }
-
+  // The first row: the open docs, then where this one sits when the rail doesn't say it.
   header(t) {
-    if (this.layout === "narrow") return this.narrowHeader(t);
+    if (this.layout === "narrow") return headRow(t, "doc-head").child(this.tabSwitcher(t));
     const where = this.layout === "wide" ? this.where() : "";
-    const railOn = this.layout === "wide" ? this.railOpen : this.railOver;
-    const railButton = this.railIcon(t, railOn).on_click((_e, cx) => this.toggleRail(cx));
     const add = div().id("doc-tab-add").flex_none().px(6).py(2).rounded(RADIUS.control).cursor_pointer()
       .text_color(this.picking ? t.foreground : t.dim).when(this.picking, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
       .tooltip("Open another doc").on_click((_e, cx) => this.addTab(cx)).child("+");
     this.revealTab();
-    return h_flex().id("doc-head").h(36).flex_none().pl(10).pr(16).gap(4).items_center().text_size(TEXT.meta).font_medium()
-      .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.child(railButton))
-      .child(h_flex().id("doc-tabs").flex_shrink(1).min_w(0).gap(2).items_center().overflow_x_scroll().track_scroll(this.tabScroll)
+    return headRow(t, "doc-head")
+      .child(h_flex().id("doc-tabs").h_full().flex_shrink(1).min_w(0).gap(2).items_end().overflow_x_scroll().track_scroll(this.tabScroll)
         .on_size_change((_size, cx) => { this.tabInView = null; cx.notify(); })
         .children(this.tabs.map((f, i) => this.tab(t, f, i))))
       .when(this.tabs.length > 0, (el) => el.child(add))
-      .when(this.tabs.length === 0, (el) => el.child(div().flex_none().text_color(t.foreground).child("Docs")))
+      .when(this.tabs.length === 0, (el) => el.child(div().flex_none().px(4).text_color(t.foreground).child("Docs")))
       .child(div().flex_1())
       .when(!this.railOpen && Boolean(where) && !this.picking, (el) => el.child(div().id("doc-where").min_w(0).flex_shrink(1).truncate().font_normal().text_color(t.dim).child(where)))
-      .when(this.dirty, (el) => el.child(div().flex_none().font_normal().text_color(t.dim).child("Unsaved")))
-      .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.when(this.readable(), (x) => x.child(this.lookMenu(t))).child(this.copyMenu(t)))
-      .when(Boolean(this.file) && this.text !== null && !this.picking && this.modes().length > 1, (el) => el.children(this.modes().map((m) => m === this.shownMode()
-        ? div().id(`doc-mode-${m}`).flex_none().px(8).py(3).rounded(RADIUS.control).bg(t.selected).text_color(t.foreground).child(m)
-        : m === "Split" && !this.splitRoom
-          ? div().id(`doc-mode-${m}`).flex_none().px(8).py(3).text_color(t.dim).opacity(STATE.disabled).tooltip("Split needs a wider pane").child(m)
-          : this.link(t, `doc-mode-${m}`, m, (cx) => this.setMode(m, cx)).flex_none().px(8).py(3))));
-  }
-
-  // Narrow: the outline in a menu, one switcher for the tabs, the view in a menu, and the rest
-  // (Copy, Open beside, Copy path) under ⋯.
-  narrowHeader(t) {
-    const ready = Boolean(this.file) && this.text !== null && !this.picking;
-    return h_flex().id("doc-head").h(36).flex_none().px(8).gap(4).items_center().text_size(TEXT.meta).font_medium()
-      .when(ready, (el) => el.child(this.outlineMenu(t)))
-      .child(this.tabSwitcher(t))
-      .child(div().flex_1())
-      .when(ready, (el) => el.when(this.modes().length > 1, (x) => x.child(this.modeMenu(t))).child(this.moreMenu(t)));
+      .when(this.dirty, (el) => el.child(div().flex_none().font_normal().text_color(t.dim).child("Unsaved")));
   }
 
   outlineMenu(t) {
@@ -1661,25 +1631,16 @@ export default class Doc extends View {
         .child(this.menuItem(t, "doc-tab-add", "Open another doc", (cx) => { close(); this.addTab(cx); }))));
   }
 
-  modeMenu(t) {
-    const close = () => { this.modeOpen = false; };
-    return Popover.new("doc-mode-pop").anchor("top_right").open(this.modeOpen)
-      .on_open_change((open, cx) => { this.modeOpen = open; cx.notify(); })
-      .trigger(h_flex().id("doc-mode").flex_none().px(8).py(4).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
-        .text_color(look(t) ? t.muted : t.accent).when(this.modeOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
-        .child(this.shownMode()).child(div().text_color(t.dim).child("⌄")))
-      .content(this.menuBox(t, "doc-mode-items", 180).children(this.modeItems(t, close, "mode-item")));
-  }
-
+  // ⋯: what else this doc can do; narrow has the views and the text's look here too.
   moreMenu(t) {
     const close = () => { this.moreOpen = false; };
-    const file = this.file;
+    const file = this.file, narrow = this.layout === "narrow";
     return Popover.new("doc-more-pop").anchor("top_right").open(this.moreOpen)
       .on_open_change((open, cx) => { this.moreOpen = open; this.lookPage = "main"; cx.notify(); })
-      .trigger(this.glyphButton(t, "doc-more", "⋯", this.moreOpen).tooltip("More"))
+      .trigger(toolButton(t, "doc-more", this.moreOpen).tooltip("More").child("⋯"))
       .content(this.menuBox(t, "doc-more-items", LOOK_W)
-        .when(this.modes().length > 1, (el) => el.children(this.modeItems(t, close, "more-mode")).child(this.menuRule(t, "doc-more-rule-0")))
-        .when(this.readable(), (el) => el.children(this.lookItems(t)).child(this.menuRule(t, "doc-more-rule-look")))
+        .when(narrow && this.modes().length > 1, (el) => el.children(this.modeItems(t, close, "more-mode")).child(this.menuRule(t, "doc-more-rule-0")))
+        .when(narrow && this.readable(), (el) => el.children(this.lookItems(t)).child(this.menuRule(t, "doc-more-rule-look")))
         .children(this.copyItems(t, close))
         .child(this.menuRule(t, "doc-more-rule-1"))
         .child(this.menuItem(t, "doc-more-beside", "Open beside", () => { close(); this.openBeside(file); }))
@@ -1932,12 +1893,15 @@ export default class Doc extends View {
           .child(this.reader(t).h_full())
         : changes ? this.capped(changes) : this.reader(t);
     const says = this.review?.holds(this.file) ? null : this.sendLine(t)
-      // Claude's picks speak under the bar; with that off screen, here.
+      // Claude's picks speak under the second row; with the levels off screen, here.
       ?? (this.folded && mode !== "Edit" && !changes ? null : this.picksFor.of(this.docKey()).line(t));
     const strip = (this.review?.holds(this.file) ? this.review : this.marks)?.strip(t);
+    // What Claude's picks are doing, or why they didn't come.
+    const asked = this.folds() && !changes && this.folded ? this.picksFor.of(this.docKey()).line(t) : null;
     return root
+      .child(this.tools(t, changes))
+      .when(asked !== null, (el) => el.child(div().id("doc-picks-says").flex_none().px(16).py(8).border_b(1).border_color(t.border).child(asked)))
       .when(Boolean(strip), (el) => el.child(strip))
-      .when(this.folds() && !changes, (el) => el.child(this.zoomBar(t)))
       .when(Boolean(this.status), (el) => el.child(h_flex().id("doc-status").flex_none().px(16).py(6).gap(8).items_center().text_size(TEXT.meta)
         .text_color(this.status.level === "error" ? t.blocked : t.dim).child(div().min_w(0).child(this.status.text))
         .when(Boolean(this.status.again), (el) => el.child(plain(t, "doc-status-again", "Try again", (_e, cx) => { const { again } = this.status; this.status = null; again(cx); })))))

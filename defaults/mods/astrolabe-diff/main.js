@@ -8,7 +8,8 @@ import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gp
 import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
 import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, ownerFolders, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blanks, untab, SETTLED } from "./review.js";
 import { action, actions, commands, failure, plain, pulse, waiting } from "./actions.js";
-import { TEXT, RADIUS, lift, brighten, sink, dimMore, quiet } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink, quiet } from "./tokens.js";
+import { headRow, paneName, segments, toolButton, toolRow } from "./toolbar.js";
 import { checkWords, diffLook, noteBox } from "./difflook.js";
 import { look, spaceHue } from "./parts.js";
 
@@ -719,16 +720,23 @@ export default class Diff extends View {
     const bar = h_flex().flex_none().flex_wrap().gap(12).px(16).py(12).items_center().border_t(1).border_color(t.border)
       .when(Boolean(why) && !failed, (e) => e.child(div().id("diff-why").w_full().text_size(TEXT.meta).text_color(t.dim).whitespace_normal().child(why)))
       .child(failed ? div().flex_1().min_w(STATUS_MIN).child(failed) : words)
-      .when(fixes.state !== "failed", (e) => e.child(fixes.button(t, { off: !fixes.busy() && (Boolean(fixOff) || sending), press: (cx) => this.askFix(cx) })))
-      .when(Boolean(githubUrl(this.pr?.url)), (e) => e.child(plain(t, "open-github", "Open on GitHub", () => this.openOnGithub())))
-      .when(Boolean(this.pr) && merges.state !== "failed", (e) => e.child(merges.button(t, { primary: true, label: this.armed && Date.now() < this.armed.until ? `Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)}?` : "Merge",
-        off: Boolean(mergeOff) && !merges.busy(), press: (cx) => this.merge(cx) })));
+      .when(fixes.state !== "failed", (e) => e.child(fixes.button(t, { off: !fixes.busy() && (Boolean(fixOff) || sending), press: (cx) => this.askFix(cx) })));
+    const which = subtitle(this.pr, this.branch, this.base, this.repo);
+    // The two rows at the top: what is on review, then the ways to look at it and what to do with it.
+    const rows = [
+      headRow(t, "diff-head").children(paneName(t, "Diff", [title(this.pr, this.branch), which].filter(Boolean).join(" · "))),
+      toolRow(t, "diff-bar").child(segments(t, "diff-modes", MODES.map((m) => ({ id: `mode-${m.key}`, label: modeLabel(m), on: this.mode === m.key, press: (cx) => this.setMode(m.key, cx) }))))
+        .child(div().flex_1())
+        .when(Boolean(githubUrl(this.pr?.url)), (e) => e.child(toolButton(t, "open-github", false).tooltip("Open on GitHub").on_click(() => this.openOnGithub()).child("GitHub")))
+        .when(Boolean(this.pr) && merges.state !== "failed", (e) => e.child(merges.button(t, { small: true, primary: true, label: this.armed && Date.now() < this.armed.until ? `Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)}?` : "Merge",
+          off: Boolean(mergeOff) && !merges.busy(), press: (cx) => this.merge(cx) }))),
+    ];
     const own = look(t);
     if (own) {
       return v_flex().id("astrolabe-diff").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).track_focus(this.handle)
         .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
         .child(diffLook(t, {
-          title: title(this.pr, this.branch), subtitle: subtitle(this.pr, this.branch, this.base, this.repo), hasPr: Boolean(this.pr), mode: this.mode, onMode: (m, cx) => this.setMode(m, cx),
+          rows,
           commits: (this.commits ?? []).map((c) => ({ sha: c.sha, parents: c.parents, subject: visible(c.subject) })), capped: (this.commits?.length ?? 0) >= MAX_COMMITS, lastLook: this.lastLookKnown === false ? null : this.lastLook, picked: this.mode === "commits" ? this.commitIndex : null,
           width: (this.width ?? 720) / (settings().zoom || 1), hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0], onCommit: (i, cx) => this.pickCommit(i, cx),
           files: this.files, totals: `+${add} -${del}`, path: this.open, onFile: (path, cx) => this.pick(path, cx), mono: settings().font_family ?? "JetBrains Mono", show: visible, minCode: DIFF_MIN,
@@ -737,9 +745,7 @@ export default class Diff extends View {
     }
     return v_flex().id("astrolabe-diff").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
       .track_focus(this.handle)
-      .child(h_flex().h(32).flex_none().px(16).gap(8).items_center().text_size(TEXT.meta).font_medium()
-        .child(div().flex_none().max_w(420).truncate().child(title(this.pr, this.branch)))
-        .child(div().flex_1().min_w(0).truncate().font_normal().text_color(t.muted).child(subtitle(this.pr, this.branch, this.base, this.repo))))
+      .children(rows)
       .child(h_flex().flex_1().min_h(0)
         .child(v_flex().id("diff-nav").w(NAV_W).min_w(NAV_MIN).flex_shrink(1).h_full().p(12).gap(4).border_r(1).border_color(t.border).text_size(TEXT.meta)
           .child(div().mb(4).text_color(t.muted).child(`${this.files.length} ${this.files.length === 1 ? "file" : "files"} · +${add} -${del}`))
@@ -751,10 +757,6 @@ export default class Diff extends View {
                 .child(div().flex_1().min_w(0).truncate().child(visible(f.path)))
                 .child(div().flex_none().text_color(t.muted).child(f.binary ? "bin" : `+${f.add} -${f.del}`)))))
             .child(Scrollbar.vertical("diff-files").absolute().inset_0()))
-          .child(div().mt(8).text_color(t.muted).child("Review by"))
-          .children(MODES.map((m) => div().id(`mode-${m.key}`).py(2).cursor_pointer().text_color(this.mode === m.key ? t.foreground : t.muted)
-            .when(this.mode === m.key, (e) => e.font_medium()).hover(brighten(t)).active(dimMore)
-            .on_click((_e, cx) => this.setMode(m.key, cx)).child(modeLabel(m))))
           .when(this.mode === "commits" && (this.commits?.length ?? 0) > 0, (e) => e.child(h_flex().mt(4).gap(8).items_center()
             .child(div().id("commit-prev").px(8).rounded(RADIUS.control).cursor_pointer().text_color(this.commitIndex > 0 ? t.foreground : t.dim).hover(lift(t)).active(sink).on_click((_e, cx) => this.step(-1, cx)).child("‹"))
             .child(div().text_color(t.muted).child(`${this.commitIndex + 1} of ${this.commits.length}${this.commits.length >= MAX_COMMITS ? " (the newest)" : ""}`))

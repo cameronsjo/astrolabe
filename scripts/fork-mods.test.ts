@@ -7458,7 +7458,7 @@ test("astrolabe-queue: the pane reaches the app only through its allowed imports
   const queue = code(await read("queue.js"));
   expect(queue).not.toMatch(/\bimport\b/);
   const sources = [...main.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]).sort();
-  expect(sources).toEqual(["./actions.js", "./parts.js", "./queue.js", "./queuelook.js", "./tokens.js", "gpui-base", "gpui-kit", "herdr"]);
+  expect(sources).toEqual(["./actions.js", "./parts.js", "./queue.js", "./queuelook.js", "./tokens.js", "./toolbar.js", "gpui-base", "gpui-kit", "herdr"]);
   // The look's drawing reaches the app only through the callbacks it is given.
   const look = code(await read("queuelook.js"));
   expect([...look.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]).sort()).toEqual(["./parts.js", "./queue.js", "./tokens.js", "gpui-base", "gpui-kit"]);

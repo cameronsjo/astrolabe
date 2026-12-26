@@ -352,62 +352,62 @@ step home astrolabe-projects.home                                              #
 # A highlighted passage stays, with its ✕, after a click into the comment box.
 setup pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$docs/$long\"")"
 sleep "$settle"
-"$sandbox" drag 801 676 1036 676 >/dev/null 2>&1 || true
+"$sandbox" drag 801 645 1036 645 >/dev/null 2>&1 || true
 "$sandbox" click 1000 781 >/dev/null 2>&1 || true
 step doc-pane                                                                  # 7, narrow
 setup pane.close
 # Wide, with more tabs than the row holds, in Split: + lists the folder's docs, and each pick opens a tab.
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/$long\"}}"
 sleep "$settle"
-step doc-look - click 1032 97                                                  # the Aa menu, over a doc with code
-step doc-style - click 1008 178                                                # Strong
-step doc-customize - click 900 226                                             # its choices
-pointer_or_sandbox click 900 131 >/dev/null 2>&1 || true                       # back
-pointer_or_sandbox click 796 178 >/dev/null 2>&1 || true                       # Standard
-pointer_or_sandbox click 900 290 >/dev/null 2>&1 || true                       # the Word colors page
-step doc-words - click 950 168                                                 # word colors on
-pointer_or_sandbox click 900 131 >/dev/null 2>&1 || true
-step doc-phrases - click 950 317                                               # stock phrases underlined
-pointer_or_sandbox click 950 317 >/dev/null 2>&1 || true
-pointer_or_sandbox click 900 290 >/dev/null 2>&1 || true
-pointer_or_sandbox click 950 168 >/dev/null 2>&1 || true
-pointer_or_sandbox click 900 131 >/dev/null 2>&1 || true
-for _ in 1 2 3; do pointer_or_sandbox click 1031 131 >/dev/null 2>&1 || true; done     # + in the size row: 14, 15, 16
+step doc-look - click 1211 102                                                 # the Aa menu, over a doc with code
+step doc-style - click 1181 184                                                # Strong
+step doc-customize - click 1073 232                                            # its choices
+pointer_or_sandbox click 1073 137 >/dev/null 2>&1 || true                      # back
+pointer_or_sandbox click 969 184 >/dev/null 2>&1 || true                       # Standard
+pointer_or_sandbox click 1073 296 >/dev/null 2>&1 || true                       # the Word colors page
+step doc-words - click 1123 174                                                # word colors on
+pointer_or_sandbox click 1073 137 >/dev/null 2>&1 || true
+step doc-phrases - click 1123 323                                              # stock phrases underlined
+pointer_or_sandbox click 1123 323 >/dev/null 2>&1 || true
+pointer_or_sandbox click 1073 296 >/dev/null 2>&1 || true
+pointer_or_sandbox click 1123 174 >/dev/null 2>&1 || true
+pointer_or_sandbox click 1073 137 >/dev/null 2>&1 || true
+for _ in 1 2 3; do pointer_or_sandbox click 1204 137 >/dev/null 2>&1 || true; done     # + in the size row: 14, 15, 16
 sleep 1
-"$sandbox" click 1032 97 >/dev/null 2>&1 || true
+"$sandbox" click 1211 102 >/dev/null 2>&1 || true
 pointer_or_sandbox click 900 660 >/dev/null 2>&1 || true
 step doc-size - key equal Control_L                                             # one more by the key: 18, and the app's own size stays
 "$sandbox" key 0 Control_L >/dev/null 2>&1 || true
-for at in "521 207" "723 241" "789 275" "789 309"; do  # the + button's x after each tab, the doc's row
-  "$sandbox" click "${at% *}" 97 >/dev/null 2>&1 || true
+for at in "489 174" "691 208" "757 242" "757 276"; do  # the + button's x after each tab, the doc's row
+  "$sandbox" click "${at% *}" 64 >/dev/null 2>&1 || true
   sleep 1
   "$sandbox" click 600 "${at#* }" >/dev/null 2>&1 || true
   sleep 1
 done
-step doc-tabs - click 1232 97
+step doc-tabs - click 1165 102
 setup tab.close
 # A press on an outline row puts that heading at the top: Part 4 in Read, then Part 6 on both sides of Split.
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/field-guide.md\"}}"
 sleep "$settle"
-step doc-outline - click 310 316
-"$sandbox" click 1232 97 >/dev/null 2>&1 || true
+step doc-outline - click 310 285
+"$sandbox" click 1165 102 >/dev/null 2>&1 || true
 sleep 1
-step doc-outline-split - click 310 328
+step doc-outline-split - click 310 335
 setup tab.close
 # The zoom levels: Points, then Outline, then a table at Points.
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/attention.md\"}}"
 sleep "$settle"
-step doc-zoom-points - click 397 134
+step doc-zoom-points - click 415 102
 step doc-zoom-outline - key 4                                                  # the level's click left the keys on the text
 "$sandbox" key 3 >/dev/null 2>&1 || true
 sleep 1
-"$sandbox" click 1200 134 >/dev/null 2>&1 || true                               # Claude's picks: the stand-in answers `claude -p`
+"$sandbox" click 543 102 >/dev/null 2>&1 || true                               # Claude's picks: the stand-in answers `claude -p`
 sleep 2
 step doc-zoom-picks - move 1000 760 700 760
 setup tab.close
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/tiers.md\"}}"
 sleep "$settle"
-step doc-zoom-table - click 397 134
+step doc-zoom-table - click 415 102
 setup tab.close
 # What changed since a doc was last read: an agent saves the file while it is open.
 printf '# Retry failed webhooks\n\nThe queue drops a webhook when the receiver answers slowly.\n\n## What changes\n\nThe worker waits and sends the event again. After three tries it stops and flags the event.\n\n- Store every failed event with its next send time.\n- Double the wait after each failure.\n- Show stuck events on the admin page.\n\n## Rollout\n\nTurn it on for Email first and watch it for a day.\n\nTell support before Billing goes live.\n\n## Out of scope\n\nThe event format.\n' >"$zoom/webhooks.md"
@@ -417,18 +417,18 @@ sleep 2  # the first open is written down as read
 sed -e 's/three tries/six tries/' -e 's/^- Show stuck.*/&\n- Send each event with an id, so a receiver can ignore a repeat./' -e '/^Tell support/d' "$zoom/webhooks.md" >"$zoom/webhooks.md.new"
 mv "$zoom/webhooks.md.new" "$zoom/webhooks.md"
 sleep 3  # the pane watches the folder
-step doc-marks - click 1053 131                                                # the strip's ↓: the first change
-step doc-marks-list - click 1122 131                                           # Show changes
+step doc-marks - click 1053 138                                                # the strip's ↓: the first change
+step doc-marks-list - click 1122 138                                           # Show changes
 # Another doc in front: the tab just left, still unread, has a dot.
-"$sandbox" click 437 97 >/dev/null 2>&1 || true
+"$sandbox" click 403 64 >/dev/null 2>&1 || true
 sleep 1
-step doc-tab-dot - click 600 207
+step doc-tab-dot - click 600 174
 setup tab.close
 fi
 if [[ $only == 2 ]]; then # ---- part 2: the working panes, asks and reviews ----
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
 # A click on the added line opens a note on it; what is typed ends up in its card under the diff.
-pointer_or_sandbox click 1140 271 >/dev/null 2>&1 || true
+pointer_or_sandbox click 1140 283 >/dev/null 2>&1 || true
 sleep 1
 "$sandbox" type "why three tries" >/dev/null 2>&1 || true
 step diff-note - key Return
@@ -485,21 +485,21 @@ close_overlays
 setup tab.new "{\"name\":\"plan\",\"mod\":\"astrolabe-doc\",\"props\":{\"file\":\"$beta/plan.md\",\"untrusted\":true,\"review_dir\":\"$review\",\"review_id\":\"retry-plan\"}}"
 sleep 4  # the pane reads the item, then its state
 step plan-review
-"$sandbox" drag 577 330 684 330 >/dev/null 2>&1 || true
+"$sandbox" drag 577 337 684 337 >/dev/null 2>&1 || true
 "$sandbox" click 800 738 >/dev/null 2>&1 || true
 "$sandbox" type "once is enough" >/dev/null 2>&1 || true
 step plan-review-note - key Return
 step plan-review-sent - click 960 780
 grep -q '"quote":"Add a retry count.*"text":"once is enough"\|"text":"once is enough".*"quote":"Add a retry count' "$review/retry-plan/response.json" 2>/dev/null \
   || { failed=$((failed + 1)); printf 'check plan-review-sent\tfailed\t\n' >>"$out/steps.tsv"; echo "the plan's answer was not written: $(cat "$review/retry-plan/response.json" 2>&1)" >&2; }
-step plan-source - click 1222 97
+step plan-source - click 1157 102
 # The session revises: a second version is raised and the first removed. The old plan's strip offers
 # the new one, which opens in the same tab with its changes.
 python3 "$fixtures/review.py" "$review" "$beta/plan.md" --revise
 sleep 5  # the pane reads the folder every 4 s
 step plan-revised-ready
-step plan-revised - click 1196 131
-step plan-changes - click 1200 131
+step plan-revised - click 1196 138
+step plan-changes - click 1200 138
 setup tab.close
 fi
 if [[ $only == 3 ]]; then # ---- part 3: the palette, windows, sessions and the Astrolabe theme ----

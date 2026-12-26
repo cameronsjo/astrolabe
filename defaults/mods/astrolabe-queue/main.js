@@ -17,6 +17,7 @@ import {
 import { look, spaceHue } from "./parts.js";
 import { queueLook } from "./queuelook.js";
 import { actions, commands, failure, load } from "./actions.js";
+import { headRow, mainButton, paneName, segments, toolRow } from "./toolbar.js";
 import { TEXT, RADIUS, lift, sink, dimMore, STATE, brighten, quiet } from "./tokens.js";
 
 // Column widths. A narrow pane shrinks the State and "Hand to" columns (the buttons wrap) before the title,
@@ -164,21 +165,22 @@ export default class Queue extends View {
       .child(text);
   }
 
-  chip(t, state, n) {
-    const on = this.only === state;
-    return div().id(`queue-chip-${state}`).flex_none().px(12).py(4).rounded(RADIUS.pill).border_1().text_size(TEXT.meta).cursor_pointer()
-      .border_color(on ? t.accent : t.border).when(on, (el) => el.bg(t.selected)).text_color(t.foreground)
-      .on_click((_e, cx) => { this.only = on ? null : state; cx.notify(); })
-      .child(`${STATE_LABEL[state]} ${n}`);
-  }
+  // The task Start next hands to Claude: the first ready one with a spec that isn't on its way already.
+  next() { return ordered(this.tasks ?? [], "ready").find((task) => !task.needsSpec && !this.away(task.id)) ?? null; }
 
-  header(t) {
-    const n = counts(this.tasks ?? []);
-    const where = this.config ? `Tracker on this Mac: ${this.config.tracker}${this.project ? ` · project ${this.project}` : ""}` : "";
-    return h_flex().id("queue-head").h(44).flex_none().px(16).gap(8).items_center().text_size(TEXT.meta).font_medium()
-      .child(div().flex_none().text_size(TEXT.body).child("Work queue"))
-      .child(div().flex_1().min_w(0).truncate().font_normal().text_color(t.dim).child(where))
-      .when(this.tasks !== null, (el) => el.children(STATES.map((s) => this.chip(t, s, n[s]))));
+  // The two rows at the top: how much is open and where it comes from, then which tasks show and Start next.
+  rows(t) {
+    const tasks = this.tasks ?? [], n = counts(tasks), next = this.next();
+    const from = this.config ? `${this.project ?? "This project"}, from ${this.config.tracker}` : "";
+    const show = (id, label, state) => ({ id: `queue-chip-${id}`, label: `${label} ${state ? n[state] : tasks.length}`, on: this.only === state, press: () => { this.only = state; } });
+    const head = headRow(t, "queue-head").children(paneName(t, "Queue", [this.tasks !== null && `${tasks.length} open`, from].filter(Boolean).join(" · ")));
+    if (this.tasks === null) return [head];
+    // Built only where it shows: Tab counts every button that is built.
+    const start = next && mainButton(t, "queue-next", "Start next", (cx) => this.hand(next, "claude", cx)).tooltip(`${next.id} ${next.title}: Claude, ${HARNESS_MODE.claude}`);
+    return [head, toolRow(t, "queue-bar")
+      .child(segments(t, "queue-filter", [show("all", "All", null), ...STATES.map((s) => show(s, STATE_LABEL[s], s))]))
+      .child(div().flex_1())
+      .children(start ? [start] : [])];
   }
 
   cells(t, id, task, state, hand) {
@@ -241,14 +243,13 @@ export default class Queue extends View {
       return v_flex().id("astrolabe-queue").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
         .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
         .child(queueLook(t, {
-          tasks: this.tasks, only: this.only, onFilter: (state, cx) => { this.only = state; cx.notify(); }, all: agents(), foot: skipped,
+          rows: this.rows(t), tasks: this.tasks, only: this.only, all: agents(), foot: skipped,
           width: (this.width ?? 720) / (settings().zoom || 1), mono: settings().font_family ?? "monospace", hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0],
-          where: `${this.project ?? "This project"}${this.config?.tracker ? `, from ${this.config.tracker}` : ""}`,
           notes: [this.status && { id: "queue-status", text: this.status.text, error: this.status.level === "error" }].filter(Boolean), stale: this.reads.stale(t),
           offers: (task) => this.offers(t, task, ["claude", "codex", "pi"]), prLabel: prWords, agentTip: agentWords, onPr: (task) => this.openPr(task), onAgent: (agent) => this.openAgent(agent),
         }));
     }
-    const root = v_flex().id("astrolabe-queue").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).child(this.header(t));
+    const root = v_flex().id("astrolabe-queue").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).children(this.rows(t));
     if (this.tasks === null) return root.child(this.empty(t));
     const all = agents(), stale = this.reads.stale(t);
     const rows = ordered(this.tasks, this.only);
