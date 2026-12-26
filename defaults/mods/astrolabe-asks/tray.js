@@ -41,6 +41,8 @@ export class Tray {
     this.asking = null; // the parked row whose End asks first ("*": all idle shells)
     this.since = Date.now();
     this.rows = []; // the tab's rows as last drawn, for the keys: { key, act(cx) }
+    this.approved = null; // the approvals Home last drew, so a new one is brought into view
+    this.wantsKeys = false; // a person just asked for Home: it takes the keys, as the tray does
     this.first = null; // the open row's question, to read once it is drawn
     this.handle = cx.focus_handle();
     if (!onHome) {
@@ -54,6 +56,10 @@ export class Tray {
   // Reads the question of the row that is open, when it came to be open by itself.
   read(cx) {
     if (this.onHome && !homeInFront(layout())) return;
+    if (this.wantsKeys) {
+      this.wantsKeys = false;
+      if (!this.view.asking) this.handle.focus();
+    }
     const key = this.first?.key ?? null;
     if (key === (this.view.asking?.key ?? null)) return;
     this.view.ask(this.first, cx, false, false);
@@ -106,11 +112,22 @@ export class Tray {
     const asked = shared("astrolabe.asks.parked") ?? null;
     if (asked !== (this.askedFor ?? null)) {
       this.askedFor = asked;
-      if (asked) this.unfolded = this.reveal = true;
+      if (asked) this.unfolded = this.reveal = this.wantsKeys = true;
     }
+    // Asked for, or with an approval not drawn before, Home starts at its top: an approval no one sees
+    // times out as a deny.
+    const top = shared("astrolabe.asks.top") ?? null;
+    const ids = inbox.relay.approvals.map((a) => a.id);
+    const wanted = top !== null && top !== (this.toppedFor ?? null);
+    if (wanted || ids.some((id) => !this.approved?.includes(id))) {
+      if (!this.reveal) this.view.rowsAt.scroll_to_item(0);
+      if (wanted) this.wantsKeys = true;
+    }
+    this.toppedFor = top;
+    this.approved = ids;
     this.rows = [];
     const out = this.needs(t, inbox, 0, HOME_ABOVE);
-    if (!n) return out;
+    if (!n && !this.unfolded) return out;
     const at = HOME_ABOVE + out.length; // the Parked line's place in the scroll
     out.push(this.section(t, "home-parked", "Parked", this.link(t, "home-parked-show", this.unfolded ? "Hide" : `Show ${n}`, (cx) => {
       this.unfolded = !this.unfolded;

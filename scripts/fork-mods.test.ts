@@ -1861,9 +1861,9 @@ test("palette: typing a task label finds its session, and the recap row opens th
   const rows = agentRows({ ...base, typed: true });
   expect(rows.find((r: any) => r.group === "Sessions" && r.words.includes("flaky sync"))?.args).toEqual({ terminal: "t1" });
   const recap = rows.filter((r: any) => r.title === "What happened while I was away");
-  expect(recap).toEqual([expect.objectContaining({ name: "astrolabe-asks.open", args: {}, group: "Actions" })]);
+  expect(recap).toEqual([expect.objectContaining({ name: "astrolabe-asks.show", args: {}, group: "Actions" })]);
   // Only while typing: the untyped list keeps This agent's rows alone.
-  expect(agentRows(base).some((r: any) => r.name === "astrolabe-asks.open")).toBe(false);
+  expect(agentRows(base).some((r: any) => r.name === "astrolabe-asks.show")).toBe(false);
 });
 
 test("palette: the astrolabe layout reads Search or run; other layouts keep upstream's", async () => {

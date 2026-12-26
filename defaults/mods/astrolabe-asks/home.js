@@ -1,6 +1,6 @@
 // FORK(astrolabe-projects): the home view's pure parts (Linear CAM-2799): the top line and one
 // card per project, with its agents and chats as sidebar rows. No herdr import, so
-// scripts/fork/astrolabe-projects.test.ts runs each on plain fixtures. main.js draws what these
+// scripts/fork/astrolabe-projects.test.ts runs each on plain fixtures. homeview.js draws what these
 // return and runs what a row or button names. Everything read here is display only: shared
 // state is any mod's to write, so each field is checked, and a start still goes through the
 // background copy's own checks (astrolabe-projects.start).

@@ -85,9 +85,8 @@ export function copyRole(p) {
   return p?.part === "home" ? "home" : "row";
 }
 
-// What an astrolabe-asks.<command> asks of the background copy, or null. "open" toggles the tray on
-// Needs you and "parked" on Parked; "show" opens Needs you and never closes it (the oldest-ask jump,
-// CAM-2541).
+// What an astrolabe-asks.<command> asks of the background copy, or null. "open" goes to
+// Home and back, "parked" to its Parked list; "show" never leaves Home (the oldest-ask jump, CAM-2541).
 export function commandAction(command) {
   const name = String(command ?? "").split(":")[0];
   return name === "open" || name === "refresh" || name === "show" || name === "parked" ? name : null;
@@ -123,6 +122,8 @@ export function panelOpen(value) {
 
 // The Parked command's last use, which Home's Parked list opens on (tray.js).
 const PARKED = "astrolabe.asks.parked";
+// The last time a person asked for Needs you: Home then starts at its top, where approvals are (tray.js).
+const TOP = "astrolabe.asks.top";
 
 // Goes to Home, or, from Home, back to the tabs; `tab` "parked" shows Home's Parked list, and `keep`
 // never leaves Home. A layout with no Home opens the tray instead.
@@ -131,6 +132,7 @@ function toggleNeeds(tab = "needs", keep = false) {
   if (!homeStack(tree)) return togglePanel(tab, keep);
   if (tab === "parked") setShared(PARKED, Date.now());
   else if (homeInFront(tree) && !keep) return run("astrolabe-projects.main", {});
+  if (tab !== "parked") setShared(TOP, Date.now());
   run("astrolabe-projects.home", {});
   run("astrolabe-asks.refresh", {});
 }
@@ -200,6 +202,7 @@ export default class Asks extends View {
     // A panel open when the app last quit is gone now.
     setShared(OPEN, null);
     setShared(PARKED, null);
+    setShared(TOP, null);
     this.polling = false;
     this.leftAt = null;
     this.before = null;
@@ -353,7 +356,7 @@ export default class Asks extends View {
     };
     let styled;
     if (own) {
-      // The look's two foot rows (Parked, in astrolabe-agents, is the other): filled only while something
+      // The look's foot row: filled only while something
       // is stopped on you; else a plain row with one number for all there is to look at.
       const { tip } = notes();
       const name = div().flex_1().min_w(0).truncate().child("Needs you");
@@ -365,7 +368,7 @@ export default class Asks extends View {
       } else {
         // No full read: never "nothing".
         const says = [rest, known ? "" : why || (data && relay.read ? "could not read" : "reading…")].filter(Boolean).join(", ");
-        styled = quietRow(row).tooltip(known && !rest && !changes ? "Go to Home" : tip).when(open, (el) => el.bg(t.selected))
+        styled = quietRow(row).tooltip(known && !rest && !changes ? (open ? "Back to your tabs" : "Go to Home") : tip).when(open, (el) => el.bg(t.selected))
           .child(div().flex_1().min_w(0).truncate().text_color(rest ? t.foreground : t.dim).child(known ? "Nothing needs you" : "Needs you"))
           .when(Boolean(says), (el) => el.child(end(says).text_color(t.dim)));
       }
@@ -528,6 +531,7 @@ export default class Asks extends View {
               const now = askTarget(this.view, agents());
               if (!now) return;
               this.closePanel();
+              run("astrolabe-projects.main", {}); // Home, under this, lets go too
               run("pane.focus", { pane: now.pane });
             })
             : this.quiet(t, "script-ask", "Ask its agent about it", "The agent that staged it isn't open here, or it is waiting on a prompt."))

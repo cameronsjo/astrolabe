@@ -14,7 +14,7 @@
 //   "Sessions" row per agent while typing; "Hand <agent> to another agent…" (the astrolabe-projects
 //   dialog), "Move <agent> to its own tab" (move-pane) and "Arrange panes side by
 //   side" (tab.arrange). With nothing typed, the focused agent's rows are "This agent".
-//   Typing also offers "What happened while I was away" (the Asks panel). The field
+//   Typing also offers "What happened while I was away" (Home). The field
 //   reads "Search or run" (`searchWords`). tidy.js arranges and draws all of it there.
 
 import { appHome, readTextFile, openOverlay, commands, exec, shared, window as win, agents, spaces, focused, terminals, panes } from "herdr";
@@ -174,8 +174,8 @@ export function agentRows(s) {
       out.push({ name: "fork.move", args: {}, group, title: `Move ${name} to its own tab`, words: "move own tab new tab", fork: "move", pane: a.pane, terminal: a.address, id: `fork.move:${a.address}` });
     }
   }
-  // The recap: the Asks panel opens on "Since you left" when there is one.
-  if (s.typed) out.push({ name: "astrolabe-asks.open", args: {}, group: "Actions", title: "What happened while I was away", words: "recap since you left away missed summary asks", id: "astrolabe-asks.open:recap" });
+  // The recap: Home lists what finished meanwhile.
+  if (s.typed) out.push({ name: "astrolabe-asks.show", args: {}, group: "Actions", title: "What happened while I was away", words: "recap since you left away missed summary asks", id: "astrolabe-asks.show:recap" });
   const here = tabs.get(s.focused?.tab);
   if ((Number(here?.panes) || 0) >= 2) {
     const args = { how: "side-by-side" };

@@ -1,6 +1,6 @@
 // FORK(astrolabe-home): the home view when the theme names the look's colors (parts.js look): what
 // needs you first, every project's agents with their step lines, and today on a 24-hour dial under
-// the sky, with the corgi. It draws what main.js hands it and runs only the callbacks it is given.
+// the sky, with the corgi. It draws what homeview.js hands it and runs only the callbacks it is given.
 // The lists of what needs you come drawn (tray.js home). The rim and the corgi are pictures (dial.svg, corgi.svg); everything that changes is drawn here.
 
 import { Background, PathBuilder, div, image } from "gpui-kit";

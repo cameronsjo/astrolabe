@@ -515,7 +515,7 @@ export default class Projects extends View {
     else if (c?.action === "restore") await this.restoreNamed(c.name);
     else if (c?.action === "home") { this.held = HOLD_NEXT; this.show("first-open"); }
     else if (c?.action === "main") { this.held = null; if (anyTab(spaces() ?? [])) this.show("main"); }
-    else if (c?.action === "other") await this.other();
+    else if (c?.action === "other") void this.other(); // the folder picker may stay open: no command waits for it
     else if (c?.action === "reopen") this.reopen(this.last);
     else if (String(text ?? "").startsWith("clip:")) {
       setShared(CLIPPED, null);

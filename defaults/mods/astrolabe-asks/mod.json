@@ -2,7 +2,7 @@
   "place": "none",
   "title": "Asks",
   "commands": [
-    { "command": "astrolabe-asks.open", "title": "Astrolabe: Open Needs you (Home)", "words": "astrolabe needs you inbox asks prs scripts factory orders waiting since you left" },
+    { "command": "astrolabe-asks.show", "title": "Astrolabe: Open Needs you (Home)", "words": "astrolabe needs you inbox asks prs scripts factory orders waiting since you left" },
     { "command": "astrolabe-asks.parked", "title": "Astrolabe: Open Parked", "words": "astrolabe parked terminals agents sessions ended bring back end" },
     { "command": "astrolabe-asks.refresh", "title": "Astrolabe: Refresh Needs you", "words": "astrolabe asks refresh forgectl attention" }
   ]

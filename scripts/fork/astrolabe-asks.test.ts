@@ -249,7 +249,7 @@ test("astrolabe-asks: its copies, its commands, and where the tray and the scrip
   expect(panelOpen({ closedAt: 5 })).toBeNull();
   expect(panelOpen(null)).toBeNull();
   const manifest = JSON.parse(await readFile(here("mods/astrolabe-asks/mod.json"), "utf8"));
-  expect(manifest.commands.map((c: any) => c.command)).toEqual(["astrolabe-asks.open", "astrolabe-asks.parked", "astrolabe-asks.refresh"]);
+  expect(manifest.commands.map((c: any) => c.command)).toEqual(["astrolabe-asks.show", "astrolabe-asks.parked", "astrolabe-asks.refresh"]);
 });
 
 test("astrolabe-asks: the Asks row sits under the sidebar lists, above the foot, and runs in the background", async () => {
@@ -1047,11 +1047,11 @@ test("the tray opens on Parked over a script's detail, and only turns the page o
 // Cameron 2026-12-26: one place for what needs you, on Home; the sidebar's row goes there and back.
 test("the Needs you row goes to Home and back; Parked opens its list there; a layout with no Home keeps the tray", async () => {
   const store: Record<string, any> = {}, calls: string[] = [];
-  const stack = (active: string) => ({ id: "root", children: [{ id: "work-main", type: "stack", active, children: [{ id: "main" }, { id: "first-open" }] }] });
+  const stack = (active: string, mod = "astrolabe-asks") => ({ id: "root", children: [{ id: "work-main", type: "stack", active, children: [{ id: "main" }, { id: "first-open", type: "block", content: { mod } }] }] });
   let tree: any = stack("main");
   const { homeStack, homeInFront } = await import("../../defaults/mods/astrolabe-asks/homeview.js").catch(async () => {
     const src = (await readFile(here("mods/astrolabe-asks/homeview.js"), "utf8"));
-    const body = src.slice(src.indexOf("export function homeStack"), src.indexOf("// By name through the background copy")).replace(/^export /gm, "");
+    const body = src.slice(src.indexOf("const isHome ="), src.indexOf("// By name through the background copy")).replace(/^export /gm, "");
     return new Function(`${body}; return { homeStack, homeInFront };`)();
   });
   const { toggleNeeds } = await load("astrolabe-asks", ["toggleNeeds"], {
@@ -1065,10 +1065,16 @@ test("the Needs you row goes to Home and back; Parked opens its list there; a la
   toggleNeeds("needs", true); // a jump never leaves Home
   expect(calls.splice(0)).toEqual(["astrolabe-projects.home", "astrolabe-projects.main", "astrolabe-projects.home"]);
   expect(store["astrolabe.asks.parked"]).toBeUndefined();
+  expect(store["astrolabe.asks.top"]).toBeGreaterThan(0); // Home starts at its top, where approvals are
   toggleNeeds("parked");
   expect(calls.splice(0)).toEqual(["astrolabe-projects.home"]);
   expect(store["astrolabe.asks.parked"]).toBeGreaterThan(0);
   tree = { id: "root", children: [] };
   toggleNeeds("parked");
+  expect(calls.splice(0)).toEqual(["tray"]);
+  // A copy of the layout from before Home moved draws no approval there: it keeps the tray.
+  tree = stack("main", "astrolabe-projects");
+  store["astrolabe.asks.open"] = null;
+  toggleNeeds();
   expect(calls).toEqual(["tray"]);
 });

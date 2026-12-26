@@ -1316,7 +1316,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   in the app only, not in the command's exit. Modes allowed: `manual` (or `default`), `plan`,
   `acceptEdits` for claude; `read-only`, `workspace-write` for codex; none for pi, shown as
   `no permission control`. The schema and a sample sit beside the file, and so does
-  `last-session.json`, the last agent session that finished here, which the first-open view
+  `last-session.json`, the last agent session that finished here, which Home
   offers to reopen as a shell in its folder.
   `astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]` (`<shown>`
   as for start; the dialog always sends it) starts project
