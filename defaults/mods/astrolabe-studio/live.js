@@ -2,7 +2,7 @@
 // `<board>/<part id>`: this pane sets it, and so can the agent (`hc label "$HC_TERMINAL_ID" studio=build-loop/spec`).
 // It ends with the terminal, and every pane sees it. Pure, tested with board.js.
 
-import { LIMITS, cells, isId, setNode, tidy } from "./board.js";
+import { LIMITS, cells, isBox, isId, setNode, tidy } from "./board.js";
 
 export const LABEL = "studio";
 const REASONS = { permission: "It's asking for permission.", question: "It has a question for you.", auth: "It needs you to sign in.", error: "It stopped on an error." };
@@ -30,6 +30,15 @@ export function crewOf(agents, terminals, file, board) {
 // The agents that could come to a part, this space's first: [{ terminal, name }].
 export const others = (agents, here, space, most = 4) => agents.filter((a) => !here.some((c) => c.terminal === a.address))
   .sort((a, b) => Number(b.space === space) - Number(a.space === space)).slice(0, most).map((a) => ({ terminal: a.address, name: nameOf(a) }));
+
+// The part an agent would start on: the picked one, else the first, left to right, that has work for an agent and
+// nobody on it. Null when there is none.
+const NO_WORK = new Set(["start", "end", "note", "gate", "desk"]);
+export function startsOn(board, sel, crew) {
+  const free = (n) => cells(n) && !crew.has(n.id), picked = board.nodes.find((n) => n.id === sel);
+  if (picked && free(picked)) return picked;
+  return board.nodes.filter((n) => free(n) && !isBox(n) && n.state !== "done" && !NO_WORK.has(n.kind)).sort((a, b) => a.x - b.x || a.y - b.y)[0] ?? null;
+}
 
 // Where the wires lead from a part: [{ id, label, back }]. `back`: to a part that is done already, or lies behind.
 export function ways(board, id) {
