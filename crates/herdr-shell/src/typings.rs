@@ -182,7 +182,12 @@ fn base_declarations() -> String {
 }
 
 pub(crate) fn declarations_with_components(components: &crate::FrozenComponentRegistry) -> String {
-    let (nullary, parametric) = style_methods();
+    // FORK(typings-once): the style methods come from fixed tables and don't depend on
+    // `components`, but this runs for each folder of each mod loaded. Built once a process.
+    static STYLES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let (nullary, parametric) = style_methods();
+        parametric_styles(&parametric) + &nullary_styles(&nullary)
+    });
 
     let mut out = String::with_capacity(160 * 1024);
     out.push_str(&PREAMBLE.replace("{version}", crate::plugin::SHELL_VERSION));
@@ -216,8 +221,7 @@ pub(crate) fn declarations_with_components(components: &crate::FrozenComponentRe
     out.push_str("  export interface NativeElement {\n");
     out.push_str(ELEMENT_METHODS);
     out.push_str("    token(render: (token: import(\"gpui-base\").InlineTokenContext, cx: Context) => Element | null): this;\n    on_token_click(listener: (event: import(\"gpui-base\").InlineTokenClickEvent, cx: Context) => void): this;\n    on_token_hover(listener: (event: import(\"gpui-base\").InlineTokenHoverEvent, cx: Context) => void): this;\n");
-    out.push_str(&parametric_styles(&parametric));
-    out.push_str(&nullary_styles(&nullary));
+    out.push_str(&STYLES);
     out.push_str("  }\n");
     out.push_str(ELEMENTS);
     out.push_str(WINDOW);
