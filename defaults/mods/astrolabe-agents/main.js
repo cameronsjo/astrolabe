@@ -105,7 +105,21 @@ function piTitle(title) {
 }
 
 // The agent's own title when it says something (not the program name, a path or user@host).
+// Each answer is kept, by everything it reads: its regexes cost a row about as much as drawing it,
+// every render, and a title changes far less often than the sidebar draws.
+const liveTitles = new Map();
 function liveTitle(l) {
+  const title = l?.title, self = l?.terminal ?? l?.address, prog = l?.program?.name, key = l?.program?.key;
+  if (typeof title !== "string" || typeof self !== "string") return readTitle(l);
+  const at = `${self}\u0000${title}`;
+  const hit = liveTitles.get(at);
+  if (hit && hit.self === self && hit.title === title && hit.prog === prog && hit.key === key) return hit.out;
+  const out = readTitle(l);
+  if (liveTitles.size >= 2000) liveTitles.clear(); // titles of agents long gone
+  liveTitles.set(at, { self, title, prog, key, out });
+  return out;
+}
+function readTitle(l) {
   const pi = piTitle(l?.title);
   if (pi !== undefined) return pi;
   const prog = l?.program?.name;
@@ -286,7 +300,7 @@ export default class Agents extends View {
   // never with Reduce motion. Notes when the breath ends, so the timer above stills it (a render
   // side effect, as track's stamps are).
   breathing(a) {
-    if (calm()) return false;
+    if (this.still ?? calm()) return false;
     const since = Number(a.since) || this.since(a);
     const ends = since ? since + BREATHE_FOR : 0;
     if (ends <= Date.now()) return false;
@@ -450,9 +464,10 @@ export default class Agents extends View {
   // The mark at the start of a row under a look: one 16 px column, where the program's icon sits
   // without a look, so names line up and a task line (fork.js withTask) starts under its name. What a wider
   // chip would say in words ("Crashed", "Stalled") the row's tooltip says.
-  front(t, a) {
+  // hue: the mark's color, else `a.hue` (a row passes its project's hue here, not a copy of its agent).
+  front(t, a, hue = a.hue) {
     return div().w(16).flex_none().flex().items_center().justify_center()
-      .child(this.status(t, a, a.status === "crashed", a.stalled === true));
+      .child(this.status(t, a, a.status === "crashed", a.stalled === true, hue));
   }
 
   // One status per row, drawn by the shared part (parts.js statusMark). Working spins, as in the
@@ -461,11 +476,11 @@ export default class Agents extends View {
   // BREATHE_FOR, then holds: `loop` runs natively too, but the host redraws the view about 30 times
   // a second while a mark breathes. A click on it focuses the agent's pane, as the row does.
   // A relay ask on this row, and the mark opening its review, wait on CAM-2395 (CAM-2541).
-  status(t, a, compact = false, small = false) {
+  status(t, a, compact = false, small = false, hue = a.hue) {
     return statusMark(t, a, {
       compact,
       rail: a.stalled === true && (small || narrow()),
-      hue: a.hue ?? null,
+      hue: hue ?? null,
       breathe: a.status === "blocked" && this.breathing(a) ? BREATHE : null,
       onNeeds: a.pane ? () => go({ kind: "chip", pane: a.pane }) : null,
     });
@@ -473,8 +488,8 @@ export default class Agents extends View {
 
   // FORK(astrolabe-sessions): a "Chats" header and a row per live relay session (tree.js relayChats):
   // its status mark, its project, its topic and harness. A click opens or focuses its Chat pane.
-  chats(t, all, sp) {
-    const list = relayChats(shared("astrolabe.sessions"), panes(), all, sp);
+  chats(t, all, sp, ps = panes()) {
+    const list = relayChats(shared("astrolabe.sessions"), ps, all, sp);
     if (!list.length) return [];
     const own = Boolean(look(t));
     const header = h_flex().id("relay-chats").px(8).pt(8).h(30).flex_none().gap(8).items_center().text_size(own ? TEXT.body : TEXT.meta).font_medium().when(own, (el) => el.mt(4))
@@ -515,10 +530,17 @@ export default class Agents extends View {
   render(cx) {
     const t = theme();
     const collapsed = narrow();
+    // Reduce motion, read once a render: every blocked row's mark asks (breathing).
+    this.still = calm();
+    // panes() once a render: each read copies every pane into the VM, and three parts ask.
+    const ps = panes();
     let list = agents();
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     this.panes = new Map(list.map((a) => [a.address, a.pane]));
     const all = withUnder(terminals()); // `under` labels stand in for the core's parent
+    // Each row looks its terminal up: by address, the first one listed, as a find would.
+    const terminalOf = new Map();
+    for (const x of all) if (x && !terminalOf.has(x.address)) terminalOf.set(x.address, x);
     this.looped = looped(all);
     this.migratePins(all);
     const shown = focused()?.agent;
@@ -553,7 +575,7 @@ export default class Agents extends View {
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     list = list.filter((a) => !nested.has(a.address));
     const trouble = shared("astrolabe.trouble"); // FORK(astrolabe-trouble): a crashed agent keeps a row that says so
-    const crashed = crashedAgents(trouble, panes(), new Set(this.listed.keys()));
+    const crashed = crashedAgents(trouble, ps, new Set(this.listed.keys()));
     for (const c of crashed) tabCounts.set(c.tab, (tabCounts.get(c.tab) ?? 0) + 1);
     list = [...list, ...crashed];
     const blockedKids = (a) => (kids.get(a.address) ?? []).filter((s) => kidStatus(s.t, this.listed) === "blocked");
@@ -578,7 +600,11 @@ export default class Agents extends View {
     const sinceOf = (a) => Number(a.since) || this.since(a);
     // A kept sub-agent drawn under its parent counts for the parent's tab: a working worker under an
     // idle parent puts the tab in Working, not in folded Idle.
-    const kidsOf = (a) => (kids.get(a.address) ?? []).filter((k) => nested.has(k.t.address)).map((k) => byAddress.get(k.t.address)).filter(Boolean);
+    // Most agents have no helpers, and every tab asks for each of its agents (tree.js sortGroups).
+    const kidsOf = (a) => {
+      const subs = kids.get(a.address);
+      return subs?.length ? subs.filter((k) => nested.has(k.t.address)).map((k) => byAddress.get(k.t.address)).filter(Boolean) : [];
+    };
     const tree = buildTree(sp, list, urgent, away, { folded: this.folded, sinceOf, kidsOf });
     // A helper still working keeps its agent out of Frozen, also one with no pane (not in kidsOf).
     const helped = (a) => (kids.get(a.address) ?? []).some((s) => kidStatus(s.t, this.listed) === "working");
@@ -607,7 +633,8 @@ export default class Agents extends View {
     const pickOrder = []; // tab ids in drawn order, filled as rows draw, for ⇧-click runs
     const isPicked = (tab) => picks.includes(tab);
     const foreign = (tab) => picks.length > 0 && machineOfTab(sp, tab) !== pickMachine;
-    const drawn = (tab) => { if (tab && !pickOrder.includes(tab)) pickOrder.push(tab); };
+    const pickSeen = new Set(); // pickOrder's ids, so a row's check is no walk of every row before it
+    const drawn = (tab) => { if (tab && !pickSeen.has(tab)) { pickSeen.add(tab); pickOrder.push(tab); } };
     const setPicks = (next) => setShared(PICKS_KEY, next);
     // Adds or drops a tab, or (range) adds the run to it. The sidebar takes the keyboard, so Esc clears.
     const pickRow = (tab, range, cx) => {
@@ -728,6 +755,13 @@ export default class Agents extends View {
     // An agent's row. edge: it stands for the shown tab (a one-agent tab), so it takes the group's fill
     // and faint gold outline; depth: its level (1 under its project, 2 under a tab's group row; one more in the State view).
     const plans = skin ? shared(STEPS_KEY) : null;
+    // shared("agents.cacheTtlMin"), read once a render, by the first row that asks (cacheShown).
+    let ttlRead = false;
+    let ttl;
+    const cacheTtl = () => {
+      if (!ttlRead) [ttlRead, ttl] = [true, shared("agents.cacheTtlMin")];
+      return ttl;
+    };
     const sideWidth = find(layout(), "sidebar")?.size?.px ?? 268;
     const agentRow = (a, { edge = false, depth = 0, folded = false, project = null } = {}) => {
       drawn(a.tab);
@@ -745,7 +779,7 @@ export default class Agents extends View {
       const fold = full && subs.length > 0 && !folded ? count(a, subs, folded) : null;
       const when = this.since(a);
       const idle = !skin && a.status === "idle" && !a.focused;
-      const chat = chatActionFor(a, all); // FORK(astrolabe-session): one-motion Flip/Open in Chat
+      const chat = chatActionFor(a, terminalOf); // FORK(astrolabe-session): one-motion Flip/Open in Chat
       const plainName = div().flex_1().min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(name);
       const why = a.status === "blocked" && Boolean(reasonOf(a));
       const state = a.status === "crashed" ? "Crashed" : a.status === "blocked" ? reasonOf(a) ?? "Needs you" : a.stalled ? "Stalled" : null;
@@ -774,7 +808,7 @@ export default class Agents extends View {
         // project: the State view's row, when two or more projects hold agents, leads with its project's mark.
         .when(Boolean(project), (el) => el.child(mark(project, true)))
         .when(Boolean(start), (el) => el.child(start))
-        .when(Boolean(skin), (el) => el.child(this.front(t, { ...a, hue: hues.get(a.space) })))
+        .when(Boolean(skin), (el) => el.child(this.front(t, a, hues.get(a.space) ?? null)))
         .child(alone ? nameOr(a.tab, name, clean(a.pane_name) ? a.pane : null, plainName) : plainName)
         .when(full && Boolean(machine), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(machine)))
         .when(full && Boolean(chat), (el) => el.child(
@@ -804,7 +838,7 @@ export default class Agents extends View {
         // No age on a row (CAM-2610): a finished row with a prompt cache shows its time left, nothing else.
         // FORK(attention): an error the person put away (agent.dismiss) says so, dim.
         .when(full && a.dismissed === true, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child("Error · dismissed")))
-        .when(full && cacheShown(a, when, all, now), (el) => el.child(fork.timeColumn(a, when, now, t, duration, 11, all)))
+        .when(full && cacheShown(a, when, terminalOf, now, cacheTtl), (el) => el.child(fork.timeColumn(a, when, now, t, duration, 11, all)))
         // FORK(astrolabe-steps): the steps it planned. A row that says why it waits needs the room for its name.
         .when(Boolean(steps), (el) => el.child(steps))
         // A blocked row says why in words, then the chip (CAM-2610).
@@ -815,7 +849,9 @@ export default class Agents extends View {
         // pin-width left of an unpinned row's; in the State view pinned rows are their own run.
         .when(a.pinned === true, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.accent)));
       // The level's margin goes on the row with its task line, so the two stay aligned.
-      const block = placed(`ag-${a.address}`, depth, fork.withTask(row, skin ? { ...a, program: { ...a.program, icon: true } } : a, all, t, false)); // FORK(agents)
+      // Under a look the task line starts under the name, as past an icon; withTask draws a row with no
+      // task as it is, so only a row with one pays for that copy of its agent.
+      const block = placed(`ag-${a.address}`, depth, fork.withTask(row, skin && fork.taskOf(all, a.address) ? { ...a, program: { ...a.program, icon: true } } : a, all, t, false)); // FORK(agents)
       return [block, ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false, depth, hues.get(a.space)))];
     };
 
@@ -1115,7 +1151,7 @@ export default class Agents extends View {
       }
       // Projects in the projects file with no space yet (CAM-2610): a click opens one, a shell
       // only; the projects mod looks the name up in its own read of the file.
-      for (const q of spacelessProjects(shared("astrolabe.projects"), sp, panes(), home())) {
+      for (const q of spacelessProjects(shared("astrolabe.projects"), sp, ps, home())) {
         rows.push(h_flex()
           .id(`proj-new-${q.name}`)
           .px(8)
@@ -1168,7 +1204,7 @@ export default class Agents extends View {
       // Folded, a blocked helper draws without the tree lines of helpers that are not drawn.
       rows.push(...drawn.map((s) => this.subRow(t, open ? s : { t: s.t, lines: [] }, shown, false)));
     }
-    if (!collapsed) rows.push(...this.chats(t, all, sp)); // FORK(astrolabe-sessions): the relay's live sessions
+    if (!collapsed) rows.push(...this.chats(t, all, sp, ps)); // FORK(astrolabe-sessions): the relay's live sessions
     rows.push(...fork.outside(t, "tree", collapsed, shared("fork.outside-agents"), (a) => this.status(t, { status: a.status, reason: a.reason }))); // FORK(outside-agents)
     const note = collapsed ? null : offlineNote(trouble); // FORK(astrolabe-trouble): one note while a machine is offline
     if (note) rows.push(div().id("offline-note").mt(8).mx(2).p(8).flex_none().rounded(RADIUS.control).border_1().border_color(t.border).text_size(TEXT.meta).line_height("18px").text_color(t.muted).child(note));
@@ -1347,11 +1383,12 @@ function reasonOf(a) {
 // publishes `cache_until`, or, with a recorded status change (`when`), whose harness has a cache
 // lifetime (as fork.js ttlFor, which it doesn't export). Else the row shows no time at all
 // (CAM-2610: the design has no age on a row).
-function cacheShown(a, when, all, now) {
+// `terminalOf`: terminals() by address; `ttl()`: shared "agents.cacheTtlMin".
+function cacheShown(a, when, terminalOf, now, ttl) {
   if (a.status !== "done" && a.status !== "idle") return false;
-  if (fork.cacheUntil(all.find((x) => x?.address === a.address), now) !== null) return true;
+  if (fork.cacheUntil(terminalOf.get(a.address), now) !== null) return true;
   if (!when) return false;
-  const set = shared("agents.cacheTtlMin");
+  const set = ttl();
   const key = a.program?.key;
   const raw = set !== null && typeof set === "object" ? set[key] : key === "claude" ? set : undefined;
   return (Number.isFinite(Number(raw)) && Number(raw) > 0) || key === "claude";

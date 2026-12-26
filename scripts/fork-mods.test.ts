@@ -3599,15 +3599,17 @@ async function treeScene(opts: { theme?: Record<string, string>; width?: number;
   const inputs: any[] = [];
   const store = new Map<string, string>([["folded", JSON.stringify(opts.folded ?? ["s2"])], ...Object.entries(opts.stored ?? {})]);
   const svgEl = (path: string) => { const e = element(); e.node.svg = path; return e; };
+  const reads: Record<string, number> = {}; // host reads by name (shared ones as `shared:<key>`)
+  const read = (name: string) => { reads[name] = (reads[name] ?? 0) + 1; };
   const globals: Record<string, unknown> = {
     View: class {}, localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
     props: () => ({}), run: (command: string, args: unknown) => { runs.push([command, args]); if (command === "tab.move_to_space") moveTab(args); return null; }, agents: () => list, terminals: () => terminals,
     focused: () => null, spaces: () => sp, settings: () => ({ zoom: 1 }), notify: (n: unknown) => { notes.push(n); }, theme: () => opts.theme ?? {},
-    shared: (k: string) => (k === "fork.outside-agents" ? opts.outside ?? [] : k === "astrolabe.trouble" ? opts.trouble :  k === "layout" ? "astrolabe" : k === "astrolabe.projects" ? opts.projects : k === "astrolabe.sessions" ? opts.sessions : written[k]),
+    shared: (k: string) => (read(`shared:${k}`), k === "fork.outside-agents" ? opts.outside ?? [] : k === "astrolabe.trouble" ? opts.trouble :  k === "layout" ? "astrolabe" : k === "astrolabe.projects" ? opts.projects : k === "astrolabe.sessions" ? opts.sessions : written[k]),
     home: () => "/home/me",
     setShared: (k: string, v: unknown) => { written[k] = v; }, setAgentOrder: (o: string[]) => orders.push(o),
     openOverlay: (spec: unknown) => { overlays.push(spec); }, window: () => ({ platform: "linux" }), layout: () => ({ id: "sidebar", size: { px: opts.width ?? 268 }, terminal_menu: "astrolabe-menu" }),
-    panes: () => [...list.map((a) => ({ pane: a.pane, terminal: a.address })), ...(opts.chatPanes ?? []), ...(opts.extraPanes ?? [])], layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
+    panes: () => (read("panes"), [...list.map((a) => ({ pane: a.pane, terminal: a.address })), ...(opts.chatPanes ?? []), ...(opts.extraPanes ?? [])]), layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
     ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, nextCommand: () => (opts.commands?.length ? Promise.resolve(opts.commands.shift()) : new Promise(() => {})),
     InputState: { new: ({ value }: any) => { const on: Record<string, any> = {}; const state = { text: value, on: (k: string, f: any) => { on[k] = f; }, fire: (k: string, cx: any) => on[k]?.(null, cx), focus() {}, blur() {}, release() {}, set_selected_range() {}, value: () => state.text }; inputs.push(state); return state; } },
     Input: { new: element },
@@ -3624,8 +3626,20 @@ async function treeScene(opts: { theme?: Record<string, string>; width?: number;
     const again = nodesOf(view.render({}).node);
     return { nodes: again, ids: again.map((n) => n.id).filter((id: string) => /^(proj|grp|ag|sub)-/.test(id) && id !== "ag-list") };
   };
-  return { nodes, ids, row, orders, written, runs, redraw, view, overlays, store, inputs, list, sp, notes, stuck };
+  return { nodes, ids, row, orders, written, runs, redraw, view, overlays, store, inputs, list, sp, notes, stuck, reads };
 }
+
+// A host read copies its whole answer into the VM, so a render asks once for what several rows read.
+test("astrolabe-agents: a render reads panes() and Reduce motion once, however many rows ask", async () => {
+  const workers = ["w1", "w2", "w3"].map((address) => ({ address, space: "s1", tab: `t-${address}`, parent: "", status: "blocked", reason: "permission" }));
+  const sessions = [{ id: "sess_1", live: true, state: "working", topic: "Plan", harness: "claude", mode: "chat", space: "s1", createdAtMs: 1 }];
+  const scene = await treeScene({ folded: [], workers, sessions, projects: { projects: [{ name: "spare", openable: true, folder: "/elsewhere" }] }, trouble: { crashed: {} } });
+  expect(scene.ids).toEqual(expect.arrayContaining(["ag-w1", "ag-w2", "ag-w3", "ag-o1"])); // four blocked rows ask
+  expect(scene.nodes.some((n: any) => n.id === "relay-chats")).toBe(true); // the Chats list read the panes too
+  expect([scene.reads.panes, scene.reads["shared:a11y.reduceMotion"]]).toEqual([1, 1]);
+  scene.redraw();
+  expect([scene.reads.panes, scene.reads["shared:a11y.reduceMotion"]]).toEqual([2, 2]);
+});
 
 // Cameron, 2026-12-08: each project opens and folds on its own; showing one never folds another.
 test("astrolabe-agents: projects fold on their own, a click on a folded one opens and shows it, and folds are kept", async () => {
@@ -4472,6 +4486,74 @@ test("astrolabe-agents tree.js: looped finds every terminal in a parent loop and
   expect([...found].sort()).toEqual(["a", "b", "c"]);
   expect(looped([]).size).toBe(0);
   expect(looped(null).size).toBe(0);
+});
+
+// A seeded walk over small random parent graphs, odd addresses included. Each terminal is walked once
+// now; the answer must stay what a walk from each terminal says: it comes back to where it started.
+const seeded = (seed: number) => () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+test("astrolabe-agents tree.js: looped answers as a walk from every terminal does", async () => {
+  const { looped } = await treeJs();
+  const walk = (terminals: any[]) => {
+    const parent = new Map(terminals.map((t) => [t?.address, t?.parent]));
+    const out = new Set();
+    for (const start of parent.keys()) {
+      const seen = new Set();
+      let at: any = start;
+      while (at && !seen.has(at)) { seen.add(at); at = parent.get(at); }
+      if (at === start) out.add(start);
+    }
+    return out;
+  };
+  const rnd = seeded(7);
+  const names = ["a", "b", "c", "d", "e", "f", "g", "", null, undefined, NaN, 0, "gone"];
+  const pick = () => names[Math.floor(rnd() * names.length)];
+  for (let i = 0; i < 5000; i++) {
+    const all = Array.from({ length: Math.floor(rnd() * 9) }, () => (rnd() < 0.05 ? null : { address: pick(), parent: pick() }));
+    expect([...looped(all)].map(String).sort()).toEqual([...walk(all)].map(String).sort());
+  }
+});
+
+// buildTree gathers agents by space and tab in one pass and ranks a tab without making lists: the
+// projects, tabs and agents it returns, and their order, are what the filters and sorts gave before.
+test("astrolabe-agents tree.js: buildTree's order matches filtering every space and tab, and sorting by rank", async () => {
+  const { buildTree } = await treeJs();
+  const RANK: Record<string, number> = { blocked: 4, crashed: 4, done: 3, working: 2, idle: 1 };
+  const rnd = seeded(11);
+  const statuses = ["blocked", "done", "working", "idle", "crashed", "error", undefined];
+  for (let i = 0; i < 400; i++) {
+    const spaces = Array.from({ length: 1 + Math.floor(rnd() * 4) }, (_, s) => ({ id: `s${s}`, active: s === 0, tabs: Array.from({ length: Math.floor(rnd() * 4) }, (_, t) => ({ id: `s${s}t${t}`, active: t === 0 })) }));
+    const agents = Array.from({ length: Math.floor(rnd() * 14) }, (_, n) => {
+      const s = Math.floor(rnd() * (spaces.length + 1)); // one more: a space nobody lists yet
+      const t = Math.floor(rnd() * 5); // past the listed tabs: a tab its space doesn't list yet
+      return { address: `a${n}`, space: `s${s}`, tab: `s${s}t${t}`, status: statuses[Math.floor(rnd() * statuses.length)], pinned: rnd() < 0.2, since: Math.floor(rnd() * 4) * 1000 };
+    });
+    const urgent = new Set(agents.filter(() => rnd() < 0.1).map((a) => a.address));
+    const kids = new Map(agents.map((a) => [a.address, rnd() < 0.2 ? [{ address: `${a.address}k`, status: statuses[Math.floor(rnd() * 4)], since: 5000 }] : []]));
+    const kidsOf = (a: any) => kids.get(a.address) ?? [];
+    const sinceOf = (a: any) => a.since;
+    const tree = buildTree(spaces, agents, urgent, new Set(), { folded: new Set(), sinceOf, kidsOf });
+    // The same, the long way.
+    const statusOf = (a: any) => (a.status === "blocked" || a.status === "crashed" || urgent.has(a.address) ? "blocked" : a.status);
+    const rank = (a: any) => RANK[statusOf(a)] ?? 0;
+    const unknown = [...new Set(agents.filter((a) => !spaces.some((s) => s.id === a.space)).map((a) => a.space))].map((id) => ({ id, tabs: [] as any[] }));
+    const expected = [...spaces, ...unknown].map((space) => {
+      const mine = agents.filter((a) => a.space === space.id);
+      const groups = space.tabs.map((tab: any) => mine.filter((a) => a.tab === tab.id)).map((here: any[]) => [...here.filter((a) => a.pinned), ...here.filter((a) => !a.pinned)]);
+      for (const a of mine) if (!space.tabs.some((t: any) => t.id === a.tab)) {
+        const at = groups.findIndex((g: any[], gi: number) => gi >= space.tabs.length && g[0].tab === a.tab);
+        if (at >= 0) groups[at].push(a); else groups.push([a]);
+      }
+      const keyed = groups.map((members: any[], i: number) => {
+        const all = members.flatMap((a) => [a, ...kidsOf(a)]);
+        const top = all.reduce((m, a) => Math.max(m, rank(a)), 0);
+        const at = all.filter((a) => rank(a) === top).reduce((m, a) => Math.max(m, Number(sinceOf(a)) || 0), 0);
+        return { members, pin: members.some((a) => a.pinned === true) ? 1 : 0, top, at, i };
+      });
+      keyed.sort((x, y) => y.pin - x.pin || y.top - x.top || y.at - x.at || x.i - y.i);
+      return keyed.map((g) => g.members.map((a: any) => a.address));
+    });
+    expect(tree.map((p: any) => p.groups.map((g: any) => g.members.map((a: any) => a.address)))).toEqual(expected);
+  }
 });
 
 test("astrolabe-agents tree.js: clickFor runs only show, select and focus", async () => {

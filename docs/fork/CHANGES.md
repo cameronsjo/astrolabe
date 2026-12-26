@@ -793,6 +793,10 @@ Added 2026-12-25. herdr-shell writes `gpui-kit.d.ts` beside each mod it loads, a
 
 Added 2026-12-22 (Linear CAM-3349). `scripts/fork/panel-bench` opens each Astrolabe panel beside an agent and measures the main thread at rest, while scrolling and while that agent streams, then counts what a relay write costs. How to run and read it: `docs/fork/panel-bench.md`. Fork-only files: `scripts/fork/panel-bench`, `scripts/fork/panel-bench-fixtures/`, `src/fork/panel_bench.rs`, `crates/herdr-shell/src/fork_bench.rs`, `.github/workflows/fork-panel-bench.yml`. The script reuses `scripts/bench.py` (its CPU, core and `do` helpers), so an upstream change to those names breaks it, not the app. Seams, one-line calls that do nothing unless `HERDR_APP_BENCH` is set: two in `src/bench.rs` (each frame's time, the writer's start), one in `src/files.rs` `next_change` (a watch woke), two in `crates/herdr-shell/src/engine/quickjs/mod.rs` `build_snapshot` (a mod's render began and ended) and the `mod` line for `fork_bench.rs`.
 
+## Mod cost by size (`FORK(mod-cost)`)
+
+Added 2026-12-26. `crates/herdr-shell/src/tests/fork_mod_cost.rs` times the sidebar mod (`astrolabe-agents`) under a stand-in `herdr` module at any number of agents, and writes what it draws for twelve fixtures, so a change made for speed can show it draws the same. All its tests are `#[ignore]`; how to run them: `docs/fork/panel-bench.md` § One mod by size. Fork-only file: `crates/herdr-shell/src/tests/fork_mod_cost.rs`. Seam: its `mod` line in `crates/herdr-shell/src/tests/mod.rs`.
+
 ## UI smoke run (`FORK(ui-smoke)`)
 
 Added 2026-12-10 (cameronsjo/herdr-app#261). `fork-ui-smoke.yml` runs the app in the headless sandbox with fixture state, shoots each scripted step, and comments the shots on the PR (`docs/fork/ui-smoke.md`). Fork-only files: `.github/workflows/fork-ui-smoke.yml`, `scripts/fork/ui-smoke`, `scripts/fork/ui-smoke-fixtures/`. No seams.

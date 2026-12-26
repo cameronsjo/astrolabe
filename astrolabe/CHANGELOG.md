@@ -21,6 +21,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 - A Codex turn posted a `turn_diff` notice with the whole diff on every change. It now posts one, with the last diff, just before the turn ends or when Codex exits (cameronsjo/herdr-app#554).
 - `scripts/install.sh` restarted the relay while an approval was waiting, which dropped the request. `install` and `rollback` now refuse while one waits, or when the count can't be read, unless `--force` is given (cameronsjo/herdr-app#592).
 - A successful `astrolabe-ctl stack rollback` printed `installed: installed the bundled relay`. It now says it rolled back to the previous relay and that installs are held until `astrolabe-ctl stack release-hold`. Exit codes are unchanged.
+- A session whose turn ended just as its prompt was written could stay `working` in `state.json` and `sessions.json` after it finished: the prompt was recorded after the relay let go of its state lock (and after the topic save), so a fast turn's end landing in between was overwritten. The prompt is now recorded in the same lock hold as its write, so the turn's end always comes after it. Under load (3,000 sessions, 20 instant turns) this hit 1 run in 4; now none in 20.
 
 ### Added
 
@@ -66,6 +67,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 - `state.json` is no longer rewritten when only an item's countdown would change.
 - A session-scope egress grant for the session's current child is recorded before the allow is written to the requester, and the relay waits up to 1 s for `state.json` to list it. An allow that could not be written takes its grant back, unless another delivered answer allowed the same host (CAM-2594).
 - `sessions.json` rows whose `sessionId` fails the client session-id check are dropped on load like other unreadable rows: logged, the original file set aside, the other rows kept (CAM-2594).
+- Each `state.json` and `sessions.json` write cloned, sorted and serialized every session the relay ever made, under its state lock, so a turn's relay CPU grew with the account: 4.4 ms at 300 sessions, 34 ms at 3,000, 138 ms at 10,000. The relay now keeps each session's serialized `state.json` entry and registry row and rebuilds only those that changed (and those of live children), and the writer thread joins the kept pieces, so the lock holds no whole-file copy: 1.5, 3.1 and 7.6 ms. A prompt that restarts a session holds its `starting` write up to 40 ms, so the prompt's `working` write a few milliseconds later carries both (the app draws `starting` as working): 2 `state.json` and 3 `sessions.json` writes per such turn instead of 3 and 4. The files' bytes are unchanged.
 
 ### Removed
 

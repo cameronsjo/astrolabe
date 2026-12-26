@@ -42,11 +42,27 @@ export function buildTree(spaces, agents, urgent = new Set(), away = new Set(), 
   // folded project of its own, after the listed ones.
   const known = new Set(listed.map((s) => s.id));
   const unknown = [...new Set(list.filter((a) => !known.has(a.space)).map((a) => a.space))].map((id) => ({ id, name: "", tabs: [], unlisted: true }));
+  // Each space's agents and each tab's, in `agents` order, gathered in one pass: a filter per space
+  // and per tab walked every agent once for each of them.
+  const bySpace = new Map();
+  const byTab = new Map(); // space id -> tab id -> agents
+  for (const a of list) {
+    let mine = bySpace.get(a.space);
+    if (!mine) bySpace.set(a.space, (mine = []));
+    mine.push(a);
+    let tabs = byTab.get(a.space);
+    if (!tabs) byTab.set(a.space, (tabs = new Map()));
+    let here = tabs.get(a.tab);
+    if (!here) tabs.set(a.tab, (here = []));
+    here.push(a);
+  }
   return [...listed, ...unknown].map((space) => {
-    const mine = list.filter((a) => a.space === space.id);
+    const mine = bySpace.get(space.id) ?? [];
     const groups = (space.tabs ?? []).map((tab) => {
-      const here = mine.filter((a) => a.tab === tab.id);
-      const members = [...here.filter((a) => a.pinned), ...here.filter((a) => !a.pinned)];
+      const here = byTab.get(space.id)?.get(tab.id) ?? [];
+      const members = [];
+      for (const a of here) if (a.pinned) members.push(a);
+      for (const a of here) if (!a.pinned) members.push(a);
       return { tab, shown: space.active === true && tab.active === true, members, away: away.has(tab.id) };
     });
     // Agents whose tab the space doesn't list yet still get a place: one group per such tab.
@@ -58,7 +74,14 @@ export function buildTree(spaces, agents, urgent = new Set(), away = new Set(), 
       else groups.push({ tab: { id: a.tab, name: a.tab_name ?? "" }, shown: false, members: [a] });
     }
     if (typeof sinceOf === "function") sortGroups(groups, statusOf, sinceOf, kidsOf);
-    const topOf = (list) => list.map(statusOf).reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
+    const topOf = (list) => {
+      let top = null;
+      for (const a of list) {
+        const s = statusOf(a);
+        if ((RANK[s] ?? 0) > (RANK[top] ?? 0)) top = s;
+      }
+      return top;
+    };
     for (const g of groups) {
       g.top = topOf(g.members);
       g.needing = g.members.filter((a) => needsYou(a, urgent));
@@ -83,18 +106,33 @@ export function buildTree(spaces, agents, urgent = new Set(), away = new Set(), 
 const SORT_RANK = { ...RANK, crashed: RANK.blocked };
 // A tab's rank (its most urgent agent's) and the newest status change among its agents of that rank.
 // `kidsOf(agent)`: the sub-agents drawn under it (they left `agents`), whose states count for its tab.
+// One walk over the tab's agents and their sub-agents, in that order, with no list made of them.
 function groupKey(g, statusOf, sinceOf, kidsOf = () => []) {
-  const rankOf = (a) => SORT_RANK[statusOf(a)] ?? 0;
-  const all = g.members.flatMap((a) => [a, ...(kidsOf(a) ?? [])]);
-  const rank = all.reduce((m, a) => Math.max(m, rankOf(a)), 0);
-  const at = all.filter((a) => rankOf(a) === rank).reduce((m, a) => Math.max(m, Number(sinceOf(a)) || 0), 0);
+  let rank = 0;
+  let at = 0;
+  const take = (a) => {
+    const r = SORT_RANK[statusOf(a)] ?? 0;
+    if (r < rank) return;
+    if (r > rank) {
+      rank = r;
+      at = 0;
+    }
+    at = Math.max(at, Number(sinceOf(a)) || 0);
+  };
+  for (const a of g.members) {
+    take(a);
+    for (const k of kidsOf(a) ?? []) take(k);
+  }
   return { rank, at };
 }
 // A tab with a pinned agent goes first, whatever its state (Cameron, 2026-12-09: a pin keeps a chat
 // on top of its project, not only of its tab).
 export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
   const pinnedIn = (g) => (g.members.some((a) => a.pinned === true) ? 1 : 0);
-  const key = new Map(groups.map((g, i) => [g, { ...groupKey(g, statusOf, sinceOf, kidsOf), pin: pinnedIn(g), i }]));
+  const key = new Map(groups.map((g, i) => {
+    const { rank, at } = groupKey(g, statusOf, sinceOf, kidsOf);
+    return [g, { rank, at, pin: pinnedIn(g), i }];
+  }));
   return groups.sort((x, y) => {
     const a = key.get(x);
     const b = key.get(y);
@@ -215,17 +253,31 @@ export function withUnder(terminals) {
 // The terminals whose `parent` chain comes back to themselves (one listed as its own parent, or
 // a loop of two or more). None of them is anyone's sub-agent, so each draws as a top-level row and
 // the sub-agent walk ends. One that only leads into a loop is not in it, and nests as usual.
+// Each terminal is walked once, so a long chain costs its length, not its length squared: a walk
+// stops at a terminal an earlier walk passed, and a loop is a walk that comes back to itself.
 export function looped(terminals) {
   const parent = new Map((Array.isArray(terminals) ? terminals : []).map((t) => [t?.address, t?.parent]));
   const out = new Set();
+  const walked = new Map(); // address -> the walk that passed it
+  let walk = 0;
   for (const start of parent.keys()) {
-    const seen = new Set();
+    if (!start) {
+      // No address to follow: as before, it counts as its own loop (but NaN, which equals nothing).
+      if (start === start) out.add(start);
+      continue;
+    }
+    if (walked.has(start)) continue;
+    walk += 1;
+    const path = [];
     let at = start;
-    while (at && !seen.has(at)) {
-      seen.add(at);
+    while (at && !walked.has(at)) {
+      walked.set(at, walk);
+      path.push(at);
       at = parent.get(at);
     }
-    if (at === start) out.add(start);
+    // Back on this walk's own path: from there on is the loop. An earlier walk's terminal is no
+    // loop of this one's, and that walk already found any loop it is in.
+    if (at && walked.get(at) === walk) for (let i = path.indexOf(at); i < path.length; i++) out.add(path[i]);
   }
   return out;
 }
