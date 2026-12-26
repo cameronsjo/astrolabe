@@ -2071,11 +2071,12 @@ test("astrolabe layout sits on the one-row frame", async () => {
   // Root options: no sidebar_button (its Hide would hide the Asks row, where relay approvals show) and no helpers.
   // The tab row's chips each have a switch that defaults on; the tab row reads them, no node changes.
   const chips = ["web", "doc", "diff", "files", "queue", "timeline", "studio", "folio", "cost"].map((k) => `chip_${k}`);
-  expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "desktop_notices", "pane_gaps", "parked_auto_end", "space_marks", "toast_max", "toast_on_finish", "toast_position", "update_line"].sort());
+  expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "desktop_notices", "pane_gaps", "parked_agent_end", "parked_auto_end", "space_marks", "toast_max", "toast_on_finish", "toast_position", "update_line"].sort());
   // FORK(parked-end): the parked-end mod reads parked_auto_end (hours) itself; 4 h by default.
   expect(doc.options.parked_auto_end).toMatchObject({ kind: "choice", default: "4" });
   expect(doc.options.parked_auto_end.choices.map((c: { value: string }) => c.value)).toEqual(["off", "1", "4", "24"]);
   expect(doc.options.parked_auto_end.set).toBeUndefined();
+  expect(doc.options.parked_agent_end).toMatchObject({ kind: "choice", default: "1" });
   // "Updated to" goes to the sidebar's foot (astrolabe-agents update.js), not the frame's pill.
   expect(doc.options.update_line).toMatchObject({ kind: "switch", default: true });
   // The window reads toast_position itself (src/window/fork_toasts.rs): no node changes, top center by default.
@@ -2787,20 +2788,78 @@ test("astrolabe-timeline: a saved recap keeps no images, so opening it fetches n
   }
 });
 
-test("astrolabe-timeline: a recap's answer becomes a lead line and up to four labelled bullets", async () => {
+test("astrolabe-timeline: a recap's answer becomes a lead line and up to eight labelled bullets", async () => {
   const { parseRecap, readRecord } = await timelineModule();
   const text = "## Recap\n\n**Yes, one side quest**; one detour.\n\n- **Yours:** PR link in the toast\n* Found: the check never ran\n1. plain item\n- four\n- five\n";
   expect(parseRecap(text)).toEqual({
     lead: "Yes, one side quest; one detour.",
-    items: [{ label: "Yours", text: "PR link in the toast" }, { label: "Found", text: "the check never ran" }, { label: "", text: "plain item" }, { label: "", text: "four" }],
+    items: [{ label: "Yours", text: "PR link in the toast" }, { label: "Found", text: "the check never ran" }, { label: "", text: "plain item" }, { label: "", text: "four" }, { label: "", text: "five" }],
   });
   expect(parseRecap("- only: bullets\n- two")).toEqual({ lead: "only: bullets", items: [{ label: "", text: "two" }] });
   expect(parseRecap("")).toBeNull();
   expect(parseRecap("# Heading only")).toBeNull();
   expect(parseRecap("a\u202eb\u0007c")?.lead).toBe("a b c");
-  expect(parseRecap("x".repeat(300))?.lead.length).toBe(200);
+  expect(parseRecap("x".repeat(400))?.lead.length).toBe(300);
+  expect(parseRecap(`L\n${"- b\n".repeat(9)}`)?.items.length).toBe(8);
+  // A long bullet stays whole, and a cut never leaves half a link.
+  expect(parseRecap(`L\n- ${"y".repeat(500)}`)?.items[0].text.length).toBe(500);
+  expect(parseRecap(`L\n- ${"y".repeat(590)} [a page](https://x.example/long)`)?.items[0].text).toBe(`${"y".repeat(590)}…`);
   expect(readRecord(JSON.stringify({ at: 5, lead: "L", items: [{ label: "a", text: "b" }, { label: 1 }] }))).toEqual({ at: 5, lead: "L", items: [{ label: "a", text: "b" }] });
   for (const bad of ["{", "null", '{"at": -1, "lead": "L", "items": []}', '{"at": 1, "lead": "", "items": []}', '{"at": 1, "lead": "L"}']) expect(readRecord(bad), bad).toBeNull();
+});
+
+test("astrolabe-timeline: what waits on the person comes apart from the rest, and a record names Claude only when Claude wrote it", async () => {
+  const { RECAP_DEFAULT, madeAt, parts, readRecord, writerOf } = await timelineModule();
+  expect(parts([{ label: "Waiting", text: "a" }, { label: "Left", text: "b" }, { label: "", text: "c" }]))
+    .toEqual({ waiting: ["a"], rows: [{ label: "Left", text: "b" }, { label: "", text: "c" }] });
+  expect([writerOf(RECAP_DEFAULT), writerOf(["/usr/local/bin/claude"]), writerOf(["codex"])]).toEqual(["Claude", "Claude", ""]);
+  expect(readRecord('{"at": 1, "by": "Claude", "lead": "L", "items": []}')?.by).toBe("Claude");
+  expect(readRecord('{"at": 9e15, "lead": "L", "items": []}')).toBeNull(); // no such date
+  expect(readRecord('{"at": 1, "lead": "L", "items": [{"label": "", "text": "`f` __b__ [i](https://x.example/__init__.py)"}]}')?.items[0].text).toBe("f b [i](https://x.example/__init__.py)");
+  expect(readRecord('{"at": 1, "by": "Mallory", "lead": "L", "items": []}')?.by).toBeUndefined();
+  const at = Date.UTC(2026, 11, 26, 1, 5); // 7:05 PM the day before, six hours west
+  expect(madeAt(at, at + 60_000, -360)).toBe("7:05 PM");
+  expect(madeAt(at, at + 86_400_000, -360)).toBe("Dec 25, 7:05 PM");
+  expect(madeAt(Date.UTC(2026, 0, 1, 0, 30), Date.UTC(2026, 0, 1, 9), 0)).toBe("12:30 AM");
+});
+
+test("astrolabe-timeline: a recap line holds words and https links, and every other mark shows as typed", async () => {
+  const { linked, parseRecap, unlinked } = await timelineModule();
+  // What the text view reads back: escaped punctuation as itself.
+  const seen = (s: string) => linked(s).replace(/\\([!-/:-@[-`{-~])/g, "$1");
+  expect(seen("See [the spec](https://x.example/a_b), then [this](http://x.example) or [run](file:///etc/x)"))
+    .toBe("See [the spec](https://x.example/a_b), then this or run");
+  expect(unlinked("See [the spec](https://x.example/a) now")).toBe("See the spec now");
+  // Every mark in the words is escaped, `www.` and `a@b.c` too, so the text view makes nothing of them.
+  expect(linked("<img src=x> # a | *b* [r] $1 www.x.example a@b.c"))
+    .toBe("\\<img src\\=x\\> \\# a \\| \\*b\\* \\[r\\] \\$1 www\\.x\\.example a\\@b\\.c");
+  expect([linked("- a"), linked("12. a"), linked("![a](https://x.example/p.png)")]).toEqual(["\\- a", "12\\. a", "\\![a](https://x.example/p.png)"]);
+  // A bare address is a link with its scheme off; its sentence's full stop and brackets stay out.
+  expect(seen("PR https://x.example/my_repo/3#a-1.")).toBe("PR [x.example/my_repo/3#a-1](https://x.example/my_repo/3#a-1).");
+  expect(seen("<https://x.example/a>")).toBe("<[x.example/a](https://x.example/a)>");
+  expect(seen("[A](https://x.example/A_(b))")).toBe("[A](https://x.example/A_(b))");
+  expect(seen("https://x.example/s?ids[]=1&n=2 https://x.example/Xc_")).toBe("[x.example/s?ids[]=1&n=2](https://x.example/s?ids%5B%5D=1&n=2) [x.example/Xc_](https://x.example/Xc_)");
+  expect(parseRecap("L\n- Merged **https://x.example/5** today")?.items[0].text).toBe("Merged https://x.example/5 today");
+  // Words that look like an address say where the link goes, and one that hides its host is no link.
+  expect(seen("[https://good.example/1](https://other.example/2)")).toBe("[other.example/2](https://other.example/2)");
+  expect(seen("[good.example/login](https://other.example/2)")).toBe("[good.example/login (other.example)](https://other.example/2)");
+  expect(seen("[localhost:3000/a](https://other.example/2) [1.1.1.1](https://other.example/2) [other.example](https://other.example/2)"))
+    .toBe("[localhost:3000/a (other.example)](https://other.example/2) [1.1.1.1 (other.example)](https://other.example/2) [other.example](https://other.example/2)");
+  expect(seen("[(https://good.example)](https://other.example/2)")).toBe("[(https://good.example) (other.example)](https://other.example/2)");
+  expect(seen("[a](https://good.example@other.example/2)")).toBe("a");
+  // Nothing in an address closes the link, opens math or an image, or is read as an entity.
+  expect(linked("[a](https://x.example/$![)")).toBe("[a](https://x.example/%24%21%5B)");
+  expect(linked("[a](https://x.example/?a=1&b=2)")).toBe("[a](https://x.example/?a=1\\&b=2)");
+  expect(seen("https://www.x.example](https://other.example/)")).toBe("[www.x.example](https://www.x.example)]([other.example/](https://other.example/))");
+  // The mark of a cut never joins an address before it. A cut leaves out the whole link it goes through.
+  for (const link of ["https://x.example/pull/1234567", "[A](https://x.example/A_(bcdefgh))"]) {
+    expect(parseRecap(`${"y".repeat(280)} ${link} z ${"z".repeat(50)}`)?.lead).toBe(`${"y".repeat(280)}…`);
+  }
+  expect(parseRecap(`${"y".repeat(272)} https://x.example/pull/12 and more words`)?.lead).toBe(`${"y".repeat(272)} https://x.example/pull/12…`);
+  for (const by of [" ", ", "]) {
+    const cut = parseRecap(`${"y".repeat(250)} https://x.example/12${by}https://x.example/${"3".repeat(40)} and more`)!.lead;
+    expect(seen(cut)).toBe(`${"y".repeat(250)} [x.example/12](https://x.example/12)${by.trim()}…`);
+  }
 });
 
 test("astrolabe-tabs: Web opens a blank person browser with only url, place and pane", async () => {
@@ -3363,7 +3422,7 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 type Worker = { address: string; space: string; tab: string; parent: string; // "" for an agent with no parent
   status?: string; pinned?: boolean; reason?: string; dismissed?: boolean };
 // `opts.folded`: the space ids folded by hand (default ["s2"]: Other folded, Work open).
-async function treeScene(opts: { theme?: Record<string, string>; width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[]; trouble?: unknown; extraPanes?: object[]; stored?: Record<string, string>; only?: string; noBlocked?: boolean; otherMachine?: string; empty?: string } = {}) {
+async function treeScene(opts: { theme?: Record<string, string>; width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[]; trouble?: unknown; extraPanes?: object[]; stored?: Record<string, string>; only?: string; noBlocked?: boolean; otherMachine?: string; empty?: string; commands?: string[] } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
@@ -3422,14 +3481,14 @@ async function treeScene(opts: { theme?: Record<string, string>; width?: number;
     setShared: (k: string, v: unknown) => { written[k] = v; }, setAgentOrder: (o: string[]) => orders.push(o),
     openOverlay: (spec: unknown) => { overlays.push(spec); }, window: () => ({ platform: "linux" }), layout: () => ({ id: "sidebar", size: { px: opts.width ?? 268 }, terminal_menu: "astrolabe-menu" }),
     panes: () => [...list.map((a) => ({ pane: a.pane, terminal: a.address })), ...(opts.chatPanes ?? []), ...(opts.extraPanes ?? [])], layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
-    ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, nextCommand: () => new Promise(() => {}),
+    ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, nextCommand: () => (opts.commands?.length ? Promise.resolve(opts.commands.shift()) : new Promise(() => {})),
     InputState: { new: ({ value }: any) => { const on: Record<string, any> = {}; const state = { text: value, on: (k: string, f: any) => { on[k] = f; }, fire: (k: string, cx: any) => on[k]?.(null, cx), focus() {}, blur() {}, release() {}, set_selected_range() {}, value: () => state.text }; inputs.push(state); return state; } },
     Input: { new: element },
     approvalCard: element, div: element, image: element, svg: svgEl, h_flex: element, v_flex: element,
   };
   const Agents = new Function(...Object.keys(globals), `${source}; return Agents;`)(...Object.values(globals));
   const view = new Agents();
-  view.init({}, { timer: { every() {} } });
+  view.init({}, { timer: { every() {} }, ...(opts.commands ? { spawn: (f: any) => f({ notify() {} }) } : {}) });
   const nodes = nodesOf(view.render({}).node);
   const ids = nodes.map((n) => n.id).filter((id: string) => /^(proj|grp|ag|sub)-/.test(id) && id !== "ag-list");
   const row = (id: string) => textOf(nodes.find((n) => n.id === id));
@@ -3526,7 +3585,7 @@ test("astrolabe-agents: tabs of one state sort by the agent's own status time wh
 
 // FORK(astrolabe-parts): a theme that names the look's colors draws the same rows, in the same order,
 // with the same clicks: project names lose their squares, and needs you is a star.
-test("astrolabe-agents: a theme with the look's colors changes how rows draw, not which rows or clicks", async () => {
+test("astrolabe-agents: a theme with the look's colors changes how rows draw, not which rows, and keeps details for the pointer", async () => {
   const theme = JSON.parse(await readFile(new URL("../defaults/themes/astrolabe-dark.json", import.meta.url), "utf8")).colors;
   // Check boxes aside: the fixture's programs have no icon to stand in for one, so only the look's rows have them.
   const clicks = (scene: { nodes: any[] }) => scene.nodes.filter((n) => n.handlers.on_click && !n.id.startsWith("box-")).map((n) => n.id).sort();
@@ -3535,7 +3594,10 @@ test("astrolabe-agents: a theme with the look's colors changes how rows draw, no
     const plain = await treeScene({ folded: [], stored: { view } });
     const look = await treeScene({ folded: [], stored: { view }, theme });
     expect(look.ids).toEqual(plain.ids);
-    expect(clicks(look)).toEqual(clicks(plain));
+    // The look has no header (the footer switches the view), and a helper count waits for the pointer.
+    const later = (id: string) => /^(view-|fold-d1$)/.test(id);
+    expect(clicks(look)).toEqual(clicks(plain).filter((id) => !later(id)));
+    expect(look.nodes.some((n: any) => n.id === "agents-head")).toBe(false);
     // Every tab still has one check box to start picking with, whatever its level: o1 and o2 share theirs.
     expect(boxes(look)).toEqual(view === "projects" ? ["box-ag-d1", "box-ag-p1", "box-tab-tA", "box-tab-tE", "box-tab-tO"] : ["box-ag-d1", "box-ag-p1", "box-grp-tA", "box-grp-tO"]);
     const star = (scene: { nodes: any[] }) => nodesOf(scene.nodes.find((n) => n.id === "needs-o1")).some((n) => n.svg?.endsWith("star.svg"));
@@ -3557,14 +3619,39 @@ test("astrolabe-agents: a theme with the look's colors changes how rows draw, no
   // FORK(astrolabe-steps): a planned agent's row has its step line; without the look it never does,
   // and a row that says why it waits keeps the room for its name unless the sidebar is wide.
   const plan = [{ name: "Find", state: "done" }, { name: "Fix it", state: "now" }, { name: "Test", state: "todo" }];
-  const lineOf = async (opts: object, id: string) => {
+  const lineOf = async (opts: object, id: string, over = true) => {
     const scene = await treeScene({ folded: [], ...opts });
     scene.written["astrolabe.steps"] = { c1: plan, o1: plan };
+    scene.nodes.find((n: any) => n.id === `line-${id}`)?.handlers.on_hover?.(over, { notify() {} });
     return nodesOf(scene.redraw().nodes.find((n: any) => n.id === id)).map((n) => n.tooltip).find((tip) => /steps done/.test(tip ?? ""));
   };
   expect(await lineOf({ theme }, "ag-c1")).toBe("1 of 3 steps done · On: Fix it");
+  expect(await lineOf({ theme }, "ag-c1", false)).toBeUndefined();
   expect(await lineOf({}, "ag-c1")).toBeUndefined();
   expect([await lineOf({ theme }, "ag-o1"), await lineOf({ theme, width: 340 }, "ag-o1")]).toEqual([undefined, "1 of 3 steps done · On: Fix it"]);
+  // At rest a row is its mark, then its name. Under the pointer it says why it waits, and a project
+  // its count and chevron; the tooltip says why at any time.
+  const cx = { notify() {}, stop_propagation() {} };
+  const calm = await treeScene({ folded: [], theme });
+  const find = (scene: { nodes: any[] }, id: string) => scene.nodes.find((n) => n.id === id);
+  const said = (scene: { nodes: any[] }, id: string) => textOf(find(scene, id)).replace(/\s+/g, " ").trim();
+  const unseen = (scene: { nodes: any[] }) => find(scene, "fold-proj-s1").css.opacity === 0;
+  expect([said(calm, "ag-o1"), said(calm, "proj-s1"), unseen(calm)]).toEqual(["Task o1", "Work", true]);
+  expect(find(calm, "ag-o1").tooltip).toBe("Task o1 · Approval · Claude Code");
+  find(calm, "proj-s1").handlers.on_hover(true, cx);
+  const over = calm.redraw();
+  expect([said(over, "proj-s1"), unseen(over)]).toEqual(["Work 3", false]);
+  find(over, "line-ag-d1").handlers.on_hover(true, cx);
+  expect([find(calm, "fold-d1"), find(calm.redraw(), "fold-d1")].map(Boolean)).toEqual([false, true]);
+  // The footer's view button is a command: each one switches to the other view.
+  const switched = await treeScene({ theme, commands: ["view"] });
+  await new Promise((done) => setTimeout(done, 0));
+  expect(switched.store.get("view")).toBe("state");
+  // A task line starts under the name, past the mark's column.
+  const tasked = await treeScene({ folded: [], theme, labels: { d1: { task: "fix the login test" } } });
+  expect(find(tasked, "task-d1").css.pl).toBe(33);
+  // Parked is always the row above Needs you there, with no number at none.
+  expect(find(calm, "parked-row")).toBeDefined();
   const folded = await treeScene({ theme });
   expect(nodesOf(folded.nodes.find((n) => n.id === "folded-needs-s2")).some((n) => n.svg?.endsWith("star.svg"))).toBe(true);
   // The rail draws too, with its star.
@@ -4363,6 +4450,7 @@ test("parked-end: a look drops a clock before ending it, so a second window's co
   const calls: unknown[] = [];
   let live = true;
   const env = {
+    ...(await import("../defaults/mods/parked-end/agents.js")),
     terminals: () => (live ? [{ address: "t1", state: "live", pid: 1, status: null, name: "scratch", program: { shell: true, agent: false }, foreground: { pid: 1, argv: ["bash"] } }] : []),
     panes: () => [],
     focused: () => null,
@@ -4376,8 +4464,8 @@ test("parked-end: a look drops a clock before ending it, so a second window's co
   };
   const { ParkedEnd } = await load("parked-end", ["ParkedEnd"], env);
   const a = new ParkedEnd(), b = new ParkedEnd();
-  a.init({}, { timer: { every: () => {} } });
-  b.init({}, { timer: { every: () => {} } });
+  a.init({}, { timer: { every: () => {} }, spawn: () => {} });
+  b.init({}, { timer: { every: () => {} }, spawn: () => {} });
   // A copy's first look never ends anything: the clock may be from before a restart.
   a.tick();
   expect(calls).toEqual([]);
@@ -4779,8 +4867,9 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   // name-sync.kept: read only, tabs named like their program on purpose (display only, CAM-2593).
   // fork.updated: the version just updated to, cleared once "What's new" is clicked (update.js).
   // astrolabe.picked: FORK(tab-batch) the picked rows' tabs, which astrolabe-tab-batch reads and clears.
+  // parked-end.ended: read only, the ended agents the Parked row counts.
   // fork.update_ready: read only, the build waiting for the app to quit (update.js, CAM-2829).
-  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "astrolabe.sessions", "name-sync.kept", "fork.updated", "fork.update_ready", "astrolabe.picked"];
+  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "astrolabe.sessions", "name-sync.kept", "fork.updated", "fork.update_ready", "astrolabe.picked", "parked-end.ended"];
   for (const [f, src] of Object.entries({ main, tree })) {
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
   }

@@ -6,9 +6,10 @@
 //
 // Recap (on demand, uses the model): pipes Rust's bounded, sanitized digest of the session
 // (`<app home>/astrolabe/recaps/<session>.digest.txt`, <= 48 KB) to tool-less `claude -p`, or runs
-// the command in `timeline.json`. Saves the answer under `<app home>/astrolabe/recaps/` and pins
-// the lead line and bullets above the list; Herdr marks how many asks came after it. Busy, Stop,
-// errors and Try again are the shared button's (actions.js); closing the pane stops a recap too.
+// the command in `timeline.json`. Saves the answer under `<app home>/astrolabe/recaps/` and draws it
+// on a page of its own (recaplook.js), the other of the pane's two tabs; Herdr counts how many asks
+// came after it. Busy, Stop, errors and Try again are the shared button's (actions.js); closing the
+// pane stops a recap too.
 //
 // Open it with `pane.split {direction, pane, mod: "astrolabe-timeline", props: {agent?, session?, on?, folder?}}`;
 // the tab row's Timeline toggle does.
@@ -18,10 +19,11 @@ import { sessionTimeline } from "herdr-native";
 import { agents, appHome, props, readTextFile, run, terminals, theme, writeTextFile } from "herdr";
 import {
   agentName, blocker, configPath, digestFile, parseConfig, parseRecap,
-  readAnswer, readRecord, recapFiles, recapFolder, recapPlan, sessionOf, sourceOf, terminalOf, utcOffsetMinutes, wantsDigest, withoutImages,
+  readAnswer, readRecord, recapFiles, recapFolder, recapPlan, sessionOf, sourceOf, terminalOf, utcOffsetMinutes, wantsDigest, withoutImages, writerOf,
 } from "./timeline.js";
 import { actions, commands, failure } from "./actions.js";
-import { TEXT, RADIUS, dim, dimMore } from "./tokens.js";
+import { recapPage, recapTheme, tabBar } from "./recaplook.js";
+import { TEXT, RADIUS } from "./tokens.js";
 
 // A command of your own may take minutes: the model may read the whole session.
 const RECAP_TIMEOUT = 600000;
@@ -30,7 +32,9 @@ export default class Timeline extends View {
   init(_props, cx) {
     commands(cx); // Tab and ⌘. reach it from the start
     this.session = null; // whose record is loaded
-    this.record = null; // { at, lead, items }
+    this.record = null; // { at, by, lead, items }
+    this.loading = false; // its record is being read, so which tab to open on isn't known yet
+    this.tabs = new Map(); // session → the tab the person chose
     // One recap for each session, so one that runs holds up no other.
     this.recaps = actions({
       id: "timeline-recap", label: "Recap", doing: "Recapping", done: "Recapped", limit: RECAP_TIMEOUT,
@@ -45,10 +49,12 @@ export default class Timeline extends View {
     this.session = session;
     this.record = null;
     const load = ++this.loads;
+    this.loading = Boolean(session);
     if (!session) return;
     cx.spawn(async (cx) => {
       const text = await readTextFile(recapFiles(appHome(), session).record).catch(() => null);
       if (this.loads !== load) return;
+      this.loading = false;
       this.record = text == null ? null : readRecord(text);
       cx.notify();
     });
@@ -73,12 +79,12 @@ export default class Timeline extends View {
     if (!card) throw failure("The recap command printed nothing to show.", out.stderr.trim());
     go.commit();
     const files = recapFiles(appHome(), session);
-    const record = { at, ...card };
+    const record = { at, by: writerOf(plan.argv), ...card };
     try {
       await save(files.full, withoutImages(answer));
       await save(files.record, `${JSON.stringify(record, null, 2)}\n`);
     } catch (e) { throw failure("The recap ran, but couldn't be saved.", String(e?.message ?? e)); }
-    if (this.session === session) { this.record = record; this.loads++; }
+    if (this.session === session) { this.record = record; this.loading = false; this.loads++; }
   }
 
   openFull(session, agent) {
@@ -99,37 +105,36 @@ export default class Timeline extends View {
     const stop = blocker({ agent: subject, on: typeof p.on === "string" && p.on ? p.on : null, path });
     const session = stop ? null : sessionOf(path);
     this.load(session, cx);
-    const recap = session ? this.recaps.of(session) : null;
-    const line = recap?.line(t) ?? null;
-    const head = h_flex().id("timeline-head").h(44).flex_none().px(16).gap(8).items_center().border_b(1).border_color(t.border)
-      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_medium().child(agentName(agent, address ?? propSession)))
-      .when(!stop, (el) => el.child(h_flex().flex_none().gap(8).items_center().text_size(TEXT.meta).text_color(t.done)
-        .child(div().size(6).rounded(RADIUS.pill).bg(t.done)).child("Live")))
-      .when(recap !== null && recap.state !== "failed", (el) => el.child(recap.button(t, { label: this.record ? "Recap again" : "Recap", args: [{ transcript: path, session, folder }] })));
-    const root = v_flex().id("astrolabe-timeline").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).child(head);
+    const name = agentName(agent, address ?? propSession);
+    const root = v_flex().id("astrolabe-timeline").size_full().min_h(0).overflow_hidden().bg(t.surface ?? t.background).text_color(t.foreground);
     if (stop) {
       return root.child(v_flex().id("timeline-empty").p(16).gap(8).text_size(TEXT.meta)
         .child(div().text_size(TEXT.body).font_medium().child(stop.title))
         .child(div().text_color(t.dim).child(stop.body)));
     }
-    let list = sessionTimeline(path, utcOffsetMinutes());
-    if (this.record) list = list.since(this.record.at).child(this.card(t, session, address ?? propSession));
-    return root
-      .when(line !== null, (el) => el.child(div().id("timeline-recap-says").flex_none().px(16).py(8).border_b(1).border_color(t.border).child(line)))
-      .child(div().flex_1().min_h(0).child(list));
-  }
-
-  // The recap card's body; Herdr draws its frame and the "Recap · HH:MM" line.
-  card(t, session, agent) {
-    const r = this.record;
-    return v_flex().gap(8)
-      .child(div().text_size(TEXT.body).font_semibold().child(r.lead))
-      .when(r.items.length > 0, (el) => el.child(v_flex().gap(2).text_size(TEXT.meta).children(r.items.map((i, n) =>
-        h_flex().id(`timeline-recap-item-${n}`).gap(8).items_start()
-          .child(div().flex_none().text_color(t.dim).child("•"))
-          .child(div().flex_1().min_w(0).child(i.label ? `${i.label}: ${i.text}` : i.text))))))
-      .child(div().id("timeline-recap-open").text_size(TEXT.meta).text_color(t.muted).cursor_pointer().hover(dim).active(dimMore)
-        .on_click(() => this.openFull(session, agent)).child("Open full recap"));
+    // A saved recap is what the pane opens on, until the person picks a tab.
+    // A source with no session key has nowhere to keep a recap: it is only a list.
+    const tab = !session ? "timeline" : this.tabs.get(session) ?? (this.loading ? null : this.record ? "recap" : "timeline");
+    const recap = session ? this.recaps.of(session) : null;
+    const bar = (t) => tabBar(t, { tab, state: recap.busy() ? "busy" : recap.state === "failed" ? "failed" : "", pick: (next, cx) => { this.tabs.set(session, next); cx.notify(); } });
+    if (tab === "recap") {
+      const page = recapTheme(t);
+      return root.child(recapPage(page, {
+        bar: bar(page), record: this.record, name, now: Date.now(), offset: utcOffsetMinutes(),
+        since: sessionTimeline(path, utcOffsetMinutes()).since(this.record?.at ?? 0),
+        button: recap.state === "failed" ? null : recap.button(page, { primary: !this.record, label: this.record ? "Update recap" : "Recap this session", args: [{ transcript: path, session, folder }] }),
+        line: recap.line(page),
+        openFull: () => this.openFull(session, address ?? propSession),
+        openLink: (url) => { if (/^https:\/\//.test(url)) run("browser.open", { url, place: "right" }); },
+      }));
+    }
+    return root.when(recap !== null, (el) => el.child(bar(t))).when(tab !== null, (el) => el
+      .child(h_flex().id("timeline-head").flex_none().px(16).pt(12).pb(4).gap(8).items_center()
+        .child(div().flex_none().text_size(TEXT.body).font_semibold().child("Everything you asked"))
+        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(name))
+        .child(h_flex().flex_none().gap(8).items_center().text_size(TEXT.meta).text_color(t.done)
+          .child(div().size(6).rounded(RADIUS.pill).bg(t.done)).child("Live")))
+      .child(div().flex_1().min_h(0).child(sessionTimeline(path, utcOffsetMinutes()))));
   }
 }
 

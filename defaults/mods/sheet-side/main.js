@@ -6,7 +6,7 @@ import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 import { settingsTip } from "./build-fork.js"; // FORK(update-line)
-import { homeMark } from "./look-fork.js"; // FORK(astrolabe-head)
+import { homeMark, withView } from "./look-fork.js"; // FORK(astrolabe-head)
 
 export default class SheetSide extends View {
   init(_props, cx) {
@@ -115,7 +115,7 @@ export default class SheetSide extends View {
         .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
         .child(icon(machine ? "server" : "monitor", 15))
         .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 13)))
-      .child(settings);
+      .child(withView(t, settings)); // FORK(astrolabe-head)
   }
 
   revealSpace() {

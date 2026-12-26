@@ -50,9 +50,9 @@ test("dial: noon is on top, midnight at the foot, one track per agent and one pr
   expect(many.every((x: any) => x.a1 >= D.angleOf(at(9, 9)))).toBe(true);
 });
 
-test("draw: the Usage pane's copy is the same bytes", async () => {
-  const [ours, theirs] = await Promise.all(["astrolabe-projects", "astrolabe-cost"].map((m) => readFile(new URL(`${m}/draw.js`, mods), "utf8")));
-  expect(theirs).toBe(ours);
+test("draw: the Usage and Timeline panes' copies are the same bytes", async () => {
+  const [ours, ...copies] = await Promise.all(["astrolabe-projects", "astrolabe-cost", "astrolabe-timeline"].map((m) => readFile(new URL(`${m}/draw.js`, mods), "utf8")));
+  for (const copy of copies) expect(copy).toBe(ours);
   expect(ours).not.toMatch(/\bimport\b/);
 });
 
