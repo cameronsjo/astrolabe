@@ -191,6 +191,15 @@ pub(super) fn should_show_person_bar(is_agent: bool, chromeless: bool, find_open
     !is_agent && !chromeless && (find_open || has_extensions)
 }
 
+/// The heights of a browser pane's two header rows on the astrolabe layout: the
+/// page tabs, then the bar (`browserRows` in `sheet-pane/fork.js` draws them).
+const HEAD_ROWS: (f32, f32) = (36., 40.);
+
+/// Whether a pane holding `content` has those rows on a layout with `terminal_menu`.
+fn head_rows(terminal_menu: Option<&str>, content: Option<&Content>) -> bool {
+    terminal_menu == Some("astrolabe-menu") && content.is_some_and(|c| block::block_ref(c).is_some())
+}
+
 /// Editor colors for the inline browser find bar, following the current theme.
 fn browser_find_input_style() -> InputEditorStyle {
     InputEditorStyle {
@@ -658,6 +667,9 @@ impl AppWindow {
         }
         if let Some((opener, url)) = u.child {
             return self.adopt_page(&u.browser, &opener, url, window, cx);
+        }
+        if let Some(url) = u.open_behind {
+            return self.open_behind(&u.browser, &url, window, cx);
         }
         if let Some(opener) = u.downloaded_for {
             return self.drop_download_page(&u.browser, &opener, window, cx);
@@ -1611,7 +1623,30 @@ impl AppWindow {
     /// slim native strip height (`CHROMELESS_HEADER`) so the 18px hover grip
     /// sits strictly above the webview, never over the page.
     pub(super) fn fork_grip_row(&self, content: Option<&Content>, header_row: Option<f32>) -> Option<f32> {
-        if self.fork_hide_pane_header(content) { Some(CHROMELESS_HEADER) } else { header_row }
+        if self.fork_hide_pane_header(content) {
+            Some(CHROMELESS_HEADER)
+        } else if self.has_head_rows(content) {
+            header_row.map(|_| HEAD_ROWS.0) // the first row: the tabs
+        } else {
+            header_row
+        }
+    }
+
+    /// Whether `sheet-pane` draws a browser pane's header in two rows, the page
+    /// tabs and then the bar: on the astrolabe layout (`stillMarks` in its `fork.js`).
+    fn has_head_rows(&self, content: Option<&Content>) -> bool {
+        head_rows(self.chrome.terminal_menu.as_deref(), content)
+    }
+
+    /// Whether a pane's grip sits at the end of its first header row, off the
+    /// tabs there, and not at its center.
+    pub(super) fn fork_grip_at_end(&self, pane: &str) -> bool {
+        self.model.active_tab().and_then(|t| t.root.find(pane)).is_some_and(|n| self.has_head_rows(n.content()))
+    }
+
+    /// The height of a pane's header: room for both rows of a browser pane's.
+    pub(super) fn fork_head_height(&self, content: Option<&Content>, height: f32) -> f32 {
+        if self.has_head_rows(content) { height.max(HEAD_ROWS.0 + HEAD_ROWS.1) } else { height }
     }
 
     /// The page's whole address in a browser pane's header (CAM-2531),
@@ -1721,7 +1756,7 @@ impl AppWindow {
         let field = |k: &str| info.as_ref().and_then(|i| i.get(k)).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned);
         let title = field("title").or_else(|| if info.is_none() { self.fork.browsers.saved_title(browser) } else { None }).or_else(|| field("url")).unwrap_or_else(|| url.clone());
         Some(json!({ "pane": p.id, "terminal": null, "browser": browser, "url": field("url").unwrap_or_else(|| url.clone()),
-            "chrome": if chromeless { "none" } else { "full" },
+            "chrome": if chromeless { "none" } else { "full" }, "extensions": self.fork.browsers.has_loaded_extensions(),
             "handle": p.content().and_then(crate::browser::pages::handle), "pages": self.pages_json(p), "closed_pages": self.closed_pages_json(&p.id),
             "tab": tab, "title": title, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }))
     }
@@ -1771,7 +1806,9 @@ impl AppWindow {
             .is_some_and(|b| should_hide_chrome_ref(b, self.fork.browsers.is_chromeless(browser)));
         let show_agent_bar = has_agent && !chromeless;
         let find_open = self.fork.find_state.is_open_for(browser);
-        let has_extensions = self.fork.browsers.has_loaded_extensions();
+        // On the astrolabe layout the header's puzzle piece opens them; a block in the layout has no header.
+        let in_header = self.has_head_rows(n.content()) && self.model.tab_of(&n.id).is_some();
+        let has_extensions = !in_header && self.fork.browsers.has_loaded_extensions();
         let bar = if show_agent_bar {
             Some(self.agent_bar(&n.id, browser, cx))
         } else if should_show_person_bar(has_agent, chromeless, find_open, has_extensions) {
@@ -1842,12 +1879,21 @@ mod tests {
     // Not `super::*`: it brings `gpui::test`, which shadows `#[test]`.
     use super::{
         CHROMELESS_HEADER, FindBarKey, FindBarState, browser_status, classify_find_bar_key, find_bar_command_args,
-        header_over, is_web_link, named_open_refused, needs_model_pane, should_hide_chrome, should_open_find_bar, should_show_agent_bar,
+        head_rows, header_over, is_web_link, named_open_refused, needs_model_pane, should_hide_chrome, should_open_find_bar, should_show_agent_bar,
         should_show_person_bar, structural, validate_open_chrome,
     };
     use crate::browser::block;
     use crate::layout::Content;
     use serde_json::json;
+
+    #[test]
+    fn only_a_browser_pane_on_the_astrolabe_layout_has_two_header_rows() {
+        let page = Content::Mod { name: block::BROWSER_MOD.into(), props: json!({ "browser": "b1" }) };
+        let other = Content::Mod { name: "astrolabe-doc".into(), props: json!({}) };
+        assert!(head_rows(Some("astrolabe-menu"), Some(&page)));
+        assert!(!head_rows(Some("menu"), Some(&page)) && !head_rows(None, Some(&page)));
+        assert!(!head_rows(Some("astrolabe-menu"), Some(&other)) && !head_rows(Some("astrolabe-menu"), None));
+    }
 
     #[test]
     fn browser_status_gives_only_the_host() {

@@ -25,6 +25,9 @@ const MAX_BODY_BYTES: usize = 512 * 1024;
 const MAX_RECORD_BYTES: usize = 64 * 1024;
 const MAX_INDEX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INDEX_ITEMS: usize = 200;
+/// What `folio_list` returns without a `limit`: the newest few, so a call lands in an agent's
+/// context small. `total` and `truncated` tell it when to ask for more.
+const DEFAULT_LIST_ITEMS: usize = 20;
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_SUMMARY_CHARS: usize = 500;
 const MAX_ROOM_BYTES: usize = 128;
@@ -617,7 +620,7 @@ fn call_folio_publish(state_dir: &Path, args: &Value) -> Result<Value, String> {
 
 fn call_folio_list(state_dir: &Path, args: &Value) -> Result<Value, String> {
     let Some(dir) = check_existing_private_folio_dir(state_dir)? else {
-        return Ok(json!({ "version": 1, "items": [] }));
+        return Ok(json!({ "version": 1, "items": [], "total": 0, "truncated": false }));
     };
 
     let kind_filter = match args.get("kind") {
@@ -635,7 +638,7 @@ fn call_folio_list(state_dir: &Path, args: &Value) -> Result<Value, String> {
         Some(v) => Some(v.as_str().ok_or("room must be a string")?),
     };
     let limit = match args.get("limit") {
-        None | Some(Value::Null) => MAX_INDEX_ITEMS,
+        None | Some(Value::Null) => DEFAULT_LIST_ITEMS,
         Some(v) => {
             let n = v.as_u64().ok_or("limit must be a positive integer")?;
             if n == 0 {
@@ -645,15 +648,22 @@ fn call_folio_list(state_dir: &Path, args: &Value) -> Result<Value, String> {
         }
     };
 
-    let items: Vec<Value> = read_index_items(&dir)?
+    // The index is kept newest updated first, so the first `limit` matches are the newest.
+    let mut items: Vec<Value> = read_index_items(&dir)?
         .into_iter()
         .filter(|item| {
             kind_filter.is_none_or(|k| item.get("kind").and_then(Value::as_str) == Some(k))
                 && room_filter.is_none_or(|r| item.get("room").and_then(Value::as_str) == Some(r))
         })
-        .take(limit)
         .collect();
-    Ok(json!({ "version": 1, "items": items }))
+    let total = items.len();
+    items.truncate(limit);
+    Ok(json!({
+        "version": 1,
+        "items": items,
+        "total": total,
+        "truncated": total > limit,
+    }))
 }
 
 fn call_folio_get(state_dir: &Path, args: &Value) -> Result<Value, String> {
@@ -878,13 +888,21 @@ fn tool_definitions(role: McpRole) -> Value {
             },
             {
                 "name": "folio_list",
-                "description": "List deliverables on the Study Folio shelf, newest updated first.",
+                "description": format!(
+                    "List deliverables on the Study Folio shelf, newest updated first. Returns the newest {DEFAULT_LIST_ITEMS} unless `limit` asks for more (up to {MAX_INDEX_ITEMS}); `total` counts every match and `truncated` is true when some were left out."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "kind": { "type": "string", "enum": FOLIO_KINDS },
                         "room": { "type": "string" },
-                        "limit": { "type": "integer", "minimum": 1, "maximum": MAX_INDEX_ITEMS }
+                        "limit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": MAX_INDEX_ITEMS,
+                            "default": DEFAULT_LIST_ITEMS,
+                            "description": format!("How many to return, newest first (default {DEFAULT_LIST_ITEMS})."),
+                        }
                     },
                     "additionalProperties": false
                 }
@@ -1264,6 +1282,8 @@ mod tests {
         let listed: Value = serde_json::from_str(lines[4]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(listed["items"].as_array().unwrap().len(), 1);
         assert_eq!(listed["items"][0]["id"], "brief-1");
+        assert_eq!(listed["total"], 1);
+        assert_eq!(listed["truncated"], false);
 
         let got: Value = serde_json::from_str(lines[5]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(got["body"], "# Updated");
@@ -1277,6 +1297,61 @@ mod tests {
         assert_eq!(fs::symlink_metadata(fdir.join("brief-1.json")).unwrap().mode() & 0o777, 0o600);
         assert_eq!(fs::symlink_metadata(fdir.join("index.json")).unwrap().mode() & 0o777, 0o600);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folio_list_returns_the_newest_twenty_unless_asked_for_more() {
+        let dir = temp_dir("folio-list");
+        for i in 0..MAX_INDEX_ITEMS {
+            let args = json!({
+                "id": format!("item-{i:03}"),
+                "kind": if i % 2 == 0 { "brief" } else { "note" },
+                "title": format!("Deliverable number {i} for the morning review"),
+                "summary": "A short summary of what this deliverable covers and why it matters.",
+                "room": "desk",
+                "body": "# Body\n\nText.",
+            });
+            call_folio_publish(&dir, &args).unwrap();
+        }
+        let list = |args: Value| call_folio_list(&dir, &args).unwrap();
+        let ids = |v: &Value| -> Vec<String> {
+            v["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|it| it["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+
+        let default = list(json!({}));
+        assert_eq!(
+            default["items"].as_array().unwrap().len(),
+            DEFAULT_LIST_ITEMS
+        );
+        assert_eq!(default["total"], MAX_INDEX_ITEMS);
+        assert_eq!(default["truncated"], true);
+        let all = list(json!({ "limit": MAX_INDEX_ITEMS }));
+        assert_eq!(all["items"].as_array().unwrap().len(), MAX_INDEX_ITEMS);
+        assert_eq!(all["truncated"], false);
+        // The default is the newest slice of the full list.
+        assert_eq!(ids(&default), ids(&all)[..DEFAULT_LIST_ITEMS].to_vec());
+
+        // `total` counts matches after the filters, before the limit.
+        let briefs = list(json!({ "kind": "brief", "limit": 5 }));
+        assert_eq!(briefs["items"].as_array().unwrap().len(), 5);
+        assert_eq!(briefs["total"], MAX_INDEX_ITEMS / 2);
+        assert_eq!(briefs["truncated"], true);
+        let exact = list(json!({ "kind": "brief", "limit": MAX_INDEX_ITEMS / 2 }));
+        assert_eq!(exact["truncated"], false);
+
+        let bytes = |v: &Value| tool_result_ok(v.clone()).to_string().len();
+        eprintln!(
+            "folio_list result bytes, {MAX_INDEX_ITEMS}-item shelf: default {} (was {} with no limit)",
+            bytes(&default),
+            bytes(&all)
+        );
+        assert!(bytes(&default) * 5 < bytes(&all));
         let _ = fs::remove_dir_all(&dir);
     }
 

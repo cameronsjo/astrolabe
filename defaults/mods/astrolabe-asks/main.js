@@ -1047,8 +1047,8 @@ export default class Asks extends View {
       .children(lines.map((l) => h_flex().id(`asks-recap-${l.address}`).gap(12).items_center()
         .child(div().size(8).rounded(RADIUS.pill).flex_none().bg(dotColor[l.status] ?? t.border))
         .child(h_flex().flex_1().min_w(0).gap(8)
-          .child(div().flex_none().font_medium().child(l.name))
-          .child(div().min_w(0).truncate().text_color(t.muted).child(l.text))
+          .child(div().min_w(0).truncate().font_medium().child(l.name))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(l.text))
           .when(Boolean(l.wait), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.muted).child(l.wait))))
         .when(Boolean(l.pane) && Boolean(l.go), (el) => el.child(this.quietButton(t, `asks-go-${l.address}`, l.go, () => {
           this.closePanel();

@@ -136,6 +136,8 @@ pub struct Update {
     pub notice: Option<(String, String, bool)>,
     /// A WebExtension requested opening a new person-profile tab at this URL.
     pub open_tab: Option<String>,
+    /// FORK(browser-tabs): the person ⌘-clicked a link in this page, to this address.
+    pub open_behind: Option<String>,
     /// FORK(browser-tabs): the page only started a download, which its opener (this id) has now.
     pub downloaded_for: Option<String>,
     /// FORK(browser-tabs): `browser` is a new page that a link in this one (its
