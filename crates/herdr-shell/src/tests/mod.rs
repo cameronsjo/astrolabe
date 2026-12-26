@@ -8,6 +8,7 @@
 
 mod benchmark;
 mod dock;
+mod fork_mod_cost; // FORK(mod-cost): the real sidebar's cost by size
 mod fs;
 mod host_api;
 mod http_request;

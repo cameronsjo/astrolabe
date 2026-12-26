@@ -1081,6 +1081,53 @@ async fn a_report_before_session_new_marks_spawned_stands() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A child's turn-end report that lands as soon as its prompt is written stands: the prompt
+/// is recorded `Working` in the same state-lock hold as the write, so the report comes after
+/// it. Before, `Working` was recorded after the lock was let go (and after the topic save),
+/// and a fast turn's `Idle` landing in between left a finished session `Working`. Covers a
+/// prompt that spawns the child and one sent to a live child.
+#[tokio::test]
+async fn a_turn_end_right_after_the_prompt_write_stands() {
+    let dir = scratch("prompt-race");
+    let harness = fake_harness(&dir, &[]);
+    let state = start(&dir, &harness);
+    let barrier = PreSpawnBarrier::default();
+    state.lock().unwrap().post_prompt_barrier = Some(barrier.clone());
+    let state_of =
+        |state: &SharedRelay| state.lock().unwrap().sessions.get("cc-1").map(|s| s.state);
+
+    for round in ["spawns the child", "goes to the live child"] {
+        let st = Arc::clone(&state);
+        let sending =
+            tokio::spawn(async move { relay::handle_client_command(&st, prompt("cc-1")).await });
+        barrier.reached.notified().await;
+        let (generation, notices) = {
+            let rt = Arc::clone(&state.lock().unwrap().runtime);
+            let rt = rt.lock().unwrap();
+            assert!(rt.is_live("cc-1"), "{round}: no child");
+            (rt.generation_of("cc-1").unwrap(), rt.notice_sender())
+        };
+        // The turn ends before the prompt's command returns.
+        notices
+            .send(RuntimeNotice::State {
+                session_id: "cc-1".into(),
+                generation,
+                state: SessionState::Idle,
+            })
+            .unwrap();
+        wait_until(|| state_of(&state) == Some(SessionState::Idle)).await;
+        barrier.release.notify_one();
+        sending.await.unwrap();
+        assert_eq!(
+            state_of(&state),
+            Some(SessionState::Idle),
+            "{round}: the prompt's Working overwrote the turn's end"
+        );
+    }
+    relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// CAM-2561: the same guard on the second spawn site. A child respawned by a handoff back to
 /// the UI may report before `handoff_to_ui` marks it spawned; that report stands. Pins that
 /// the handoff respawn goes through `phase::next_state` (`Spawned { after_handoff: true }`

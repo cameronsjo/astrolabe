@@ -23,5 +23,6 @@ pub mod runtime;
 pub mod session_sock;
 pub mod sessions;
 pub mod start_policy;
+pub mod state_file;
 pub mod study_acp;
 pub mod writer;

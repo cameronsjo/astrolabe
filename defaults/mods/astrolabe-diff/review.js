@@ -195,6 +195,8 @@ export function subtitle(pr, branch, base, repo) {
   }
   return branch ? `${where}${visible(branch)} → ${visible(base) || "?"} · no PR yet` : "";
 }
+// The pane's top row has little room, and the branch Merge goes into comes after this one.
+export const shortBranch = (name) => typeof name === "string" && [...name].length > 24 ? `${[...name].slice(0, 12).join("")}…${[...name].slice(-11).join("")}` : name;
 export const title = (pr, branch) => pr ? `PR ${pr.number} · ${visible(pr.title).slice(0, 300)}` : visible(branch) || "Changes";
 
 // Why Merge is off, or null. Merge also binds to the head this pane showed (--match-head-commit).
@@ -336,8 +338,8 @@ export function fixBatch(notes, pr) {
 // Returns { from, to, note } or { empty } when nothing is new.
 export const MODES = [
   { key: "whole", label: "Whole PR" },
-  { key: "since", label: "Since your last look" },
-  { key: "commits", label: "One commit at a time" },
+  { key: "since", label: "Since you looked" },
+  { key: "commits", label: "One commit" },
 ];
 export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 export function rangeFor(mode, s) {

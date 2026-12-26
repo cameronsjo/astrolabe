@@ -271,6 +271,9 @@ impl AppWindow {
     /// closes the page: the keyboard may be in the address row, and the key must
     /// not take every page of the pane there.
     pub(in crate::window) fn page_key<'a>(&self, name: &'a str, args: &Value) -> &'a str {
+        if let Some(close) = self.home_key(name, args) {
+            return close; // FORK(astrolabe-home): Home covers the tab
+        }
         let page = crate::keys::current(name) == "tab.close"
             && Self::arg(args, "id").is_none()
             && self.focused_browser().and_then(|b| self.browser_pane(&b)).is_some_and(|p| self.holds_several(&p));

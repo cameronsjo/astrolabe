@@ -6,8 +6,8 @@ import { readFile } from "node:fs/promises";
 import * as P from "../../defaults/mods/astrolabe-projects/projects.js";
 import * as F from "../../defaults/mods/astrolabe-projects/firstopen.js";
 import { mix } from "../../defaults/mods/astrolabe-projects/draw.js";
-import * as H from "../../defaults/mods/astrolabe-projects/home.js";
-import * as C from "../../defaults/mods/astrolabe-projects/cost.js";
+import * as H from "../../defaults/mods/astrolabe-asks/home.js";
+import * as C from "../../defaults/mods/astrolabe-asks/cost.js";
 import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const here = (p: string) => new URL(`../../defaults/mods/astrolabe-projects/${p}`, import.meta.url);
@@ -368,6 +368,16 @@ test("astrolabe-projects: orderMoves puts project spaces in file order and moves
   expect(apply(["b", "a"], P.orderMoves(["b", "a"], ["a", "gone", "b"]))).toEqual(["a", "b"]);
 });
 
+test("home.js: its copies of projects.js' own functions are the same text", async () => {
+  const read = (p: string) => readFile(new URL(`../../defaults/mods/${p}`, import.meta.url), "utf8");
+  const [home, projects] = await Promise.all([read("astrolabe-asks/home.js"), read("astrolabe-projects/projects.js")]);
+  for (const f of ["export function expandHome(", "export function belongs(", "export const shownField = "]) {
+    const at = projects.indexOf(f), text = projects.slice(at, projects.indexOf(f.includes("const") ? "\n" : "\n}\n", at) + 1);
+    expect(text.length).toBeGreaterThan(40);
+    expect(home, f).toContain(text);
+  }
+});
+
 // ---- main.js: the background copy and the first-open view ----
 
 const MAIN_NAMES = ["Projects", "commandOf", "wantedChild", "planOrder", "record", "fileMessage", "astrolabeStack", "roleOf", "inOrder"];
@@ -417,7 +427,7 @@ test("astrolabe-projects: only the background copy reads commands; the block cop
   new b.mod.Projects().init({}, bcx);
   expect(b.calls.filter(([c]) => c === "nextCommand").length).toBe(1);
   expect(b.mod.roleOf({ background: true })).toBe("background");
-  expect(b.mod.roleOf({ part: "first-open" })).toBe("block");
+  expect(b.mod.roleOf({ part: "first-open" })).toBe("other");
 });
 
 test("astrolabe-projects: the stack switches on the noTab predicate, skips loading, and only when work-main exists", async () => {
@@ -714,7 +724,7 @@ test("astrolabe-projects: Other… stops on a bad file, and a pane click opens a
   expect(argvCalls(h.calls)).toEqual([]);
 });
 
-test("astrolabe-projects: drawing the first-open view runs nothing (the background copy switches the stack)", async () => {
+test("astrolabe-projects: a copied layout's old Home block runs nothing", async () => {
   const h = await harness({ layout: () => astro("first-open"), spaces: () => [sp_("s", "/x", ["t"])] });
   h.store["astrolabe.lastSession"] = { name: "docs-pass", program: "Codex", key: "codex", folder: "/h/docs", at: Date.now() - 3600e3 };
   h.block().render({}, h.cx);
@@ -1603,6 +1613,34 @@ test("home: at most ROWS_MAX rows, the rest counted", () => {
   expect([alpha.rows.length, alpha.more]).toEqual([H.ROWS_MAX, 2]);
 });
 
+test("home: closing its tab shows the tabs and keeps it off the row until Home is asked for", async () => {
+  const CLOSED = "astrolabe-projects.home_closed";
+  let lay: any = astro("first-open");
+  let sp: any[] = [];
+  const foc = { space: "s1", tab: "t1", pane: "p1" };
+  const h = await harness({ layout: () => lay, spaces: () => sp, focused: () => foc });
+  const v = h.background();
+  // No tab to go back to: Home stays.
+  await v.command("home_close");
+  expect([h.calls, h.store[CLOSED]]).toEqual([[], undefined]);
+  sp = [sp_("s1", "/x", ["t1"])];
+  await v.command("home_close");
+  expect([h.calls.at(-1), h.store[CLOSED]]).toEqual([["layout.select", { stack: "work-main", child: "main" }], true]);
+  // It let go, so the next look leaves the tabs up.
+  lay = astro("main");
+  const n = h.calls.length;
+  v.stackTick();
+  expect([h.calls.length, h.store[CLOSED]]).toEqual([n, true]);
+  await v.command("home");
+  expect([h.calls.at(-1), h.store[CLOSED]]).toEqual([["layout.select", { stack: "work-main", child: "first-open" }], false]);
+  // Closed, then the last tab goes: Home comes up by itself, as an open tab.
+  await v.command("main");
+  h.store[CLOSED] = true;
+  sp = [];
+  v.stackTick(); v.stackTick();
+  expect([h.calls.at(-1), h.store[CLOSED]]).toEqual([["layout.select", { stack: "work-main", child: "first-open" }], false]);
+});
+
 test("home: launch holds only on the astrolabe layout, waits for a focus, and Home holds at the next one", async () => {
   let lay: any = astro("main", "menu");
   let foc: any = null;
@@ -1622,7 +1660,7 @@ test("home: launch holds only on the astrolabe layout, waits for a focus, and Ho
   expect(w.held).toBeUndefined();
   foc = { space: "s1", tab: "t1", pane: "p1" };
   w.stackTick();
-  expect(w.held).toBe("s1/t1/p1");
+  expect(w.held).toBe("pane/p1");
   // Home while the palette has the keyboard (no focus): held at the next focus, not released by it.
   await w.command("main");
   foc = null;
@@ -1630,9 +1668,19 @@ test("home: launch holds only on the astrolabe layout, waits for a focus, and Ho
   w.stackTick();
   foc = { space: "s1", tab: "t1", pane: "p1" };
   w.stackTick();
-  expect(w.held).toBe("s1/t1/p1");
+  expect(w.held).toBe("pane/p1");
   // Opening a project lets go.
   await w.command("open:app");
+  expect(w.held).toBeNull();
+  // Auto-sort moving the focused tab to another project is not a person going there: Home stays.
+  await w.command("home");
+  foc = { space: "s1", tab: "t1", pane: "p1", terminal: null }; // a mod's pane has no terminal
+  w.stackTick();
+  foc = { ...foc, space: "s2" };
+  w.stackTick();
+  expect(w.held).toBe("pane/p1");
+  foc = { ...foc, tab: "t2", pane: "p2", terminal: "c2" };
+  w.stackTick();
   expect(w.held).toBeNull();
 });
 

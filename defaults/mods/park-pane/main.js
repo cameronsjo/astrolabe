@@ -13,7 +13,10 @@
 //
 // Known limits: a park that lands after the 3 s wait is reported as not parked
 // yet; once its pane goes, the parked mod (Cmd+Shift+T) lists it.
-// A mod or browser pane has no process to save, so it is closed (pane.close).
+// A mod or browser pane has no process to save, so it is closed (pane.close). So is a shell nobody
+// used: unnamed, at its prompt, with nothing on it but that prompt. Parking those only
+// filled the list and said so each time (Cameron, 2026-12-25). An unnamed shell at its prompt that was
+// used still parks, without a notice: nothing runs in it, and the Parked row counts it.
 //
 // Why: Cmd+W was tab.close, which ends every terminal in the tab. herdr-core keeps
 // terminals alive when the window goes away, not when the window is told to end
@@ -21,7 +24,31 @@
 // on the focused pane, and closes itself (the smart-move pattern).
 
 import { View, div } from "gpui-kit";
-import { run, props, closeOverlay, notify, panes, spaces, focused, checking } from "herdr";
+import { run, props, closeOverlay, notify, panes, spaces, focused, terminals, checking, exec, hc } from "herdr";
+
+// The focused pane's terminal, if it is an unnamed shell at its prompt that nothing depends on.
+function idleShell() {
+  const f = focused();
+  const id = f?.pane ? panes().find((p) => p.pane === f.pane)?.terminal : null;
+  if (!id || id.includes("/")) return null;
+  const all = terminals(), t = all.find((x) => x.address === id);
+  const fg = t?.foreground;
+  const atPrompt = fg?.pid != null && fg.pid === t.pid && Array.isArray(fg.argv) && fg.argv.length > 0
+    && fg.argv.slice(1).every((a) => /^-[^c-]*$/.test(a) || a === "--login");
+  const plain = t?.program?.shell === true && t.status == null && !t.name && !t.parent && !t.labels?.["herdr.pinned"];
+  return plain && atPrompt && !all.some((x) => x.parent === id) ? { terminal: id, pane: f.pane, pid: t.pid } : null;
+}
+
+// Whether nobody used the shell: its text (`hc read`) is one prompt, one or two lines past the login line,
+// that ends in the prompt's sign with nothing typed after it, and it has no child (`ps`'s parent ids), such
+// as a job in the background. Any doubt: false. A cleared screen looks the same as a new one.
+const TYPED = /[$%#>❯➜λ»](\s+\S|[^\s$%#>❯➜λ»])/; // a command after a prompt's sign, with or without a space: `~ $ cd work`, `❯cd work`
+function unused(read, ps, pid) {
+  if (read?.code !== 0 || ps?.code !== 0) return false;
+  const lines = read.stdout.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("Last login:"));
+  const prompt = lines.length > 0 && lines.length <= 2 && /[$%#>❯➜λ»]$/.test(lines.at(-1)) && !lines.some((l) => TYPED.test(l));
+  return prompt && !ps.stdout.split("\n").some((p) => Number(p) === pid);
+}
 
 function act() {
   const f = focused();
@@ -41,8 +68,11 @@ function act() {
     return;
   }
   const t = pane.terminal;
+  const quiet = Boolean(idleShell());
   run("terminal.park", { terminal: t });
-  return { terminal: t, label: pane.name || pane.title || t };
+  const rec = terminals().find((x) => x.address === t);
+  const title = pane.title === t ? "" : pane.title; // the app's stand-in for a program that set none
+  return { terminal: t, label: pane.name || title || rec?.name || rec?.title || rec?.program?.name || t, quiet };
 }
 
 const STEP_MS = 3000;
@@ -61,19 +91,20 @@ async function settle(cx, parking) {
     notify({ title: "Park pane", body: `${label} (${t}) hasn't parked yet; if its pane goes, Cmd+Shift+T (the parked mod) brings it back.`, level: "warning" });
     return false;
   }
-  parked(parking, "Parked");
+  parked(parking);
   return true;
 }
 
 // early: the park may not have applied yet. Undo then does nothing (the pane is
 // still there), so the toast says so.
-function parked({ terminal: t, label }, title, early = false) {
-  const undo = early ? "Once its pane goes, Undo brings it back" : "Undo brings it back";
+function parked({ terminal: t, label, quiet }, early = false) {
+  if (quiet) return;
   notify({
-    title,
-    body: `${label} (${t}) is still running. ${undo} as a tab in the space you're in (one on this computer); the parked mod lists parked terminals.`,
+    title: early ? `Parking ${label}…` : `Parked ${label}`,
+    ...(early ? { body: "Once its pane goes, Undo brings it back." } : {}),
     level: "info",
     timeout: 8000,
+    verb: "Undo",
     action: { name: "terminal.keep", args: { terminal: t, place: "tab" } },
   });
 }
@@ -83,6 +114,8 @@ export default class ParkPane extends View {
     const id = props()?.overlay;
     const close = () => { if (id) closeOverlay(id); };
     let parking = null;
+    const shell = checking() ? null : idleShell();
+    if (shell) return void cx.spawn(async (cx) => { try { await this.shell(shell, cx); } finally { close(); } });
     try {
       if (!checking()) parking = this.parking = act();
     } finally {
@@ -92,13 +125,27 @@ export default class ParkPane extends View {
     }
   }
 
+  // Closes a shell nobody used; parks any other.
+  async shell({ terminal, pane, pid }, cx) {
+    const [read, ps] = await Promise.all([
+      hc(["read", terminal, "--lines", "2000"]).catch(() => null), // enough to reach past a screen's blank rows
+      exec("ps", ["-axo", "ppid="]).catch(() => null),
+    ]);
+    // The read took a moment: something may have started there, or another pane has the focus.
+    const now = idleShell();
+    if (now?.terminal === terminal && unused(read, ps, pid)) return void run("pane.close", { pane });
+    if (focused()?.pane !== pane) return;
+    const parking = this.parking = act();
+    if (parking) await settle(cx, parking);
+  }
+
   // The popup went before the park settled (a second Cmd+W toggles it closed):
   // its Undo must not be lost.
   async close() {
     const p = this.parking;
     if (!p || p.reported) return;
     p.reported = true;
-    parked(p, "Parking…", true);
+    parked(p, true);
   }
 
   render() {

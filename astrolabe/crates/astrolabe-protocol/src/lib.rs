@@ -1447,6 +1447,10 @@ pub struct StateSnapshot {
     /// lists no flags, so a client falls back to its own rule only when this is false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub option_allow: bool,
+    /// ACP preset names from the fixed allowlist whose binaries are currently executable on
+    /// the relay's `PATH`. Omitted by older relays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_presets: Option<Vec<String>>,
 }
 
 #[cfg(test)]

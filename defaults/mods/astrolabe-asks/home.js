@@ -1,11 +1,27 @@
 // FORK(astrolabe-projects): the home view's pure parts (Linear CAM-2799): the top line and one
 // card per project, with its agents and chats as sidebar rows. No herdr import, so
-// scripts/fork/astrolabe-projects.test.ts runs each on plain fixtures. main.js draws what these
+// scripts/fork/astrolabe-projects.test.ts runs each on plain fixtures. homeview.js draws what these
 // return and runs what a row or button names. Everything read here is display only: shared
 // state is any mod's to write, so each field is checked, and a start still goes through the
 // background copy's own checks (astrolabe-projects.start).
 
-import { belongs, expandHome, shownField } from "./projects.js";
+// Copies of astrolabe-projects/projects.js' own (mods can't import across folders;
+// scripts/fork/astrolabe-projects.test.ts holds them equal).
+export function expandHome(folder, homeDir) {
+  let f = String(folder ?? "");
+  if (f === "~" || f.startsWith("~/")) f = homeDir.replace(/\/+$/, "") + f.slice(1);
+  return f.replace(/\/+$/, "") || "/";
+}
+export function belongs(s, p, ps, homeDir) {
+  if (!p?.openable || typeof p.folder !== "string" || (s.machine ?? null) !== (p.machine ?? null)) return false;
+  const want = p.machine === null ? expandHome(p.folder, homeDir) : p.folder.replace(/\/+$/, "") || "/";
+  const norm = (f) => (p.machine === null ? expandHome(f, homeDir) : String(f).replace(/\/+$/, "") || "/");
+  if (s.folder && norm(s.folder) === want) return true;
+  const tabs = new Set((s.tabs ?? []).map((t) => t.id));
+  const cwd = ps.find((x) => tabs.has(x.tab) && x.cwd)?.cwd;
+  return cwd != null && norm(cwd) === want;
+}
+export const shownField = (p) => `=${encodeURIComponent(JSON.stringify([p?.harness ?? null, p?.mode ?? null, p?.model ?? null, p?.folder ?? null]))}`;
 
 // The count as the footer shows it, in words, as the home view's heading: "6 need you".
 export function needsWords(n) {

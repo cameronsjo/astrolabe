@@ -12,12 +12,11 @@ const term = (address: string, labels: Record<string, unknown> = {}, extra: Reco
 const NOON = new Date(2026, 11, 7, 12, 0, 0).getTime();
 const sec = (ms: number) => String(Math.floor(ms / 1000));
 
-test("cost.js is copied byte for byte into astrolabe-tabs, sheet-pane, astrolabe-asks and astrolabe-projects", async () => {
+test("cost.js is copied byte for byte into astrolabe-tabs, sheet-pane and astrolabe-asks", async () => {
   const source = await read("astrolabe-cost/cost.js");
   expect(await read("astrolabe-tabs/cost.js")).toBe(source);
   expect(await read("sheet-pane/cost.js")).toBe(source);
   expect(await read("astrolabe-asks/cost.js")).toBe(source);
-  expect(await read("astrolabe-projects/cost.js")).toBe(source); // the home view's top line (CAM-2799)
 });
 
 test("labels count only as plain numbers in range; anything else is not reported", () => {
@@ -346,6 +345,12 @@ test("the Usage pane: the window, today's spend and a row per agent; a name goes
   expect(went).toEqual(["p-t1"]);
   const fill = byId("cost-ctx-t1").calls.find((c: any[]) => c[0] === "child")[1].calls.find((c: any[]) => c[0] === "bg")[1];
   expect(fill).toBe(t.blocked); // past 80 %
+});
+test("the Usage pane: the dial fits a pane of 260 px, with shallower sides", async () => {
+  const width = (v: any) => v.byId("cost-dial").calls.find((c: any[]) => c[0] === "w")[1];
+  expect(width(await drawLook({ width: 260 }))).toBe(228);
+  expect(width(await drawLook({ width: 480 }))).toBe(360);
+  expect(width(await drawLook({ width: 1180 }))).toBe(400);
 });
 test("the Usage pane: a narrow one moves the program and helpers under the name; what nobody reports is a dash", async () => {
   const narrow = (await drawLook({ width: 480, history: "the history" })).words;

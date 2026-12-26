@@ -14,13 +14,19 @@ use super::*;
 /// Other (folded by hand, s2): tab `queue` holds a blocked agent (`o1`, asking
 /// permission) and an idle one (`o2`), tab `kept` a pinned one (`p1`).
 /// `d1` has a blocked helper `h1` and a working helper `h2`, neither with a
-/// pane; `z1` is a live terminal no pane shows. All three are parked.
+/// pane; `z1` is a live terminal no pane shows. All three are parked, which Home lists.
 fn tree_scene(cx: &mut TestAppContext, outside: &str, width: u32) -> String {
     tree_scene_in(cx, outside, width, None)
 }
 
 /// [`tree_scene`], with `window` (JSON) in place of the fixture's Linux window.
 fn tree_scene_in(cx: &mut TestAppContext, outside: &str, width: u32, window: Option<Value>) -> String {
+    let (staged, values) = tree_fixture(outside, width, window);
+    describe_with_values(cx, &staged, "", values, None).unwrap()
+}
+
+/// The scene's mod folder and what the app tells it.
+fn tree_fixture(outside: &str, width: u32, window: Option<Value>) -> (Staged, BTreeMap<String, Value>) {
     let staged = Staged::new();
     std::fs::write(
         staged.0.join("main.js"),
@@ -81,7 +87,7 @@ fn tree_scene_in(cx: &mut TestAppContext, outside: &str, width: u32, window: Opt
     if let Some(window) = window {
         values.insert("window".into(), window);
     }
-    describe_with_values(cx, &staged, "", values, None).unwrap()
+    (staged, values)
 }
 
 /// The index of `needle` in `tree`, or a panic naming it.
@@ -132,8 +138,8 @@ fn the_sidebar_tree_draws_projects_tab_groups_and_agents(cx: &mut TestAppContext
     assert!(node(&tree, "needs-o1").contains("\"Needs you\""), "{tree}");
     // The working helper folds into a count; the blocked one keeps its own row.
     assert!(tree.contains("fold-d1") && !tree.contains("sub-h2"), "{tree}");
-    // Parked: h1, h2 and z1.
-    assert!(node(&tree, "parked-row").contains("\"3\""), "{tree}");
+    // What is parked lists on Home, not here.
+    assert!(!tree.contains("parked-row"), "{tree}");
     // A pinned row carries the pin mark (Cameron, 2026-12-09); no pin button (CAM-2610), no + button, no sort button.
     assert!(node(&tree, "ag-p1").contains("pin.svg") && !node(&tree, "ag-o1").contains("pin.svg"), "{tree}");
     for gone in ["pin-", "plus.svg", "ag-sort", "sec-"] {
@@ -167,7 +173,7 @@ fn the_sidebar_rail_numbers_agents_in_tree_order(cx: &mut TestAppContext) {
     for pair in order.windows(2) {
         assert!(at(&rail, pair[0]) < at(&rail, pair[1]), "{} before {}: {rail}", pair[0], pair[1]);
     }
-    assert!(!rail.contains("proj-") && !rail.contains("parked-row"), "{rail}");
+    assert!(!rail.contains("proj-"), "{rail}");
     // CAM-2592: d1's helper h1 has no pane and is blocked; the rail draws no helper rows, so d1 takes the mark.
     assert!(node(&rail, "ag-d1").contains("\"!\""), "{rail}");
     assert!(rail.contains("\"»\""), "{rail}");
@@ -189,4 +195,68 @@ fn a_windowed_mac_sidebar_draws_the_search_field_atop_the_tree(cx: &mut TestAppC
     assert!(!tree_scene_in(cx, "[]", 76, Some(mac(false))).contains("ag-search"));
     // Linux and Windows: the top row has it.
     assert!(!tree_scene(cx, "[]", 268).contains("ag-search"));
+}
+
+/// FORK(tab-batch): the drag's handlers sit on rows, on the sidebar around them and on the window, so
+/// only the real event order says whether a drop reaches its project before the sidebar ends the drag.
+#[gpui::test]
+fn a_row_dragged_onto_a_project_moves_its_tab(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, VisualTestContext, point, px};
+    cx.update(herdr_shell::init);
+    let (staged, values) = tree_fixture("[]", 268, None);
+    // The sidebar also runs other mods' commands, which the fixture's own `run` refuses.
+    let calls = Rc::new(RefCell::new(Vec::<(String, Value)>::new()));
+    let log = calls.clone();
+    let host = module(values, Rc::default()).function("run", move |a| {
+        log.borrow_mut().push((a.string(0)?.to_owned(), a.get(1).map(from_host).unwrap_or(Value::Null)));
+        Ok(HostValue::Null)
+    });
+    herdr_shell::policy::set_default(
+        Policy::new()
+            .with_storage_path(staged.0.join("store.json"))
+            .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+            .with_host_module(host)
+            .unwrap(),
+    );
+    let runtime = ShellRuntime::new_isolated_with_components(crate::browser::element::components()).unwrap();
+    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(gpui::size(px(268.), px(800.)));
+    let draw = |visual: &mut VisualTestContext| {
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+    };
+    draw(&mut visual);
+    let none = Modifiers::default();
+    let ran = || std::mem::take(&mut *calls.borrow_mut()); // what was run since the last call
+    let mut click = |visual: &mut VisualTestContext, y: f32| {
+        visual.simulate_mouse_move(point(px(90.), px(y)), None, none);
+        visual.simulate_click(point(px(90.), px(y)), none);
+        draw(visual);
+        ran()
+    };
+    // Where the Docs agent's row and the project Other are, by what a click on them does.
+    let find = |visual: &mut VisualTestContext, click: &mut dyn FnMut(&mut VisualTestContext, f32) -> Vec<(String, Value)>, command: &str, args: Value| {
+        (30..500).step_by(8).map(|y| y as f32).find(|&y| click(visual, y).contains(&(command.into(), args.clone()))).unwrap_or_else(|| panic!("no row runs {command}"))
+    };
+    let docs = find(&mut visual, &mut click, "pane.focus", json!({"pane":"p-d1"}));
+    let other = find(&mut visual, &mut click, "space.select", json!({"id":"s2"}));
+
+    let mut drag = |visual: &mut VisualTestContext, path: &[f32]| {
+        visual.simulate_mouse_move(point(px(90.), px(docs)), None, none);
+        visual.simulate_mouse_down(point(px(90.), px(docs)), MouseButton::Left, none);
+        for &y in path {
+            visual.simulate_mouse_move(point(px(95.), px(y)), MouseButton::Left, none);
+            draw(visual);
+        }
+        visual.simulate_mouse_up(point(px(95.), px(*path.last().unwrap())), MouseButton::Left, none);
+        draw(visual);
+        ran()
+    };
+    // Off the rows again, or back on the row it left: nothing moves, and nothing opens.
+    assert_eq!(drag(&mut visual, &[docs + 20., other, other + 2., 760.]), []);
+    assert_eq!(drag(&mut visual, &[docs + 20., docs]), []);
+    let moved = drag(&mut visual, &[docs + 20., other, other + 2.]);
+    assert_eq!(moved, [("tab.move_to_space".into(), json!({"space":"s2","id":"docs"}))]);
 }

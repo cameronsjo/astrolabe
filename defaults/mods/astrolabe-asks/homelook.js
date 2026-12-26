@@ -1,7 +1,7 @@
 // FORK(astrolabe-home): the home view when the theme names the look's colors (parts.js look): what
 // needs you first, every project's agents with their step lines, and today on a 24-hour dial under
-// the sky, with the corgi. It draws what main.js hands it and runs only the callbacks it is given.
-// The rim and the corgi are pictures (dial.svg, corgi.svg); everything that changes is drawn here.
+// the sky, with the corgi. It draws what homeview.js hands it and runs only the callbacks it is given.
+// The lists of what needs you come drawn (tray.js home). The rim and the corgi are pictures (dial.svg, corgi.svg); everything that changes is drawn here.
 
 import { Background, PathBuilder, div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
@@ -10,9 +10,7 @@ import { HEADLINE, look, spaceHue, star, statusMark, stepLine } from "./parts.js
 import { BRIGHT, STARS, angleOf, arcs, headline, split } from "./dial.js";
 import { mix, polar, strokes } from "./draw.js";
 
-// What a waiting agent wants, from home.js whyWord.
-const ASKS = { Approval: "Asks to go ahead", Question: "Has a question", Input: "Needs your input", Network: "Asks for the network", Error: "Hit an error", Chat: "Waiting in its chat" };
-const ART = "mods/astrolabe-projects";
+const ART = "mods/astrolabe-asks";
 const paint = (path, fill) => globalThis.window.paint_path(path, fill).absolute().top(0).left(0).size_full();
 const RECT = () => PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
 // The ground: a low hill across the foot.
@@ -62,34 +60,23 @@ export function dial(t, { runs, now, size, usage, hueOf }) {
     .child(div().absolute().left(cx - 5 * k).top(cy - 5 * k).size(10 * k).rounded(RADIUS.pill).bg("#fffaf0"));
 }
 
-// Cards of agents that wait, at most.
-const SHOWN = 3;
-
 // The whole view.
 //   list: home.js cards, with `where` (folder or machine) and `ago` (its last session), as words. steps: shared "astrolabe.steps". waits(address): "4m" since it blocked, or "".
 //   colors: shared "space.colors". stats: home.js stats. message: the projects file's error, or "".
-//   act: { go(click), openProject(name), action(card, a), other(), reopen(), start(), needs() }. last: a last session no card shows, as words.
+//   needs: { n, unsure, els }: how many things are stopped on you, or why that can't be said, and the lists, drawn. scroll, focus, onKey: the list's scroll and keys.
+//   act: { go(click), openProject(name), action(card, a), other(), reopen(), start() }. last: a last session no card shows, as words.
 //   hovered: the project under the pointer. onHover(position, on).
-export function homeLook(t, { width, height, list, pending, runs, now, usage, stats, steps, colors, waits, message, last, act, hovered, onHover }) {
+export function homeLook(t, { width, height, list, needs, scroll, focus, onKey, runs, now, usage, stats, steps, colors, waits, message, last, act, hovered, onHover }) {
   const own = look(t);
   const room = split(width, height);
   const hueOf = (space) => (space ? spaceHue(t, space, colors) : null) ?? t.muted;
-  const button = (id, label, onClick, gold = false) => div().id(id).flex_none().h(32).px(14).flex().items_center().rounded(RADIUS.control).text_size(TEXT.body).font_semibold().cursor_pointer()
+  const button = (id, label, onClick, gold = false) => div().id(id).flex_none().h(32).px(12).flex().items_center().rounded(RADIUS.control).text_size(TEXT.body).font_semibold().cursor_pointer()
     .when(gold, (el) => el.bg(own.fill).text_color(own.ink).hover(dim).active(dimMore))
     .when(!gold, (el) => el.border_1().border_color(t.input).text_color(t.foreground).hover(lift(t)).active(sink))
     .on_click((_e, cx) => { cx.stop_propagation(); onClick(); }).child(label);
   const link = (id, label, onClick) => div().id(id).flex_none().text_size(TEXT.meta).text_color(t.muted).cursor_pointer().hover(brighten(t)).active(dimMore)
     .on_click((_e, cx) => { cx.stop_propagation(); onClick(); }).child(label);
   const addressOf = (r) => (r.key.startsWith("agent-") ? r.key.slice(6) : null);
-
-  const asks = list.flatMap((c) => c.rows.filter((r) => r.needs).map((r) => ({ c, r })));
-  const ask = ({ c, r }, i) => h_flex().id(`home-ask-${i}`).w_full().gap(10).pl(14).pr(12).py(10).items_center().rounded(RADIUS.card).border_1().border_color(own.needs).bg(t.surface)
-    .when(Boolean(r.click), (el) => el.cursor_pointer().on_click(() => act.go(r.click)))
-    .child(star(own.needs, 18))
-    .child(v_flex().flex_1().min_w(0)
-      .child(div().truncate().text_size(TEXT.body).font_semibold().text_color(t.foreground).child(r.name))
-      .child(div().truncate().text_size(TEXT.meta).text_color(t.dim).child([ASKS[r.why] ?? "Waiting for you", c.project.shownName ?? c.project.name].join(" · "))))
-    .when(Boolean(r.click), (el) => el.child(button(`home-ask-${i}-review`, "Review", () => act.go(r.click), true)));
 
   const row = (c, r) => {
     const address = addressOf(r);
@@ -113,7 +100,7 @@ export function homeLook(t, { width, height, list, pending, runs, now, usage, st
     // Its buttons come up under the pointer. With nothing running they are what the project offers, so they stay.
     const open = p.openable && (hovered === p.position || c.rows.length === 0);
     return v_flex().id(`home-card-${p.position}`).min_w(0).on_hover((on, cx) => onHover(p.position, on, cx))
-      .child(h_flex().h(28).gap(14).items_center().min_w(0)
+      .child(h_flex().h(28).gap(12).items_center().min_w(0)
         .child(div().id(`home-card-${p.position}-head`).flex_none().max_w(220).truncate().text_size(TEXT.body).font_semibold().text_color(hueOf(c.space?.id)).child(p.shownName ?? p.name)
           .when(p.openable, (el) => el.cursor_pointer().hover(dim).active(dimMore).on_click(() => act.openProject(p.name))))
         .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(problem ? t.blocked : t.dim).child(problem || where))
@@ -123,20 +110,23 @@ export function homeLook(t, { width, height, list, pending, runs, now, usage, st
   };
 
   const startable = list.some((c) => c.actions.some((a) => a.id === "new"));
-  const left = v_flex().id("home-list").relative().w(room.list).max_w_full().h_full().min_h(0).pt(26).pb(24).pl(30).pr(20).gap(10).overflow_y_scrollbar()
-    .child(h_flex().gap(16).items_center().min_w(0)
-      .child(div().id("home-needs").flex_1().min_w(0).pb(4).truncate().font_family(HEADLINE.face).text_size(HEADLINE.size).line_height(`${HEADLINE.line}px`).text_color(t.foreground).child(headline(pending)))
+  // Each row of the lists is the scroll's own child, so the arrow keys can bring one into view: HOME_ABOVE (tray.js) of them stand above the lists.
+  const left = v_flex().id("home-list").track_focus(focus).on_key_down(onKey).relative().w(room.list).max_w_full().h_full().min_h(0).pb(24).pl(24).pr(16).overflow_y_scrollbar().track_scroll(scroll)
+    // The space on top is the first child's own, so scrolling to it shows that too.
+    .child(h_flex().flex_none().pt(24).px(8).gap(16).items_center().min_w(0)
+      .child(div().id("home-needs").flex_1().min_w(0).pb(4).truncate().font_family(HEADLINE.face).text_size(HEADLINE.size).line_height(`${HEADLINE.line}px`).text_color(t.foreground).child(needs.unsure || headline(needs.n)))
       .when(startable, (el) => el.child(button("home-new", "New agent", act.start))))
     // The dial shows usage; without one the numbers sit here.
-    .when(!room.dial, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child([stats.agents, stats.spend && `${stats.spend} today`, stats.limit && `${stats.limit} of limit`].filter(Boolean).join(" · "))))
-    .children(asks.slice(0, SHOWN).map(ask))
-    // The heading counts what waits outside these cards too: a pull request, a script, a page.
-    .when(pending > Math.min(asks.length, SHOWN), (el) => el.child(link("home-needs-more", asks.length ? `${pending - Math.min(asks.length, SHOWN)} more in Needs you` : "Open Needs you", act.needs)))
-    .when(Boolean(message), (el) => el.child(div().id("first-open-message").text_size(TEXT.meta).text_color(t.blocked).child(message)))
-    .child(v_flex().pt(6).gap(8).children(list.map(project)))
-    .child(h_flex().pt(8).gap(18).items_center()
-      .child(list.length ? link("home-other", "Open another folder…", act.other) : button("home-other", "Open a folder…", act.other))
-      .when(Boolean(last), (el) => el.child(link("first-open-reopen", [`Reopen ${last.name}`, last.program, last.ago].filter(Boolean).join(" · "), act.reopen).tooltip(`Opens a shell in ${last.folder}`))));
+    .child(v_flex().flex_none().px(8).pb(8).text_size(TEXT.meta).text_color(t.dim)
+      .when(needs.n > 0, (el) => el.child("Stopped until you answer."))
+      .when(!room.dial, (el) => el.child([stats.agents, stats.spend && `${stats.spend} today`, stats.limit && `${stats.limit} of limit`].filter(Boolean).join(" · "))))
+    .children(needs.els)
+    .child(v_flex().id("home-projects").flex_none().px(8).pt(24).gap(8)
+      .when(Boolean(message), (el) => el.child(div().id("first-open-message").text_size(TEXT.meta).text_color(t.blocked).child(message)))
+      .children(list.map(project))
+      .child(h_flex().pt(8).gap(16).items_center()
+        .child(list.length ? link("home-other", "Open another folder…", act.other) : button("home-other", "Open a folder…", act.other))
+        .when(Boolean(last), (el) => el.child(link("first-open-reopen", [`Reopen ${last.name}`, last.program, last.ago].filter(Boolean).join(" · "), act.reopen).tooltip(`Opens a shell in ${last.folder}`)))));
 
   return div().id("first-open").relative().size_full().min_h(0).overflow_hidden().bg(t.canvas).text_size(TEXT.body)
     .child(sky(t, own))

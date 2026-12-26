@@ -43,6 +43,19 @@ this.recap.view(t, { args: [session] })
   An approval's button says "Denying" or "Approving" while its answer is on the way. A failure says
   which answer wasn't confirmed, with the relay's own words under it.
 
+## Toolbars
+
+A pane has two rows at the top, the same in every one. `toolbar.js` draws them; copy it unchanged from
+`defaults/mods/astrolabe-doc/` and add the mod to `OWN_HEAD` in `src/window/fork_browser.rs`, so the app
+draws no header of its own over them. A web pane's rows are drawn by `sheet-pane` and look the same.
+
+- **First row** (`headRow`): what is open. Tabs (`topTab`) and a + when it can hold several, or its name and which one (`paneName`).
+- **Second row** (`toolRow`), left: how you see it. A choice of a few is one group of `segments`.
+- **Second row**, right: what you can do. Quiet buttons (`toolButton`), then at most one solid one
+  (`mainButton`, or an action's `button` with `primary`): the thing the pane is for.
+- A narrow pane keeps the buttons on the right in reach. The segments scroll, or the rest goes under ⋯.
+- News and errors go in a strip under the rows, never in them.
+
 ## The clock
 
 | When | What shows |

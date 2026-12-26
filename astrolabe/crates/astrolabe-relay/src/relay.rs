@@ -5,13 +5,13 @@
 
 use crate::approvals::{
     ApprovalBinding, ApprovalQueue, Decision, PendingApproval, approval_response_frame,
-    check_shown, deny_reason_delivered, deny_response_frame, deny_response_frame_with, state_bytes,
+    check_shown, deny_reason_delivered, deny_response_frame, deny_response_frame_with,
 };
 use crate::auth::{PaneAuthStore, PaneScope};
 use crate::backfill;
 use crate::egress::{deny_response, egress_operator_response, egress_request_to_needs_you};
 use crate::event_log::{EventBus, EventLog, LoggedEvent, ReplayWindow, emit_event as log_and_broadcast};
-use crate::network::{ChildKey, NetworkLedger, Revoked, attribute_peer, session_entries};
+use crate::network::{ChildKey, NetworkLedger, Revoked, attribute_peer};
 use crate::peer_auth::{self, ApproverPolicy, PeerIdentity, decide_approver};
 use crate::phase::Observed;
 use crate::runtime::{
@@ -129,7 +129,13 @@ pub struct RelayState {
     /// The last snapshot handed to the `state.json` writer, countdowns zeroed. A write that
     /// would change only countdowns is skipped: the file's countdown is stale between writes
     /// anyway.
+    /// The last snapshot written, without its `sessions` (kept in `session_entries`) or
+    /// countdowns.
     last_state: Option<StateSnapshot>,
+    /// `state.json`'s `sessions` map, entry by entry.
+    session_entries: crate::state_file::SessionEntries,
+    /// An entry changed since `state.json` was last posted.
+    entries_unwritten: bool,
     /// Writes `state.json` on its own thread, so no fsync runs under the state lock; it
     /// retries a failed write every second (CAM-2820).
     pub state_writer: FileWriter,
@@ -157,6 +163,12 @@ pub struct RelayState {
     /// [`PreSpawnBarrier`]. Absent from release builds.
     #[cfg(any(test, feature = "test-seams"))]
     pub post_spawn_barrier: Option<PreSpawnBarrier>,
+    /// Test seam: stops `handle_client_command` after a prompt reached the child and the
+    /// state lock was let go, before the command returns, so a test can land the child's
+    /// turn-end report there. Same handshake as [`PreSpawnBarrier`]. Absent from release
+    /// builds.
+    #[cfg(any(test, feature = "test-seams"))]
+    pub post_prompt_barrier: Option<PreSpawnBarrier>,
 }
 
 /// Stops `handle_client_command` after it has planned a spawn and before it takes the locks
@@ -229,6 +241,10 @@ impl ConnTasks {
     }
 }
 
+fn lock_log(log: &Mutex<EventLog>) -> MutexGuard<'_, EventLog> {
+    log.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 fn lock(state: &SharedRelay) -> MutexGuard<'_, RelayState> {
     match state.lock() {
         Ok(g) => g,
@@ -237,38 +253,63 @@ fn lock(state: &SharedRelay) -> MutexGuard<'_, RelayState> {
 }
 
 impl RelayState {
-    /// The one `state.json` builder: pending items from the queue, and a `sessions` entry
-    /// per registry row from the registry, the live children, and the grant ledger. Takes the
-    /// runtime lock itself (state, then runtime), so a caller must not hold a runtime guard.
-    fn build_snapshot(&mut self) -> StateSnapshot {
-        let (children, spawned) = {
+    /// The one `state.json` builder: pending items from the queue (the snapshot it returns,
+    /// whose `sessions` is empty), and a `sessions` entry per registry row from the
+    /// registry, the live children, and the grant ledger, brought up to date in
+    /// [`Self::session_entries`]: true when an entry changed, an error when one could not be
+    /// serialized. Takes the runtime lock itself (state, then runtime), so a caller must not
+    /// hold a runtime guard.
+    fn build_snapshot(&mut self) -> (StateSnapshot, serde_json::Result<bool>) {
+        let mut changed = self.sessions.take_changed();
+        let children = {
             let rt = match self.runtime.lock() {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            (rt.live_children(), rt.spawned_sessions().clone())
+            for sid in rt.spawned_sessions() {
+                if self.network.note_spawn(sid) {
+                    changed.insert(sid.clone());
+                }
+            }
+            rt.live_children()
         };
-        for sid in &spawned {
-            self.network.note_spawn(sid);
-        }
+        let entries_changed =
+            self.session_entries
+                .update(&self.sessions, changed, &children, &self.network);
         let mut snap = self
             .approvals
             .snapshot(std::process::id(), self.port, Instant::now());
-        snap.sessions = session_entries(&self.sessions.list(), &children, &self.network);
-        snap
+        snap.acp_presets = Some(crate::acp::installed_presets());
+        (snap, entries_changed)
     }
 
     /// Hands the current snapshot to the `state.json` writer thread. Never blocks on disk.
     fn write_state_file(&mut self) {
-        let snap = self.build_snapshot();
-        let key = without_countdowns(snap.clone());
-        if self.last_state.as_ref() == Some(&key) {
+        self.post_state_file(None);
+    }
+
+    /// [`Self::write_state_file`], held for `hold` ([`FileWriter::post_parts_held`]) when
+    /// given.
+    fn post_state_file(&mut self, hold: Option<Duration>) {
+        let (head, entries_changed) = self.build_snapshot();
+        // A failed entry counts as changed: the file is behind until it is written.
+        self.entries_unwritten |= !matches!(entries_changed, Ok(false));
+        let key = without_countdowns(head.clone());
+        if !self.entries_unwritten && self.last_state.as_ref() == Some(&key) {
             return;
         }
-        match state_bytes(&snap) {
-            Ok(bytes) => {
-                self.state_writer.post(bytes);
+        let bytes = match entries_changed {
+            Ok(_) => self.session_entries.file_parts(&head),
+            Err(e) => Err(e.into()),
+        };
+        match bytes {
+            Ok(parts) => {
+                match hold {
+                    Some(hold) => self.state_writer.post_parts_held(parts, hold),
+                    None => self.state_writer.post_parts(parts),
+                }
                 self.last_state = Some(key);
+                self.entries_unwritten = false;
             }
             Err(e) => crate::relay_log!(
                 "[astrolabe-relay] state.json not written: could not serialize it. Path: {}, Error: {e}",
@@ -352,7 +393,7 @@ pub fn binary_config(
     );
     if let Some(problem) = study_problem {
         crate::relay_log!(
-            "[astrolabe-relay] acp-study policy refused; ACP sessions start with empty defaults. Reason: {}",
+            "[astrolabe-relay] acp-study policy refused; ACP sessions start with all Study connectors disabled. Reason: {}",
             log_text(&problem)
         );
     } else if !study_policy.mcp_servers.is_empty() {
@@ -460,6 +501,8 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         sessions,
         network,
         last_state: None,
+        session_entries: Default::default(),
+        entries_unwritten: false,
         state_writer: FileWriter::start(config.state_dir.join("state.json"), "state.json"),
         runtime,
         auth: Arc::new(Mutex::new(PaneAuthStore::default())),
@@ -486,13 +529,16 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         pre_spawn_barrier: None,
         #[cfg(any(test, feature = "test-seams"))]
         post_spawn_barrier: None,
+        #[cfg(any(test, feature = "test-seams"))]
+        post_prompt_barrier: None,
     }));
     // The first write is direct (nothing else holds the state yet), so a relay that cannot
     // write `state.json` at all fails to start.
     let (first_path, first_bytes) = {
         let mut st = lock(&state);
-        let snap = st.build_snapshot();
-        let bytes = state_bytes(&snap)?;
+        let (snap, entries) = st.build_snapshot();
+        entries?;
+        let bytes = crate::writer::concat(&st.session_entries.file_parts(&snap)?);
         st.last_state = Some(without_countdowns(snap));
         (st.state_writer.path().to_path_buf(), bytes)
     };
@@ -502,6 +548,12 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
     let mut tasks = vec![
         tokio::spawn(run_notice_loop(notice_rx, Arc::clone(&state))),
     ];
+    let event_log = lock(&state).event_log.clone();
+    if let Some(log) = event_log {
+        let wake = Arc::new(Notify::new());
+        lock_log(&log).set_flush_wake(Arc::clone(&wake));
+        tasks.push(tokio::spawn(crate::event_log::run_flusher(log, wake)));
+    }
     if let Some(listener) = session_listener {
         tasks.push(tokio::spawn(run_session_sock_loop(
             listener,
@@ -1641,6 +1693,8 @@ pub async fn shutdown(state: &SharedRelay) -> usize {
         if let Some(path) = &st.session_sock_path {
             let _ = std::fs::remove_file(path);
         }
+        // Streamed deltas still waiting in the event log's buffer go to disk now.
+        mark_event_log_clean(&st);
     }
     // Wait, bounded, for the last write (the one that says nothing is live) to reach disk;
     // the writer threads retry a failed one meanwhile.
@@ -1654,6 +1708,17 @@ pub async fn shutdown(state: &SharedRelay) -> usize {
         );
     }
     killed
+}
+
+/// Writes the event log's waiting deltas and its clean-stop marker
+/// ([`EventLog::mark_clean`]). [`shutdown`] calls it, and the relay again once its tasks
+/// have stopped, since an approval task aborted after shutdown still records its end.
+pub fn mark_event_log_clean(st: &RelayState) {
+    if let Some(log) = &st.event_log
+        && let Err(e) = lock_log(log).mark_clean()
+    {
+        crate::relay_log!("[astrolabe-relay] shutdown: event log not flushed. Error: {e}");
+    }
 }
 
 /// How long shutdown waits for the last state writes to reach disk.
@@ -1974,7 +2039,7 @@ async fn dispatch_client_command(
     // The state lock is held from the mode check through the spawn (state, then runtime:
     // the order every other nested take uses), so a handoff either runs before and the
     // command is refused, or after and kills the child spawned here.
-    let (cmd_res, live_after) = {
+    let cmd_res = {
         let mut st = lock(state);
         if let Some(sid) = terminal_bound(&st, &cmd) {
             drop(st);
@@ -2023,35 +2088,44 @@ async fn dispatch_client_command(
                 .and_then(|p| backfill::snapshot_offset(&p));
             st.sessions.set_terminal_handoff_offset(session_id, offset);
         }
-        (res, live)
+        // Recorded in the same hold as the prompt's write: the child's own reports (a turn's
+        // end, its exit) take this lock too, so a fast child's report lands after `Working`
+        // and stands, never before it and overwritten.
+        if let Some((sid, live)) = &live {
+            if res.is_ok()
+                && let ClientCommand::PromptSend { text, .. } = &cmd
+            {
+                st.sessions.set_topic_if_unset(sid, text);
+            }
+            match (&cmd, *live) {
+                (_, false) if spawning.is_some() => {
+                    st.sessions.observe(sid, Observed::Gone);
+                }
+                (ClientCommand::PromptSend { .. }, true) => {
+                    // `live` was read in this hold, so the child is still the runtime's.
+                    let event = Observed::PromptSent {
+                        alive: true,
+                        spawned: spawning.is_some(),
+                        approval_pending: st.approvals.has_pending_for(sid),
+                    };
+                    st.sessions.observe(sid, event);
+                }
+                _ => {}
+            }
+            st.write_state_file();
+        }
+        res
     };
-    let Some((sid, live)) = live_after else {
-        return cmd_res.map_err(RelayError::from);
-    };
-    if cmd_res.is_ok()
-        && let ClientCommand::PromptSend { text, .. } = &cmd
+    #[cfg(any(test, feature = "test-seams"))]
     {
-        lock(state).sessions.set_topic_if_unset(&sid, text);
-    }
-    match (&cmd, live) {
-        (_, false) if spawning.is_some() => {
-            lock(state).sessions.observe(&sid, Observed::Gone);
+        let barrier = lock(state).post_prompt_barrier.clone();
+        if let Some(b) = barrier
+            && matches!(cmd, ClientCommand::PromptSend { .. })
+        {
+            b.reached.notify_one();
+            b.release.notified().await;
         }
-        (ClientCommand::PromptSend { .. }, true) => {
-            let mut st = lock(state);
-            // The child may have exited since the command went out: on a spawn, ask the
-            // runtime again (state, then runtime).
-            let alive = spawning.is_none() || lock_runtime(&runtime).is_live(&sid);
-            let event = Observed::PromptSent {
-                alive,
-                spawned: spawning.is_some(),
-                approval_pending: st.approvals.has_pending_for(&sid),
-            };
-            st.sessions.observe(&sid, event);
-        }
-        _ => {}
     }
-    lock(state).write_state_file();
     cmd_res.map_err(RelayError::from)
 }
 
@@ -2130,7 +2204,9 @@ fn track_spawn(state: &SharedRelay, session_id: &str, default_cwd: &std::path::P
     if let Some(known) = st.sessions.get(session_id) {
         let cwd = known.cwd.clone();
         st.sessions.observe(session_id, Observed::Spawning);
-        st.write_state_file();
+        // The prompt's `working` follows once the child is spawned: held, one write usually
+        // carries both (the app draws `starting` as working too).
+        st.post_state_file(Some(crate::writer::STARTING_HOLD));
         return cwd;
     }
     let tracked = st.sessions.register(TrackedSession::new(
@@ -3449,6 +3525,15 @@ pub async fn session_new(
     crate::start_policy::check_start(req.harness, model.as_deref(), permission_mode.as_deref())
         .and_then(|()| crate::start_policy::check_preset(req.harness, preset.as_deref()))
         .map_err(refused)?;
+    if req.harness == HarnessKind::Acp {
+        let has_test_override = {
+            let rt = lock(state).runtime.clone();
+            lock_runtime(&rt).has_acp_test_cmd()
+        };
+        if !has_test_override {
+            crate::acp::resolve_preset_on_path(preset.as_deref()).map_err(refused)?;
+        }
+    }
     let (default_cwd, allowed_roots) = {
         let st = lock(state);
         (st.default_cwd.clone(), st.allowed_roots.clone())
@@ -3596,6 +3681,7 @@ fn handle_sync_request(st: &mut RelayState, peer: u32, req: OperatorRequest) -> 
                     "pendingApprovals": st.approvals.pending_count(),
                     "eventLog": event_log,
                     "features": astrolabe_protocol::FEATURES,
+                    "acpPresets": crate::acp::installed_presets(),
                 })),
                 error: None,
                 ..Default::default()
@@ -3802,6 +3888,56 @@ mod tests {
         assert!(written.contains("cc-1"), "{written}");
         for task in handles.tasks {
             task.abort();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A relay that stops through `shutdown` leaves the event log's clean-stop marker, so the
+    /// next relay on the folder carries on at the next seq with no gap.
+    #[tokio::test]
+    async fn a_relay_restart_after_shutdown_continues_the_event_seqs() {
+        let dir = std::env::temp_dir().join(format!("astrolabe-clean-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = || RelayConfig {
+            state_dir: dir.clone(),
+            port: 0,
+            approver_policy: ApproverPolicy::herdr_gui(),
+            approval_ttl_override: None,
+            harness_bins: HarnessBins::default(),
+            default_cwd: dir.clone(),
+            allowed_roots: Vec::new(),
+            spawn_approval_ticker: false,
+            warm_pi_pool: false,
+            bind_session_sock: false,
+        };
+        let delta = |text: &str| RelayEvent::TurnDelta {
+            session_id: "cc-1".into(),
+            message_id: "m".into(),
+            kind: "text".into(),
+            delta: text.into(),
+            block_index: None,
+            parent_tool_use_id: None,
+        };
+        let handles = start(config()).unwrap();
+        emit_event(&handles.state, "cc-1", delta("a"));
+        let last = emit_event(&handles.state, "cc-1", delta("b")).seq;
+        shutdown(&handles.state).await;
+        for t in handles.tasks {
+            t.abort();
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join("events.jsonl.clean")).unwrap(),
+            format!("{last}\n")
+        );
+
+        let handles = start(config()).unwrap();
+        assert_eq!(emit_event(&handles.state, "cc-1", delta("c")).seq, last + 1);
+        let (_rx, w) = subscribe_and_replay(&handles.state, "cc-1", last);
+        assert_eq!(w.needs_reseed, None);
+        shutdown(&handles.state).await;
+        for t in handles.tasks {
+            t.abort();
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4458,6 +4594,34 @@ mod tests {
         assert!(!crate::sessions::is_valid_opaque_remote_id("a..b"));
         assert!(!crate::sessions::is_valid_opaque_remote_id("a b"));
         assert!(!crate::sessions::is_valid_opaque_remote_id(&"a".repeat(129)));
+        finish_relay(dir, handles).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn session_new_fails_fast_for_missing_acp_preset_without_registering() {
+        // Only meaningful if `codex-acp` is absent on this machine's PATH; skip otherwise.
+        if crate::acp::find_on_path("codex-acp").is_some() {
+            return;
+        }
+        let (dir, handles, _key) = relay_with_live_pi("acp-missing-preset").await;
+        let before = lock(&handles.state).sessions.list().len();
+        let err = session_new(
+            &handles.state,
+            NewSession {
+                harness: HarnessKind::Acp,
+                folder: None,
+                space: Some("desk".into()),
+                model: None,
+                permission_mode: None,
+                preset: Some("codex-acp".into()),
+                worktree: false,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::StartRefused);
+        assert!(err.message.contains("codex-acp"), "{}", err.message);
+        assert_eq!(lock(&handles.state).sessions.list().len(), before);
         finish_relay(dir, handles).await;
     }
 }

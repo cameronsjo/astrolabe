@@ -111,7 +111,7 @@ export function openReviews(value) {
 // The Asks panel is on this layout (astrolabe): it lists the items, so this pane doesn't.
 function asksOnLayout(node) {
   if (!node || typeof node !== "object") return false;
-  if ((node.id === "asks" || node.id === "asks-dock") && node.content?.mod === "astrolabe-asks") return true;
+  if (node.id === "asks" && node.content?.mod === "astrolabe-asks") return true;
   return (Array.isArray(node.children) ? node.children : []).some(asksOnLayout);
 }
 

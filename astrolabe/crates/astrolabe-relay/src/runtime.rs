@@ -1028,6 +1028,18 @@ impl SessionRuntime {
         self.acp_test_cmd = Some((bin, args));
     }
 
+    /// True when the test seam overrides ACP executable lookup.
+    pub fn has_acp_test_cmd(&self) -> bool {
+        #[cfg(any(test, feature = "test-seams"))]
+        {
+            self.acp_test_cmd.is_some()
+        }
+        #[cfg(not(any(test, feature = "test-seams")))]
+        {
+            false
+        }
+    }
+
     /// Turns on the single warm `pi --mode rpc` process the relay keeps for handoffs.
     pub fn enable_warm_pool(&mut self) {
         self.pool = WarmPool::new(true);
@@ -1418,11 +1430,11 @@ impl SessionRuntime {
                 let (policy, err) = crate::study_acp::load_study_policy(&policy_path, euid);
                 if let Some(reason) = err {
                     crate::relay_log!(
-                        "[astrolabe-relay] acp-study policy refused; using empty defaults. SessionId: {session_id}, Reason: {}",
+                        "[astrolabe-relay] acp-study policy refused; all Study connectors disabled. SessionId: {session_id}, Reason: {}",
                         crate::relay::log_text(&reason)
                     );
                 }
-                let ctl_bin = if !policy.builtin_connectors.is_empty() {
+                let ctl_bin = if !policy.effective_builtin_connectors().is_empty() {
                     let candidate = std::env::var_os("ASTROLABE_CTL_BIN")
                         .filter(|v| !v.is_empty())
                         .map(PathBuf::from)
@@ -3122,6 +3134,7 @@ mod from_state_dir_tests {
         std::fs::set_permissions(&voice_path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
         let policy_json = json!({
+            "builtin_connectors": [],
             "mcp_servers": [
                 {
                     "name": "desk",

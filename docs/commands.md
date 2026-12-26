@@ -33,7 +33,7 @@ Make a space: its name (default: none, so it's called after where its first term
 
 ## `space.close`
 
-Close a space and end its terminals (asks first unless confirmed).
+Close a space and end its terminals (asks first unless confirmed). When the person answers that question, the space is held instead: its terminals keep running for `hold_close_s` (default 10 minutes) and `held.reopen` brings it back; then they end. A close passing confirmed: true ends them now.
 
 | Argument | Required |
 |---|---|
@@ -75,7 +75,7 @@ Make a tab in a space (default: the caller's space when run via `herdr-app do` f
 
 ## `tab.close`
 
-Close a tab and end its terminals.
+Close a tab and end its terminals. Closed by the person (a key, a click, a menu) without confirmed: true, the tab is held instead: its terminals keep running for `hold_close_s` (default 10 minutes) and `held.reopen` brings it back; then they end. Agents and scripts, and any close passing confirmed: true, end them now.
 
 | Argument | Required |
 |---|---|
@@ -732,6 +732,23 @@ No arguments.
 Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal.
 
 No arguments.
+
+## `held.reopen`
+
+Reopen a closed space or tab that is still held (its tab tree and terminals, same addresses), or every hold in `ids`. No id: the newest; the person gets a list when several are held. `herdr-app ls` lists them under `held`.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `ids` | no |
+
+## `tab.end`
+
+Close the person's tabs together, after a dialog of a mod's own asked them: `ids` is a list of tab ids. They are held as `tab.close` holds one, a space losing every tab goes whole, and one toast undoes it all. Tabs on another machine, or with `hold_close_s` 0, end their terminals now. Agents and scripts use `tab.close`. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `ids` | yes |
 
 ## `agent.dismiss`
 
