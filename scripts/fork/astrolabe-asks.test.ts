@@ -300,7 +300,7 @@ test("astrolabe-asks: an approval is drawn only as the native card, named by id,
   for (const f of ["homeview.js", "homelook.js", "home.js"]) expect(await readFile(here(`mods/astrolabe-asks/${f}`), "utf8"), f).not.toMatch(/approvalCard|herdr-native|askAnswer|reviewAnswer|(?<!\.)\bexec\(|\bhc\(/);
   expect(tray).not.toMatch(/approvalCard|herdr-native|askAnswer|reviewAnswer|\bexec\(|\bhc\(/);
   // Each one is drawn whole, before any row, whatever is open.
-  expect(tray.indexOf("for (const a of relay.approvals) add(this.view.approval(a));")).toBeGreaterThan(0);
+  expect(tray).toContain("for (const a of relay.approvals) add(this.onHome ? div().flex_none().pb(4).child(this.view.approval(a)) : this.view.approval(a));");
   expect(tray.indexOf("for (const a of relay.approvals)")).toBeLessThan(tray.indexOf("groups.hot.forEach(addItem)"));
   // No key ends, answers or approves: they move, open a row, bring one back or close.
   const keys = tray.slice(tray.indexOf("  key(e, cx) {"), tray.indexOf("  section(t, id"));

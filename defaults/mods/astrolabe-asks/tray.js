@@ -22,6 +22,8 @@ export const TRAY_H = 626;
 const TICK_MS = 400;
 // What stands above the lists in Home's scroll (homelook.js): the heading and its line.
 const HOME_ABOVE = 2;
+// How many Parked rows the Parked command brings into view with their line.
+const REVEAL = 5;
 
 // The mark's column, so every row's words start at the same place: 8, the mark's 16, 8.
 const mark = (child) => div().size(16).flex_none().flex().items_center().justify_center().when(Boolean(child), (el) => el.child(child));
@@ -104,17 +106,23 @@ export class Tray {
     const asked = shared("astrolabe.asks.parked") ?? null;
     if (asked !== (this.askedFor ?? null)) {
       this.askedFor = asked;
-      if (asked) this.unfolded = true;
+      if (asked) this.unfolded = this.reveal = true;
     }
     this.rows = [];
     const out = this.needs(t, inbox, 0, HOME_ABOVE);
     if (!n) return out;
+    const at = HOME_ABOVE + out.length; // the Parked line's place in the scroll
     out.push(this.section(t, "home-parked", "Parked", this.link(t, "home-parked-show", this.unfolded ? "Hide" : `Show ${n}`, (cx) => {
       this.unfolded = !this.unfolded;
       this.at = this.over = this.asking = null;
       cx.notify();
     })));
-    return this.unfolded ? [...out, ...this.parked(t, running, ending, HOME_ABOVE + out.length)] : out;
+    if (!this.unfolded) return out;
+    const list = this.parked(t, running, ending, at + 1);
+    // The command brings the line and the first few rows into view.
+    if (this.reveal) this.view.rowsAt.scroll_to_item(at + Math.min(list.length, REVEAL));
+    this.reveal = false;
+    return [...out, ...list];
   }
 
   show(tab, cx) {
@@ -254,7 +262,7 @@ export class Tray {
     const note = (id, says) => div().id(id).flex_none().px(8).py(4).text_size(TEXT.meta).text_color(t.dim).child(says);
 
     // An approval no one sees times out as a deny, so each is drawn whole, first, whatever is open.
-    for (const a of relay.approvals) add(this.view.approval(a));
+    for (const a of relay.approvals) add(this.onHome ? div().flex_none().pb(4).child(this.view.approval(a)) : this.view.approval(a));
     groups.hot.forEach(addItem);
     if (groups.rest.length) {
       if (this.onHome || groups.hot.length || relay.approvals.length) add(this.section(t, "tray-rest", "Can wait", String(groups.rest.length)));

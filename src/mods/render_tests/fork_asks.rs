@@ -234,7 +234,7 @@ fn a_question_opens_in_its_row_with_a_box_and_its_answers(cx: &mut TestAppContex
     let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "home" }), 268, QUESTION, home_layout);
     assert!(tree.contains("Name the release") && tree.contains("when you have 10 minutes"), "{tree}");
     assert!(!tree.contains("ask-answer") && effects.is_empty(), "closed until the click: {tree} {effects:?}");
-    let open = format!("{QUESTION} this.ask({{ key: '00000000000000e1', open: {{ kind: 'ask', id: 'ask-000000a1' }} }}, cx);");
+    let open = format!("{QUESTION} this.tray.open = '00000000000000e1'; this.ask({{ key: '00000000000000e1', open: {{ kind: 'ask', id: 'ask-000000a1' }} }}, cx);");
     for props in [json!({ "overlay": "o1" }), json!({ "part": "home" })] {
         let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", props, 268, &open, home_layout);
         for want in ["from relay-fix", "ask-steps", "Settings · example.com", "ask-answer", "ask-send", "Send", "ask-done", "Done", "Snooze a week"] {
@@ -243,7 +243,7 @@ fn a_question_opens_in_its_row_with_a_box_and_its_answers(cx: &mut TestAppContex
         assert!(!tree.contains("too old"), "{tree}");
     }
     // Answered meanwhile: it says so and offers nothing to send.
-    let gone = format!("{QUESTION} this.ask({{ key: '00000000000000e1', open: {{ kind: 'ask', id: 'ask-000000a2' }} }}, cx);");
+    let gone = format!("{QUESTION} this.tray.open = '00000000000000e1'; this.ask({{ key: '00000000000000e1', open: {{ kind: 'ask', id: 'ask-000000a2' }} }}, cx);");
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &gone, home_layout);
     assert!(tree.contains("It is answered now") && !tree.contains("ask-send"), "{tree}");
 }

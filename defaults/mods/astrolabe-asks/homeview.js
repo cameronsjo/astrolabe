@@ -249,12 +249,18 @@ export class HomeView {
           .px(48)
           .pt(48)
           .pb(24)
-          .gap(16)
+          .track_focus(this.view.tray.handle)
+          .on_key_down((e, cx) => this.view.tray.key(e, cx))
           .overflow_y_scrollbar()
-          .child(head)
-          .child(v_flex().id("home-lists").max_w(760).min_w(0).children(needs.els))
+          .track_scroll(this.view.rowsAt)
+          // Two children over the lists, as homelook.js has: HOME_ABOVE (tray.js).
+          .child(head.flex_none())
+          .child(div().flex_none().h(16))
+          .children(needs.els.map((el) => el.w_full().max_w(760)))
           .child(
             v_flex()
+              .flex_none()
+              .pt(24)
               .gap(8)
               .child(div().id("first-open-heading").text_size(TEXT.meta).font_weight(500).text_color(t.dim).child("Projects"))
               .when(Boolean(data?.message), (el) => el.child(div().id("first-open-message").text_size(TEXT.meta).text_color(t.blocked).child(clip(data.message, 400))))
@@ -262,7 +268,7 @@ export class HomeView {
               .child(otherLink.mt(8)),
           )
           .child(div().flex_1())
-          .when(Boolean(lastRow), (el) => el.child(lastRow)),
+          .when(Boolean(lastRow), (el) => el.child(lastRow.flex_none().mt(16))),
       );
   }
 }

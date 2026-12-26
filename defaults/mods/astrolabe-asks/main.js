@@ -1,4 +1,4 @@
-// FORK(astrolabe-asks): the Asks panel and the sidebar's Asks row (Linear CAM-2359).
+// FORK(astrolabe-asks): what needs you, on Home and in the sidebar's row (Linear CAM-2359).
 //
 // Five kinds of copy (copyRole):
 // - the background copy (src/window/fork_mods.rs): polls `forgectl attention list --json`

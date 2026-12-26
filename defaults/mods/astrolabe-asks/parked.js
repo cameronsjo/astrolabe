@@ -1,4 +1,4 @@
-// FORK(move): what the tray's Parked tab lists. Pure: no herdr import, so the tests run it on fixtures.
+// FORK(move): what Parked lists. Pure: no herdr import, so the tests run it on fixtures.
 //
 // Parked: terminals on this computer that are running with no pane, the ones park-pane (Cmd+W) put
 // away, plus any sub-agent nobody gave a pane. A remote address is "<machine>/<id>".
