@@ -808,6 +808,27 @@ fn call_panes_focus(app_home: Option<&Path>, args: &Value) -> Result<Value, Stri
     )
 }
 
+fn find_active_tab_mod_pane(world: &Value, mod_name: &str) -> Option<String> {
+    let spaces = world.get("spaces")?.as_array()?;
+    let active_space = spaces
+        .iter()
+        .find(|s| s.get("active").and_then(Value::as_bool) == Some(true))?;
+    let tabs = active_space.get("tabs")?.as_array()?;
+    let active_tab = tabs
+        .iter()
+        .find(|t| t.get("active").and_then(Value::as_bool) == Some(true))?;
+    let mods = active_tab.get("mods")?.as_array()?;
+    for entry in mods {
+        if entry.get("mod").and_then(Value::as_str) == Some(mod_name)
+            && let Some(pane) = entry.get("pane").and_then(Value::as_str)
+            && is_valid_id(pane)
+        {
+            return Some(pane.to_owned());
+        }
+    }
+    None
+}
+
 fn call_panes_open_folio(
     state_dir: &Path,
     app_home: Option<&Path>,
@@ -843,24 +864,46 @@ fn call_panes_open_folio(
         return Err(format!("folio item {id:?} does not exist"));
     };
 
-    let split_args = if view == "doc" {
-        json!({
+    if view == "doc" {
+        let split_args = json!({
             "direction": direction,
             "mod": "astrolabe-doc",
             "props": {
                 "file": md_path.to_string_lossy(),
                 "untrusted": true,
             }
-        })
-    } else {
-        json!({
-            "direction": direction,
-            "mod": "astrolabe-folio",
-            "props": {
-                "id": id,
-            }
-        })
-    };
+        });
+        return send_app_command(app_home, &json!({ "do": "pane.split", "args": split_args }));
+    }
+
+    let prev_seq = open_private_regular_read(&dir.join("open.json"), MAX_RECORD_BYTES)?
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|v| v.get("seq").and_then(Value::as_u64))
+        .unwrap_or(0);
+    let seq = now_ms().max(prev_seq.saturating_add(1));
+    let open_bytes = serde_json::to_vec(&json!({ "id": id, "seq": seq }))
+        .map_err(|e| format!("cannot serialize folio open.json: {e}"))?;
+    write_atomic_private(&dir, "open.json", &open_bytes)?;
+
+    let split_args = json!({
+        "direction": direction,
+        "mod": "astrolabe-folio",
+        "props": {
+            "id": id,
+        }
+    });
+
+    if let Ok(world) = call_panes_list(app_home)
+        && let Some(pane) = find_active_tab_mod_pane(&world, "astrolabe-folio")
+    {
+        let focused = send_app_command(
+            app_home,
+            &json!({ "do": "pane.focus", "args": { "pane": pane } }),
+        )?;
+        if focused.get("error").is_none() {
+            return Ok(focused);
+        }
+    }
 
     send_app_command(app_home, &json!({ "do": "pane.split", "args": split_args }))
 }
@@ -944,7 +987,7 @@ fn tool_definitions(role: McpRole) -> Value {
             },
             {
                 "name": "panes_open_folio",
-                "description": "Open a published Study Folio deliverable in a split pane alongside the active view (untrusted doc mode when view=\"doc\").",
+                "description": "Open a published Study Folio deliverable alongside the active view (reuses an open Folio pane in the active tab via open.json + pane.focus when view=\"folio\"; untrusted doc mode when view=\"doc\").",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1438,6 +1481,132 @@ mod tests {
         assert_eq!(seen[2]["args"]["direction"], "down");
         assert_eq!(seen[2]["args"]["mod"], "astrolabe-doc");
         assert_eq!(seen[2]["args"]["props"]["untrusted"], true);
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&sock_dir);
+    }
+
+    #[test]
+    fn panes_open_folio_writes_monotonic_open_json_and_reuses_active_tab_folio_pane() {
+        let dir = temp_dir("open-reuse");
+        let sock_dir = temp_dir("open-sock");
+        let sock_path = sock_dir.join("herdr-app.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let ls_replies = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from([
+            // 1st call: Folio only on an inactive tab -> must split, not steal focus.
+            json!({
+                "spaces": [{
+                    "active": true,
+                    "tabs": [
+                        { "active": false, "mods": [{ "pane": "p-old", "mod": "astrolabe-folio" }] },
+                        { "active": true, "mods": [{ "pane": "p-doc", "mod": "astrolabe-doc" }] }
+                    ]
+                }]
+            }),
+            // 2nd call: Folio already open in the active tab -> must focus p9.
+            json!({
+                "spaces": [{
+                    "active": true,
+                    "tabs": [
+                        { "active": true, "mods": [{ "pane": "p9", "mod": "astrolabe-folio" }] }
+                    ]
+                }]
+            }),
+            // 3rd call: Folio appears open, then pane.focus returns error -> falls back to split.
+            json!({
+                "spaces": [{
+                    "active": true,
+                    "tabs": [
+                        { "active": true, "mods": [{ "pane": "p-gone", "mod": "astrolabe-folio" }] }
+                    ]
+                }]
+            }),
+        ])));
+        let replies_clone = std::sync::Arc::clone(&ls_replies);
+
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while seen.len() < 7 && std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                        let mut line = String::new();
+                        BufReader::new(&stream).read_line(&mut line).unwrap();
+                        let parsed: Value = serde_json::from_str(line.trim()).unwrap();
+                        let reply = if parsed.get("ls").is_some() {
+                            replies_clone.lock().unwrap().pop_front().unwrap_or(json!({"spaces":[]}))
+                        } else if parsed.pointer("/args/pane").and_then(Value::as_str) == Some("p-gone") {
+                            json!({"error": "no such pane"})
+                        } else {
+                            json!({"ok": true})
+                        };
+                        seen.push(parsed);
+                        stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("mock listener accept failed: {e}"),
+                }
+            }
+            seen
+        });
+
+        call_folio_publish(&dir, &json!({"id":"note-a","title":"A","body":"Body A"})).unwrap();
+        call_folio_publish(&dir, &json!({"id":"note-b","title":"B","body":"Body B"})).unwrap();
+
+        let open_path = dir.join("folio/open.json");
+        let read_open = || -> Value {
+            serde_json::from_slice(&fs::read(&open_path).unwrap()).unwrap()
+        };
+
+        // 1st open: splits because inactive tab is ignored.
+        let r1 = call_panes_open_folio(&dir, Some(&sock_dir), &json!({"id":"note-a"})).unwrap();
+        assert_eq!(r1["ok"], true);
+        let o1 = read_open();
+        assert_eq!(o1["id"], "note-a");
+        assert_eq!(fs::symlink_metadata(&open_path).unwrap().mode() & 0o777, 0o600);
+        let seq1 = o1["seq"].as_u64().unwrap();
+        assert!(seq1 > 0);
+
+        // 2nd open: reuses p9 via pane.focus and bumps seq monotonically.
+        let r2 = call_panes_open_folio(&dir, Some(&sock_dir), &json!({"id":"note-b"})).unwrap();
+        assert_eq!(r2["ok"], true);
+        let o2 = read_open();
+        assert_eq!(o2["id"], "note-b");
+        assert!(o2["seq"].as_u64().unwrap() > seq1);
+
+        // 3rd open: focus fails -> falls back to pane.split.
+        let r3 = call_panes_open_folio(&dir, Some(&sock_dir), &json!({"id":"note-a","direction":"down"})).unwrap();
+        assert_eq!(r3["ok"], true);
+        let o3 = read_open();
+        assert_eq!(o3["id"], "note-a");
+        assert!(o3["seq"].as_u64().unwrap() > o2["seq"].as_u64().unwrap());
+
+        let seen = server.join().unwrap();
+        assert_eq!(seen.len(), 7, "got {seen:?}");
+        assert_eq!(seen[0], json!({"ls": true}));
+        assert_eq!(seen[1]["do"], "pane.split");
+        assert_eq!(seen[1]["args"]["mod"], "astrolabe-folio");
+        assert_eq!(seen[2], json!({"ls": true}));
+        assert_eq!(seen[3], json!({"do": "pane.focus", "args": {"pane": "p9"}}));
+        assert_eq!(seen[4], json!({"ls": true}));
+        assert_eq!(seen[5], json!({"do": "pane.focus", "args": {"pane": "p-gone"}}));
+        assert_eq!(seen[6]["do"], "pane.split");
+        assert_eq!(seen[6]["args"]["direction"], "down");
+
+        // Symlinked open.json fails closed before sending any socket command.
+        let outside = dir.join("outside.json");
+        fs::write(&outside, r#"{"id":"x","seq":1}"#).unwrap();
+        fs::remove_file(&open_path).unwrap();
+        std::os::unix::fs::symlink(&outside, &open_path).unwrap();
+        assert!(call_panes_open_folio(&dir, Some(&sock_dir), &json!({"id":"note-a"})).is_err());
 
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&sock_dir);
