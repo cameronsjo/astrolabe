@@ -8,7 +8,9 @@
 //! The view polls every [`POLL`] on a background thread, and again at once while a
 //! long backlog remains. It stops reading while nothing draws it (it parks until
 //! `render` wakes it), so a closed pane's retained view costs nothing. New rows
-//! scroll into view when the list was at its end.
+//! scroll into view when the list was at its end. The list is a `gpui::list`: a frame
+//! lays out only the rows on screen (and a little either side), so a long session
+//! scrolls as cheaply as a short one.
 //!
 //! Once the reader has caught up, updates also write a bounded, sanitized digest
 //! (`<= DIGEST_BYTES`) atomically to `<app dir>/astrolabe/recaps/<key>.digest.txt`
@@ -21,6 +23,7 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
+    ops::Range,
     path::Path,
     sync::{
         Arc, Mutex,
@@ -30,8 +33,8 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, WindowId, div,
-    prelude::*, px,
+    AnyElement, ClipboardItem, Context, Entity, FollowMode, ListAlignment, ListState, SharedString, Subscription, Task, WeakEntity,
+    Window, WindowId, div, list, prelude::*, px,
 };
 use herdr_shell::{
     ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentDescriptor, ComponentMaterializer, ComponentPayload,
@@ -59,6 +62,8 @@ const IDLE: Duration = Duration::from_secs(10);
 const MAX_VIEWS: usize = 16;
 /// Count lines a view keeps: two panes may show one session with recaps from different times.
 const MAX_COUNTS: usize = 4;
+/// How far past the visible rows the list lays out, so a scroll does not show rows popping in.
+const OVERDRAW: f32 = 320.;
 
 /// Per-process monotonic counter so digest temp files never collide or use predictable names.
 static DIGEST_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -141,6 +146,61 @@ impl Filter {
             Filter::Errors => matches!(entry, Entry::Ask(a) if a.errors > 0),
         }
     }
+}
+
+/// One line of the list: the facts, the filter pills, the error, then the rows the filter keeps
+/// (`Row` is an index into the timeline's entries) or the note that stands for none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Item {
+    Facts,
+    Filters,
+    Error,
+    Empty,
+    NoMatch,
+    Row(usize),
+}
+
+/// The list's lines, as the one scrolling column drew them before.
+fn list_items(entries: &[Entry], filter: Filter, error: bool) -> Vec<Item> {
+    let mut items = vec![Item::Facts];
+    if entries.len() > 3 {
+        items.push(Item::Filters);
+    }
+    if error {
+        items.push(Item::Error);
+    }
+    if entries.is_empty() && !error {
+        items.push(Item::Empty);
+    } else {
+        let before = items.len();
+        items.extend(entries.iter().enumerate().filter(|(_, e)| filter.matches(e)).map(|(i, _)| Item::Row(i)));
+        if items.len() == before && !entries.is_empty() {
+            items.push(Item::NoMatch);
+        }
+    }
+    items
+}
+
+/// What the list's measurements must forget when its lines go from `old` to `new`: the old
+/// lines to replace and how many new ones stand there (the part between the common start
+/// and end), and the kept lines, by new index, whose content `changed`.
+fn item_changes(old: &[Item], new: &[Item], changed: impl Fn(Item) -> bool) -> (Range<usize>, usize, Vec<Range<usize>>) {
+    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let room = old.len().min(new.len()) - start;
+    let end = old.iter().rev().zip(new.iter().rev()).take(room).take_while(|(a, b)| a == b).count();
+    let replaced = start..old.len() - end;
+    let count = new.len() - end - start;
+    let mut stale: Vec<Range<usize>> = Vec::new();
+    for ix in (0..start).chain(new.len() - end..new.len()) {
+        if !changed(new[ix]) {
+            continue;
+        }
+        match stale.last_mut() {
+            Some(last) if last.end == ix => last.end = ix + 1,
+            _ => stale.push(ix..ix + 1),
+        }
+    }
+    (replaced, count, stale)
 }
 
 fn since_payload(args: &[ComponentArgument]) -> Result<ComponentPayload, String> {
@@ -343,7 +403,9 @@ pub struct TimelineView {
     expanded: HashSet<usize>,
     filter: Filter,
     copied: Option<usize>,
-    scroll: ScrollHandle,
+    /// What the list draws, in order; `list` holds each one's measured height.
+    items: Vec<Item>,
+    list: ListState,
     drawn: Instant,
     parked: bool,
     wake_tx: async_channel::Sender<()>,
@@ -392,6 +454,7 @@ impl TimelineView {
                                 v.resolving = false;
                                 v.unresolved = false;
                                 v.shown.facts.harness = Some(harness);
+                                v.list.remeasure_items(0..1);
                                 cx.notify();
                             });
                             if alive.is_err() {
@@ -438,23 +501,28 @@ impl TimelineView {
                 let behind = read.1 && read.0.is_none();
                 let whole = !read.1 && read.0.is_none();
                 let alive = weak.update(cx, |v, cx| {
-                    let mut redraw = v.error != read.0;
+                    let error_changed = v.error != read.0;
+                    let mut redraw = error_changed;
                     v.error = read.0;
                     if whole && !v.caught_up {
                         v.caught_up = true;
                         redraw = true;
                     }
+                    let mut old_entries = None;
+                    let mut shrank = false;
                     if let Some(t) = read.2 {
-                        let grew = t.entries.len() > v.shown.entries.len();
                         if t.entries.len() < v.shown.entries.len() {
                             v.expanded.clear();
                             v.copied = None;
+                            shrank = true;
                         }
-                        if grew && v.filter == Filter::All && v.at_end() {
-                            v.scroll.scroll_to_bottom();
-                        }
-                        v.shown = t;
+                        // New rows scroll into view when the list was at its end: under All the
+                        // list follows its tail (`FollowMode::Tail`), under a filter it stays put.
+                        old_entries = Some(std::mem::replace(&mut v.shown, t).entries);
                         redraw = true;
+                    }
+                    if error_changed || old_entries.is_some() {
+                        v.sync_items(old_entries.as_deref(), error_changed, shrank);
                     }
                     if redraw {
                         cx.notify();
@@ -468,6 +536,10 @@ impl TimelineView {
                 }
             }
         });
+        let items = list_items(&[], Filter::All, false);
+        let list = ListState::new(items.len(), ListAlignment::Top, px(OVERDRAW));
+        // Opens at the end and keeps new rows in view while the person is there.
+        list.set_follow_mode(FollowMode::Tail);
         Self {
             shown: Timeline::default(),
             error: None,
@@ -477,7 +549,8 @@ impl TimelineView {
             expanded: HashSet::new(),
             filter: Filter::All,
             copied: None,
-            scroll: ScrollHandle::new(),
+            items,
+            list,
             drawn: Instant::now(),
             parked: false,
             wake_tx,
@@ -496,9 +569,48 @@ impl TimelineView {
         }
     }
 
-    fn at_end(&self) -> bool {
-        let max = self.scroll.max_offset().y;
-        max <= px(0.) || -self.scroll.offset().y >= max - px(8.)
+    /// The entries or the error changed: rebuild the lines and have the list measure again
+    /// the ones that are new or whose content changed. Rows that only moved keep their heights.
+    fn sync_items(&mut self, old_entries: Option<&[Entry]>, error_changed: bool, shrank: bool) {
+        let items = list_items(&self.shown.entries, self.filter, self.error.is_some());
+        if shrank {
+            // Another transcript, or the file started over: nothing measured still holds.
+            self.list.reset(items.len());
+        } else {
+            let entries = &self.shown.entries;
+            let (replaced, count, stale) = item_changes(&self.items, &items, |item| match item {
+                Item::Facts | Item::Filters => old_entries.is_some(),
+                Item::Error => error_changed,
+                Item::Row(i) => old_entries.is_some_and(|old| old.get(i) != entries.get(i)),
+                Item::Empty | Item::NoMatch => false,
+            });
+            if !replaced.is_empty() || count > 0 {
+                self.list.splice(replaced, count);
+            }
+            for range in stale {
+                self.list.remeasure_items(range);
+            }
+        }
+        self.items = items;
+    }
+
+    /// A pill was picked: the list starts over at the newest rows the filter keeps. All follows
+    /// new rows from there; a filter does not, as before.
+    fn set_filter(&mut self, filter: Filter) {
+        self.filter = filter;
+        self.items = list_items(&self.shown.entries, filter, self.error.is_some());
+        self.list.reset(self.items.len());
+        self.list.set_follow_mode(if filter == Filter::All { FollowMode::Tail } else { FollowMode::Normal });
+        self.list.scroll_to_end();
+    }
+
+    /// Row `i` opened or closed: measure it again. It grows or shrinks in place, below its top,
+    /// even at the end of the list, so the rows under the pointer do not move.
+    fn remeasure_row(&mut self, i: usize) {
+        if let Some(ix) = self.items.iter().position(|&item| item == Item::Row(i)) {
+            self.list.pause_following_tail();
+            self.list.remeasure_items(ix..ix + 1);
+        }
     }
 
     fn clock(&self, ms: Option<i64>) -> String {
@@ -606,7 +718,7 @@ impl TimelineView {
                 .active(|s| s.bg(tokens::press()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.filter != f {
-                        this.filter = f;
+                        this.set_filter(f);
                         cx.notify();
                     }
                 }))
@@ -818,12 +930,47 @@ impl TimelineView {
                 if this.copied == Some(i) && !this.expanded.contains(&i) {
                     this.copied = None;
                 }
+                this.remeasure_row(i);
                 cx.notify();
             }))
             .child(div().w(px(38.)).flex_none().pt(px(1.)).text_size(tokens::text::META).text_color(dim).child(SharedString::from(time)))
             .child(div().w(px(14.)).flex_none().flex().justify_center().pt(px(5.)).child(mark))
             .child(body)
             .into_any_element()
+    }
+}
+
+impl TimelineView {
+    /// Line `ix` of the list. The list asks only for the lines on screen and near it.
+    fn render_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let dim = crate::settings::color("dim");
+        let note = |text: &'static str| div().px(px(8.)).py(px(6.)).text_size(tokens::text::META).text_color(dim).child(text).into_any_element();
+        let item = self.items.get(ix).copied();
+        let line = match item {
+            Some(Item::Facts) => self.render_facts(),
+            Some(Item::Filters) => self.render_filters(cx),
+            Some(Item::Error) => match &self.error {
+                Some(e) => div()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .text_size(tokens::text::META)
+                    .text_color(crate::settings::color("blocked"))
+                    .child(SharedString::from(format!("Can't read the transcript: {e}")))
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
+            Some(Item::Empty) => note("Nothing asked yet."),
+            Some(Item::NoMatch) => note("No rows match this filter."),
+            Some(Item::Row(i)) => match self.shown.entries.get(i) {
+                Some(Entry::Compacted { at_ms }) => compaction_row(&self.clock(*at_ms)),
+                Some(Entry::Ask(ask)) => self.render_ask(i, ask, cx),
+                None => div().into_any_element(),
+            },
+            None => return div().into_any_element(),
+        };
+        // Each line stretches to the list's width, as in the one flex column it was drawn in
+        // before, with that column's 2 px gap above every line but the first.
+        div().w_full().flex().flex_col().when(item != Some(Item::Facts), |el| el.pt(px(2.))).child(line).into_any_element()
     }
 }
 
@@ -836,52 +983,19 @@ impl Render for TimelineView {
         if self.resolving {
             return note_element("Loading transcript…");
         }
-        let dim = crate::settings::color("dim");
-        let mut list = div()
-            .id(("timeline-rows", cx.entity_id()))
-            .track_scroll(&self.scroll)
+        let weak = cx.weak_entity();
+        let rows = list(self.list.clone(), move |ix, _window, cx| {
+            weak.update(cx, |this, cx| this.render_item(ix, cx)).unwrap_or_else(|_| div().into_any_element())
+        })
+        .size_full()
+        .px(px(8.))
+        .pb(px(8.));
+        div()
             .size_full()
-            .min_h(px(0.))
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .px(px(8.))
-            .pb(px(8.))
-            .overflow_y_scroll();
-
-        list = list.child(self.render_facts());
-        if self.shown.entries.len() > 3 {
-            list = list.child(self.render_filters(cx));
-        }
-        if let Some(e) = &self.error {
-            list = list.child(
-                div()
-                    .px(px(8.))
-                    .py(px(4.))
-                    .text_size(tokens::text::META)
-                    .text_color(crate::settings::color("blocked"))
-                    .child(SharedString::from(format!("Can't read the transcript: {e}"))),
-            );
-        }
-        if self.shown.entries.is_empty() && self.error.is_none() {
-            list = list.child(div().px(px(8.)).py(px(6.)).text_size(tokens::text::META).text_color(dim).child("Nothing asked yet."));
-        } else {
-            let mut shown_count = 0usize;
-            for (i, entry) in self.shown.entries.iter().enumerate() {
-                if !self.filter.matches(entry) {
-                    continue;
-                }
-                shown_count += 1;
-                list = list.child(match entry {
-                    Entry::Compacted { at_ms } => compaction_row(&self.clock(*at_ms)),
-                    Entry::Ask(ask) => self.render_ask(i, ask, cx),
-                });
-            }
-            if shown_count == 0 && !self.shown.entries.is_empty() {
-                list = list.child(div().px(px(8.)).py(px(6.)).text_size(tokens::text::META).text_color(dim).child("No rows match this filter."));
-            }
-        }
-        div().size_full().flex().flex_col().child(list).into_any_element()
+            .child(div().flex_1().w_full().min_h(px(0.)).overflow_hidden().child(rows))
+            .into_any_element()
     }
 }
 
@@ -1103,6 +1217,52 @@ mod tests {
         assert!(!Filter::Human.matches(&Entry::Ask(err_ask.clone())));
         assert!(Filter::Errors.matches(&Entry::Ask(err_ask.clone())));
         assert_eq!(outcome_subtitle(&err_ask).as_deref(), Some("1 error"));
+    }
+
+    #[test]
+    fn the_list_keeps_the_column_lines_and_the_filter_rows() {
+        use Item::*;
+        let ask = |peer: bool, errors: usize| {
+            let mut a = Ask::new(Some(1_000), "x".into(), "x".into(), peer);
+            a.errors = errors;
+            Entry::Ask(a)
+        };
+        assert_eq!(list_items(&[], Filter::All, false), vec![Facts, Empty]);
+        assert_eq!(list_items(&[], Filter::All, true), vec![Facts, Error]);
+        let few = vec![ask(false, 0), Entry::Compacted { at_ms: None }, ask(true, 1)];
+        assert_eq!(list_items(&few, Filter::All, false), vec![Facts, Row(0), Row(1), Row(2)]);
+        let many = vec![ask(false, 0), Entry::Compacted { at_ms: None }, ask(true, 1), ask(false, 0), ask(true, 0)];
+        assert_eq!(list_items(&many, Filter::All, true), vec![Facts, Filters, Error, Row(0), Row(1), Row(2), Row(3), Row(4)]);
+        assert_eq!(list_items(&many, Filter::Human, false), vec![Facts, Filters, Row(0), Row(3)]);
+        assert_eq!(list_items(&many, Filter::Errors, false), vec![Facts, Filters, Row(2)]);
+        assert_eq!(list_items(&many, Filter::Output, false), vec![Facts, Filters, NoMatch]);
+        assert_eq!(list_items(&many, Filter::Output, true), vec![Facts, Filters, Error, NoMatch]);
+    }
+
+    #[test]
+    fn the_list_measures_again_only_new_and_changed_lines() {
+        use Item::*;
+        let none = |_: Item| false;
+        // A row appended at the end: one new line, nothing above it forgotten.
+        let (replaced, count, stale) = item_changes(&[Facts, Row(0)], &[Facts, Row(0), Row(1)], none);
+        assert_eq!((replaced, count, stale), (2..2, 1, vec![]));
+        // The first row replaces the empty note.
+        assert_eq!(item_changes(&[Facts, Empty], &[Facts, Row(0)], none), (1..2, 1, vec![]));
+        // An error line appears above the rows: the rows only move down.
+        let old = [Facts, Filters, Row(0), Row(1)];
+        let new = [Facts, Filters, Error, Row(0), Row(1)];
+        assert_eq!(item_changes(&old, &new, none), (2..2, 1, vec![]));
+        assert_eq!(item_changes(&new, &old, none), (2..3, 0, vec![]));
+        // Same lines: only those whose content changed, in runs.
+        let lines = [Facts, Filters, Row(0), Row(1), Row(2), Row(3)];
+        let changed = |item: Item| matches!(item, Facts | Filters | Row(3));
+        assert_eq!(item_changes(&lines, &lines, changed), (6..6, 0, vec![0..2, 5..6]));
+        // A changed row in the kept end is named by its new index.
+        let grown = [Facts, Filters, Error, Row(0), Row(1), Row(2), Row(3)];
+        assert_eq!(item_changes(&lines, &grown, |item| item == Row(3)), (2..2, 1, vec![6..7]));
+        // A line can't count as both kept start and kept end.
+        assert_eq!(item_changes(&[Facts, Row(0)], &[Facts, Row(0), Row(0)], none), (2..2, 1, vec![]));
+        assert_eq!(item_changes(&[Facts], &[Facts], none), (1..1, 0, vec![]));
     }
 
     #[test]

@@ -606,6 +606,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $transcript.terminal ]] && break; sleep 
 # Without the label the pane shows a note, not an error: count it here so the run fails.
 [[ -s $transcript.terminal ]] || { failed=$((failed + 1)); printf 'setup timeline-label\tfailed\t\n' >>"$out/steps.tsv"; echo "timeline: the stand-in never labeled its terminal" >&2; }
 step timeline-pane pane.split "{\"direction\":\"right\",\"mod\":\"astrolabe-timeline\",\"props\":{\"agent\":\"$(cat "$transcript.terminal" 2>/dev/null)\"}}"
+step timeline-list - click 1150 102                                       # the pane's Timeline tab: the rows themselves (a gpui::list)
 
 # The Decisions pane on a card with a lead, bullets, a folded quote and a diagram.
 slate=$beta/.claude/decisions/ui-smoke
