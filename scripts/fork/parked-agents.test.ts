@@ -1,0 +1,202 @@
+// FORK(parked-end): a parked agent idle long enough ends, and comes back with its conversation.
+import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as agents from "../../defaults/mods/parked-end/agents.js";
+import { parkedCount } from "../../defaults/mods/astrolabe-agents/tree.js";
+
+const { ENDED, LOOK, PS, add, backArgv, bringBack, commandOf, comeback, holds, prune, resting, transcriptOf } = agents as any;
+const H = 3_600_000;
+const S = "0b9d3f52-1111-4222-8333-444455556666";
+const path = `/h/.claude/projects/-h-code-my-app/${S}.jsonl`;
+const agent = (over: any = {}) => ({
+  address: "t1", state: "live", pid: 10, turn: 3, status: "idle", title: "✳ Fix login", report: { app: "claude-code" },
+  program: { name: "Claude Code", agent: true }, argv: ["-zsh"], cwd: "/h/code/my.app", labels: { transcript_path: `${path}\n` },
+  foreground: { pid: 20, argv: ["claude", "--model", "opus", "fix it"], cwd: "/h/code/my.app" }, ...over,
+});
+const none = new Set<string>();
+
+async function mod(name: string, cls: string, env: Record<string, unknown>) {
+  const source = (await readFile(new URL(`../../defaults/mods/${name}/main.js`, import.meta.url), "utf8"))
+    .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1");
+  const names = { ...env, View: class {}, div: () => ({}) };
+  return new Function(...Object.keys(names), `${source}; return { ${cls} };`)(...Object.values(names));
+}
+
+test("parked agents: only a Claude Code agent at rest that can come back is ended", () => {
+  expect(resting(agent(), none)).toEqual({ path, agent: 20, record: {
+    session: S, name: "Fix login", cwd: "/h/code/my.app", program: { name: "Claude Code", agent: true },
+    argv: ["claude", "--model", "opus", "--resume", S], terminal: "t1", pid: 10 } });
+  expect(resting(agent({ status: "done" }), none).record).toBeTruthy();
+  for (const status of ["working", "blocked", "error", null]) expect(resting(agent({ status }), none)).toBeNull();
+  const labels = (l: object) => agent({ labels: { transcript_path: path, ...l } });
+  for (const t of [
+    agent({ parent: "t0" }), labels({ "herdr.pinned": "1" }), labels({ "herdr.attention": "asks" }), labels({ "astrolabe.session": "cc-1" }),
+    agent({ report: { app: "codex" } }), agent({ foreground: null }), agent({ labels: {} }),
+    agent({ foreground: { pid: 20, argv: ["claude"], cwd: "/h/elsewhere" } }),
+  ]) expect(resting(t, none).why).toBeTruthy();
+  expect(resting(agent(), new Set(["t1"])).why).toBeTruthy();
+  expect(transcriptOf({ labels: { transcript_path: `/h/../projects/x/${S}.jsonl` } })).toBeNull();
+  expect(transcriptOf({ labels: { transcript_path: "/h/projects/x/$(id).jsonl" } })).toBeNull();
+});
+
+test("parked agents: it comes back with the flags it had, never a bypass mode or its first message", () => {
+  const back = (argv: string[], start: string[] = ["-zsh"]) => backArgv({ argv: start, foreground: { argv } }, S);
+  expect(back(["claude", "--effort=high", "--permission-mode", "auto", "--add-dir", "/x", "do it"])).toEqual(["claude", "--effort", "high", "--permission-mode", "auto", "--resume", S]);
+  expect(back(["claude", "--dangerously-skip-permissions", "--permission-mode", "bypassPermissions"])).toEqual(["claude", "--resume", S]);
+  expect(back(["claude", "--permission-mode", "plan", "--permission-mode", "bypassPermissions"])).toEqual(["claude", "--resume", S]);
+  expect(back(["claude", "--", "--model", "opus"])).toEqual(["claude", "--resume", S]);
+  expect(back(["claude"], ["/bin/zsh", "-lic", '"$@"; exec "$0" -li', "/bin/zsh", "command", "claude"])).toEqual(["command", "claude", "--resume", S]);
+});
+
+test("parked agents: one that still has work stays", () => {
+  const ps = (...rows: string[]) => ({ code: 0, stdout: ["1 0 init", "10 1 -zsh", "20 10 claude --model opus", ...rows].join("\n") });
+  const quiet = { code: 0, stdout: "" };
+  expect(holds(quiet, ps("30 20 node mcp-server.js"), 20)).toBeNull();
+  const shell = "/bin/zsh -c source /h/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'npm run dev'";
+  expect(holds(quiet, ps(`31 20 ${shell}`), 20)).toContain("still running");
+  expect(holds(quiet, ps("30 20 node helper", `31 30 ${shell}`), 20)).toContain("still running");
+  expect(holds(quiet, ps(`31 99 ${shell}`), 20)).toBeNull(); // another agent's
+  expect(holds({ code: 0, stdout: "recent\n" }, ps(), 20)).toContain("active");
+  expect(holds({ code: 0, stdout: "cron\n" }, ps(), 20)).toContain("scheduled");
+  for (const [l, p] of [[{ code: 3, stdout: "" }, ps()], [quiet, { code: 1, stdout: "" }], [quiet, ps()]] as any[]) if (p.code || l.code) expect(holds(l, p, 20)).toBeTruthy();
+  expect(holds(quiet, ps(), 77)).toBeTruthy(); // gone meanwhile
+});
+
+test.skipIf(process.platform === "win32")("parked agents: the check reads a real session's files and processes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "parked agents-"));
+  try {
+    const file = join(dir, `${S}.jsonl`), helper = join(dir, S, "subagents", "a.jsonl");
+    const look = () => { const r = Bun.spawnSync(["sh", "-c", LOOK, "sh", file, "60"]); return { code: r.exitCode, stdout: r.stdout.toString() }; };
+    expect(look().code).toBe(3);
+    await writeFile(file, '{"text":"\\"name\\":\\"CronCreate\\""}\n');
+    expect(look()).toEqual({ code: 0, stdout: "recent\n" });
+    const old = new Date(Date.now() - 2 * H);
+    await utimes(file, old, old);
+    expect(look()).toEqual({ code: 0, stdout: "" });
+    await mkdir(join(dir, S, "subagents"), { recursive: true });
+    await writeFile(helper, "{}");
+    expect(look().stdout).toBe("recent\n");
+    await utimes(helper, old, old);
+    await writeFile(file, '{"type":"tool_use","name":"CronCreate"}\n');
+    await utimes(file, old, old);
+    expect(look().stdout).toBe("cron\n");
+    const ps = Bun.spawnSync(["ps", ...PS]);
+    expect(holds({ code: 0, stdout: "" }, { code: ps.exitCode, stdout: ps.stdout.toString() }, process.pid)).toBeNull();
+  } finally { await rm(dir, { recursive: true }); }
+});
+
+test("parked agents: a record goes when its session runs again, and a second press starts nothing", () => {
+  const { record } = comeback(agent());
+  const ended = add([], record, 5);
+  // Its own terminal, still going away, doesn't count; the session in another one does.
+  expect(prune(ended, [agent()])).toEqual(ended);
+  expect(prune(ended, [agent({ address: "t8", pid: 80 })])).toEqual([]);
+  expect(add(ended, record, 9)).toHaveLength(1);
+  const first = bringBack(ended, [], S, 1000);
+  expect(first).toMatchObject({ act: "start", record: { argv: ["claude", "--model", "opus", "--resume", S] } });
+  expect(bringBack(first.ended, [], S, 2000).act).toBe("busy");
+  expect(bringBack(first.ended, [], S, 1000 + 60_000).act).toBe("start"); // it never came: try again
+  expect(bringBack(ended, [agent({ address: "t8", pid: 80 })], S, 0)).toEqual({ act: "show", terminal: "t8", ended: [] });
+  expect(bringBack(ended, [agent()], S, 0)).toMatchObject({ act: "show", terminal: "t1" }); // the end was refused
+  expect(bringBack([], [], S, 0).act).toBe("none");
+  expect(commandOf(`restore:${S}`)).toEqual({ action: "restore", session: S });
+  expect(commandOf("end:t9")).toEqual({ action: "end", terminal: "t9" });
+  for (const bad of ["restore:x", `restore:${S};rm`, "end:vps/t9", "kill:t9", null]) expect(commandOf(bad)).toBeNull();
+});
+
+function app(over: any = {}) {
+  const store: Record<string, any> = {}, runs: any[] = [], notes: any[] = [], tasks: Promise<void>[] = [];
+  const w: any = { store, runs, notes, now: 0, all: [agent()], panes: [], look: { code: 0, stdout: "" }, ...over };
+  w.cx = { timer: { every: () => {} }, spawn: (f: () => Promise<void>) => { tasks.push(f()); } };
+  w.settle = async () => { await Promise.all(tasks.splice(0)); };
+  w.env = {
+    ...agents, terminals: () => w.all, panes: () => w.panes, focused: () => ({ space: "s1" }), spaces: () => [{ id: "s1", machine: null }],
+    layoutOptions: () => ({ parked_auto_end: "4", parked_agent_end: "1" }), run: (...a: any[]) => { runs.push(a); }, notify: (n: any) => { notes.push(n); },
+    shared: (k: string) => store[k], setShared: (k: string, v: any) => { store[k] = v; }, checking: () => false,
+    nextCommand: () => new Promise(() => {}), console: { log: () => {} }, Date: { now: () => w.now },
+    exec: async (cmd: string) => { w.during?.(); return cmd === "ps" ? { code: 0, stdout: "10 1 -zsh\n20 10 claude\n" } : w.look; },
+  };
+  return w;
+}
+async function views(w: any, n = 1) {
+  const { ParkedEnd } = await mod("parked-end", "ParkedEnd", w.env);
+  return Array.from({ length: n }, () => Object.assign(new ParkedEnd(), { prev: new Set(), said: {}, asking: new Set() }));
+}
+
+test("parked agents: an hour idle ends it once with two windows, and restore opens it in its folder", async () => {
+  const w = app(), [a, b] = await views(w, 2);
+  for (const v of [a, b]) v.tick(w.cx);
+  expect(w.store["parked-end.since"]).toEqual({ t1: { at: 0, pid: 20, turn: 3 } });
+  w.now = H;
+  for (const v of [a, b]) v.tick(w.cx);
+  await w.settle();
+  expect(w.runs).toEqual([["terminal.kill", { terminal: "t1" }]]);
+  expect(w.notes).toHaveLength(1);
+  expect(w.notes[0].action).toEqual({ name: `parked-end.restore:${S}` });
+  expect(w.store[ENDED]).toMatchObject([{ session: S, name: "Fix login", at: H }]);
+  w.all = [];
+  a.tick(w.cx);
+  expect(w.store[ENDED]).toHaveLength(1);
+  for (const v of [a, b]) v.restore(S);
+  expect(w.runs.slice(1)).toEqual([["tab.new", { space: "s1", folder: "/h/code/my.app", name: "Fix login", argv: ["claude", "--model", "opus", "--resume", S] }]]);
+  w.all = [agent({ address: "t2", pid: 90 })];
+  a.tick(w.cx);
+  expect(w.store[ENDED]).toEqual([]);
+});
+
+test("parked agents: work, a pane, or a refused check keeps it", async () => {
+  for (const during of [(w: any) => { w.all = [agent({ status: "working" })]; }, (w: any) => { w.panes = [{ terminal: "t1" }]; }, (w: any) => { w.all = [agent({ turn: 4 })]; }]) {
+    const w = app(), [v] = await views(w);
+    w.during = () => during(w);
+    v.tick(w.cx); w.now = H; v.tick(w.cx);
+    await w.settle();
+    expect(w.runs).toEqual([]);
+    expect(w.store[ENDED]).toBeUndefined();
+  }
+  // A turn taken between two looks starts the hour again.
+  const t = app(), [u] = await views(t);
+  u.tick(t.cx); t.now = H - 1; t.all = [agent({ turn: 4 })]; u.tick(t.cx); t.now = H; u.tick(t.cx);
+  await t.settle();
+  expect(t.store["parked-end.since"].t1.at).toBe(H - 1);
+  expect(t.runs).toEqual([]);
+  // Held: the list says why, and it is asked again ten minutes later.
+  const w = app({ look: { code: 0, stdout: "cron\n" } }), [v] = await views(w);
+  let asked = 0;
+  w.during = () => { asked++; };
+  v.tick(w.cx); w.now = H; v.tick(w.cx);
+  await w.settle();
+  expect(w.store["parked-end.since"].t1).toMatchObject({ at: 0, why: "it has scheduled work" });
+  expect(asked).toBe(2);
+  w.now = H + 60_000; v.tick(w.cx); await w.settle();
+  expect(asked).toBe(2);
+  w.now = H + 11 * 60_000; w.look = { code: 0, stdout: "" }; v.tick(w.cx); await w.settle();
+  expect(w.runs).toEqual([["terminal.kill", { terminal: "t1" }]]);
+});
+
+test("parked agents: End by hand keeps the record, and still ends one that can't come back", async () => {
+  const w = app({ all: [agent({ status: "working" }), agent({ address: "t2", report: { app: "codex" } })] }), [v] = await views(w);
+  v.endNow("t1"); v.endNow("t2"); v.endNow("t3");
+  expect(w.runs).toEqual([["terminal.kill", { terminal: "t1" }], ["terminal.kill", { terminal: "t2" }]]);
+  expect(w.store[ENDED].map((r: any) => r.session)).toEqual([S]);
+});
+
+test("parked agents: the list shows ended ones, opens and forgets them, and the sidebar counts them", async () => {
+  const ended = add([], comeback(agent()).record, 0), w = app({ all: [] });
+  w.store[ENDED] = ended;
+  const env = { ...w.env, home: () => "/h", props: () => ({ overlay: "o" }), closeOverlay: () => {} };
+  const { Parked, endedRows, endedAgo, endsIn } = await mod("parked", "Parked, endedRows, endedAgo, endsIn", env);
+  expect(endedRows()).toMatchObject([{ id: S, label: "Fix login", detail: "Claude Code  ·  ~/code/my.app" }]);
+  expect(parkedCount([], [], ended)).toBe(1);
+  w.all = [agent()]; // still going away: one row, not two
+  expect(endedRows()).toEqual([]);
+  expect(parkedCount(w.all, [], ended)).toBe(1);
+  expect([endedAgo(0, 5), endedAgo(0, 5 * 60_000), endedAgo(0, 3 * H), endedAgo(0, 50 * H)]).toEqual(["ended just now", "ended 5m ago", "ended 3h ago", "ended 2d ago"]);
+  expect(endsIn({ at: 0, why: "it has scheduled work" }, H, H)).toBe("stays: it has scheduled work");
+  const p = Object.assign(new Parked(), { armed: null, gen: 0 }), cx = { notify: () => {}, timer: { after: () => {} } };
+  p.keep({ id: S, ended: 1 });
+  p.end({ id: S, ended: 1 }, cx); p.end({ id: S, ended: 1 }, cx);
+  p.end({ id: "t1", status: "idle" }, cx); p.end({ id: "t1", status: "idle" }, cx);
+  expect(w.runs).toEqual([[`parked-end.restore:${S}`], [`parked-end.forget:${S}`], ["parked-end.end:t1"]]);
+});

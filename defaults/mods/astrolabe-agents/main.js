@@ -1147,7 +1147,7 @@ export default class Agents extends View {
       this.scroll.scroll_to_item(shownAt);
     }
 
-    const parked = collapsed ? 0 : parkedCount(all, panes());
+    const parked = collapsed ? 0 : parkedCount(all, panes(), shared("parked-end.ended"));
     // FORK(update-line): a waiting build's "Quit to update" runs the pill's Restart (app.update);
     // "What's new" opens the notes and clears the line.
     const update = updateState(shared("fork.updated"), shared("fork.update_ready"), layoutOptions());

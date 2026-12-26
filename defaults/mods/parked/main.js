@@ -3,10 +3,12 @@
 // park-pane (Cmd+W) put away, plus any sub-agent nobody gave a pane. Enter or a
 // click keeps it again as a tab in the shown space and focuses it; Esc leaves.
 // FORK(parked-end): End on the selected row (hovering a row selects it), or Backspace,
-// ends it with terminal.kill, which also ends its sub-agents. The first press arms it
+// ends it with terminal.kill (an agent through parked-end.end, which keeps its record), which also ends its sub-agents. The first press arms it
 // and a second within 3 s ends it, since ending loses what runs there; a held key's
 // repeats are ignored. An idle shell shows the time left before the parked-end mod ends
 // it, read from that mod's shared clocks.
+// An agent parked-end ended is a row too, under the running ones: Enter brings it back with
+// its conversation, and End becomes Forget, which only drops the row.
 // Only this computer's terminals are listed (a remote address is "<machine>/<id>",
 // as the changes and files mods read it). terminal.keep refuses a space on another
 // machine, so with a remote space shown, Enter shows a space on this computer first.
@@ -35,6 +37,24 @@ function showLocalSpace() {
   if (!sp) return false;
   run("space.select", { id: sp.id });
   return true;
+}
+
+// The agents parked-end ended, as rows. One whose terminal is still going away isn't listed twice.
+// astrolabe-agents/tree.js `parkedCount` counts the same ones.
+function endedRows() {
+  const live = new Map(terminals().filter((t) => (t.state ?? "live") === "live").map((t) => [idOf(t), t.pid ?? null]));
+  const ended = shared("parked-end.ended");
+  return (Array.isArray(ended) ? ended : [])
+    .filter((r) => !(live.has(r.terminal) && live.get(r.terminal) === r.pid))
+    .map((r) => ({ id: r.session, ended: r.at, program: r.program ?? null, status: null, kids: false, label: r.name, detail: [r.program?.name, tilde(r.cwd)].filter(Boolean).join("  ·  ") }));
+}
+
+// "ended 2h ago".
+function endedAgo(at, now) {
+  const m = Math.max(0, Math.floor((now - at) / 60_000));
+  if (m < 1) return "ended just now";
+  if (m < 60) return `ended ${m}m ago`;
+  return m < 1440 ? `ended ${Math.floor(m / 60)}h ago` : `ended ${Math.floor(m / 1440)}d ago`;
 }
 
 function parked() {
@@ -67,8 +87,8 @@ const kbd = (t, key) =>
 
 // parked-end's limit (ms) from the layout option, or null when off. Its own copy of
 // parked-end's `limitMs` (pinned equal by scripts/fork-mods.test.ts).
-function limitMs(options) {
-  const hours = Number(options?.parked_auto_end);
+function limitMs(options, key = "parked_auto_end") {
+  const hours = Number(options?.[key]);
   return Number.isFinite(hours) && hours > 0 ? hours * HOUR : null;
 }
 
@@ -76,6 +96,7 @@ function limitMs(options) {
 function endsIn(clock, limit, now) {
   if (!limit || !clock || typeof clock.at !== "number") return null;
   const left = Math.max(0, limit - (now - clock.at));
+  if (left === 0 && clock.why) return `stays: ${clock.why}`; // an agent parked-end checked and left
   const m = Math.ceil(left / 60_000);
   if (m < 1) return "ends soon";
   const h = Math.floor(m / 60);
@@ -110,7 +131,9 @@ export default class Parked extends View {
     if (this.armed?.id === row.id) {
       this.armed = null;
       // A refused kill is reported by the app ("terminal.kill failed").
-      run("terminal.kill", { terminal: row.id });
+      if (row.ended) run(`parked-end.forget:${row.id}`);
+      else if (row.status) run(`parked-end.end:${row.id}`); // an agent: keeps what brings it back
+      else run("terminal.kill", { terminal: row.id });
       cx.notify();
       return;
     }
@@ -135,6 +158,7 @@ export default class Parked extends View {
 
   keep(row) {
     if (!row) return;
+    if (row.ended) { run(`parked-end.restore:${row.id}`); return this.dismiss(); }
     // A refused keep is reported by the app ("terminal.keep failed").
     if (showLocalSpace()) run("terminal.keep", { terminal: row.id, place: "tab" });
     else notify({ title: "Parked", body: `No space on this computer to keep ${row.id} in: open one, then try again.`, level: "warning" });
@@ -143,10 +167,11 @@ export default class Parked extends View {
 
   render() {
     const t = theme();
-    const rows = parked();
+    const rows = [...parked(), ...endedRows()];
     this.at = Math.max(0, Math.min(this.at, rows.length - 1));
     if (this.armed && !rows.some((r) => r.id === this.armed.id)) this.armed = null;
     const limit = limitMs(layoutOptions());
+    const agentLimit = limitMs(layoutOptions(), "parked_agent_end");
     const clocks = shared("parked-end.since") ?? {};
     const now = Date.now();
 
@@ -159,14 +184,14 @@ export default class Parked extends View {
         .when(armed, (el) => el.border_color(t.blocked).text_color(t.blocked))
         .when(!armed, (el) => el.border_color(t.input).text_color(t.muted).hover((st) => st.text_color(t.foreground)))
         .on_click((_e, cx) => { cx.stop_propagation(); this.end(r, cx); })
-        .child(armed ? `End ${r.label}${r.kids ? " and its sub-agents" : ""}? Click again` : "End");
+        .child(armed ? `${r.ended ? "Forget" : "End"} ${r.label}${r.kids ? " and its sub-agents" : ""}? Click again` : r.ended ? "Forget" : "End");
     };
 
     const row = (r, i) => {
       const on = i === this.at;
       const showEnd = on || this.armed?.id === r.id;
       // Shown beside End too: with one row parked, that row is always selected.
-      const left = this.armed?.id === r.id ? null : endsIn(clocks[r.id], limit, now);
+      const left = this.armed?.id === r.id ? null : r.ended ? endedAgo(r.ended, now) : endsIn(clocks[r.id], r.status ? agentLimit : limit, now);
       return h_flex()
         .id(`pk-${i}`)
         .px(10)
@@ -193,7 +218,7 @@ export default class Parked extends View {
         .when(Boolean(r.status), (el) => el.child(div().size(7).flex_none().rounded_full().bg(t[r.status] ?? t.dim)))
         .when(Boolean(left), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(left)))
         .when(showEnd, (el) => el.child(endButton(r)))
-        .child(div().w(44).flex_none().text_right().text_size(11).text_color(t.dim).child(r.id))
+        .child(div().w(44).flex_none().text_right().text_size(11).text_color(t.dim).child(r.ended ? "" : r.id))
         .when(on && !showEnd, (el) => el.child(svg(`${ICONS}/chevron-right.svg`).size(12).flex_none().text_color(t.muted)));
     };
 
@@ -249,10 +274,11 @@ export default class Parked extends View {
       .child(
         h_flex().px(18).h(38).flex_none().items_center().gap(16)
           .child(hint(t, "↵", "bring back"))
-          .child(hint(t, "⌫", "end"))
+          .child(hint(t, "⌫", rows[this.at]?.ended ? "forget" : "end"))
           .child(hint(t, "↑↓", "move"))
           .child(div().flex_1())
-          .when(Boolean(limit), (el) => el.child(div().text_size(11).text_color(t.dim).child(`shells end after ${limit ? span(limit) : ""} parked`))),
+          .when(Boolean(limit || agentLimit), (el) => el.child(div().text_size(11).text_color(t.dim).child(
+            [limit && `shells end after ${span(limit)}`, agentLimit && `idle agents after ${span(agentLimit)}`].filter(Boolean).join(", ")))),
       );
   }
 }

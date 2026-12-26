@@ -1360,12 +1360,16 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   detail, which reads the item with `forgectl desk status` and can Skip it on a click; it has
   no Run, and no mod may pass `desk run` to `exec` (forgectl ADR-0016)). Its block copy, the
   sidebar's Asks row, reads no commands.
-  `parked-end` (no commands) ends a parked idle shell (core's foreground process is the
+  `parked-end` ends a parked idle shell (core's foreground process is the
   terminal's own, a shell with flags only, no `-c` or script; a job left in its background ends with it; no agent status, no parent, no sub-agents, not pinned, not focused or shown in
   a pane) once it has been parked for the layout option `parked_auto_end`
   (hours; the astrolabe layout offers Off, 1 h, 4 h and 1 day, default 4; a layout without
   it ends nothing), with a notice naming each one. Its clocks are shared `parked-end.since`
-  (`{<terminal>: {at, pid}}`).
+  (`{<terminal>: {at, pid}}`). It also ends a parked Claude Code agent idle (or done) for the
+  option `parked_agent_end` (default 1 h), only one it can bring back: its terminal has a
+  `transcript_path` label, it runs in its session's folder, no command it started still runs, and
+  it scheduled none. Ended agents are shared `parked-end.ended`, rows in the parked list.
+  Commands: `parked-end.restore:<session>`, `parked-end.end:<terminal>`, `parked-end.forget:<session>`.
   Run the commands with `herdr-app do <mod>.<command>`, `run(...)` or a `keys.json`
   binding. Herdr restores a deleted shipped mod at start. Only the shipped folders run
   this way: a `mod.clone` copy runs where a layout block names it. Don't also name one
@@ -1427,7 +1431,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 - Park a pane: `"cmd-w": "mod.open:park-pane"` takes the focused terminal's pane away while it
   keeps running (the toast's Undo keeps it again; a mod or browser pane just closes), and
   `"cmd-shift-t": "mod.open:parked"` lists parked terminals to give one a pane again; End on the
-  selected row (or Backspace), pressed twice, ends it with `terminal.kill`. No keys are bound by default.
+  selected row (or Backspace), pressed twice, ends it with `terminal.kill`. An ended agent stays
+  listed: Enter brings it back with its conversation. No keys are bound by default.
 <!-- FORK(tab-batch): moving several tabs at once. -->
 - Act on tabs from the astrolabe sidebar: right-click a row for Rename, Pin, Pick, Move to new space…,
   Move to space, Put away, Dismiss errors or Close (`astrolabe-tab-batch`). ⌘-click rows (⇧-click for
