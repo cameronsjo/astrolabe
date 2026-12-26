@@ -683,8 +683,8 @@ step toast-long-name tab.new "{\"name\":\"Studio v2 done-check\",\"folder\":\"$a
 
 # FORK(astrolabe-theme): the second theme pair, dark then light, on the same busy window.
 step astrolabe-dark app.theme '{"name":"astrolabe-dark"}'
-step astrolabe-dark-state - click 230 65                                          # its sidebar By state
-pointer_or_sandbox click 181 65 >/dev/null 2>&1 || true
+step astrolabe-dark-state astrolabe-agents.view                                   # its sidebar By state, as the footer's button switches it
+setup astrolabe-agents.view
 show_space_of "extra tab 6"
 step astrolabe-dark-tab-overflow tab.select "$tab_json"                           # CAM-2811: both fades and "N tabs" in this theme
 step astrolabe-dark-doc tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/$long\"}}"  # FORK(page-track): the doc along its line

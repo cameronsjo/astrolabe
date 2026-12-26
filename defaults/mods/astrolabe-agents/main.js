@@ -184,7 +184,9 @@ export default class Agents extends View {
     this.renaming = null;
     this.names = new Map();
     // FORK(tab-batch): the row whose icon, and the heading, the pointer is on: they offer picking.
+    // Under a look, also the row that shows its details (`over`).
     this.overBox = null;
+    this.drawnRows = new Set(); // the keys `overBox` can hold, filled as rows draw
     this.overRun = null;
     // The tab menu's Rename (astrolabe-agents.rename:<tab>) and Pick (astrolabe-agents.picked: take the
     // keyboard once the menu has closed and handed it to the pane, so Esc clears the picks).
@@ -193,6 +195,7 @@ export default class Agents extends View {
         const text = String(await nextCommand());
         if (text.startsWith("rename:")) this.startRename(text.slice("rename:".length), cx);
         else if (text === "picked") this.takeKeys(cx);
+        else if (text === "view") { this.setView(this.view === "state" ? "projects" : "state"); cx.notify(); } // the footer's view button and the palette
       }
     });
     cx.timer.every(30000, (cx) => cx.notify());
@@ -413,8 +416,36 @@ export default class Agents extends View {
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
+      .when(Boolean(look(t)), el => el.child(div().mr(8).child(this.front(t, { status: st, pane: this.panes?.get(k.address), hue }))))
       .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address))
-      .child(this.status(t, { status: st, pane: this.panes?.get(k.address), hue }, compact));
+      .when(!look(t), el => el.child(this.status(t, { status: st, pane: this.panes?.get(k.address), hue }, compact)));
+  }
+
+  // Under a look a row is its mark and its name; the rest (why it waits, its steps, its chevron)
+  // shows while the pointer is on it. `watch` makes a row say when that is, `over` asks.
+  over(key) {
+    return this.overBox === key;
+  }
+
+  pointer(key) {
+    return (on, cx) => {
+      if (on) this.overBox = key;
+      else if (this.overBox === key) this.overBox = null;
+      cx.notify();
+    };
+  }
+
+  watch(el, key) {
+    this.drawnRows.add(key);
+    return el.on_hover(this.pointer(key));
+  }
+
+  // The mark at the start of a row under a look: one 16 px column, where the program's icon sits
+  // without a look, so names line up and a task line (fork.js withTask) starts under its name. What a wider
+  // chip would say in words ("Crashed", "Stalled") the row's tooltip says.
+  front(t, a) {
+    return div().w(16).flex_none().flex().items_center().justify_center()
+      .child(this.status(t, a, a.status === "crashed", a.stalled === true));
   }
 
   // One status per row, drawn by the shared part (parts.js statusMark). Working spins, as in the
@@ -423,10 +454,10 @@ export default class Agents extends View {
   // BREATHE_FOR, then holds: `loop` runs natively too, but the host redraws the view about 30 times
   // a second while a mark breathes. A click on it focuses the agent's pane, as the row does.
   // A relay ask on this row, and the mark opening its review, wait on CAM-2395 (CAM-2541).
-  status(t, a, compact = false) {
+  status(t, a, compact = false, small = false) {
     return statusMark(t, a, {
       compact,
-      rail: a.stalled === true && narrow(),
+      rail: a.stalled === true && (small || narrow()),
       hue: a.hue ?? null,
       breathe: a.status === "blocked" && this.breathing(a) ? BREATHE : null,
       onNeeds: a.pane ? () => go({ kind: "chip", pane: a.pane }) : null,
@@ -438,10 +469,12 @@ export default class Agents extends View {
   chats(t, all, sp) {
     const list = relayChats(shared("astrolabe.sessions"), panes(), all, sp);
     if (!list.length) return [];
-    const header = h_flex().id("relay-chats").px(8).pt(8).h(30).flex_none().gap(8).items_center().text_size(TEXT.meta).font_medium()
+    const own = Boolean(look(t));
+    const header = h_flex().id("relay-chats").px(8).pt(8).h(30).flex_none().gap(8).items_center().text_size(own ? TEXT.body : TEXT.meta).font_medium().when(own, (el) => el.mt(4))
       .child(div().text_color(t.dim).child("Chats"))
-      .child(div().text_color(t.dim).child(String(list.length)));
-    const row = (chat) => h_flex()
+      .when(!own, (el) => el.child(div().text_color(t.dim).child(String(list.length))));
+    const mark = (chat) => ({ status: chat.status, address: `chat-${chat.id}` });
+    const row = (chat) => (own ? this.watch(h_flex().ml(INDENT), `chat-${chat.id}`) : h_flex())
       .id(`chat-row-${chat.id}`)
       .px(8)
       .h(30)
@@ -455,10 +488,11 @@ export default class Agents extends View {
         run("astrolabe-projects.main", {}); // the home view lets go, even when this pane already has focus
         run(c.command, c.args);
       }))
-      .when(Boolean(chat.where), (el) => el.child(div().flex_none().max_w(96).truncate().text_color(t.dim).child(`${chat.where} ·`)))
-      .child(div().flex_1().min_w(0).truncate().text_color(chat.status === "idle" ? t.muted : t.foreground).child(chat.title))
-      .when(Boolean(chat.harness), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(chat.harness)))
-      .child(this.status(t, { status: chat.status, address: `chat-${chat.id}` }));
+      .when(own, (el) => el.child(this.front(t, mark(chat))))
+      .when(Boolean(chat.where) && (!own || this.over(`chat-${chat.id}`)), (el) => el.child(div().flex_none().max_w(96).truncate().text_color(t.dim).child(`${chat.where} ·`)))
+      .child(div().flex_1().min_w(0).truncate().text_color(chat.status === "idle" && !own ? t.muted : t.foreground).child(chat.title))
+      .when(Boolean(chat.harness) && (!own || this.over(`chat-${chat.id}`)), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(chat.harness)))
+      .when(!own, (el) => el.child(this.status(t, mark(chat))));
     return [header, ...list.map(row)];
   }
 
@@ -633,12 +667,9 @@ export default class Agents extends View {
       : div().size(14).flex_none().rounded(RADIUS.mark).border(1.5).border_color(t.dim));
     // The start of a row: its icon, which turns into the tab's check box under the pointer, and on
     // every row once one is picked, so nothing moves sideways. A click there picks, with no ⌘ held.
-    const boxes = new Set(); // the boxes this render draws
-    const boxHover = (key) => (on, cx) => {
-      if (on) this.overBox = key;
-      else if (this.overBox === key) this.overBox = null;
-      cx.notify();
-    };
+    const boxes = this.drawnRows; // the boxes this render draws, and under a look its rows
+    boxes.clear();
+    const boxHover = (key) => this.pointer(key);
     const boxClick = (tab) => (e, cx) => pickRow(tab, e?.modifiers?.shift === true, cx);
     const slot = (key) => h_flex().id(`box-${key}`).size(16).flex_none().items_center().justify_center();
     const lead = (tab, key, pic) => {
@@ -654,9 +685,9 @@ export default class Agents extends View {
     // so its name stays put; the pointer anywhere on the row shows it. `row`: the row, without its margin.
     const gutter = (tab, key, depth, row) => {
       const on = firstBox(tab) && !foreign(tab);
-      if (on) boxes.add(key);
+      if (on || skin) boxes.add(key);
       return h_flex().id(`line-${key}`).flex_none().items_center().ml(INDENT * depth - 16)
-        .when(on, (el) => el.on_hover(boxHover(key)))
+        .when(on || Boolean(skin), (el) => el.on_hover(boxHover(key)))
         // Further rows of a tab have no box; while picking, a click there still means the tab's (as lead does).
         .child(slot(key).when(on || (Boolean(skin) && Boolean(tab) && picks.length > 0 && !foreign(tab)), (el) => el.cursor_pointer().on_click(boxClick(tab))).when(on && (picks.length > 0 || this.overBox === key), (el) => el.child(pickBox(isPicked(tab)))))
         .child(row.flex_1().min_w(0));
@@ -665,6 +696,10 @@ export default class Agents extends View {
     // stays put; no row there sits at level 0 (the By state view starts at 1), to have room for it.
     const placed = (tab, key, depth, row) => (skin ? gutter(tab, key, depth, row) : row.when(depth > 0, (el) => el.ml(INDENT * depth)));
     // The shown tab's row: a fill, and a faint gold outline unless the look keeps gold for needs you.
+    // Whether a row's details show: always without a look, else only under the pointer.
+    const detailed = (key) => !skin || this.over(key);
+    // A chevron keeps its place and its click, and is seen when the row's details are.
+    const quietly = (key) => (el) => (detailed(key) ? el : el.opacity(0));
     const shownLook = (el) => (skin ? el.bg(t.selected) : el.bg(t.selected).px(7).border_1().border_color(faintAccent(t))); // grid-exempt: 7 + the 1 px outline keeps the row still
     const agentTitles = new Map(all.map((x) => [x.address, typeof x?.labels?.["agent-title"] === "string" ? x.labels["agent-title"].trim() : ""]));
     // Tabs named like their program on purpose (name-sync's list; display only, any mod can write it).
@@ -720,13 +755,15 @@ export default class Agents extends View {
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
       const subs = subsOf(a);
       // A folded project draws only blocked helpers and opens nothing more: no count to click (CAM-2593).
-      const fold = subs.length > 0 && !folded ? count(a, subs, folded) : null;
+      const full = detailed(`ag-${a.address}`);
+      const fold = full && subs.length > 0 && !folded ? count(a, subs, folded) : null;
       const when = this.since(a);
-      const idle = a.status === "idle" && !a.focused;
+      const idle = !skin && a.status === "idle" && !a.focused;
       const chat = chatActionFor(a, all); // FORK(astrolabe-session): one-motion Flip/Open in Chat
-      const plainName = div().flex_1().min_w(0).truncate().text_color(idle || (skin && a.status === "done" && !a.focused) ? t.muted : t.foreground).when(Boolean(skin) && a.status === "blocked", (el) => el.font_semibold()).child(name);
+      const plainName = div().flex_1().min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(name);
       const why = a.status === "blocked" && Boolean(reasonOf(a));
-      const steps = skin && !(why && sideWidth < 320) ? stepLine(t, plans?.[a.address], { hue: a.status === "idle" ? null : hues.get(a.space) }) : null;
+      const state = a.status === "crashed" ? "Crashed" : a.status === "blocked" ? reasonOf(a) ?? "Needs you" : a.stalled ? "Stalled" : null;
+      const steps = skin && full && !(why && sideWidth < 320) ? stepLine(t, plans?.[a.address], { hue: a.status === "idle" ? null : hues.get(a.space) }) : null;
       const row = h_flex()
         .id(`ag-${a.address}`)
         .px(8)
@@ -741,7 +778,7 @@ export default class Agents extends View {
         .when(foreign(a.tab), (el) => el.opacity(0.45)) // FORK(tab-batch)
         .cursor_pointer()
         .hover(lift(t)).active(sink)
-        .when(Boolean(skin), (el) => el.tooltip([name, a.program?.name].filter(Boolean).join(" · ")))
+        .when(Boolean(skin), (el) => el.tooltip([name, state, machine, a.program?.name].filter(Boolean).join(" · ")))
         .on_click(rowClick(alone ? a.tab : null, a.tab, () => go({ kind: "agent", pane: a.pane })))
         // FORK(tab-batch): an agent alone in its tab stands for the tab, so its row opens the tab's menu
         // (its pane's is under "Pane actions…"), as a picked row does. One that shares its tab opens its
@@ -750,9 +787,10 @@ export default class Agents extends View {
         // project: the State view's row, when two or more projects hold agents, leads with its project's mark.
         .when(Boolean(project), (el) => el.child(mark(project, true)))
         .when(Boolean(start), (el) => el.child(start))
+        .when(Boolean(skin), (el) => el.child(this.front(t, { ...a, hue: hues.get(a.space) })))
         .child(alone ? nameOr(a.tab, name, clean(a.pane_name) ? a.pane : null, plainName) : plainName)
-        .when(Boolean(machine), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(machine)))
-        .when(Boolean(chat), (el) => el.child(
+        .when(full && Boolean(machine), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(machine)))
+        .when(full && Boolean(chat), (el) => el.child(
           div()
             .id(`chat-${a.address}`)
             .flex_none()
@@ -778,19 +816,19 @@ export default class Agents extends View {
         .when(Boolean(fold), (el) => el.child(fold))
         // No age on a row (CAM-2610): a finished row with a prompt cache shows its time left, nothing else.
         // FORK(attention): an error the person put away (agent.dismiss) says so, dim.
-        .when(a.dismissed === true, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child("Error · dismissed")))
-        .when(cacheShown(a, when, all, now), (el) => el.child(fork.timeColumn(a, when, now, t, duration, 11, all)))
+        .when(full && a.dismissed === true, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child("Error · dismissed")))
+        .when(full && cacheShown(a, when, all, now), (el) => el.child(fork.timeColumn(a, when, now, t, duration, 11, all)))
         // FORK(astrolabe-steps): the steps it planned. A row that says why it waits needs the room for its name.
         .when(Boolean(steps), (el) => el.child(steps))
         // A blocked row says why in words, then the chip (CAM-2610).
-        .when(a.status === "blocked" && Boolean(reasonOf(a)), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(TEXT.meta).text_color(t.muted).child(reasonOf(a))))
-        .child(this.status(t, { ...a, hue: hues.get(a.space) }))
+        .when(full && why, (el) => el.child(div().flex_none().max_w(110).truncate().text_size(TEXT.meta).text_color(t.muted).child(reasonOf(a))))
+        .when(!skin, (el) => el.child(this.status(t, a)))
         // A pinned row says so last, so the pin keeps one column whatever sits before it
         // (cache time, snowflake, reason, status mark; Cameron, 2026-12-16). The status mark sits one
         // pin-width left of an unpinned row's; in the State view pinned rows are their own run.
         .when(a.pinned === true, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.accent)));
       // The level's margin goes on the row with its task line, so the two stay aligned.
-      const block = placed(a.tab, `ag-${a.address}`, depth, fork.withTask(row, skin ? { ...a, program: { ...a.program, icon: null } } : a, all, t, false)); // FORK(agents)
+      const block = placed(a.tab, `ag-${a.address}`, depth, fork.withTask(row, skin ? { ...a, program: { ...a.program, icon: true } } : a, all, t, false)); // FORK(agents)
       return [block, ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false, depth, hues.get(a.space)))];
     };
 
@@ -813,9 +851,10 @@ export default class Agents extends View {
       .hover(lift(t)).active(sink)
       .on_click(rowClick(g.tab.id, g.tab.id, () => go({ kind: "group", id: g.tab.id })))
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); batchMenu(g.tab.id); }) // FORK(tab-batch)
+      .when(Boolean(skin) && folded && Boolean(g.top), (el) => el.child(this.front(t, { status: g.top, hue: hues.get(g.members[0]?.space) })))
       .child(nameOr(g.tab.id, g.tab.name || "", null, div().flex_1().min_w(0).truncate().text_color(g.shown ? t.foreground : t.muted).child(g.tab.name || "")))
       .when(folded, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(String(g.members.length))))
-      .when(folded && Boolean(g.top), (el) => el.child(this.status(t, { status: g.top, hue: hues.get(g.members[0]?.space) }, true)))
+      .when(!skin && folded && Boolean(g.top), (el) => el.child(this.status(t, { status: g.top }, true)))
       .when(g.members.length > 1, (el) => el.child(div()
         .id(`fold-tab-${g.tab.id}`)
         .size(18)
@@ -826,6 +865,7 @@ export default class Agents extends View {
         .rounded(RADIUS.control)
         .text_color(t.dim)
         .hover(liftText(t)).active(sink)
+        .when(!folded, quietly(`tab-${g.tab.id}`))
         .tooltip(folded ? "Open" : "Fold")
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -854,7 +894,7 @@ export default class Agents extends View {
     // Folded, a project says what it hides (Cameron, 2026-12-21, from a mock): a "!" with no number
     // when an agent needs you, how many work, its total, and a dot when one has finished, whatever
     // else goes on. Its machine gives way to the "!", so the name keeps its room.
-    const projectRow = (p) => h_flex()
+    const projectRow = (p) => (skin ? this.watch(h_flex().mt(4), `proj-${p.space.id}`) : h_flex())
       .id(`proj-${p.space.id}`)
       .px(8)
       .pt(4)
@@ -876,12 +916,12 @@ export default class Agents extends View {
       .on_mouse_down("right", () => spaceMenu(p))
       .when(!p.open, (el) => el.tooltip([p.space.name, tailOf(p), p.space.machine].map((x) => chatText(x)).filter(Boolean).join(" · ") || "Loading…"))
       .when(!nameHue(p), (el) => el.child(mark(p)))
-      .child(div().flex_1().min_w(0).truncate().font_medium().when(Boolean(nameHue(p)), (el) => el.font_semibold()).text_color(nameHue(p) ?? (p.shown ? t.foreground : t.muted)).child(p.space.name || ""))
+      .child(div().flex_1().min_w(0).truncate().font_medium().text_color(nameHue(p) ?? (p.shown ? t.foreground : t.muted)).child(p.space.name || ""))
       .when(Boolean(tailOf(p)), (el) => el.child(div().flex_none().max_w(90).truncate().text_size(TEXT.meta).text_color(t.dim).child(tailOf(p))))
       .when((p.open || p.needs === 0) && Boolean(p.space.machine), (el) => el.child(div().flex_none().when(!p.open, (m) => m.max_w(48).truncate()).text_size(TEXT.meta).text_color(t.dim).child(p.space.machine)))
       .when(!p.open && p.needs > 0, (el) => el.child(div().id(`folded-needs-${p.space.id}`).flex_none().text_size(TEXT.body).font_bold().text_color(t.blocked).child(skin ? star(skin.needs) : "!")))
       .when(!p.open && holds(p, "working") > 0, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.working ?? t.dim).child(`${holds(p, "working")} working`)))
-      .when(agentsIn(p) > 0, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(String(agentsIn(p)))))
+      .when(agentsIn(p) > 0 && (!p.open || detailed(`proj-${p.space.id}`)), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(String(agentsIn(p)))))
       .when(!p.open && holds(p, "done") > 0, (el) => el.child(div().id(`folded-done-${p.space.id}`).flex_none().child(this.status(t, { status: "done" }, true))))
       // A space no machine lists yet stays folded until it loads: no chevron to fold or open it.
       .when(p.space.unlisted !== true, (el) => el.child(div()
@@ -894,6 +934,7 @@ export default class Agents extends View {
         .rounded(RADIUS.control)
         .text_color(t.dim)
         .hover(liftText(t)).active(sink)
+        .when(p.open, quietly(`proj-${p.space.id}`))
         .tooltip(p.open ? "Fold" : "Open")
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -952,10 +993,11 @@ export default class Agents extends View {
         .when(Boolean(skin), (el) => el.tooltip([g.tab.name || label(g.members[0]), ...new Set(g.members.map((a) => a.program?.name).filter(Boolean))].join(" · ")))
         .on_click(rowClick(g.tab.id, g.tab.id, () => go({ kind: "group", id: g.tab.id })))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); batchMenu(g.tab.id); }) // FORK(tab-batch)
+        .when(Boolean(skin) && Boolean(g.top), (el) => el.child(this.front(t, { status: g.top, address: `grp-${g.tab.id}`, hue: hues.get(g.members[0]?.space) })))
         .when(pics.length > 0, (el) => el.child(h_flex().flex_none().items_center().gap(2).children(pics)))
-        .child(nameOr(g.tab.id, g.tab.name || label(g.members[0]), null, div().flex_1().min_w(0).truncate().text_color(g.top === "idle" ? t.muted : t.foreground).child(g.tab.name || label(g.members[0]))))
+        .child(nameOr(g.tab.id, g.tab.name || label(g.members[0]), null, div().flex_1().min_w(0).truncate().text_color(g.top === "idle" && !skin ? t.muted : t.foreground).child(g.tab.name || label(g.members[0]))))
         .child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(String(g.members.length)))
-        .when(Boolean(g.top), (el) => el.child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, { status: g.top, address: `grp-${g.tab.id}`, hue: hues.get(g.members[0]?.space) }, true))))
+        .when(!skin && Boolean(g.top), (el) => el.child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, { status: g.top, address: `grp-${g.tab.id}` }, true))))
         .child(div()
           .id(`open-tab-${g.tab.id}`)
           .size(18)
@@ -966,6 +1008,7 @@ export default class Agents extends View {
           .rounded(RADIUS.control)
           .text_color(t.dim)
           .hover(liftText(t)).active(sink)
+          .when(open, quietly(`grp-${g.tab.id}`))
           .tooltip(open ? "Fold" : "Show agents")
           .on_click((_e, cx) => {
             cx.stop_propagation();
@@ -1206,8 +1249,9 @@ export default class Agents extends View {
               .when(Boolean(hint), (el) => el.child(div().flex_none().text_size(TEXT.meta).child(hint))),
           ),
       ))
-      // The header: how many agents, and the view picker (By project / By state).
-      .when(!collapsed, (el) => el.child(
+      // The header: how many agents, and the view picker (By project / By state). A look has no header:
+      // the sidebar starts with its first project, and the footer's view button switches (sheet-side look-fork.js).
+      .when(!collapsed && !skin, (el) => el.child(
         h_flex()
           .id("agents-head")
           .flex_none()
@@ -1248,7 +1292,7 @@ export default class Agents extends View {
           .when(inSight.length > 0, (strip) => strip.child(button("picks-actions", () => batchMenu(inSight[0])).child("Actions…")))
           .child(button("picks-clear", (_e, cx) => clearPicks(cx)).child("Clear")));
       })
-      .when(parked > 0, (el) => el.child(
+      .when(!skin && parked > 0, (el) => el.child(
         h_flex()
           .id("parked-row")
           .mx(8)
@@ -1270,6 +1314,15 @@ export default class Agents extends View {
           .child(div().text_size(TEXT.meta).text_color(t.dim).child(String(parked))),
       ))
       .when(Boolean(update), (el) => el.child(collapsed ? updateDot(t, update, updateAct) : updateLine(t, update, updateAct)))
+      .when(Boolean(skin) && !collapsed, (el) => el
+        // Parked is the row above Needs you (astrolabe-asks) and drawn as it is, always there: the two
+        // are the sidebar's foot, under one line.
+        .child(div().mx(8).h(1).flex_none().bg(t.border))
+        .child(h_flex().id("parked-row").mx(8).mt(4).mb(2).px(8).h(34).flex_none().rounded(RADIUS.card).items_center().gap(8).text_color(t.foreground)
+          .cursor_pointer().hover(lift(t)).active(sink)
+          .on_click(() => go({ kind: "parked" }))
+          .child(div().flex_1().child("Parked"))
+          .when(parked > 0, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(String(parked))))))
       .when(collapsed, (el) =>
         el.child(
           h_flex()

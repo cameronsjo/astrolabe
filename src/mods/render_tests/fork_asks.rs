@@ -146,6 +146,36 @@ fn the_row_counts_the_asks(cx: &mut TestAppContext) {
     assert!(rail.contains("asks-rail") && !rail.contains("asks-row"), "{rail}");
 }
 
+/// On a theme with the look's colors the row has one number: filled only while something is stopped,
+/// else every row and change there is to look at, and never "all clear" on part of a read.
+#[gpui::test]
+fn the_look_gives_the_row_one_number(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let look = |values: &mut BTreeMap<String, Value>| {
+        astrolabe_layout(values);
+        let theme: Value = serde_json::from_str(include_str!("../../../defaults/themes/astrolabe-dark.json")).unwrap();
+        for (name, color) in theme["colors"].as_object().unwrap() {
+            values.get_mut("theme").unwrap()[name] = color.clone();
+        }
+    };
+    let mut row = |setup: &str| draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, setup, look).0;
+    let full = ROWS.replace("desk: 'error'", "desk: 'ok'");
+    let away = format!("{full} {{ const b = Date.now(); setShared('astrolabe.recap', {{ leftAt: b - 2820000, backAt: b, lines: [{{ address: 't1' }}, {{ address: 't2' }}] }}); }}");
+    let tree = row(&away);
+    assert!(tree.contains("\"5 to look at\"") && !tree.contains("asks-count") && !tree.contains("star.svg"), "{tree}");
+    let tree = row(ROWS);
+    assert!(tree.contains("\"3 to look at, partly read\""), "{tree}");
+    let empty = format!("setShared('astrolabe.asks', {{ at: 1, raw: [], sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, failure: null }}); {NO_RELAY}");
+    let tree = row(&empty);
+    assert!(tree.contains("\"all clear\""), "{tree}");
+    let unread = empty.replace(NO_RELAY, "");
+    let tree = row(&unread);
+    assert!(tree.contains("\"reading…\"") && !tree.contains("all clear"), "{tree}");
+    let stopped = empty.replace("pendingCount: 0, unreadable: false", "pendingCount: 1, unreadable: true");
+    let tree = row(&stopped);
+    assert!(tree.contains("asks-count") && tree.contains("star.svg") && !tree.contains("to look at") && tree.contains("relay state unreadable"), "{tree}");
+}
+
 // `forgectl desk asks ID --json` for the open question's fixtures: one that takes every answer, and
 // one already answered. None for anything else.
 pub(super) fn desk_ask(args: Option<Value>) -> Option<Value> {
