@@ -750,7 +750,7 @@ printf '# Retry failed webhooks\n\nThe worker waits and sends the event again. A
 cp "$folio/retry-brief.md" "$folio/schema-walk.md"
 step astrolabe-dark-folio tab.new '{"mod":"astrolabe-folio","props":{"bare":true}}'  # FORK(astrolabe-folio): the shelf and a piece side by side
 setup tab.close
-narrow() { setup pane.split "$2"; setup pane.resize '{"direction":"right","px":180}'; sleep 1; step "$1" "${@:3}"; }
+narrow() { setup pane.split "$2"; sleep 1; setup pane.resize '{"direction":"right","px":180}'; sleep 1; step "$1" "${@:3}"; }
 narrow narrow-usage '{"direction":"right","mod":"astrolabe-cost","props":{"view":"pane"}}'
 setup pane.close
 narrow narrow-diff "$(pane_mod astrolabe-diff)"

@@ -253,12 +253,13 @@ export default class Queue extends View {
     const t = theme(), own = look(t);
     const skipped = this.dropped > 0 ? `${this.dropped} task${this.dropped === 1 ? "" : "s"} skipped: no id or a state this pane doesn't show.` : null;
     if (own && this.tasks !== null) {
-      this.fits = widthFits((this.width ?? 720) / (settings().zoom || 1), QUEUE_CUTS, this.fits);
+      const fits = widthFits((this.width ?? 720) / (settings().zoom || 1), QUEUE_CUTS, this.fits);
+      if (this.width) this.fits = fits; // a guess before the first layout is no answer to hold to
       return v_flex().id("astrolabe-queue").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
         .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
         .child(queueLook(t, {
           rows: this.rows(t), tasks: this.tasks, only: this.only, all: agents(), foot: skipped,
-          fits: this.fits, mono: settings().font_family ?? "monospace", hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0],
+          fits, mono: settings().font_family ?? "monospace", hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0],
           notes: [this.status && { id: "queue-status", text: this.status.text, error: this.status.level === "error" }].filter(Boolean), stale: this.reads.stale(t),
           offers: (task) => this.offers(t, task, ["claude", "codex", "pi"]), prLabel: prWords, agentTip: agentWords, onPr: (task) => this.openPr(task), onAgent: (agent) => this.openAgent(agent),
         }));

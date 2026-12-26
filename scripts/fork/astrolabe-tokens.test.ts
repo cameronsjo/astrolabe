@@ -201,7 +201,7 @@ test("widths: a pane's own cuts hold the same buffer, each on its own", () => {
 
 test("widths: no pane compares its width with a cut by hand", async () => {
   const bad: string[] = [];
-  for (const m of [...MIGRATED, "files", "decisions"]) {
+  for (const m of [...MIGRATED, "files", "decisions", "sheet-pane"]) {
     // sidebar.js is upstream's rule for the rail, a fold the person sets, not a pane.
     for (const f of (await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "tokens.js" && f !== "sidebar.js")) {
       const src = await readFile(new URL(`${m}/${f}`, mods), "utf8");

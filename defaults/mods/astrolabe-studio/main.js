@@ -800,7 +800,8 @@ export default class Studio extends View {
 
   render(_cx) {
     const t = theme(), z = this.zoomed(), board = this.board, { width, height } = this.stage();
-    const roomy = this.roomy = reaches(width, WIDTH.medium, this.roomy);
+    const roomy = reaches(width, WIDTH.medium, this.roomy);
+    if (this.size) this.roomy = roomy; // a guess before the first layout is no answer to hold to
     const place = focused()?.space, hue = spaceHue(t, place, shared("space.colors")) ?? look(t)?.hues[0] ?? t.accent;
     const g = this.gesture, view = this.now(), agent = board && this.beside(), crew = board && this.live ? this.crew() : null;
     const root = v_flex().id("astrolabe-studio").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body);

@@ -55,6 +55,7 @@ export default class Folio extends View {
     this.search = InputState.new({ placeholder: "Find in Folio" });
     this.search.on("change", (ev, cx) => {
       this.query = typeof ev?.value === "string" ? ev.value : this.search.value();
+      this.reading = false; // a narrow pane shows what matches, not the preview over it
       this.syncSelection(cx);
       cx.notify();
     });
@@ -160,8 +161,8 @@ export default class Folio extends View {
 
   // The two rows at the top: what is open, then which kinds show, Find and Open in Doc.
   //   alone: a narrow pane with one piece up, in the shelf's place.
-  rows(t, active, alone, count) {
-    const up = active && (this.beside || alone);
+  rows(t, active, beside, alone, count) {
+    const up = active && (beside || alone);
     const about = active && [says(active), active.room, from(active)].filter(Boolean).join(" · ");
     const back = alone && reach(toolButton(t, "folio-back", false).tooltip("Back to the shelf").on_click((_e, cx) => { this.reading = false; cx.notify(); }), t, "folio-back", svg("mods/workspace-chrome/chevron-left.svg").size(12).flex_none().text_color(t.muted), true);
     const which = up ? active.title : this.items.length ? pieces(count) : "";
@@ -169,7 +170,7 @@ export default class Folio extends View {
       .children(paneName(t, "Folio", which, up && !alone ? about : null, about && [about, active.summary].filter(Boolean).join("\n")));
     if (this.error || !this.items.length) return [head];
     const kinds = FOLIO_KINDS.filter((k) => k === "all" || k === this.kind || this.items.some((it) => it.kind === k));
-    const pick = (k) => ({ id: `folio-kind-${k}`, label: k === "all" ? "All" : KINDS[k][1], on: this.kind === k, press: (cx) => { this.kind = k; this.syncSelection(cx); } });
+    const pick = (k) => ({ id: `folio-kind-${k}`, label: k === "all" ? "All" : KINDS[k][1], on: this.kind === k, press: (cx) => { this.kind = k; this.reading = false; this.syncSelection(cx); } });
     const left = alone ? div().id("folio-about").min_w(0).flex_1().truncate().font_normal().text_color(t.dim).tooltip([about, active.summary].filter(Boolean).join("\n")).child(about)
       : this.finding ? h_flex().id("folio-find-box").h(28).flex_1().min_w(0).px(8).items_center().rounded(RADIUS.control).bg(t.chrome ?? t.surface).on_key_down((e, cx) => { if (e.key === "escape") { this.find(false, cx); cx.stop_propagation(); } }).child(Input.new(this.search).flex_1().text_size(TEXT.meta))
         : segments(t, "folio-kinds", kinds.map(pick));
@@ -210,11 +211,12 @@ export default class Folio extends View {
     const visible = filterItems(this.items, this.kind, this.query);
     const active = visible.find((it) => it.id === this.selectedId) ?? visible[0] ?? null;
     // Without room for both, the shelf is the pane, and what is picked takes its place until the back button.
-    this.beside = !this.width || reaches(this.width / (settings().zoom || 1), BESIDE_W, this.beside);
-    const alone = !this.beside && this.reading && active !== null;
+    const beside = !this.width || reaches(this.width / (settings().zoom || 1), BESIDE_W, this.beside);
+    if (this.width) this.beside = beside; // a guess before the first layout is no answer to hold to
+    const alone = !beside && this.reading && active !== null;
     const root = v_flex().id("astrolabe-folio").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground)
       .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
-      .children(this.rows(t, active, alone, visible.length));
+      .children(this.rows(t, active, beside, alone, visible.length));
     if (this.error) {
       return root.child(quiet(div, t, { id: "folio-error", title: "Could not read Folio shelf", hint: this.error, error: true, action: { label: "Try again", onClick: (cx) => this.reload(cx) } }));
     }
@@ -222,11 +224,11 @@ export default class Folio extends View {
       return root.child(quiet(div, t, { id: "folio-empty", title: "Nothing on the shelf yet", hint: "When an agent in a Study chat publishes a brief, table or note, it shows here." }));
     }
     // Built only where it shows: Tab counts every button that is built.
-    const list = () => v_flex().id("folio-list").h_full().min_h(0).when(this.beside, (el) => el.w(268).min_w(200).border_r_1().border_color(t.border)).when(!this.beside, (el) => el.flex_1().min_w(0)).p(8).gap(4).overflow_y_scrollbar()
-      .children(visible.length ? visible.map((it) => this.shelfRow(t, it, this.beside && active?.id === it.id))
+    const list = () => v_flex().id("folio-list").h_full().min_h(0).when(beside, (el) => el.w(268).min_w(200).border_r_1().border_color(t.border)).when(!beside, (el) => el.flex_1().min_w(0)).p(8).gap(4).overflow_y_scrollbar()
+      .children(visible.length ? visible.map((it) => this.shelfRow(t, it, beside && active?.id === it.id))
         : [quiet(div, t, { id: "folio-none", title: "Nothing matches", action: { label: "Show all", onClick: (cx) => { this.kind = "all"; this.find(false, cx); } } })]);
     return root.child(h_flex().flex_1().min_h(0).w_full()
       .when(!alone, (el) => el.child(list()))
-      .when((this.beside || alone) && active !== null, (el) => el.child(this.piece(t, active))));
+      .when((beside || alone) && active !== null, (el) => el.child(this.piece(t, active))));
   }
 }

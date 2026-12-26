@@ -430,8 +430,8 @@ Added 2026-12-26: every `tokens.js` has one way to ask what fits a pane's width.
 
 - Usage, Diff, Files, Work queue, Studio, Decisions, the Browser pane's page tabs and the browser bar ask through it.
 - New at a narrow width: the Diff pane puts its files above the lines (under 400 px, the astrolabe look only), the Folio pane shows the shelf or the preview with a ←, the Files pane's open file keeps its name and its links in view, and the Usage pane has shallower sides and a smaller dial.
-- The Doc pane's width is now divided by the app's zoom, as the other panes' is.
-- The sidebar's 160 px rail stays upstream's rule.
+- Every pane's width is divided by the app's zoom before it asks; the Doc pane, Decisions, the page tabs and the browser bar did not do that before.
+- Left as they were: the sidebar's 160 px rail (upstream's rule), the agent row's steps at 320 px and the settings window's one column at 700 px.
 - Seams: none new. `decisions` gets a copy of `tokens.js`.
 - Tests: `scripts/fork/astrolabe-tokens.test.ts` pins the cuts and the buffer, and fails a pane that compares its width with a number by hand. `scripts/fork/ui-smoke` shoots each pane as `narrow-*`.
 

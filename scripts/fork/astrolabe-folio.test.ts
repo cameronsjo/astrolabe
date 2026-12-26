@@ -165,6 +165,13 @@ test("folio: a narrow pane shows the shelf, then one piece with a way back", asy
   expect(p.ids).toContain("folio-list");
 });
 
+test("folio: a narrow pane goes back to the shelf when the kind or the search changes", async () => {
+  const p = await pane(FILES), open = () => { p.view.width = 320; p.view.reading = true; p.draw(); expect(p.ids).toContain("folio-back"); };
+  p.draw(); const table = p.clicks.get("folio-kind-table"); // pressed as the pane narrows
+  open(); table({}, p.cx); p.draw(); expect(p.ids).not.toContain("folio-back");
+  open(); p.box.change({ value: "crew" }, p.cx); p.draw(); expect(p.ids).not.toContain("folio-back");
+});
+
 test("folio: a piece whose file is gone says so, and one with no heading gets its title", async () => {
   const p = await pane({ "index.json": FILES["index.json"], "crew.md": "North: 14." });
   p.draw();

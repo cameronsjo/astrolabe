@@ -221,11 +221,12 @@ export default class Cost extends View {
 
     if (look(t)) {
       const width = (this.width ?? 720) / (settings().zoom || 1);
-      this.fits = widthFits(width, COST_CUTS, this.fits);
+      const fits = widthFits(width, COST_CUTS, this.fits);
+      if (this.width) this.fits = fits; // a guess before the first layout is no answer to hold to
       // Fullest context first: that is the agent to look at.
       const sorted = [...rows].sort((a, b) => (b.context ?? -1) - (a.context ?? -1));
       return div().size_full().on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
-        .child(costLook(t, { width, fits: this.fits, now, limit, rows: sorted, spend, yesterday, line, input: Input.new(this.line).h(22).bg(t.background).text_color(t.foreground), typing: this.typing, colors: shared("space.colors"), go: (pane) => run("pane.focus", { pane }), history: this.drawHistory(t, costPad(this.fits)) }));
+        .child(costLook(t, { width, fits, now, limit, rows: sorted, spend, yesterday, line, input: Input.new(this.line).h(22).bg(t.background).text_color(t.foreground), typing: this.typing, colors: shared("space.colors"), go: (pane) => run("pane.focus", { pane }), history: this.drawHistory(t, costPad(fits)) }));
     }
 
     const warn = (pct) => (pct !== null && pct >= PACE_WARN ? t.blocked : t.accent);
