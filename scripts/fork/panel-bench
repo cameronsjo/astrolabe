@@ -134,7 +134,7 @@ def chat_files(folder):
 
 def transcript_rows():
     at = lambda n: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 40000 + n * 100))
-    for n in range(300):
+    for n in range(3000):
         yield {"type": "user", "timestamp": at(n), "cwd": "/work/alpha", "gitBranch": "retry", "message": {"role": "user", "content": words(n, 14)}}
         if n % 6 == 0:
             yield {"type": "assistant", "timestamp": at(n), "message": {"content": [{"type": "tool_use", "id": f"p{n}", "name": "Bash", "input": {"command": f"gh pr create --title \"{words(n, 5)}\" --body x"}}]}}
