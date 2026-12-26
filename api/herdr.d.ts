@@ -319,6 +319,8 @@ export interface PaneInfo {
   pages?: BrowserPage[];
   /** FORK(browser-tabs): the names of the pages closed in this pane this run, last closed first (browser.page_reopen). */
   closed_pages?: string[];
+  /** FORK(browser-tabs): a browser pane: whether any web extension is loaded (browser.extension_action opens them). */
+  extensions?: boolean;
   /** FORK(browser-tabs): the `browser` its block's mod gets in props(): the same whichever page shows. */
   handle?: string;
   tab: string;
