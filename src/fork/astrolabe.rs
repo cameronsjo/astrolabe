@@ -522,8 +522,7 @@ pub fn publish_acp_presets() {
     #[cfg(unix)]
     let path_var = account_home()
         .ok()
-        .map(|home| std::ffi::OsString::from(super::astrolabe_autostart::relay_path(&home)))
-        .or_else(|| std::env::var_os("PATH"));
+        .map(|home| std::ffi::OsString::from(super::astrolabe_autostart::relay_path(&home)));
     #[cfg(not(unix))]
     let path_var = std::env::var_os("PATH");
     let value = acp_presets_value_for_path(path_var.as_deref().unwrap_or_default());
