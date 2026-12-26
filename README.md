@@ -18,13 +18,13 @@ The screenshots are the real app with made-up projects. They show the Astrolabe 
 
 ![A Claude Code terminal with the Timeline pane beside it](docs/fork/images/timeline.webp)
 
-**Timeline** lists what the session was asked, live, with the PRs and issues it made. **Recap** sends a short digest of the session to a tool-less Claude for a summary. In the Astrolabe theme, an agent's planned steps show as a line in its row and its pane header.
+**Timeline** lists what the session was asked, live, with the PRs and issues it made. **Recap** sends a short digest of the session to a tool-less Claude for a summary. In the Astrolabe theme, an agent's planned steps show as a line on Home and in its pane header, and in its sidebar row when you point at it.
 
 ### Answer the ones that need you
 
-![The Needs you panel over the window, listing what waits on you](docs/fork/images/needs-you.webp)
+![Home with its lists: what is stopped on you, what can wait and what is parked](docs/fork/images/needs-you.webp)
 
-**Needs you** is one inbox for approvals, questions, plans to review and stuck agents. `cmd-shift-j` opens it when an approval or a plan is waiting, and otherwise jumps to the agent that has waited longest.
+**Home** lists what is stopped on you first: approvals, questions, plans to review and stuck agents. What can wait and what is parked sit below. The Needs you row in the sidebar goes there and back. `cmd-shift-j` opens it when an approval or a plan is waiting, and otherwise jumps to the agent that has waited longest.
 
 ### Approve a plan, or send it back with notes
 
