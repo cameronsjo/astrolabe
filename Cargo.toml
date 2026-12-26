@@ -178,6 +178,12 @@ strip = "none"
 [profile.dev.package."*"]
 opt-level = 2
 
+# FORK(js-engine-opt): already 2 through "*" above. By name, so that CI, which sets "*" to 0 to
+# compile faster, keeps the JavaScript engine (C, a few seconds to compile) optimized: the unit
+# tests spend about a fifth of their time in it.
+[profile.dev.package.quickjs-jit-sys]
+opt-level = 2
+
 # Workspace members are excluded from `"*"`; keep the mod runtime optimized in dev/sandbox builds.
 [profile.dev.package.herdr-shell]
 opt-level = 2
