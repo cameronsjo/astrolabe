@@ -18,6 +18,12 @@ use tokio::sync::{Notify, broadcast};
 pub const DELTA_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 /// The append buffer's size: room for a batch of deltas, so a batch is one write.
 const APPEND_BUFFER: usize = 64 * 1024;
+/// How far past the persisted head a log opened after an unclean stop starts its seqs: past
+/// every seq the stopped relay could have handed subscribers without writing it. That is at
+/// most one per line in the append buffer (every line is at least a byte), with room to spare
+/// for lines the OS had not put on disk when the machine itself went down.
+const UNCLEAN_SEQ_SKIP: u64 = 1 << 20;
+const _: () = assert!(APPEND_BUFFER as u64 <= UNCLEAN_SEQ_SKIP);
 
 /// Whether `event` may wait in the append buffer: a streamed text, thinking or tool-input
 /// delta. Every other event (approvals, state changes, errors, turn ends) is written at once,
@@ -134,6 +140,13 @@ pub struct EventLog {
     /// Highest sequence number lost due to a failed `append` I/O error. Any reconnecting
     /// client whose `last_seq < gap` must reseed instead of assuming contiguous replay.
     last_gap_seq: Option<u64>,
+    /// After an unclean stop, `(persisted head, last skipped seq)`: seqs the stopped relay may
+    /// have handed out and never written. A client whose `last_seq` is in that range saw
+    /// events the log does not have, so it reseeds ([`Self::take_clean_marker`]).
+    restart_gap: Option<(u64, u64)>,
+    /// The clean-stop marker ([`Self::mark_clean`]) may be on disk, so the next append must
+    /// remove it and write through before its seq goes out.
+    marker_on_disk: bool,
 }
 
 impl std::fmt::Debug for EventLog {
@@ -214,6 +227,8 @@ impl EventLog {
             unflushed_seq: 0,
             flush_wake: None,
             last_gap_seq: None,
+            restart_gap: None,
+            marker_on_disk: false,
         };
         if let Err(e) = log.prune_older_than(now_ms().saturating_sub(THIRTY_DAYS_MS)) {
             crate::relay_log!(
@@ -222,7 +237,68 @@ impl EventLog {
             );
         }
         log.enforce_memory_cap();
+        log.take_clean_marker();
         Ok(log)
+    }
+
+    fn marker_path(&self) -> PathBuf {
+        let mut p = self.path.clone().into_os_string();
+        p.push(".clean");
+        PathBuf::from(p)
+    }
+
+    /// Reads and removes the marker the last relay left at a clean stop. Without one that
+    /// names the persisted head (killed, crashed, or a build older than the marker), streamed
+    /// deltas that relay handed subscribers may never have reached the file, and their seqs
+    /// would be handed out again for other events: a client that saw one would skip those.
+    /// So seqs start [`UNCLEAN_SEQ_SKIP`] past the head and the skipped range is a gap.
+    fn take_clean_marker(&mut self) {
+        let marker = self.marker_path();
+        let marked = fs::read_to_string(&marker)
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        if let Err(e) = fs::remove_file(&marker)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            // It could vouch for this run's stop too: the first append retries the removal.
+            self.marker_on_disk = true;
+        }
+        let head = self.next_seq - 1;
+        if !self.path.exists() || (marked == Some(head) && !self.marker_on_disk) {
+            return;
+        }
+        let skipped = head + UNCLEAN_SEQ_SKIP;
+        crate::relay_log!(
+            "[astrolabe-relay] event log was not closed cleanly; seqs {} to {skipped} are skipped. Path: {}",
+            head + 1,
+            self.path.display()
+        );
+        self.restart_gap = Some((head, skipped));
+        self.next_seq = skipped + 1;
+    }
+
+    /// Writes what waits in the append buffer, syncs the file, and leaves a marker naming
+    /// the last seq handed out, so the next open knows every one of them is on disk. The
+    /// relay's shutdown and the log's drop call it; an append after it removes the marker.
+    pub fn mark_clean(&mut self) -> std::io::Result<()> {
+        self.flush_pending()?;
+        match &self.writer {
+            Some(w) => w.get_ref().sync_data()?,
+            None if self.path.exists() => File::open(&self.path)?.sync_data()?,
+            None => {}
+        }
+        let marker = self.marker_path();
+        let mut tmp = marker.clone().into_os_string();
+        tmp.push(".tmp");
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        writeln!(f, "{}", self.next_seq - 1)?;
+        self.marker_on_disk = true;
+        fs::rename(&tmp, &marker)
     }
 
     fn enforce_memory_cap(&mut self) {
@@ -255,6 +331,15 @@ impl EventLog {
         session_id: impl Into<String>,
         event: RelayEvent,
     ) -> std::io::Result<LoggedEvent> {
+        // Past a clean-stop marker this seq is new: the marker goes, and the line is written
+        // at once, so the file's head passes the marker's seq even if the removal failed.
+        let write_through = std::mem::take(&mut self.marker_on_disk);
+        if write_through
+            && let Err(e) = fs::remove_file(self.marker_path())
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            self.marker_on_disk = true;
+        }
         let entry = LoggedEvent {
             seq: self.next_seq,
             ts_ms: now_ms(),
@@ -280,7 +365,8 @@ impl EventLog {
         }
         let mut line = serde_json::to_string(&entry).unwrap_or_default();
         line.push('\n');
-        let wait = batches(&entry.event)
+        let wait = !write_through
+            && batches(&entry.event)
             && self
                 .unflushed_since
                 .is_none_or(|t| t.elapsed() < DELTA_FLUSH_INTERVAL);
@@ -397,6 +483,11 @@ impl EventLog {
             Some("behind_retention")
         } else if self.last_gap_seq.is_some_and(|gap| last_seq < gap) {
             Some("append_gap")
+        } else if self
+            .restart_gap
+            .is_some_and(|(head, skipped)| last_seq > head && last_seq <= skipped)
+        {
+            Some("unclean_restart")
         } else {
             None
         };
@@ -450,6 +541,17 @@ impl EventLog {
         f.sync_all()?;
         fs::rename(&tmp, &self.path)?;
         Ok(())
+    }
+}
+
+impl Drop for EventLog {
+    fn drop(&mut self) {
+        if let Err(e) = self.mark_clean() {
+            crate::relay_log!(
+                "[astrolabe-relay] event log not closed cleanly. Path: {}, Error: {e}",
+                self.path.display()
+            );
+        }
     }
 }
 
@@ -872,5 +974,121 @@ mod tests {
         }
         task.abort();
         let _ = fs::remove_file(&path);
+    }
+
+    fn scratch_log(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("astrolabe-evlog-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.jsonl");
+        (dir, path)
+    }
+
+    #[test]
+    fn a_clean_close_keeps_seqs_contiguous_across_a_reopen() {
+        let (dir, path) = scratch_log("clean");
+        let marker = dir.join("events.jsonl.clean");
+        // A stray marker with no log is ignored: a first run starts at 1, with no gap.
+        fs::write(&marker, "7\n").unwrap();
+        let mut log = EventLog::open(&path).unwrap();
+        assert!(!marker.exists(), "open takes the marker");
+        assert_eq!(log.append("cc-1", turn_end("cc-1")).unwrap().seq, 1);
+        log.append("cc-1", delta("cc-1", "a")).unwrap();
+        log.append("cc-1", delta("cc-1", "b")).unwrap();
+        drop(log);
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "3\n");
+        assert_eq!(disk_seqs(&path), vec![1, 2, 3]);
+
+        let mut log = EventLog::open(&path).unwrap();
+        assert!(!marker.exists());
+        assert_eq!(log.append("cc-1", delta("cc-1", "c")).unwrap().seq, 4);
+        let w = log.replay_window("cc-1", 3);
+        assert_eq!(w.needs_reseed, None);
+        assert_eq!(w.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![4]);
+        drop(log);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unclean_stop_skips_the_seqs_it_may_have_lost_and_marks_them_a_gap() {
+        let (dir, path) = scratch_log("unclean");
+        let mut log = EventLog::open(&path).unwrap();
+        log.append("cc-1", turn_end("cc-1")).unwrap();
+        log.append("cc-1", delta("cc-1", "lost-2")).unwrap();
+        log.append("cc-1", delta("cc-1", "lost-3")).unwrap();
+        // Killed: the two deltas were sent to subscribers but never reached the file.
+        std::mem::forget(log);
+        assert_eq!(disk_seqs(&path), vec![1]);
+
+        let mut log = EventLog::open(&path).unwrap();
+        // Until the new relay writes anything, a client that saw seq 3 is ahead of the head.
+        assert_eq!(log.replay_window("cc-1", 3).needs_reseed, Some("seq_ahead_of_head"));
+        let first = log.append("cc-1", delta("cc-1", "new-a")).unwrap().seq;
+        assert_eq!(first, 1 + UNCLEAN_SEQ_SKIP + 1, "no seq the old relay handed out is reused");
+        log.append("cc-1", turn_end("cc-1")).unwrap();
+
+        // A client that saw a lost delta has events the log does not: it reseeds, and the
+        // reseed holds the new events.
+        for last_seq in [2, 3, 1 + UNCLEAN_SEQ_SKIP] {
+            let w = log.replay_window("cc-1", last_seq);
+            assert_eq!(w.needs_reseed, Some("unclean_restart"), "last_seq {last_seq}");
+            assert_eq!(w.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, first, first + 1]);
+        }
+        // A client at the persisted head missed nothing: it replays the new events in full.
+        let w = log.replay_window("cc-1", 1);
+        assert_eq!(w.needs_reseed, None);
+        assert_eq!(w.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![first, first + 1]);
+        let w = log.replay_window("cc-1", first);
+        assert_eq!(w.needs_reseed, None);
+        assert_eq!(w.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![first + 1]);
+
+        // A clean close of this run then reopens contiguously.
+        drop(log);
+        let mut log = EventLog::open(&path).unwrap();
+        assert_eq!(log.append("cc-1", turn_end("cc-1")).unwrap().seq, first + 2);
+        assert_eq!(log.replay_window("cc-1", 2).needs_reseed, None, "the gap lasts one run; a client from then still skips nothing");
+        drop(log);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_with_no_marker_from_an_older_relay_reads_as_unclean() {
+        let (dir, path) = scratch_log("nomarker");
+        let e = LoggedEvent {
+            seq: 41,
+            ts_ms: now_ms(),
+            session_id: "cc-1".into(),
+            event: turn_end("cc-1"),
+        };
+        fs::write(&path, format!("{}\n", serde_json::to_string(&e).unwrap())).unwrap();
+        let mut log = EventLog::open(&path).unwrap();
+        assert_eq!(log.append("cc-1", turn_end("cc-1")).unwrap().seq, 41 + UNCLEAN_SEQ_SKIP + 1);
+        // Every line reached that relay's file, so a client at its head just catches up.
+        assert_eq!(log.replay_window("cc-1", 41).needs_reseed, None);
+        drop(log);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_append_after_the_marker_removes_it_and_writes_through() {
+        let (dir, path) = scratch_log("after-mark");
+        let marker = dir.join("events.jsonl.clean");
+        let mut log = EventLog::open(&path).unwrap();
+        log.append("cc-1", delta("cc-1", "a")).unwrap();
+        log.mark_clean().unwrap();
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "1\n");
+        // An event recorded after shutdown's mark: the marker no longer vouches for the file.
+        log.append("cc-1", delta("cc-1", "b")).unwrap();
+        assert!(!marker.exists());
+        assert_eq!(disk_seqs(&path), vec![1, 2], "the first line past the mark is not batched");
+        log.append("cc-1", delta("cc-1", "c")).unwrap();
+        assert_eq!(disk_seqs(&path), vec![1, 2], "later deltas batch again");
+        std::mem::forget(log);
+
+        let mut log = EventLog::open(&path).unwrap();
+        assert_eq!(log.append("cc-1", turn_end("cc-1")).unwrap().seq, 2 + UNCLEAN_SEQ_SKIP + 1);
+        assert_eq!(log.replay_window("cc-1", 3).needs_reseed, Some("unclean_restart"));
+        drop(log);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
