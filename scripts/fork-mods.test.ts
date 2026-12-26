@@ -4816,7 +4816,7 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   for (const [f, src] of Object.entries({ main, tree })) {
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
   }
-  // run() takes a literal command or clickFor's result; the only `mod.open` is the parked list.
+  // run() takes a literal command or clickFor's result; the parked list opens by its own command.
   // The one template: a project row's open, by the name the projects mod looks up itself (CAM-2610).
   for (const [, arg] of main.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(arg.startsWith('"') || arg === "c.command" || arg === "`astrolabe-projects.open:${q.name}`").toBe(true);
   expect(tree).not.toContain("mod.open");
