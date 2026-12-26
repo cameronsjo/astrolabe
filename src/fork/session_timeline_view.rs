@@ -436,10 +436,11 @@ impl TimelineView {
                     .await;
                 digest_due = read.3;
                 let behind = read.1 && read.0.is_none();
+                let whole = !read.1 && read.0.is_none();
                 let alive = weak.update(cx, |v, cx| {
                     let mut redraw = v.error != read.0;
                     v.error = read.0;
-                    if !behind && !v.caught_up {
+                    if whole && !v.caught_up {
                         v.caught_up = true;
                         redraw = true;
                     }
@@ -961,9 +962,23 @@ fn without_marks(line: &str) -> String {
         out.push_str(&rest[..open]);
         out.push_str(&after[..end]);
         let target = &after[end + 2..];
-        rest = target.find(')').map_or("", |close| &target[close + 1..]);
+        rest = link_end(target).map_or("", |close| &target[close + 1..]);
     }
     out + rest
+}
+
+/// Where a link's address closes: the `)` that isn't the pair of one inside the address.
+fn link_end(target: &str) -> Option<usize> {
+    let mut inner = 0usize;
+    for (at, c) in target.char_indices() {
+        match c {
+            '(' => inner += 1,
+            ')' if inner == 0 => return Some(at),
+            ')' => inner -= 1,
+            _ => {}
+        }
+    }
+    None
 }
 
 fn made_chip(i: usize, j: usize, m: &Made) -> AnyElement {
@@ -1066,6 +1081,7 @@ mod tests {
         assert_eq!(without_marks("#123 is merged"), "#123 is merged");
         assert_eq!(without_marks("see [the long one](https://x.te…"), "see the long one");
         assert_eq!(without_marks("a [1] b [é](u) [x"), "a [1] b é [x");
+        assert_eq!(without_marks("[docs](https://x.test/a_(b)/guide) next"), "docs next");
     }
 
     #[test]

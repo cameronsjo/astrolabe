@@ -49,7 +49,7 @@ function world() {
     return work;
   };
   const clock = { now: () => now };
-  const names = "action, load, actions, commands, failure, elapsed, span, plain, CLOCK";
+  const names = "action, load, actions, commands, failure, elapsed, span, plain, reach, CLOCK";
   // Two copies of the mod, as two of its panes are: each has its own commands.
   let copy = 0;
   const queues = [0, 1].map(() => {
@@ -369,6 +369,24 @@ test("actions: a failure ends what else was running, and Try again waits for its
   const off = a.view(T, { why: "Checks are still running" });
   expect(words(off)).toEqual(["A failed.", "Try again", "Checks are still running", "Details"]);
   expect(ids(off)).toEqual(["r-details"]);
+});
+
+test("astrolabe-timeline: Tab reaches the tab that isn't shown, and only that one", async () => {
+  const w = world(), picked: string[] = [];
+  const source = await readFile(new URL("astrolabe-timeline/recaplook.js", mods), "utf8");
+  const body = /export (function tabBar[^]*?\n})\n/.exec(source)![1];
+  const tabBar = new Function("h_flex", "svg", "reach", "lift", "sink", "TEXT", "STAR", "LIST", `${body}\nreturn tabBar;`)(el, el, w.reach, () => null, null, { title: 1 }, "", "");
+  const draw = async (tab: string) => { const e = tabBar(T, { tab, state: "", pick: (id: string) => picked.push(id) }); await w.settle(); return flat(e.node); };
+  w.commands(w.cx);
+  await draw("timeline");
+  await w.send(`tab:${w.now()}`);
+  await draw("timeline");
+  await w.pass(50);
+  const ringed = (await draw("timeline")).filter((n) => n?.handle);
+  expect(ringed.map((n) => n.id)).toEqual(["timeline-tab-recap"]);
+  ringed[0].click({}, w.cx);
+  expect(picked).toEqual(["recap"]);
+  expect(ids({ node: (await draw("recap")).at(0) })).toEqual(["timeline-tab-timeline"]);
 });
 
 test("actions: Tab moves one ring over the buttons of the pane it was pressed in", async () => {
