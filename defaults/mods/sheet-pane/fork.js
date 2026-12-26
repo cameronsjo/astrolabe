@@ -2,7 +2,8 @@
 // sheet-pane/main.js by marked seams (the sheet-tabs/fork-needs-you.js pattern), so an
 // upstream change to main.js meets five short lines, not this code.
 //   browserBar(p)              the browser bar for a pane with no terminal (a browser pane)
-//   browserHead(view, t, p, cx) a browser pane's header: the bar, then split, zoom and close on hover
+//   browserHead(view, t, p, cx) a browser pane's header: the bar, then split, zoom and close on hover;
+//                              on the astrolabe layout two rows, the page tabs and then the bar
 //   moveButton(t, pane, terminal) a terminal pane's move button: opens the move-pane dialog
 //   netPill(t, p)              FORK(astrolabe-net): an agent pane's network pill (a list of zero or one), astrolabe layout only
 //   workingMark(t)             FORK(astrolabe-still): a working agent's mark; still on the astrolabe layout
@@ -17,7 +18,7 @@
 // Icons stay in mods/pane/, where the bar and the old pane header have always loaded them.
 
 import { div, svg } from "gpui-kit";
-import { h_flex } from "gpui-base";
+import { h_flex, v_flex } from "gpui-base";
 import { props, run, openOverlay, layout, terminals, spaces, browsers, shared, settings } from "herdr";
 import BrowserBar from "./browser.js";
 import { look, namedSteps, needsPill, spaceHue, statusMark, stepLine } from "./parts.js";
@@ -27,8 +28,27 @@ export function browserBar(p, cx) {
   return (props() ?? p)?.terminal == null ? new BrowserBar(cx) : null;
 }
 
+// The astrolabe layout's: two rows, what is open and then the bar. The window gives it the height
+// (`HEAD_ROWS` in src/window/fork_browser.rs: 36 and 40 px) and puts the grip in the first row.
+function browserRows(view, t, p, cx) {
+  const { pane } = p;
+  const b = (browsers() ?? []).find((x) => x.browser === p.browser);
+  return v_flex()
+    .id(`pane-head-${pane}`)
+    .size_full()
+    .bg(t.background)
+    .on_hover((hovered, cx) => { view.hovered = hovered; cx.notify(); })
+    .on_click(() => run("pane.focus", { pane }))
+    .child(h_flex().id(`pane-tabs-${pane}`).h(36).flex_none().px(8).gap(4).items_center().bg(t.chrome ?? t.surface)
+      .child(view.bar.strip.render(t, p.pages ?? [], [view.bar.newPage(t, pane, b)].filter(Boolean)))
+      .children(takeOver(t, p))) // FORK(astrolabe-head)
+    .child(h_flex().id(`pane-tools-${pane}`).flex_1().min_h(0).px(8).items_center().text_size(12.5).border_b_1().border_color(t.border)
+      .child(view.bar.render(t, p, cx, view.hovered, true)));
+}
+
 // A browser pane's header: the bar takes the place of the icon, name and folder.
 export function browserHead(view, t, p, cx) {
+  if (stillMarks()) return browserRows(view, t, p, cx);
   const pane = p.pane;
   return h_flex()
     .id(`pane-head-${pane}`)

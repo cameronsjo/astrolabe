@@ -1,5 +1,8 @@
-// FORK(browser-tabs): the pages of a browser pane as a row of tabs, under the address and above
-// the page. It has the shapes of the Doc pane's tabs. A pane with one page draws none.
+// FORK(browser-tabs): the pages of a browser pane as a row of tabs. On the astrolabe layout it is the
+// first row of the pane's header (sheet-pane/fork.js), one page included: the tab of the page on
+// screen opens into the row under it. Elsewhere browser-prototype draws it under the address, for a
+// pane with more than one page. sheet-pane/strip.js is a copy of browser-prototype/strip.js, held
+// equal by scripts/fork/browser-profiles.test.ts (a mod can't import another's code).
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Popover, ScrollHandle } from "gpui-base";
@@ -9,6 +12,9 @@ import { TEXT, RADIUS, lift, liftText, sink } from "./tokens.js";
 
 /** Below this width (px) the row is one menu and the shown page's name. */
 export const NARROW = 340;
+
+/** A tab's height (px) in the header's first row, whose 36 px it fills to the bottom. */
+const TOP_TAB = 30;
 
 /** FORK(browser-profiles): the name of the profile a page is in; null in Personal. */
 export function profileName(page) {
@@ -91,10 +97,11 @@ export default class Strip {
 
   close(t, page) {
     return div().id(`page-close-${page.browser}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
-      .hover(liftText(t)).active(sink).on_click(() => run("browser.page_close", { browser: page.browser })).child("✕");
+      // Not the header's click too: that one focuses the pane, which closes with its only page.
+      .hover(liftText(t)).active(sink).on_click((_e, cx) => { cx.stop_propagation(); run("browser.page_close", { browser: page.browser }); }).child("✕");
   }
 
-  tab(t, page, pages) {
+  tab(t, page, pages, top) {
     const { browser, shown: on } = page;
     const name = div().id(`page-open-${browser}`).min_w(0).h(26).pl(10).pr(4).flex().items_center().tooltip(tip(page))
       .when(!on, (el) => el.cursor_pointer().on_click(() => run("browser.page_show", { browser })))
@@ -104,8 +111,9 @@ export default class Strip {
       this.item(t, `page-menu-${browser}-${id}`, text, () => { this.menu = null; for (const [command, args] of commands) run(command, args); },
         id === "close" && on ? "⌘W" : null))); // the key closes the page on screen
     // The name and the close mark are siblings, so a click on the mark never also shows the page.
-    return h_flex().id(`page-${browser}`).h(26).min_w(84).max_w(200).flex_shrink(1).pr(4).gap(2).items_center().rounded(RADIUS.control)
-      .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover(lift(t)).active(sink))
+    return h_flex().id(`page-${browser}`).min_w(84).max_w(200).flex_shrink(1).pr(4).gap(2).items_center()
+      .when(top, (el) => el.h(TOP_TAB).rounded_t(RADIUS.card)).when(!top, (el) => el.h(26).rounded(RADIUS.control))
+      .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(top ? t.background : t.selected)).when(!on, (el) => el.hover(lift(t)).active(sink))
       .child(div().id(`page-name-${browser}`).min_w(0).flex_1().child(Popover.new(`page-pop-${browser}`).anchor("top_left").mouse_button("right").open(this.menu === browser)
         .on_open_change((open, cx) => { if (open) this.menu = browser; else if (this.menu === browser) this.menu = null; cx.notify(); })
         .trigger(name).content(menu)))
@@ -134,13 +142,18 @@ export default class Strip {
     ];
   }
 
-  render(t, pages) {
-    const row = h_flex().id("page-strip").h(36).w_full().flex_none().px(10).items_center().text_size(TEXT.meta).font_medium()
-      .bg(t.background).border_b_1().border_color(t.border).on_size_change(({ width }, cx) => this.sized(width, cx));
-    if (this.narrow) return row.gap(8).children(this.switcher(t, pages));
+  /** `after`: what follows the last tab in the first row of the pane's header; null for a row of
+   *  its own under the header. */
+  render(t, pages, after = null) {
+    const top = after !== null;
+    const row = h_flex().id("page-strip").h(36).text_size(TEXT.meta).font_medium().on_size_change(({ width }, cx) => this.sized(width, cx))
+      .when(top, (el) => el.flex_1().min_w(0).items_end())
+      .when(!top, (el) => el.w_full().flex_none().px(10).items_center().bg(t.background).border_b_1().border_color(t.border));
+    if (this.narrow && pages.length > 1) return row.items_center().gap(8).children([...this.switcher(t, pages), ...(after ?? [])]);
     this.reveal(pages);
     return row.child(h_flex().id("page-tabs").flex_shrink(1).min_w(0).gap(2).items_center().overflow_x_scroll().track_scroll(this.scroll)
       .on_size_change((_size, cx) => { this.inView = null; cx.notify(); })
-      .children(pages.map((page) => this.tab(t, page, pages))));
+      .children(pages.map((page) => this.tab(t, page, pages, top))))
+      .when(top, (el) => el.child(h_flex().h(TOP_TAB).flex_none().pl(4).items_center().children(after)));
   }
 }

@@ -5477,7 +5477,7 @@ impl AppWindow {
         }
         if let Some(head) = self.fork_chromeless_header(n, cx) { return finish(el.child(head).child(body)); } // FORK(browser): slim native header for chromeless panes
         let Some(h) = &f.header else { return finish(el.child(body)) };
-        let mut head = div().flex_none().h(settings::z(pane_size::header_height(h))).w_full().flex();
+        let mut head = div().flex_none().h(settings::z(self.fork_head_height(n.content(), pane_size::header_height(h)))).w_full().flex(); // FORK(browser-tabs): room for a browser pane's two rows
         if h.program_background && f.radius.unwrap_or(0.) == 0. && n.radius.unwrap_or(0.) == 0.
             && let Some(term) = self.pane_term(&n.id)
         {
