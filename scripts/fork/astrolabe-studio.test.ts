@@ -519,7 +519,9 @@ test("suggest: a message goes only to an agent that waits for one, and names the
   expect([why({}), why({ status: "done" })]).toEqual([null, null]);
   for (const more of [{ status: "working" }, { status: "blocked" }, { reason: "permission" }, { status: "unknown" }, { address: "mini/t9" }]) expect(why(more), JSON.stringify(more)).toBeTruthy();
   expect(S.sendRefusal(null)).toContain("no agent");
-  expect(S.sendText("/h/boards/b.json", "b")).toContain("/h/boards/b.suggest.json");
+  const asked = S.sendText("/h/boards/b.json", "b");
+  for (const says of ["/h/boards/b.suggest.json", "herdr-app shot", "ask me about it", "read it again"]) expect(asked).toContain(says);
+  expect(L.startText("/h/boards/b.json", "b", "spec")).toContain("herdr-app shot");
   expect(S.besideAgent([claude({ address: "a" }), claude({ address: "b", focused: true }), claude({ address: "c", tab: "t2" })], "gone", "t1").terminal).toBe("b");
 });
 
@@ -738,10 +740,12 @@ test("pane: Live offers only agents on this computer, and a late start says so o
 
 test("pane: Live's head names the part Claude starts on, picks it, and is busy only on that board", async () => {
   const tick = () => new Promise((done) => setTimeout(done, 5));
-  crew.agents = [claude({ address: "t8", title: "Other", labels: {} })]; crew.sent = []; crew.ran = [];
+  crew.agents = [claude({ address: "t8", title: "Other", labels: { studio: "b/idea" } })]; crew.sent = []; crew.ran = [];
   const p = await pane();
   expect(p.draw()).toContain("Undo");
   p.press("studio-mode-live");
+  expect(p.draw()).toContain("Start Claude on “spec”"); // someone is on idea already
+  crew.agents = [claude({ address: "t8", title: "Other", labels: {} })];
   expect(p.draw()).not.toContain("Undo");
   p.view.size = { width: 420, height: 700 };
   expect(p.draw()).toContain("Start on “idea”"); // short, but still says where
