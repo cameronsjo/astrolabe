@@ -18,7 +18,7 @@ impl AppWindow {
 
     fn home_in_front(&self) -> bool {
         let shown = self.shown_chrome().find("work-main").and_then(Node::active_child);
-        shown.is_some_and(|n| n.id == "first-open" && matches!(n.content(), Some(Content::Mod { name, .. }) if name == "astrolabe-asks"))
+        shown.is_some_and(|n| n.id == "first-open" && matches!(n.content(), Some(Content::Mod { name, props }) if name == "astrolabe-asks" && props["part"] == "home"))
     }
 }
 

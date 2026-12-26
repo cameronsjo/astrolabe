@@ -6,7 +6,7 @@
 export const HOME_CLOSED = "astrolabe-projects.home_closed";
 
 const SCREENS = [
-  { key: "home", label: "Home", icon: "mods/workspace-chrome/house.svg", child: "first-open", mod: "astrolabe-asks", closed: HOME_CLOSED, open: "astrolabe-projects.home", close: "astrolabe-projects.home_close" },
+  { key: "home", label: "Home", icon: "mods/workspace-chrome/house.svg", child: "first-open", mod: "astrolabe-asks", part: "home", closed: HOME_CLOSED, open: "astrolabe-projects.home", close: "astrolabe-projects.home_close" },
 ];
 
 // Room for a screen's tab with its name and ✕, and as its icon alone in a narrow window.
@@ -26,7 +26,7 @@ function workStack(node) {
 // `front`: it covers the space's tabs. `closable`: false with no tab to go back to.
 export function screenTabs(root, read, anyTab) {
   const stack = workStack(root);
-  return SCREENS.filter((s) => (stack?.children ?? []).some((c) => c.id === s.child && c.content?.mod === s.mod))
+  return SCREENS.filter((s) => (stack?.children ?? []).some((c) => c.id === s.child && c.content?.mod === s.mod && c.content.props?.part === s.part))
     .map((s) => ({ ...s, front: stack.active === s.child, closable: anyTab }))
     .filter((s) => s.front || read(s.closed) !== true);
 }

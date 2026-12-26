@@ -3017,6 +3017,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     for (const [, o] of src.matchAll(/\bopenOverlay\(([^)]*)/g)) expect(o).toMatch(/^\{\s*mod:\s*"(menu|picker)"/);
   }
   expect([...files["main.js"].matchAll(/\baction\.command\b/g)].length).toBe(1);
+  expect([...files["main.js"].matchAll(/\bs\.(?:open|close)\b/g)].map(([m]) => m)).toEqual(["s.open", "s.close"]);
 });
 
 // The tab row's main.js and sidebar.js, imports replaced by stand-ins: every element records its id
