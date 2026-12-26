@@ -160,6 +160,8 @@ test("the projects started last come first; past three, the rest are behind All 
   const ids = Object.fromEntries(tidy.projects(fork.entries([], "", [])).map((e: any) => [e.title, e]));
   const view = open("", ["tab.new:{}", ids.d.chat.id, ids.b.id]);
   expect(view.rows().filter((r: any) => r.head === "Start an agent in").map((r: any) => r.e.title)).toEqual(["d", "b", "a"]);
+  // Any chat started there counts, not only the project's own.
+  expect(open("", [`session.start:${JSON.stringify({ harness: "acp", folder: "~/src/e", preset: "agy" })}`]).rows().find((r: any) => r.head === "Start an agent in").e.title).toBe("e");
   // Recent doesn't repeat them.
   expect(view.rows().filter((r: any) => r.head === "Recent").map((r: any) => r.e.title)).toEqual(["New tab"]);
   const all = view.rows().find((r: any) => r.e.title === "All projects");
@@ -362,4 +364,84 @@ test("a project's rows carry its color, matches are violet, and the list never c
   spacesNow = null;
   // It is still found by the program it runs.
   view.query = "pi"; expect(titles(view)).toContain("build");
+});
+
+// FORK(palette-chats): Tab, as the app sends it: an action of the palette's own.
+const tab = (view: any) => view.render().calls.on_action[1]({}, cx);
+const STUDY = "Study chat: can use Folio and open panes";
+const chatRows = (view: any) => view.rows().map((r: any) => [r.head, r.e.title, r.e.meta, r.tag]);
+
+test("Tab on a project lists who to chat with there: its own agent first, then careful ones, then the study agents that are here", () => {
+  sharedState["astrolabe.acp_presets"] = { installed: ["agy", "pi-acp", "claude-acp", "/bin/sh"] };
+  const view = open();
+  view.at = titles(view).indexOf("alpha");
+  expect(textOf(view.render())).toEqual(expect.arrayContaining(["Tab", "chat with…"]));
+  tab(view);
+  expect(chatRows(view)).toEqual([
+    ["Chat", "Claude Code", "Asks first · opus", ""], ["Chat", "Codex", "Read-only", ""],
+    [STUDY, "Antigravity", "Asks when it decides to", ""], [STUDY, "Claude", "Asks when it decides to", ""], [STUDY, "Pi", "No permission control", ""],
+  ]);
+  const drawn = textOf(view.render());
+  expect(drawn).toEqual(expect.arrayContaining(["Chat in alpha", "Not installed: Gemini, OpenCode, Codex for Study", "start", "back"]));
+  expect(drawn).not.toContain("chat with…");
+  const starts = view.rows().map((r: any) => { tidy.choose(view, r, false, cx); return ran.at(-1); });
+  const folder = "~/src/alpha";
+  expect(starts).toEqual([
+    ["session.start", { harness: "claude-code", folder, model: "opus", permission_mode: "manual" }],
+    ["session.start", { harness: "codex", folder, permission_mode: "read-only" }],
+    ...["agy", "claude-acp", "pi-acp"].map((preset) => ["session.start", { harness: "acp", folder, preset }]),
+  ]);
+});
+
+test("the agent last started in a project is lit, typing narrows by name, and Backspace goes back to the project", () => {
+  sharedState["astrolabe.acp_presets"] = { installed: ["agy", "gemini"] };
+  const view = open("bet", [`session.start:${JSON.stringify({ harness: "acp", folder: "~/src/beta", preset: "gemini" })}`]);
+  tab(view);
+  expect([view.query, view.rows()[view.at].e.title, view.rows()[view.at].tag]).toEqual(["", "Gemini", "Last used"]);
+  // Codex is this project's own; Claude Code comes with the mode that asks.
+  expect(chatRows(view).slice(0, 2)).toEqual([["Chat", "Codex", "Read-only", ""], ["Chat", "Claude Code", "Asks first", ""]]);
+  // An agent found while the list is open waits for the next time: nothing moves under Return.
+  sharedState["astrolabe.acp_presets"] = { installed: ["agy", "pi-acp", "claude-acp", "gemini"] };
+  expect(view.rows()[view.at].e.title).toBe("Gemini");
+  view.query = "anti";
+  expect(titles(view)).toEqual(["Antigravity"]);
+  expect(textOf(view.render()).join()).not.toContain("Not installed");
+  view.query = "";
+  tab(view); // a row that is no project: nothing happens
+  key(view, "backspace");
+  expect([view.cat ?? null, view.query, view.rows()[view.at].e.title]).toEqual([null, "bet", "beta"]);
+});
+
+test("chats are only for a project of this computer that is still as it was checked", () => {
+  const list = sharedState["astrolabe.projects"].projects;
+  list.push(project("far", { machine: "harbor" }), project("study", { harness: "acp", mode: null, model: null, folder: "~/elsewhere" }));
+  const view = open("far");
+  expect(textOf(view.render())).not.toContain("chat with…");
+  tab(view); expect(view.cat ?? null).toBeNull();
+  // The app hasn't said what is installed: the one agent the palette always offered, and none called missing.
+  view.query = "study"; tab(view);
+  expect(view.rows().filter((r: any) => r.head === STUDY).map((r: any) => r.e.title)).toEqual(["Antigravity"]);
+  expect(textOf(view.render())).toContain("Chat in study (~/elsewhere)");
+  expect(textOf(view.render()).join()).not.toContain("Not installed");
+  list.at(-1).folder = "~/other"; // no longer what its grant says
+  expect(view.rows()).toEqual([]);
+  expect(textOf(view.render())).toContain("This project can't start a chat now.");
+  // Two of one name: the list says which folder, as their rows did.
+  list.push(project("alpha", { folder: "~/old/alpha" }));
+  const twin = open("alpha");
+  twin.at = twin.rows().findIndex((r: any) => r.e.meta?.endsWith("~/old/alpha"));
+  tab(twin);
+  expect(textOf(twin.render())).toContain("Chat in alpha (~/old/alpha)");
+  // A list that isn't one, and one that names nothing the app allows.
+  for (const installed of ["agy", ["rm", "constructor"]]) {
+    sharedState["astrolabe.acp_presets"] = { installed };
+    const v = open("alpha"); tab(v);
+    expect(v.rows().filter((r: any) => r.head === STUDY).length).toBe(installed === "agy" ? 1 : 0);
+  }
+});
+
+test("the study agents are the ones session.start allows", async () => {
+  const { PRESETS } = new Function("shared", `${(await read("defaults/frame/palette/chats.js")).replace(/^import .*$/gm, "").replace(/^export /gm, "")}\nreturn { PRESETS };`)(() => null);
+  const rust = /SAFE_ACP_PRESETS: &\[&str\] = &\[([^\]]*)\]/.exec(await read("src/fork/astrolabe.rs"))![1];
+  expect(PRESETS.map(([p]: string[]) => p).sort()).toEqual([...rust.matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort());
 });

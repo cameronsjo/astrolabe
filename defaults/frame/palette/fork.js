@@ -63,7 +63,7 @@ export const projectShown = (p) => `=${encodeURIComponent(JSON.stringify([p?.har
 // that decides what starts, so a terminal start and a chat start join only when they agree.
 const projectOf = (p, name, meta) => ({
   key: JSON.stringify([name, p.harness ?? null, p.mode ?? null, p.model ?? null, p.folder ?? null, p.machine ?? null]),
-  name, folder: text(p.folder, 80), meta: meta.filter(Boolean).join(" · "),
+  name, folder: text(p.folder, 80), root: p.folder, here: p.machine == null, meta: meta.filter(Boolean).join(" · "),
 });
 
 // FORK(astrolabe-session): harnesses and safe Claude Code permission modes that
@@ -269,7 +269,7 @@ let loads = 0;
 export const PICKED = "fork.palette.picked";
 
 // One line, control and format characters dropped, cut to `max` code points.
-const text = (v, max) => {
+export const text = (v, max) => {
   if (typeof v !== "string") return null;
   const s = v.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, " ").trim();
   return s ? Array.from(s).slice(0, max).join("") : null;
@@ -387,7 +387,7 @@ function shippedCopyUrl(e, fromMods) {
 // so ACP rows refuse any unhashed `p.preset` override and always start the fixed `agy` preset.
 const SAFE_CODEX_CHAT_MODES = new Set(["read-only", "workspace-write"]);
 
-function extraChatStartRows(data, layoutName) {
+export function extraChatStartRows(data, layoutName) {
   if (layoutName !== "astrolabe") return [];
   const out = [];
   for (const p of (Array.isArray(data?.projects) ? data.projects : []).slice(0, 50)) {

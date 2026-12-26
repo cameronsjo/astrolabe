@@ -527,6 +527,13 @@ for _ in $(seq 1 20); do "$sandbox" key Down >/dev/null 2>&1 || true; done
 step palette-category - key Return
 step palette-back - key BackSpace
 close_overlays
+# FORK(palette-chats): Tab on a project lists who to chat with there.
+setup app.palette
+sleep "$settle"
+"$sandbox" type alpha >/dev/null 2>&1 || true
+sleep "$settle"
+step palette-chats - key Tab
+close_overlays
 for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"extra $i\"]}"; done
 step tab-overflow                                                              # the last tab shown: a fade on the left, "N tabs"
 # CAM-2811: a tab in the middle of the overflowing row, so both ends fade.
