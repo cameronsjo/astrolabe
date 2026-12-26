@@ -440,10 +440,11 @@ export default class Agents extends View {
     return el.on_hover(this.pointer(key));
   }
 
-  // The mark at the start of a row under a look: one 14 px column, so names line up. What a wider
+  // The mark at the start of a row under a look: one 16 px column, where the program's icon sits
+  // without a look, so names line up and a task line (fork.js withTask) starts under its name. What a wider
   // chip would say in words ("Crashed", "Stalled") the row's tooltip says.
   front(t, a) {
-    return div().w(14).flex_none().flex().items_center().justify_center()
+    return div().w(16).flex_none().flex().items_center().justify_center()
       .child(this.status(t, a, a.status === "crashed", a.stalled === true));
   }
 
@@ -827,7 +828,7 @@ export default class Agents extends View {
         // pin-width left of an unpinned row's; in the State view pinned rows are their own run.
         .when(a.pinned === true, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.accent)));
       // The level's margin goes on the row with its task line, so the two stay aligned.
-      const block = placed(a.tab, `ag-${a.address}`, depth, fork.withTask(row, skin ? { ...a, program: { ...a.program, icon: null } } : a, all, t, false)); // FORK(agents)
+      const block = placed(a.tab, `ag-${a.address}`, depth, fork.withTask(row, skin ? { ...a, program: { ...a.program, icon: true } } : a, all, t, false)); // FORK(agents)
       return [block, ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false, depth, hues.get(a.space)))];
     };
 
@@ -1317,7 +1318,7 @@ export default class Agents extends View {
         // Parked is the row above Needs you (astrolabe-asks) and drawn as it is, always there: the two
         // are the sidebar's foot, under one line.
         .child(div().mx(8).h(1).flex_none().bg(t.border))
-        .child(h_flex().id("parked-row").mx(8).mt(4).mb(2).px(12).h(34).flex_none().rounded(RADIUS.card).items_center().gap(8).text_color(t.foreground)
+        .child(h_flex().id("parked-row").mx(8).mt(4).mb(2).px(8).h(34).flex_none().rounded(RADIUS.card).items_center().gap(8).text_color(t.foreground)
           .cursor_pointer().hover(lift(t)).active(sink)
           .on_click(() => go({ kind: "parked" }))
           .child(div().flex_1().child("Parked"))
