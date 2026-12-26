@@ -4,7 +4,7 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { TEXT, RADIUS, brighten, dimMore, liftText, sink, widthFits } from "./tokens.js";
+import { TEXT, RADIUS, brighten, dimMore, liftText, sink } from "./tokens.js";
 import { HEADLINE, look, stepLine } from "./parts.js";
 import { STATES, STATE_LABEL, agentFor, counts, headline, ordered, trackOf } from "./queue.js";
 

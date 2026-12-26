@@ -119,7 +119,7 @@ export function filesLook(view, cx) {
   readBranch(view, cx);
   markLines(view, hue, cx);
   // Not measured yet, it draws as one column.
-  view.split = Boolean(view.width) && reaches(view.width / (settings().zoom || 1), SPLIT_MIN, view.split);
+  view.split = view.width ? reaches(view.width / (settings().zoom || 1), SPLIT_MIN, view.split) : null;
   const alone = Boolean(view.file) && !view.split;
   const note = (words) => div().p(8).text_color(t.dim).child(words);
   const tree = () => v_flex().id("files-tree").min_h(0).h_full().overflow_y_scrollbar().p(8)
