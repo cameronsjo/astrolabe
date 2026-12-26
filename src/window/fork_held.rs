@@ -11,6 +11,12 @@ use crate::fork::held_close::{self, Held, HeldTerminal, Kind};
 /// How long the "closed" toast with its Undo stays up.
 const TOAST_MS: u64 = 10_000;
 
+/// The name of the toast for several holds, by the first to go back. Not that hold's own toast:
+/// reopening one of them from the list leaves the Undo for the rest.
+fn batch_toast(first: &str) -> String {
+    format!("all-{first}")
+}
+
 /// What became of a close the person asked for.
 enum Hold {
     /// Not held: the caller ends the terminals.
@@ -65,7 +71,7 @@ impl AppWindow {
 
     /// Holds one space or tab and says so in a toast. False: the caller ends its terminals.
     fn fork_hold(&mut self, kind: Kind, id: &str, machine: Option<String>, extra: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        match self.fork_hold_quiet(kind, id, machine, extra, cx) {
+        match self.fork_hold_quiet(kind, id, machine, extra, false, cx) {
             Hold::No => false,
             Hold::Refused => true,
             Hold::Done(held, running) => {
@@ -78,7 +84,8 @@ impl AppWindow {
 
     /// Closes tabs the person already said yes to, as one: `tab.end {ids}`. A space whose every
     /// tab is named goes whole, with no "Close space?" question. What can be held is held, and one
-    /// toast's Undo brings all of it back; the rest ends now, as `tab.close {confirmed: true}` does.
+    /// toast's Undo brings all of it back, a tab with no terminal in it too; the rest (another
+    /// machine's, or with no hold set) ends now, as `tab.close {confirmed: true}` does.
     pub(super) fn fork_end_tabs(&mut self, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !person {
             return self.fail("tab.end is for the person: close a tab with tab.close, confirmed: true once they said yes");
@@ -88,7 +95,14 @@ impl AppWindow {
         if whole.is_empty() && tabs.is_empty() {
             return self.fail("those tabs have closed");
         }
-        let (mut spaces, mut singles, mut running, mut refused) = (Vec::new(), Vec::new(), 0, 0);
+        // As `dispatch` checks for `tab.close`, which reads one target: nothing closes while the
+        // layout of a machine named here can't be saved.
+        let machines: std::collections::BTreeSet<Option<String>> = whole.iter().map(|id| self.machine_of(id))
+            .chain(tabs.iter().map(|id| self.model.space_of(id).and_then(|s| s.machine.clone()))).collect();
+        if let Some(error) = machines.iter().find_map(|m| self.require_document(m.as_deref()).err()) {
+            return self.fail(error);
+        }
+        let (mut held, mut running, mut refused) = (Vec::new(), 0, 0);
         let jobs = whole.into_iter().map(|id| (Kind::Space, id)).chain(tabs.into_iter().map(|id| (Kind::Tab, id)));
         for (kind, id) in jobs {
             let space = match kind { Kind::Space => self.model.space(&id), Kind::Tab => self.model.space_of(&id) };
@@ -96,11 +110,11 @@ impl AppWindow {
             let machine = space.machine.clone();
             let inside: Vec<String> = match kind { Kind::Space => space.tabs.iter().map(|t| t.id.clone()).collect(), Kind::Tab => vec![id.clone()] };
             let extra = self.labeled_for(&inside);
-            match self.fork_hold_quiet(kind, &id, machine, extra, cx) {
+            match self.fork_hold_quiet(kind, &id, machine, extra, true, cx) {
                 Hold::Refused => refused += inside.len(),
-                Hold::Done(held, live) => {
+                Hold::Done(one, live) => {
                     running += live;
-                    match kind { Kind::Space => spaces.push(*held), Kind::Tab => singles.push(*held) }
+                    held.push(*one);
                 }
                 Hold::No => {
                     let doomed = match kind { Kind::Space => self.model.remove_space(&id), Kind::Tab => self.model.remove_tab(&id).0 };
@@ -108,10 +122,8 @@ impl AppWindow {
                 }
             }
         }
-        // The order that puts everything back where it was: the last space first, for its place in
-        // the list, and the tabs as they stood.
-        spaces.reverse();
-        let held: Vec<Held> = spaces.into_iter().chain(singles).collect();
+        // Each hold keeps its place as it stood when it closed, so the last one goes back first.
+        held.reverse();
         match held.as_slice() {
             [] => {}
             [one] => self.fork_held_toast(one, held_close::hold_setting(), running, window, cx),
@@ -123,8 +135,8 @@ impl AppWindow {
         }
     }
 
-    /// Holds one space or tab without a toast.
-    fn fork_hold_quiet(&mut self, kind: Kind, id: &str, machine: Option<String>, extra: Vec<String>, cx: &mut Context<Self>) -> Hold {
+    /// Holds one space or tab without a toast. `empty`: also one with no terminal running.
+    fn fork_hold_quiet(&mut self, kind: Kind, id: &str, machine: Option<String>, extra: Vec<String>, empty: bool, cx: &mut Context<Self>) -> Hold {
         let hold_s = held_close::hold_setting();
         let mut all: Vec<String> = match kind {
             Kind::Space => self.model.space(id).map(|s| s.tabs.iter().flat_map(|t| model::addresses(&t.root)).collect()).unwrap_or_default(),
@@ -132,7 +144,7 @@ impl AppWindow {
         };
         all.extend(extra.iter().cloned());
         let running = all.iter().filter(|a| self.live.contains_key(*a)).count();
-        if !held_close::should_hold(true, hold_s, machine.as_deref(), running) {
+        if !held_close::should_hold(true, hold_s, machine.as_deref(), if empty { running.max(1) } else { running }) {
             return Hold::No;
         }
         if all.iter().any(|a| self.changing_terminals.contains(a) || self.closing_terminals.contains_key(a)) {
@@ -207,18 +219,18 @@ impl AppWindow {
         let agents = held.iter().flat_map(|h| &h.terminals).filter(|t| self.is_agent(&t.address)).count();
         let tabs: usize = held.iter().map(|h| h.tabs.len()).sum();
         let ids: Vec<&str> = held.iter().map(|h| h.id.as_str()).collect();
-        self.fork_held_notice(ids[0], format!("{tabs} tabs closed"), held_close::hold_setting(), running, agents, json!({ "ids": ids }), window, cx);
+        self.fork_held_notice(&batch_toast(ids[0]), format!("{tabs} tabs closed"), held_close::hold_setting(), running, agents, json!({ "ids": ids }), window, cx);
     }
 
     #[allow(clippy::too_many_arguments)]
     fn fork_held_notice(&mut self, toast: &str, title: String, hold_s: u64, running: usize, agents: usize, undo: Value, window: &mut Window, cx: &mut Context<Self>) {
         let minutes = hold_s.div_ceil(60);
-        let body = format!(
+        let body = if running == 0 { format!("It can come back for {minutes} min. Click to undo.") } else { format!(
             "{running} terminal{}{} keep{} running for {minutes} min. Click to undo.",
             if running == 1 { "" } else { "s" },
             if agents > 0 { format!(" ({agents} agent{})", if agents == 1 { "" } else { "s" }) } else { String::new() },
             if running == 1 { "s" } else { "" },
-        );
+        ) };
         let spec = json!({ "kind": "toast", "notification": {
             "title": title, "body": body, "level": "info", "timeout": TOAST_MS,
             "action": { "name": "held.reopen", "args": undo },
@@ -231,7 +243,10 @@ impl AppWindow {
     }
 
     fn fork_held_summary(&self) -> Value {
-        held_close::with_store(|s| (held_close::summary(s, |a| self.live.contains_key(a), |a| self.is_agent(a)), false))
+        let mut all = held_close::with_store(|s| (held_close::summary(s, |a| self.live.contains_key(a), |a| self.is_agent(a)), false));
+        // How long a close is held, for a dialog that says it can be undone.
+        all["hold_s"] = json!(held_close::hold_setting_watched());
+        all
     }
 
     /// Publishes the held list for the sidebar's chip and the list dialog
@@ -283,12 +298,22 @@ impl AppWindow {
             return self.fail("none of those are held any more");
         }
         let (mut reopened, mut errors) = (Vec::new(), Vec::new());
+        // The person stays where they are: only what closed comes back.
+        let shown = self.model.active.clone();
+        let selected: Vec<String> = self.model.spaces.iter().filter_map(|s| s.active.clone()).collect();
         for id in still {
             match self.fork_held_put_back(id, window, cx) {
                 Ok(_) => reopened.push(id.clone()),
                 Err(e) => errors.push(e),
             }
         }
+        if shown.is_some() {
+            for tab in selected {
+                self.model.select_tab(&tab);
+            }
+            self.model.active = shown;
+        }
+        self.remove_overlay(&format!("held-toast:{}", batch_toast(&ids[0])), window, cx);
         self.fork_held_publish();
         if errors.is_empty() {
             self.answer(Ok(json!({ "reopened": reopened })));
@@ -488,9 +513,12 @@ mod tests {
             this.model.add_tab_unselected("s1", super::Tab::new("t2", "", "b", "term-b"));
             this.model.add_space("s2", "two", "/", super::Tab::new("t3", "", "c", "term-c"));
             this.model.add_space("s3", "three", "/", super::Tab::new("t0", "", "z", "term-z"));
-            this.model.add_tab_unselected("s3", super::Tab::new("t4", "", "d", "term-d"));
+            // t4 holds no running terminal, and stands before the shown t0.
             this.model.add_tab_unselected("s3", super::Tab::new("t5", "", "e", "term-e"));
-            for (term, space, tab) in [("a", "s1", "t1"), ("b", "s1", "t2"), ("c", "s2", "t3"), ("z", "s3", "t0"), ("d", "s3", "t4"), ("e", "s3", "t5")] {
+            let s3 = this.model.space_mut("s3").unwrap();
+            s3.tabs.insert(0, super::Tab::new("t4", "", "d", "term-d"));
+            assert_eq!(s3.active.as_deref(), Some("t0"));
+            for (term, space, tab) in [("a", "s1", "t1"), ("b", "s1", "t2"), ("c", "s2", "t3"), ("z", "s3", "t0"), ("e", "s3", "t5")] {
                 this.live.insert(format!("term-{term}"), live(space, tab));
             }
             this.documents.entry(String::new()).or_default().available = true;
@@ -500,6 +528,13 @@ mod tests {
             let out = this.run_as("tab.end", ends.clone(), false, window, cx);
             assert!(out.get("error").is_some(), "a script can't: {out}");
             assert_eq!(order(this), before);
+
+            // While the layout can't be saved nothing closes.
+            this.documents.entry(String::new()).or_default().available = false;
+            let out = this.run_as("tab.end", ends.clone(), true, window, cx);
+            assert!(out.get("error").is_some(), "{out}");
+            assert_eq!(order(this), before);
+            this.documents.entry(String::new()).or_default().available = true;
 
             let out = this.run_as("tab.end", ends.clone(), true, window, cx);
             assert!(out.get("error").is_none(), "{out}");
@@ -513,14 +548,19 @@ mod tests {
             assert_eq!(crate::fork::held_close::with_store(|s| (s.held.len(), false)), 4, "two spaces and two tabs");
             let toast = this.overlays.iter().find(|o| o.id.starts_with("held-toast:")).map(|o| o.id.clone()).unwrap();
             let ids: Vec<String> = crate::fork::held_close::with_store(|s| {
-                let of = |kind| s.held.iter().filter(move |h| h.kind == kind).map(|h| h.id.clone());
-                (of(super::Kind::Space).rev().chain(of(super::Kind::Tab)).collect(), false)
+                (s.held.iter().rev().map(|h| h.id.clone()).collect(), false)
             });
-            assert_eq!(toast, format!("held-toast:{}", ids[0]), "the toast is the first one's, so its return closes it");
+            assert_eq!(toast, format!("held-toast:{}", super::batch_toast(&ids[0])));
+            // One comes back on its own from the list: the Undo for the rest stays.
+            let out = this.run_as("held.reopen", json!({ "id": ids[0] }), true, window, cx);
+            assert!(out.get("error").is_none(), "{out}");
+            assert_eq!(toasts(this), 1);
+            this.model.select_tab("t0");
             let out = this.run_as("held.reopen", json!({ "ids": ids }), true, window, cx);
             assert!(out.get("error").is_none(), "{out}");
             assert_eq!(order(this), before, "every space and tab is where it was");
             assert_eq!(toasts(this), 0);
+            assert_eq!((this.model.active.as_deref(), this.model.space("s3").unwrap().active.as_deref()), (Some("s3"), Some("t0")), "the person stays where they were");
             let out = this.run_as("held.reopen", json!({ "ids": ids }), true, window, cx);
             assert!(out.get("error").is_some(), "a second undo has nothing to do");
         });
