@@ -48,6 +48,8 @@ const DIR = "astrolabe";
 const FILE = "projects.json";
 const SHIPPED = ["projects.schema.json", "projects.sample.json"];
 const STACK = "work-main";
+// Whether the person closed Home's tab (astrolabe-tabs/screens.js reads it). Launch lands on Home, so it opens then.
+const HOME_CLOSED = "astrolabe-projects.home_closed";
 // The first look waits this long after start (as outside-agents), which also
 // keeps a window still loading its spaces from flashing first-open.
 const START_MS = 2000;
@@ -127,8 +129,9 @@ function commandOf(text) {
   }
   // The home view (CAM-2799): "home" shows it and holds it until the person picks a pane or
   // tab; "main" lets go and shows the tabs.
+  // "home_close" is the ✕ on Home's tab: it takes the tab off the row, and shows the tabs.
   // "other" picks a folder to add; "reopen" opens the last session's folder. Home's links send both.
-  if (s === "home" || s === "main" || s === "other" || s === "reopen") return { action: s };
+  if (s === "home" || s === "home_close" || s === "main" || s === "other" || s === "reopen") return { action: s };
   if (!s.startsWith("start:")) return null;
   const c = startCommand(s.slice("start:".length));
   return c && { action: "start", ...c };
@@ -236,6 +239,7 @@ export default class Projects extends View {
     this.order = []; // the names as they stood, removed ones included
     this.started = Date.now();
     this.noTabTicks = 0;
+    setShared(HOME_CLOSED, false);
     this.held = undefined; // the focus the home view was held at (undefined: not looked yet; null: let go)
     this.pending = null; // {wanted, at, tries}: moves that may not have taken yet
     cx.spawn(async () => {
@@ -466,6 +470,7 @@ export default class Projects extends View {
     if (!want || stack.active === want) this.asked = null;
     if (want && stack.active !== want && this.asked !== ask) {
       this.asked = ask;
+      if (want === "first-open") setShared(HOME_CLOSED, false);
       run("layout.select", { stack: STACK, child: want });
     }
   }
@@ -503,7 +508,7 @@ export default class Projects extends View {
     if (stack && stack.active !== child) run("layout.select", { stack: STACK, child });
   }
 
-  // astrolabe-projects.<command>: home, main, other, reopen, open:<name>, remove:<name>, restore:<name>, start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
+  // astrolabe-projects.<command>: home, home_close, main, other, reopen, open:<name>, remove:<name>, restore:<name>, start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
   // capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model> and clip:<name>:<grant>:<shown>:<check>.
   async command(text) {
     const c = commandOf(text);
@@ -514,7 +519,9 @@ export default class Projects extends View {
     else if (c?.action === "open") { this.held = null; this.openNamed(c.name); }
     else if (c?.action === "remove") await this.removeNamed(c.name);
     else if (c?.action === "restore") await this.restoreNamed(c.name);
-    else if (c?.action === "home") { this.held = HOLD_NEXT; this.show("first-open"); }
+    else if (c?.action === "home") { this.held = HOLD_NEXT; setShared(HOME_CLOSED, false); this.show("first-open"); }
+    // With no tab to go back to Home stays: it is all there is.
+    else if (c?.action === "home_close") { if (anyTab(spaces() ?? [])) { this.held = null; setShared(HOME_CLOSED, true); this.show("main"); } }
     else if (c?.action === "main") { this.held = null; if (anyTab(spaces() ?? [])) this.show("main"); }
     else if (c?.action === "other") void this.other(); // the folder picker may stay open: no command waits for it
     else if (c?.action === "reopen") this.reopen(this.last);

@@ -1613,6 +1613,34 @@ test("home: at most ROWS_MAX rows, the rest counted", () => {
   expect([alpha.rows.length, alpha.more]).toEqual([H.ROWS_MAX, 2]);
 });
 
+test("home: closing its tab shows the tabs and keeps it off the row until Home is asked for", async () => {
+  const CLOSED = "astrolabe-projects.home_closed";
+  let lay: any = astro("first-open");
+  let sp: any[] = [];
+  const foc = { space: "s1", tab: "t1", pane: "p1" };
+  const h = await harness({ layout: () => lay, spaces: () => sp, focused: () => foc });
+  const v = h.background();
+  // No tab to go back to: Home stays.
+  await v.command("home_close");
+  expect([h.calls, h.store[CLOSED]]).toEqual([[], undefined]);
+  sp = [sp_("s1", "/x", ["t1"])];
+  await v.command("home_close");
+  expect([h.calls.at(-1), h.store[CLOSED]]).toEqual([["layout.select", { stack: "work-main", child: "main" }], true]);
+  // It let go, so the next look leaves the tabs up.
+  lay = astro("main");
+  const n = h.calls.length;
+  v.stackTick();
+  expect([h.calls.length, h.store[CLOSED]]).toEqual([n, true]);
+  await v.command("home");
+  expect([h.calls.at(-1), h.store[CLOSED]]).toEqual([["layout.select", { stack: "work-main", child: "first-open" }], false]);
+  // Closed, then the last tab goes: Home comes up by itself, as an open tab.
+  await v.command("main");
+  h.store[CLOSED] = true;
+  sp = [];
+  v.stackTick(); v.stackTick();
+  expect([h.calls.at(-1), h.store[CLOSED]]).toEqual([["layout.select", { stack: "work-main", child: "first-open" }], false]);
+});
+
 test("home: launch holds only on the astrolabe layout, waits for a focus, and Home holds at the next one", async () => {
   let lay: any = astro("main", "menu");
   let foc: any = null;

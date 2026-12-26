@@ -694,7 +694,7 @@ step astrolabe-dark app.theme '{"name":"astrolabe-dark"}'
 step astrolabe-dark-state astrolabe-agents.view                                   # its sidebar By state, as the footer's button switches it
 setup astrolabe-agents.view
 step astrolabe-dark-home astrolabe-asks.open                                    # FORK(astrolabe-home): Home in this look: what needs you, the dial, the sky and the corgi
-setup astrolabe-projects.main
+step astrolabe-dark-home-closed astrolabe-projects.home_close                     # FORK(astrolabe-tabs): its tab gone from the row, the tabs back
 show_space_of "extra tab 6"
 step astrolabe-dark-tab-overflow tab.select "$tab_json"                           # CAM-2811: both fades and "N tabs" in this theme
 step astrolabe-dark-doc tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/$long\"}}"  # FORK(page-track): the doc along its line
