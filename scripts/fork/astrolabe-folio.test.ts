@@ -80,7 +80,7 @@ const SHELF = { items: [
 async function pane(files: Record<string, string>, { props = {}, noFolder = false }: any = {}) {
   const source = (await inlineForkImports(readFileSync(new URL("main.js", dir), "utf8"), dir))
     .replace(/^import .*;.*$/gm, "").replace(/^export default class/m, "class").replace(/^export /gm, "");
-  const words: string[] = [], ids: string[] = [], clicks = new Map<string, any>(), keys = new Map<string, any>(), ran: any[] = [], later: any[] = [];
+  const words: string[] = [], ids: string[] = [], clicks = new Map<string, any>(), keys = new Map<string, any>(), ran: any[] = [], later: any[] = [], every: any[] = [];
   const el = (): any => {
     let id = "";
     const self: any = new Proxy(() => {}, { get: (_t, k) => {
@@ -94,7 +94,7 @@ async function pane(files: Record<string, string>, { props = {}, noFolder = fals
     } });
     return self;
   };
-  const cx: any = { notify() {}, stop_propagation() {}, spawn: (f: any) => f(cx), timer: { every() {}, after: (_ms: number, f: any) => { later.push(f); } } };
+  const cx: any = { notify() {}, stop_propagation() {}, spawn: (f: any) => f(cx), timer: { every: (ms: number, f: any) => { every.push([ms, f]); }, after: (_ms: number, f: any) => { later.push(f); } } };
   const box: any = { text: "", focused: 0, on(_n: string, f: any) { box.change = f; }, value: () => box.text, set_value(v: string) { box.text = v; }, focus() { box.focused += 1; } };
   const state = { noFolder }, pending = () => new Promise(() => {});
   const env: Record<string, unknown> = {
@@ -109,7 +109,7 @@ async function pane(files: Record<string, string>, { props = {}, noFolder = fals
   view.init({}, cx);
   const rest = () => new Promise((r) => setTimeout(r, 0));
   await rest();
-  return { view, ago, cx, words, ids, clicks, keys, ran, later, box, state, rest, draw: () => { words.length = 0; ids.length = 0; clicks.clear(); view.render(); } };
+  return { view, ago, cx, words, ids, clicks, keys, ran, later, every, box, state, rest, draw: () => { words.length = 0; ids.length = 0; clicks.clear(); view.render(); } };
 }
 const FILES = { "index.json": JSON.stringify(SHELF), "wait.md": "# Why the helper waits\n\nThe list.", "crew.md": "North: 14." };
 
@@ -180,6 +180,15 @@ test("folio: a shelf with no folder yet fills once the first piece is published"
   expect(p.words).toContain("Nothing on the shelf yet");
   Object.assign(files, FILES); p.state.noFolder = false;
   await p.later.at(-1)(p.cx); await p.rest(); p.draw();
+  expect(p.ids).toContain("folio-item-wait");
+});
+
+test("folio: a piece the folder watch missed shows within a minute", async () => {
+  const files: Record<string, string> = {}, p = await pane(files);
+  p.draw(); expect(p.words).toContain("Nothing on the shelf yet");
+  Object.assign(files, FILES);
+  expect(p.every.map(([ms]) => ms)).toContain(60_000);
+  await p.every.find(([ms]) => ms === 60_000)[1](p.cx); p.draw();
   expect(p.ids).toContain("folio-item-wait");
 });
 

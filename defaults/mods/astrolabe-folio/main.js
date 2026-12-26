@@ -65,7 +65,7 @@ export default class Folio extends View {
     if (checking()) return;
     this.reload(cx);
     this.follow(cx);
-    cx.timer.every(60_000, (cx) => cx.notify()); // so "8 min ago" keeps up
+    cx.timer.every(60_000, (cx) => this.reload(cx)); // keeps "8 min ago" right, and finds what the watch missed
   }
 
   async reload(cx) {
@@ -137,7 +137,6 @@ export default class Folio extends View {
         }
       } catch {
         // The folder comes with the first piece an agent publishes, so look again until it is there.
-        // Watch first: a piece published between the two would otherwise go unseen.
         cx.timer.after(NO_FOLDER_MS, (cx) => { this.follow(cx); return this.reload(cx); });
       }
     });
