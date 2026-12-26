@@ -429,7 +429,7 @@ Changed 2026-12-11 (polish pass, item 7, second batch): the sidebar (`astrolabe-
 Added 2026-12-26: every `tokens.js` has one way to ask what fits a pane's width. `widthClass` gives narrow, medium or wide (cuts at 560 and 900 px), `reaches` answers for one cut and `widthFits` for a pane's own set. Each cut holds until the width is 8 px past it either way, so dragging a divider near one doesn't flip the layout; the Doc pane had this alone (CAM-3211) and its copy is gone.
 
 - Usage, Diff, Files, Work queue, Studio, Decisions, the Browser pane's page tabs and the browser bar ask through it.
-- New at a narrow width: the Diff pane puts its files above the lines (under 400 px, the astrolabe look only), the Folio pane shows the shelf or the preview with a ←, the Files pane's open file keeps its name and its links in view, and the Usage pane has shallower sides and a smaller dial.
+- New at a narrow width: the Diff pane puts its files above the lines (under 400 px, the astrolabe look only) and wraps its row of ranges, the Folio pane shows the shelf or the preview with a ←, the Files pane's open file keeps its name and its links in view, and the Usage pane has shallower sides and a smaller dial.
 - The Doc pane's width is now divided by the app's zoom, as the other panes' is.
 - The sidebar's 160 px rail stays upstream's rule.
 - Seams: none new. `decisions` gets a copy of `tokens.js`.

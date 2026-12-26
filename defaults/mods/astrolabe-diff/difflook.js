@@ -19,7 +19,7 @@ function tabs(t, { mode, hasPr, onMode }) {
     .when(mode === key, (el) => el.bg(t.raised).font_semibold().text_color(t.foreground))
     .when(mode !== key, (el) => el.text_color(t.dim).hover(liftText(t)).active(sink))
     .on_click((_e, cx) => onMode(key, cx)).child(key === "whole" && !hasPr ? "Whole branch" : LABEL[key]);
-  return h_flex().id("diff-modes").flex_none().px(8).py(8).gap(2).overflow_x_scroll().border_b(1).border_color(t.border).children(Object.keys(LABEL).map(tab));
+  return h_flex().id("diff-modes").flex_none().px(8).py(8).gap(2).flex_wrap().border_b(1).border_color(t.border).children(Object.keys(LABEL).map(tab));
 }
 
 // The commits, oldest first. A click reviews that one alone.
