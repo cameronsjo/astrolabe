@@ -128,6 +128,32 @@ test("astrolabe-doc: the narrow outline menu scrolls inside its box, so the box 
   expect(has(path.at(-2)!, "overflow_y_scrollbar")).toBe(false);
 });
 
+test("astrolabe-doc: the zoom bar sits over the text in Read, in every width, and says who picked the words once some are left out", async () => {
+  for (const layout of ["wide", "medium", "narrow"]) {
+    const { view } = await pane(["/r/a.md"], 0, layout);
+    const bar = () => { const at = trail(view.render({}), "doc-bar"); return at && at.at(-1)!; };
+    const find = (id: string) => trail(bar(), id);
+    expect(["Full", "Brief", "Points", "Outline"].every((name) => find(`doc-level-${name}`)), layout).toBe(true);
+    expect([find("doc-picks-claude"), find("doc-fold")]).toEqual([null, null]);
+    const at = view.render({}).kids; // over the row that holds the text, never inside it
+    expect(at.findIndex((k: any) => k.key === "doc-bar")).toBe(at.length - 2);
+    Object.assign(view, { folded: { shown: 40, total: 200, level: 3 }, level: 3 });
+    expect(find("doc-fold")!.at(-1)!.kids[0]).toStartWith("40 of 200");
+    expect(Boolean(find("doc-picks-first") && find("doc-picks-claude"))).toBe(true);
+    Object.assign(view, { mode: "Edit", editor: {}, folded: null });
+    expect(bar()).toBeNull();
+  }
+});
+
+test("astrolabe-doc: word colors and stock phrases show only at Full", async () => {
+  const { view } = await pane(["/r/a.md"], 0, "wide"), look = view.look();
+  view.look = () => ({ ...look, words: true, kinds: ["verb"], stock: true });
+  const drawn = () => trail(view.reader({ ansi1: "#f00", ansi4: "#00f" }), "doc-text")!.at(-1)!.calls.map((c: any[]) => c[0]).filter((n: string) => n === "word_color" || n === "mark_phrases");
+  expect(new Set(drawn())).toEqual(new Set(["word_color", "mark_phrases"]));
+  view.folded = { shown: 40, total: 200, level: 2 };
+  expect(drawn()).toEqual([]);
+});
+
 // FORK(page-track)
 test("astrolabe-doc: the text runs along a line only on a theme with the look", async () => {
   const { view } = await pane(["/r/a.md"], 0, "wide");
@@ -136,11 +162,6 @@ test("astrolabe-doc: the text runs along a line only on a theme with the look", 
   const text = (t: any) => trail(view.reader(t), "doc-text")!.at(-1)!;
   expect(text(plain).calls.some((c: any[]) => c[0] === "page_track")).toBe(false);
   expect(has(text(skin), "page_track", "#d79aa3", "#fff", "#000", "Bodoni Moda", "#b8cad4", 13)).toBe(true);
-  // The line under folded text starts where the text does.
-  view.folded = { shown: 40, total: 200, level: 2 };
-  expect(has(trail(view.reader(plain), "doc-fold")!.at(-1)!, "pl", 48)).toBe(false);
-  expect(has(trail(view.reader(skin), "doc-fold")!.at(-1)!, "pl", 48)).toBe(true);
-  view.folded = null;
   // Big headings scale the track's own titles, which no fixed size then replaces.
   const chosen = view.look();
   view.look = () => ({ ...chosen, head: "Big" });
