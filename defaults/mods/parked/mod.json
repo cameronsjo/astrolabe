@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Parked terminals", "overlay": { "kind": "dialog", "width": 560, "height": 400 } }
+{ "place": "none", "title": "Parked terminals", "overlay": { "kind": "popup", "width": 1, "height": 1, "frame": "none" } }

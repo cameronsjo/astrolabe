@@ -38,7 +38,7 @@ async function pane(theme: any) {
     } });
     return self;
   };
-  const cx: any = { notify() {}, spawn: (f: any) => f(cx), timer: { every() {} } };
+  const cx: any = { notify() {}, spawn: (f: any) => f(cx), timer: { every() {}, after() {} } };
   const env: Record<string, unknown> = {
     View: class {}, div: el, svg: el, canvas: el, v_flex: el, h_flex: el, agents: () => AGENTS, appHome: () => "/h", checking: () => true, copyId: () => 1, nextCommand: () => new Promise(() => {}), ...run(ran), focused: () => ({ space: "s1" }),
     props: () => ({ folder: "/r/app" }), readTextFile: async () => answers.setup ?? null, run: (c: string, a: any) => { ran.push([c, a]); }, settings: () => ({ zoom: 1, font_family: "Mono" }), shared: () => null, theme: () => theme,
@@ -65,7 +65,7 @@ test("queue look: a divider dragged at a cut doesn't flip the rows", async () =>
 test("queue look: each state's tasks, and the way on from each", async () => {
   const p = await pane({ ...THEME, ...LOOK });
   p.view.width = 1180; p.draw();
-  for (const w of ["Two ready to start", "app, from Tracker", "All 5", "Ready 2", "In progress 2", "In review 1", "Needs you", "No agent here", "Open PR 7", "Write the spec first"]) expect(p.words).toContain(w);
+  for (const w of ["Two ready to start", "5 open · app, from Tracker", "All 5", "Ready 2", "In progress 2", "In review 1", "Needs you", "No agent here", "Open PR 7", "Write the spec first"]) expect(p.words).toContain(w);
   // A finished agent on a task in review doesn't make the task read as done.
   expect(p.words).not.toContain("Done");
   p.clicks.get("queue-row-A-3-agent")({}, p.cx);
@@ -83,6 +83,23 @@ test("queue look: each state's tasks, and the way on from each", async () => {
   expect(p.words).toContain("Nothing in review.");
 });
 
+test("queue: Start next hands Claude the first ready task that has a spec, and goes away when there is none", async () => {
+  const p = await pane({ ...THEME, ...LOOK });
+  const next = p.view.next();
+  expect([next.state, Boolean(next.needsSpec)]).toEqual(["ready", false]);
+  p.draw(); p.clicks.get("queue-next")({}, p.cx);
+  expect(p.ran[0][0]).toBe("tab.new");
+  // A double press starts one: the button rests, naming what it started.
+  p.clicks.get("queue-next")({}, p.cx);
+  const seen = p.ids.length; p.draw();
+  expect([p.ran.filter(([c]) => c === "tab.new").length, p.ids.slice(seen).includes("queue-next"), p.words.includes(`Started ${next.id}`)]).toEqual([1, false, true]);
+  // Never the same one twice, even when the tracker still calls it ready.
+  p.view.pause = null; p.view.handed.clear();
+  expect(p.view.next()?.id).not.toBe(next.id);
+  p.view.tasks = TASKS.filter((t: any) => t.state !== "ready"); p.draw();
+  expect(p.ids).not.toContain("queue-next");
+});
+
 test("queue look: status, a failed read and skipped tasks still show", async () => {
   const p = await pane({ ...THEME, ...LOOK });
   p.view.status = { text: "Started.", level: "info" }; p.view.dropped = 2;
@@ -94,7 +111,7 @@ test("queue look: status, a failed read and skipped tasks still show", async () 
 test("queue look: any other theme, and a pane with no tracker yet, draw as before", async () => {
   const p = await pane(THEME);
   p.draw();
-  expect([p.words.includes("Work queue"), p.words.includes("Two ready to start")]).toEqual([true, false]);
+  expect([p.words.includes("5 open · app, from Tracker") && p.ids.includes("queue-chip-ready"), p.words.includes("Two ready to start")]).toEqual([true, false]);
   const bare = await pane({ ...THEME, ...LOOK });
   bare.view.tasks = null; bare.view.config = null; bare.view.missing = true; bare.draw();
   expect(bare.words).toContain("No tracker on this Mac yet.");
@@ -171,6 +188,7 @@ test("queue: one task, one worker, however the reads fall", async () => {
   expect(p.words).not.toContain("Factory didn't take it.");
   // No answer: Factory may have it, so no agent is offered until the tracker is read again.
   answers["make-it"] = { throws: "make-it took longer than 30s" };
+  p.view.went.clear();
   const late = p.clicks.get("queue-row-A-1-factory");
   late({}, p.cx); await rest(); p.draw();
   expect(p.words).toContain("Couldn't tell if Factory took it. Look there before you send it again.");
@@ -178,6 +196,7 @@ test("queue: one task, one worker, however the reads fall", async () => {
   const again = p.clicks.get("queue-factory-A-1-again");
   p.view.refresh(p.cx); await rest(); p.draw();
   expect(p.ids).toContain("queue-row-A-1-claude");
+  expect(p.view.next()?.id).not.toBe("A-1"); // Start next leaves one that may be taken to its row
   p.clicks.get("queue-row-A-1-claude")({}, p.cx); again({}, p.cx); await rest(); p.draw();
   expect(count("make-it")).toBe(3);
   expect(p.view.sends.of("A-1").state).toBe("ready");

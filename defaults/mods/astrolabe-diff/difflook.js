@@ -1,26 +1,17 @@
 // FORK(astrolabe-diff): the Diff pane when the theme names the look's colors (parts.js look): the
-// ways to review as tabs, the commits as stops on a line with a ring where you last looked, then the
-// files beside the open one's lines. It draws what main.js hands it and runs only the callbacks it is
+// commits as stops on a line with a ring where you last looked, then the files beside the open one's
+// lines, under the two rows main.js makes. It draws what main.js hands it and runs only the callbacks it is
 // given; the lines, the notes' rules and Merge are main.js's.
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar } from "gpui-base";
-import { TEXT, RADIUS, brighten, dimMore, lift, liftText, sink } from "./tokens.js";
+import { TEXT, RADIUS, brighten, dimMore, lift, sink } from "./tokens.js";
 import { STOP_W, stopsOf } from "./stops.js";
 
-const LABEL = { whole: "Whole PR", since: "Since you looked", commits: "One commit" };
 const NAV_W = 200, NAV_MIN = 120, NAV_H = 132;
 
 // The bottom row's words when it has nothing else to say.
 export const checkWords = (pr) => (pr?.state === "OPEN" ? { green: "Checks passed", failing: "Checks failed", pending: "Checks running" }[pr.checks] ?? "" : "");
-
-function tabs(t, { mode, hasPr, onMode }) {
-  const tab = (key) => div().id(`mode-${key}`).flex_none().h(32).px(12).flex().items_center().rounded(RADIUS.control).cursor_pointer()
-    .when(mode === key, (el) => el.bg(t.raised).font_semibold().text_color(t.foreground))
-    .when(mode !== key, (el) => el.text_color(t.dim).hover(liftText(t)).active(sink))
-    .on_click((_e, cx) => onMode(key, cx)).child(key === "whole" && !hasPr ? "Whole branch" : LABEL[key]);
-  return h_flex().id("diff-modes").flex_none().px(8).py(8).gap(2).flex_wrap().border_b(1).border_color(t.border).children(Object.keys(LABEL).map(tab));
-}
 
 // The commits, oldest first. A click reviews that one alone.
 //   capped: older commits were not read, so the count before the line is a floor.
@@ -74,15 +65,12 @@ export const noteBox = (t, id, where, body, actions) => h_flex().id(id).flex_non
   .children(actions);
 
 // The whole pane.
-//   title, subtitle: the work on review. code: the open file's lines. notes: elements, or none.
+//   rows: the two at the top (main.js). code: the open file's lines. notes: elements, or none.
 //   bar: the bottom row. show(path): its hidden characters written out. beside: whether the files
 //   have room beside the lines; without it they are a short list above them.
-export function diffLook(t, { title, subtitle, path, code, notes, bar, mono, show, beside = true, ...rest }) {
+export function diffLook(t, { rows, path, code, notes, bar, mono, show, beside = true, ...rest }) {
   return v_flex().size_full().min_h(0)
-    .child(h_flex().h(40).flex_none().px(16).gap(12).items_center().border_b(1).border_color(t.border)
-      .child(div().flex_shrink(1).min_w(0).max_w(420).truncate().font_semibold().child(title))
-      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(subtitle)))
-    .child(tabs(t, rest))
+    .children(rows)
     .children([commitLine(t, rest)].filter(Boolean))
     .child((beside ? h_flex() : v_flex()).flex_1().min_h(0)
       .child(fileList(t, { ...rest, open: path, mono, show, beside }))

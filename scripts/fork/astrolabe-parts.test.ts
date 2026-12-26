@@ -49,6 +49,18 @@ test("look: the app's mark opens Home beside upstream's search field, only on a 
   expect(withView(skin, settings)).toBe(settings);
 });
 
+test("toolbar: every pane with the two rows holds the same bytes, and the app gives it no header", async () => {
+  const canonical = await readFile(new URL("astrolabe-doc/toolbar.js", mods), "utf8"), own: string[] = [];
+  for (const m of await readdir(mods)) {
+    const copy = await readFile(new URL(`${m}/toolbar.js`, mods), "utf8").catch(() => null);
+    if (copy === null) continue;
+    own.push(m);
+    expect(copy, `${m}/toolbar.js`).toBe(canonical);
+  }
+  const rust = await readFile(new URL("../../src/window/fork_browser.rs", mods), "utf8");
+  expect([...rust.match(/const OWN_HEAD[^=]*= \[([^\]]*)\]/)![1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort()).toEqual(own.sort());
+});
+
 test("parts: every copy is the same bytes", async () => {
   const canonical = await readFile(new URL("astrolabe-agents/parts.js", mods), "utf8");
   let copies = 0;
