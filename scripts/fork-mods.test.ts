@@ -5823,8 +5823,8 @@ test("park-pane's popup closed before the park settles still toasts its Undo, on
 test("park-pane closes a shell nobody used, parks a used one without a notice, and tells about the rest", async () => {
   const zsh = { address: "t1", pid: 7, name: "", status: null, program: { shell: true }, foreground: { pid: 7, argv: ["-zsh"] } };
   const go = async (over: any = {}) => {
-    const { term = zsh, text = "\n~/code \n❯ \n\n", ps = " 1\n 1\n 42\n", during = () => {}, code = 0 } = over;
-    const world: any = { panes: [{ pane: "p1", tab: "tb1", terminal: "t1", name: "zsh" }], focus: "p1", terms: [term, ...(over.more ?? [])] };
+    const { term = zsh, text = "\n~/code \n❯ \n\n", ps = " 1\n 1\n 42\n", pane = "zsh", during = () => {}, code = 0 } = over;
+    const world: any = { panes: [{ pane: "p1", tab: "tb1", terminal: "t1", name: pane }], focus: "p1", terms: [term, ...(over.more ?? [])] };
     const calls: any[] = [], notes: any[] = [], tasks: Promise<unknown>[] = [];
     let closed = 0;
     const { ParkPane } = await load("park-pane", ["ParkPane"], {
@@ -5853,6 +5853,8 @@ test("park-pane closes a shell nobody used, parks a used one without a notice, a
   for (const term of [{ ...zsh, name: "deploys" }, { ...zsh, foreground: { pid: 9, argv: ["bun", "dev"] } }, { ...zsh, foreground: { pid: 7, argv: ["bash", "x.sh"] } },
     { ...zsh, foreground: { pid: 7, argv: ["sh", "-c", "x"] } }, { ...zsh, status: "idle" }, { ...zsh, labels: { "herdr.pinned": "1" } }]) expect(await go({ term })).toEqual(told);
   expect(await go({ more: [{ address: "t2", parent: "t1" }] })).toEqual(told);
+  // A pane with no title says the program, never the terminal's id.
+  expect((await go({ pane: "", term: { ...zsh, program: { name: "sleep" }, foreground: { pid: 9, argv: ["sleep", "9"] } } })).notes).toEqual(["Parked sleep"]);
   // Something started, or another pane took the focus, while it was read.
   expect(await go({ during: (w: any) => { w.terms = [{ ...zsh, foreground: { pid: 9, argv: ["vim"] } }]; } })).toEqual(told);
   expect(await go({ during: (w: any) => { w.focus = "p2"; } })).toEqual({ calls: [], notes: [] });

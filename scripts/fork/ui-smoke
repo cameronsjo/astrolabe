@@ -548,7 +548,7 @@ step browser-profiles mod.open '{"name":"browser-profiles"}'
 close_overlays
 # FORK(parked-end): parking a shell nobody used closes it, so the Parked tab lists the server alone.
 # Its buttons show under the pointer, and End asks in the row's place.
-setup tab.new "{\"name\":\"scratch\",\"folder\":\"$beta\",\"argv\":[\"bash\"]}"
+setup tab.new "{\"name\":\"scratch\",\"folder\":\"$beta\"}"  # with an argv the app runs it inside a shell of its own
 sleep "$settle"
 setup mod.open '{"name":"park-pane"}'
 sleep 2
