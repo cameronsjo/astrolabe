@@ -14,7 +14,7 @@ use super::*;
 /// Other (folded by hand, s2): tab `queue` holds a blocked agent (`o1`, asking
 /// permission) and an idle one (`o2`), tab `kept` a pinned one (`p1`).
 /// `d1` has a blocked helper `h1` and a working helper `h2`, neither with a
-/// pane; `z1` is a live terminal no pane shows. All three are parked.
+/// pane; `z1` is a live terminal no pane shows. All three are parked, which Home lists.
 fn tree_scene(cx: &mut TestAppContext, outside: &str, width: u32) -> String {
     tree_scene_in(cx, outside, width, None)
 }
@@ -132,8 +132,8 @@ fn the_sidebar_tree_draws_projects_tab_groups_and_agents(cx: &mut TestAppContext
     assert!(node(&tree, "needs-o1").contains("\"Needs you\""), "{tree}");
     // The working helper folds into a count; the blocked one keeps its own row.
     assert!(tree.contains("fold-d1") && !tree.contains("sub-h2"), "{tree}");
-    // Parked: h1, h2 and z1.
-    assert!(node(&tree, "parked-row").contains("\"3\""), "{tree}");
+    // What is parked lists on Home, not here.
+    assert!(!tree.contains("parked-row"), "{tree}");
     // A pinned row carries the pin mark (Cameron, 2026-12-09); no pin button (CAM-2610), no + button, no sort button.
     assert!(node(&tree, "ag-p1").contains("pin.svg") && !node(&tree, "ag-o1").contains("pin.svg"), "{tree}");
     for gone in ["pin-", "plus.svg", "ag-sort", "sec-"] {
@@ -167,7 +167,7 @@ fn the_sidebar_rail_numbers_agents_in_tree_order(cx: &mut TestAppContext) {
     for pair in order.windows(2) {
         assert!(at(&rail, pair[0]) < at(&rail, pair[1]), "{} before {}: {rail}", pair[0], pair[1]);
     }
-    assert!(!rail.contains("proj-") && !rail.contains("parked-row"), "{rail}");
+    assert!(!rail.contains("proj-"), "{rail}");
     // CAM-2592: d1's helper h1 has no pane and is blocked; the rail draws no helper rows, so d1 takes the mark.
     assert!(node(&rail, "ag-d1").contains("\"!\""), "{rail}");
     assert!(rail.contains("\"»\""), "{rail}");

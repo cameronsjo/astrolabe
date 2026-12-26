@@ -10,7 +10,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input } from "gpui-base";
 import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines, keys, home, nextCommand } from "herdr";
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
-import { buildTree, urgencyList, runCounts, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, withUnder, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, chatText, updateState, PICKS_KEY, livePicks, clickPicks, machineOfTab } from "./tree.js";
+import { buildTree, urgencyList, runCounts, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, assignColors, projectMark, withUnder, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, chatText, updateState, PICKS_KEY, livePicks, clickPicks, machineOfTab } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
 import { TEXT, RADIUS, calm, lift, liftText, brighten, sink, dim, dimMore } from "./tokens.js";
 import { look, projectHue, star, statusMark, stepLine } from "./parts.js"; // FORK(astrolabe-parts)
@@ -1190,9 +1190,6 @@ export default class Agents extends View {
       this.scroll.scroll_to_item(shownAt);
     }
 
-    const parked = collapsed ? 0 : parkedCount(all, panes(), shared("parked-end.ending"));
-    const tray = shared("astrolabe.asks.open"); // the tray these rows open (astrolabe-asks): its row is lit
-    const parkedOpen = Boolean(tray?.id) && tray.tab === "parked";
     // FORK(update-line): a waiting build's "Quit to update" runs the pill's Restart (app.update);
     // "What's new" opens the notes and clears the line.
     const update = updateState(shared("fork.updated"), shared("fork.update_ready"), layoutOptions());
@@ -1294,38 +1291,9 @@ export default class Agents extends View {
           .when(inSight.length > 0, (strip) => strip.child(button("picks-actions", () => batchMenu(inSight[0])).child("Actions…")))
           .child(button("picks-clear", (_e, cx) => clearPicks(cx)).child("Clear")));
       })
-      // Ended agents aren't counted, but the row still leads to them.
-      .when(!skin && !collapsed && (parked > 0 || (shared("parked-end.ended") ?? []).length > 0), (el) => el.child(
-        h_flex()
-          .id("parked-row")
-          .mx(8)
-          .mb(4)
-          .px(8)
-          .h(28)
-          .flex_none()
-          .rounded(RADIUS.card)
-          .items_center()
-          .gap(8)
-          .border_t(1)
-          .border_color(t.border)
-          .text_size(TEXT.meta)
-          .text_color(t.muted)
-          .cursor_pointer()
-          .hover(liftText(t)).active(sink)
-          .on_click(() => go({ kind: "parked" }))
-          .child(div().flex_1().child("Parked"))
-          .when(parked > 0, (row) => row.child(div().text_size(TEXT.meta).text_color(t.dim).child(String(parked)))),
-      ))
       .when(Boolean(update), (el) => el.child(collapsed ? updateDot(t, update, updateAct) : updateLine(t, update, updateAct)))
-      .when(Boolean(skin) && !collapsed, (el) => el
-        // Parked is the row above Needs you (astrolabe-asks) and drawn as it is, always there: the two
-        // are the sidebar's foot, under one line.
-        .child(div().mx(8).h(1).flex_none().bg(t.border))
-        .child(h_flex().id("parked-row").mx(8).mt(4).mb(2).px(8).h(34).flex_none().rounded(RADIUS.card).items_center().gap(8).text_color(t.foreground)
-          .cursor_pointer().when(parkedOpen, (row) => row.bg(t.selected)).hover(lift(t)).active(sink)
-          .on_click(() => go({ kind: "parked" }))
-          .child(div().flex_1().child("Parked"))
-          .when(parked > 0, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(String(parked))))))
+      // The line over the sidebar's foot: the Needs you row under it is astrolabe-asks'.
+      .when(Boolean(skin) && !collapsed, (el) => el.child(div().mx(8).h(1).flex_none().bg(t.border)))
       .when(collapsed, (el) =>
         el.child(
           h_flex()

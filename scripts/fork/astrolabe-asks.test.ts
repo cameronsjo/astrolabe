@@ -115,12 +115,12 @@ test("astrolabe-asks: what is blocking comes first, and what can wait folds into
   // Counted: only what something is stopped on.
   expect(R.countRows(raw, now)).toBe(1);
   expect(R.listedRows(raw, now)).toBe(1 + yours.length);
-  expect(R.laterLine(later)).toBe("2 can wait, 2 are over 2 weeks old");
-  expect(R.laterLine(later.slice(0, 1))).toBe("1 is over 2 weeks old");
+  expect(R.laterLine(later)).toBe("2 optional, 2 over 2 weeks old");
+  expect(R.laterLine(later.slice(0, 1))).toBe("1 over 2 weeks old");
   // Two weeks to the minute still counts; a row with no time never folds for its age.
   expect(R.arrange(R.asksFrom([ask(1, "soon", 14)]), now).yours.length).toBe(1);
   expect(R.arrange(R.asksFrom([{ ...ask(1, "soon", 1), at: "" }]), now).yours.length).toBe(1);
-  expect([R.restLine(0), R.restLine(10)]).toEqual(["", "10 to look at"]);
+  expect([R.restLine(0), R.restLine(10)]).toEqual(["", "10 can wait"]);
   // A PR row's time is the last sweep, so an old sweep never folds the PRs it found.
   expect(R.arrange(R.asksFrom([pr(1, { at: ago(15) })]), now)).toMatchObject({ yours: [{ kind: "pr" }], later: [] });
   expect(R.arrange(undefined, now)).toEqual({ blocking: [], yours: [], later: [] });
@@ -224,9 +224,9 @@ test("astrolabe-asks: its copies, its commands, and where the tray and the scrip
   expect(copyRole({ overlay: "o3" })).toBe("panel");
   expect(copyRole({ overlay: "o4", part: "script", name: "17-a.sh" })).toBe("script");
   expect(copyRole({ part: "row" })).toBe("row");
-  expect(copyRole({ part: "dock" })).toBe("dock");
-  // An overlay is never the dock, whatever part it names.
-  expect(copyRole({ overlay: "o5", part: "dock" })).toBe("panel");
+  expect(copyRole({ part: "home" })).toBe("home");
+  // An overlay is never Home, whatever part it names.
+  expect(copyRole({ overlay: "o5", part: "home" })).toBe("panel");
   expect(commandAction("open")).toBe("open");
   expect(commandAction("refresh:x")).toBe("refresh");
   // show opens and never closes (the oldest-ask jump); it has no palette entry.
@@ -297,6 +297,7 @@ test("astrolabe-asks: an approval is drawn only as the native card, named by id,
   expect(src).toContain("approvalCard(a.id)");
   expect(src.match(/approvalCard\(/g)?.length).toBe(1);
   const tray = await readFile(here("mods/astrolabe-asks/tray.js"), "utf8");
+  for (const f of ["homeview.js", "homelook.js", "home.js"]) expect(await readFile(here(`mods/astrolabe-asks/${f}`), "utf8"), f).not.toMatch(/approvalCard|herdr-native|askAnswer|reviewAnswer|(?<!\.)\bexec\(|\bhc\(/);
   expect(tray).not.toMatch(/approvalCard|herdr-native|askAnswer|reviewAnswer|\bexec\(|\bhc\(/);
   // Each one is drawn whole, before any row, whatever is open.
   expect(tray.indexOf("for (const a of relay.approvals) add(this.view.approval(a));")).toBeGreaterThan(0);
@@ -669,8 +670,8 @@ test("astrolabe-asks: the background copy publishes the panel's own count, and t
 test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait, never 'Nothing needs you' under a count", async () => {
   const runs: unknown[] = [];
   const toasts: unknown[] = [];
-  let tree: any = { id: "root", children: [{ id: "asks-dock", content: { mod: "astrolabe-asks" } }] };
-  // Nothing is stopped, two rows are listed: "2 to look at" on the sidebar.
+  let tree: any = { id: "root", children: [{ id: "asks", content: { mod: "astrolabe-asks" } }] };
+  // Nothing is stopped, two rows are listed: "2 can wait" on the sidebar.
   const asks = { count: 0, listed: 2 };
   let waitingNow: any[] = [];
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
@@ -829,10 +830,10 @@ test("review items: keys can't collide, a shared folder names no agent, a stuck 
 
 test("review items: what can time out is listed first and never folds, and files open untrusted", async () => {
   const src = await readFile(here("mods/astrolabe-asks/main.js"), "utf8");
-  // Relay approvals and blocking cards come before everything else, and only `later` folds.
-  expect(src).toContain("for (const a of relay.approvals) out.push(");
-  const list = src.slice(src.indexOf("const list = ["), src.indexOf("this.askAt = this.asking"));
-  const order = ["this.reviewCard(t, r)", "this.relayEls(", "waiting.map(", "blocking.map(rowOf)", "...rest", "this.laterEl(", "this.later ? later.map(rowOf)"].map((x) => list.indexOf(x));
+  const tray = await readFile(here("mods/astrolabe-asks/tray.js"), "utf8");
+  // What waits comes before everything else, and only `later` and Parked fold.
+  const needs = tray.slice(tray.indexOf("  needs(t, inbox, parked, above = 0) {"), tray.indexOf("  empty(t, says, more) {"));
+  const order = ["of relay.approvals) add(", "groups.hot.forEach(addItem)", "groups.rest.forEach(addItem)", "later.forEach(addItem)", "groups.changed.forEach(addItem)"].map((x) => needs.indexOf(x));
   expect(order).toEqual([...order].sort((a, b) => a - b));
   expect(Math.min(...order)).toBeGreaterThan(0);
   // A review file opens in the Doc pane with images and raw HTML off.
@@ -1041,4 +1042,33 @@ test("the tray opens on Parked over a script's detail, and only turns the page o
   expect(calls).toHaveLength(3);
   togglePanel("needs");
   expect(calls.at(-1)).toBe("close o2");
+});
+
+// Cameron 2026-12-26: one place for what needs you, on Home; the sidebar's row goes there and back.
+test("the Needs you row goes to Home and back; Parked opens its list there; a layout with no Home keeps the tray", async () => {
+  const store: Record<string, any> = {}, calls: string[] = [];
+  const stack = (active: string) => ({ id: "root", children: [{ id: "work-main", type: "stack", active, children: [{ id: "main" }, { id: "first-open" }] }] });
+  let tree: any = stack("main");
+  const { homeStack, homeInFront } = await import("../../defaults/mods/astrolabe-asks/homeview.js").catch(async () => {
+    const src = (await readFile(here("mods/astrolabe-asks/homeview.js"), "utf8"));
+    const body = src.slice(src.indexOf("export function homeStack"), src.indexOf("// By name through the background copy")).replace(/^export /gm, "");
+    return new Function(`${body}; return { homeStack, homeInFront };`)();
+  });
+  const { toggleNeeds } = await load("astrolabe-asks", ["toggleNeeds"], {
+    shared: (k: string) => store[k], setShared: (k: string, v: unknown) => { store[k] = v; }, settings: () => ({}), layout: () => tree,
+    openOverlay: () => { calls.push("tray"); return "o1"; }, closeOverlay: () => {}, run: (c: string) => { if (c !== "astrolabe-asks.refresh") calls.push(c); },
+    homeStack, homeInFront, TRAY_W: 1, TRAY_H: 1,
+  });
+  toggleNeeds();
+  tree = stack("first-open");
+  toggleNeeds();
+  toggleNeeds("needs", true); // a jump never leaves Home
+  expect(calls.splice(0)).toEqual(["astrolabe-projects.home", "astrolabe-projects.main", "astrolabe-projects.home"]);
+  expect(store["astrolabe.asks.parked"]).toBeUndefined();
+  toggleNeeds("parked");
+  expect(calls.splice(0)).toEqual(["astrolabe-projects.home"]);
+  expect(store["astrolabe.asks.parked"]).toBeGreaterThan(0);
+  tree = { id: "root", children: [] };
+  toggleNeeds("parked");
+  expect(calls).toEqual(["tray"]);
 });
