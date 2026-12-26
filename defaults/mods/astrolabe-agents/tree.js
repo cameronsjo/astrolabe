@@ -288,7 +288,7 @@ export function clickFor(node) {
     case "group": return node.id ? { command: "tab.select", args: { id: node.id } } : null;
     case "agent":
     case "chip": return node.pane ? { command: "pane.focus", args: { pane: node.pane } } : null;
-    case "parked": return { command: "mod.open", args: { name: "parked" } };
+    case "parked": return { command: "astrolabe-asks.parked", args: {} };
     default: return null;
   }
 }
@@ -311,17 +311,15 @@ export function chatActionFor(agent, terminals) {
   return { label: "Open in Chat", command: "tab.new", args: { mod: "astrolabe-session", props: { session } } };
 }
 
-// How many terminals the `parked` list holds: parked/main.js `parked()`'s own test, copied
-// (pinned equal by scripts/fork-mods.test.ts): on this computer, live, with no pane showing it.
+// How many terminals the tray's Parked tab lists as running: astrolabe-asks/parked.js `parkedRows`'s own
+// test, copied (pinned equal by scripts/fork-mods.test.ts): on this computer, live, with no pane showing
+// it. `ending`: shared `parked-end.ending`, the ones ended a moment ago that Undo can still keep.
 const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
 const local = (id) => !String(id).includes("/");
-// `ended`: shared `parked-end.ended`, the agents parked-end ended, which the list shows too
-// (parked/main.js `endedRows`). FORK(parked-end)
-export function parkedCount(terminals, panes, ended = []) {
+export function parkedCount(terminals, panes, ending = null) {
   const shown = new Set((Array.isArray(panes) ? panes : []).map((p) => p.terminal).filter(Boolean));
-  const live = (Array.isArray(terminals) ? terminals : []).filter((t) => (t.state ?? "live") === "live");
-  const gone = (Array.isArray(ended) ? ended : []).filter((r) => !live.some((t) => idOf(t) === r.terminal && (t.pid ?? null) === r.pid));
-  return live.filter((t) => idOf(t) && local(idOf(t)) && !shown.has(idOf(t))).length + gone.length;
+  return (Array.isArray(terminals) ? terminals : [])
+    .filter((t) => (t.state ?? "live") === "live" && idOf(t) && local(idOf(t)) && !shown.has(idOf(t)) && !ending?.[idOf(t)]).length;
 }
 
 // spaces.js rows()' upkeep of `space.colors`: a new space gets the least-used palette color

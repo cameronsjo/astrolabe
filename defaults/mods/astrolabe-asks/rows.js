@@ -321,7 +321,7 @@ export function recapLines(before, agents, now = Date.now(), crashed = null) {
       text = "Stopped.";
       go = "Go to";
     }
-    lines.push({ address: a.address, pane: a.pane ?? null, name: agentName(a), mark: markOf(a), status: a.status, text, wait, go });
+    lines.push({ address: a.address, pane: a.pane ?? null, name: agentName(a), mark: markOf(a), status: a.status, text, wait, go, at: since });
   }
   // An agent that was here when the person left, is gone now, and astrolabe-trouble counts as
   // crashed (its pane still there, two looks without it; CAM-2391). A closed pane or an
@@ -356,6 +356,7 @@ export function recapLine(l) {
     text: clean(l?.text, 80),
     wait: clean(l?.wait, 40),
     go: clean(l?.go, 12) || "Go to",
+    at: Number.isFinite(l?.at) && l.at > 0 ? l.at : null,
   };
 }
 
@@ -367,6 +368,12 @@ export function awayLabel(leftAt, backAt) {
   const span = Number(backAt) - Number(leftAt);
   const m = minutes(Number.isFinite(span) ? Math.max(0, span) : 0);
   return m < 120 ? `Since you left · ${m} min` : `Since you left · ${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+// The same stretch for the tray: "47m", "2h 10m".
+export function awaySpan(leftAt, backAt) {
+  const m = minutes(Math.max(0, Number(backAt) - Number(leftAt)) || 0);
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
 // ── Script detail (Linear CAM-2361) ──────────────────────────────────────────
@@ -642,9 +649,10 @@ export function waitingRows(state, spaceList = [], now = Date.now()) {
     const address = !pane && ADDRESS.test(String(o.address ?? "")) ? o.address : null;
     const reason = typeof o.reason === "string" && Object.hasOwn(REASON_LABELS, o.reason) ? o.reason : o.reason === "attention" ? "attention" : "";
     const at = Number.isFinite(o.since) && o.since > 0 && o.since <= now ? o.since : null;
-    const where = [clean(o.name, 40) || "agent", names.get(o.space) || "", at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
+    const who = [clean(o.name, 40) || "agent", names.get(o.space) || ""].filter(Boolean).join(" · ");
+    const where = [who, at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
     const open = pane ? { kind: "pane", pane } : address ? { kind: "pane", terminal: address } : null;
-    rows.push({ key: `agent-${rows.length}-${pane ?? address ?? "x"}`, kind: "agent", group: "agent", reason, label: REASON_LABELS[reason] ?? "Question", title: askedFor({ reason, attention: o.attention }), detail: where, at, open });
+    rows.push({ key: `agent-${rows.length}-${pane ?? address ?? "x"}`, kind: "agent", group: "agent", reason, label: REASON_LABELS[reason] ?? "Question", title: askedFor({ reason, attention: o.attention }), who, detail: where, at, open });
   }
   return rows;
 }
@@ -706,7 +714,7 @@ export function reviewRows(shared, names = new Map(), now = Date.now(), sent = n
     const detail = [who, why || (blocking && state === "open" && !clearing ? "the session waits for this" : ""), at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
     out.push({
       key, kind: "review", label: REVIEW_KINDS[o.kind],
-      title: clean(o.title, 120) || o.id, detail, at, state, blocking: blocking && state === "open",
+      title: clean(o.title, 120) || o.id, who, detail, at, state, blocking: blocking && state === "open",
       clearing,
       review: { dir: o.dir, id: o.id, terminal, waiting: o.waiting === true, kind: o.kind, file: absolute(o.file) ? o.file : null },
     });
