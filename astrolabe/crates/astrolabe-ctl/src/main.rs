@@ -11,11 +11,15 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 fn state_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("ASTROLABE_STATE_DIR") {
+    if let Some(dir) = std::env::var_os("ASTROLABE_STATE_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(dir);
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    PathBuf::from(home).join(".local/state/astrolabe")
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(mcp::passwd_home)
+        .unwrap_or_else(|| PathBuf::from("/"));
+    home.join(".local/state/astrolabe")
 }
 
 fn socket_path() -> PathBuf {

@@ -68,13 +68,12 @@ export function filterItems(items, kind = "all", query = "") {
   });
 }
 
-// Strip external/remote markdown images and raw HTML tags so inline previews never trigger network fetches.
+// Neutralize all markdown image markers (inline, reference, escaped, file://, angle-bracket)
+// by inserting a word joiner between `!` and `[` (mirroring `astrolabe-doc`).
+// Pair with `.raw_html(false)` on `TextView.markdown` so raw HTML never renders.
 export function sanitizePreviewMarkdown(md) {
   if (typeof md !== "string") return "";
-  return md
-    .replace(/!\[([^\]]*)\]\(\s*(?:https?:)?\/\/[^)]*\)/gi, "[image omitted: $1]")
-    .replace(/!\[([^\]]*)\]\(\s*data:[^)]*\)/gi, "[image omitted: $1]")
-    .replace(/<[^>]+>/g, "");
+  return md.replace(/!(?=\[)/g, "!\u2060");
 }
 
 export function openInDocArgs(folioDir, id, direction = "right") {

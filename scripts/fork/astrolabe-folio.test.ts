@@ -1,5 +1,6 @@
 // FORK(astrolabe-folio): unit tests for the pure Study Folio helpers.
 import { test, expect } from "bun:test";
+import { readFileSync } from "node:fs";
 import { isValidFolioId, parseIndex, filterItems, sanitizePreviewMarkdown, openInDocArgs } from "../../defaults/mods/astrolabe-folio/folio.js";
 
 test("astrolabe-folio: id validation rejects traversal and bad characters", () => {
@@ -40,13 +41,19 @@ test("astrolabe-folio: filterItems matches kind and text query across fields", (
   expect(filterItems(items, "all", "missing")).toEqual([]);
 });
 
-test("astrolabe-folio: sanitizePreviewMarkdown strips remote images, data URLs, and raw HTML", () => {
-  const out = sanitizePreviewMarkdown("Hi ![track](https://example.com/p.png) ![d](data:image/png;base64,AA) <script>alert(1)</script> **ok**");
-  expect(out).not.toContain("https://example.com");
-  expect(out).not.toContain("data:image");
-  expect(out).not.toContain("<script>");
-  expect(out).toContain("[image omitted: track]");
+test("astrolabe-folio: sanitizePreviewMarkdown neutralizes inline, reference, and local images", () => {
+  const input = "Hi ![track](https://example.com/p.png) ![ref][r] ![esc\\]x](file:///etc/passwd) ![angle](<https://evil.test/x>) **ok**";
+  const out = sanitizePreviewMarkdown(input);
+  expect(out).not.toContain("![");
+  expect(out.match(/!\u2060\[/g)?.length).toBe(4);
   expect(out).toContain("**ok**");
+});
+
+test("astrolabe-folio: main.js disables raw HTML and awaits FolderWatch directly", () => {
+  const src = readFileSync(new URL("../../defaults/mods/astrolabe-folio/main.js", import.meta.url), "utf8");
+  expect(src).toContain(".raw_html(false)");
+  expect(src).toContain("await this.watch");
+  expect(src).not.toContain("this.watch.next");
 });
 
 test("astrolabe-folio: openInDocArgs always marks untrusted true and rejects bad ids/paths", () => {

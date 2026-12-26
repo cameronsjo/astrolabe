@@ -58,11 +58,6 @@ Open upstream PRs the fork took before upstream merged them, each with `git cher
 
 ## Upstream syncs
 
-### Study Folio shelf, `astrolabe-ctl mcp`, and ACP project starts (`FORK(astrolabe-folio)`, `CAM-3631`)
-
-- Added 2026-12-25 (part of `CAM-3627`, `CAM-3631`, `CAM-3673`).
-- Adds the `study-folio` and `study-panes` stdio MCP servers inside `astrolabe-ctl` (`astrolabe-ctl mcp --role <folio|panes>`), `builtin_connectors` support in `acp-study.json`, optional `SessionEntry.node_id` / `LOCAL_NODE_ID` in `astrolabe-protocol`, `opt("preset")` on `session.start` (`src/commands.rs`, `defaults/AGENTS.md`, `defaults/COMMANDS.md`, `docs/commands.md`), Chat-only `"acp"` support in `astrolabe-projects` (`projects.js`, `projects.schema.json`, `defaults/frame/palette/fork.js`), and the `astrolabe-folio` shelf mod + `chip_folio` tab toggle (`defaults/mods/astrolabe-folio/`, `defaults/mods/astrolabe-tabs/toggles.js`, `defaults/layouts/astrolabe.json`).
-
 ### Astrolabe native session pane (`FORK(astrolabe-session)`)
 
 - Native GPUI rich session pane in `src/fork/astrolabe_session/` (`protocol.rs`, `diff.rs`, `markdown.rs`, `mentions.rs`, `store.rs`, `client.rs`, `view.rs`, `mod.rs`), registered as method-free `sessionView(id)` in `src/browser/element.rs` and hosted by the thin mod `defaults/mods/astrolabe-session/`.
@@ -251,6 +246,10 @@ No upstream renames or deletions of fork-touched files. 18 conflict hunks in 10 
 | `defaults/herdr.d.ts` | `terminal.scroll` | browser commands | both |
 | `Cargo.lock` | | | upstream's, then `cargo metadata` |
 | `THIRD-PARTY-NOTICES` | | | upstream's, then `bun scripts/notices.ts` (cargo-about 0.9.3 needs `--features cli` to install the binary) |
+
+## Study Folio shelf, `astrolabe-ctl mcp`, and ACP project starts (`FORK(astrolabe-folio)`, `CAM-3631`)
+
+Added 2026-12-25 (part of `CAM-3627`, `CAM-3631`, `CAM-3673`). Adds the `study-folio` and `study-panes` stdio MCP servers inside `astrolabe-ctl` (`astrolabe-ctl mcp --role <folio|panes>`), `builtin_connectors` support in `acp-study.json`, optional `SessionEntry.node_id` / `LOCAL_NODE_ID` in `astrolabe-protocol`, `opt("preset")` on `session.start` (`src/commands.rs`, `defaults/AGENTS.md`, `defaults/COMMANDS.md`, `docs/commands.md`), Chat-only `"acp"` support in `astrolabe-projects` (`projects.js`, `projects.schema.json`, `defaults/frame/palette/fork.js`), and the `astrolabe-folio` shelf mod + `chip_folio` tab toggle (`defaults/mods/astrolabe-folio/`, `defaults/mods/astrolabe-tabs/toggles.js`, `defaults/layouts/astrolabe.json`).
 
 ## Policy-filtered ACP `mcpServers` and 4-block Study prompt compiler (`FORK(astrolabe)`, CAM-3628)
 

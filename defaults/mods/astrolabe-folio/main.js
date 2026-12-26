@@ -26,6 +26,7 @@ export default class Folio extends View {
     this.search = InputState.new({ placeholder: "Filter folio…" });
     this.search.on("change", (ev, cx) => {
       this.query = typeof ev?.value === "string" ? ev.value : this.search.value();
+      this.syncSelection(cx);
       cx.notify();
     });
     this.loaded = false;
@@ -84,14 +85,23 @@ export default class Folio extends View {
     cx.notify();
   }
 
+  syncSelection(cx) {
+    const visible = filterItems(this.items, this.kind, this.query);
+    if (!visible.length) return;
+    if (!visible.some((it) => it.id === this.selectedId)) {
+      this.selectedId = visible[0].id;
+      this.loadBody(this.selectedId, cx);
+    }
+  }
+
   follow(cx) {
     if (!this.folioDir) return;
     cx.spawn(async (cx) => {
       try {
-        this.watch = watchFolder(this.folioDir);
         for (;;) {
-          const ev = await this.watch.next?.();
-          if (!ev) break;
+          this.watch = watchFolder(this.folioDir);
+          const changed = await this.watch;
+          if (!changed.length) break;
           await this.reload(cx);
         }
       } catch {
@@ -126,6 +136,7 @@ export default class Folio extends View {
           .hover(liftText(t)).active(sink)
           .on_click((_e, cx) => {
             this.kind = k;
+            this.syncSelection(cx);
             cx.notify();
           })
           .child(k);
@@ -160,7 +171,7 @@ export default class Folio extends View {
               .child(div().text_size(TEXT.meta).text_color(t.dim).child(`${it.kind} · v${it.version}`))
               .when(it.nodeId !== "local", (el) => el.child(div().text_size(TEXT.meta).text_color(t.muted).child(it.nodeId))));
         })
-        : [quiet(div, t, { id: "folio-none", title: "Nothing matches", action: { label: "Show all", onClick: (cx) => { this.kind = "all"; this.query = ""; this.search.set_value(""); cx.notify(); } } })]);
+        : [quiet(div, t, { id: "folio-none", title: "Nothing matches", action: { label: "Show all", onClick: (cx) => { this.kind = "all"; this.query = ""; this.search.set_value(""); this.syncSelection(cx); cx.notify(); } } })]);
 
     const detail = active
       ? v_flex().id("folio-detail").flex_1().h_full().min_h(0).min_w(0).p(16).gap(12).overflow_y_scrollbar()
@@ -175,7 +186,7 @@ export default class Folio extends View {
             .child("Open in Doc")))
         .when(Boolean(active.summary), (el) => el.child(div().text_size(TEXT.body).text_color(t.muted).child(active.summary)))
         .child(this.bodyFor === active.id && this.body != null
-          ? TextView.markdown(`folio-body-${active.id}`, this.body).selectable(true)
+          ? TextView.markdown(`folio-body-${active.id}`, this.body).raw_html(false).selectable(true)
           : div().text_size(TEXT.meta).text_color(t.dim).child("Loading preview…"))
       : quiet(div, t, { id: "folio-select", title: "Select a deliverable" });
 
