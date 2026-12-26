@@ -151,7 +151,8 @@ const anyTab = (sp) => sp.some((s) => (s.tabs ?? []).length > 0);
 // still have the keyboard).
 const HOLD_NEXT = "next";
 // Where the keyboard is, as one string: a change means the person picked a pane or tab.
-const focusKey = (f) => `${f?.space ?? ""}/${f?.tab ?? ""}/${f?.pane ?? ""}`;
+// By terminal when there is one: auto-sort moving the tab to another project is not a person going there.
+const focusKey = (f) => (f?.terminal ? `terminal/${f.terminal}` : `${f?.space ?? ""}/${f?.tab ?? ""}/${f?.pane ?? ""}`);
 
 // The record shared state carries for one project (display only).
 function record(p, homeDir, exists) {

@@ -1644,6 +1644,16 @@ test("home: launch holds only on the astrolabe layout, waits for a focus, and Ho
   // Opening a project lets go.
   await w.command("open:app");
   expect(w.held).toBeNull();
+  // Auto-sort moving the focused tab to another project is not a person going there: Home stays.
+  await w.command("home");
+  foc = { space: "s1", tab: "t1", pane: "p1", terminal: "c1" };
+  w.stackTick();
+  foc = { ...foc, space: "s2" };
+  w.stackTick();
+  expect(w.held).toBe("terminal/c1");
+  foc = { ...foc, tab: "t2", pane: "p2", terminal: "c2" };
+  w.stackTick();
+  expect(w.held).toBeNull();
 });
 
 // FORK(browser): a web page saved as markdown, handed to a new agent (CAM-2836).

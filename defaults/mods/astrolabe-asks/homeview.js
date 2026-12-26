@@ -249,14 +249,14 @@ export class HomeView {
           .flex_1()
           .min_h(0)
           .px(48)
-          .pt(48)
           .pb(24)
           .track_focus(this.view.tray.handle)
           .on_key_down((e, cx) => this.view.tray.key(e, cx))
           .overflow_y_scrollbar()
           .track_scroll(this.view.rowsAt)
           // Two children over the lists, as homelook.js has: HOME_ABOVE (tray.js).
-          .child(head.flex_none())
+          // The space on top is the first one's own, so scrolling to it shows that too.
+          .child(head.flex_none().pt(48))
           .child(div().flex_none().h(16))
           .children(needs.els.map((el) => el.w_full().max_w(760)))
           .child(

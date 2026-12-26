@@ -111,8 +111,9 @@ export function homeLook(t, { width, height, list, needs, scroll, focus, onKey, 
 
   const startable = list.some((c) => c.actions.some((a) => a.id === "new"));
   // Each row of the lists is the scroll's own child, so the arrow keys can bring one into view: HOME_ABOVE (tray.js) of them stand above the lists.
-  const left = v_flex().id("home-list").track_focus(focus).on_key_down(onKey).relative().w(room.list).max_w_full().h_full().min_h(0).pt(24).pb(24).pl(24).pr(16).overflow_y_scrollbar().track_scroll(scroll)
-    .child(h_flex().flex_none().px(8).gap(16).items_center().min_w(0)
+  const left = v_flex().id("home-list").track_focus(focus).on_key_down(onKey).relative().w(room.list).max_w_full().h_full().min_h(0).pb(24).pl(24).pr(16).overflow_y_scrollbar().track_scroll(scroll)
+    // The space on top is the first child's own, so scrolling to it shows that too.
+    .child(h_flex().flex_none().pt(24).px(8).gap(16).items_center().min_w(0)
       .child(div().id("home-needs").flex_1().min_w(0).pb(4).truncate().font_family(HEADLINE.face).text_size(HEADLINE.size).line_height(`${HEADLINE.line}px`).text_color(t.foreground).child(needs.unsure || headline(needs.n)))
       .when(startable, (el) => el.child(button("home-new", "New agent", act.start))))
     // The dial shows usage; without one the numbers sit here.

@@ -476,7 +476,8 @@ step question-answered - key Return
 # What can wait: Show on the folded line.
 setup astrolabe-asks.refresh
 sleep "$settle"
-step later-open - click 1048 613
+step later-open - click 1048 555  # the answered question left the list, so the line moved up
+"$sandbox" click 1048 555 >/dev/null 2>&1 || true  # folded again, so later rows keep their places
 setup astrolabe-projects.main
 # Review items (docs/fork/review-items.md): a stand-in in beta names a folder of items, and the
 # Home lists them, a blocking plan on top.
@@ -556,8 +557,8 @@ sleep 1
 step park-notice mod.open '{"name":"park-pane"}'
 setup astrolabe-asks.parked
 sleep 1
-step parked-list - move 500 700 520 745
-step parked-end-asks - click 1042 745
+step parked-list - move 500 700 520 787
+step parked-end-asks - click 1042 787
 setup astrolabe-projects.main
 # The chat pane: the conversation the stand-in relay seeds in CI (a local run shows its frame only).
 step chat-pane tab.new '{"mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'
