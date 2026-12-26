@@ -219,7 +219,8 @@ fn seed(dir: &Path, sessions: usize, events: usize) -> Vec<String> {
     ids
 }
 
-/// A fake Claude that prints an init frame, `deltas` text deltas and a result, then serves.
+/// A fake Claude that reads its initialize frame and prompt, prints an init frame, `deltas`
+/// text deltas and a result, then serves.
 fn fake_claude(dir: &Path, deltas: usize) -> PathBuf {
     let frames = dir.join("frames.jsonl");
     let mut out = String::new();
@@ -240,15 +241,16 @@ fn fake_claude(dir: &Path, deltas: usize) -> PathBuf {
     let pace_ms = knob("PERF_PACE_MS", 0);
     let script = if pace_ms == 0 {
         format!(
-            "#!/bin/bash\nexport FAKE_FRAMES='{}' FAKE_STDIN_LOG='{}' FAKE_MODE=serve\nexec '{}' \"$@\"\n",
+            "#!/bin/bash\nexport FAKE_FRAMES='{}' FAKE_STDIN_LOG='{}' FAKE_MODE=serve FAKE_READ_BEFORE=2\nexec '{}' \"$@\"\n",
             frames.display(),
             log.display(),
             fixtures().join("fake-harness.sh").canonicalize().unwrap().display()
         )
     } else {
-        // One frame every `PERF_PACE_MS`, as a model streams, then serve stdin.
+        // After the initialize frame and the prompt, one frame every `PERF_PACE_MS`, as a
+        // model streams, then serve stdin.
         format!(
-            "#!/bin/bash\nwhile IFS= read -r l; do printf '%s\\n' \"$l\"; sleep {}; done < '{}'\nwhile IFS= read -r l; do :; done\n",
+            "#!/bin/bash\nread -r _; read -r _\nwhile IFS= read -r l; do printf '%s\\n' \"$l\"; sleep {}; done < '{}'\nwhile IFS= read -r l; do :; done\n",
             pace_ms as f64 / 1000.0,
             frames.display()
         )
@@ -368,7 +370,17 @@ async fn perf_turns_on_a_large_account() {
         if idle {
             break;
         }
-        assert!(Instant::now() < deadline, "turns did not finish");
+        if Instant::now() >= deadline {
+            let st = state.lock().unwrap();
+            let stuck: Vec<String> = ids
+                .iter()
+                .take(turns)
+                .filter_map(|s| st.sessions.get(s))
+                .filter(|s| s.state != SessionState::Idle)
+                .map(|s| format!("{}={:?}", s.session_id, s.state))
+                .collect();
+            panic!("turns did not finish: {stuck:?}");
+        }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let wall = t.elapsed();
