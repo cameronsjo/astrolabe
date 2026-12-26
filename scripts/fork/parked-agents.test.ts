@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as agents from "../../defaults/mods/parked-end/agents.js";
-import { endedRows } from "../../defaults/mods/astrolabe-asks/parked.js";
+import { endedRows, refusal } from "../../defaults/mods/astrolabe-asks/parked.js";
 
 const { ENDED, LOOK, PS, add, backArgv, bringBack, commandOf, comeback, holds, inFront, inMode, prune, resting, transcriptOf } = agents as any;
 const H = 3_600_000;
@@ -128,8 +128,9 @@ test("parked agents: a record goes when its session runs again, and a second pre
   expect(commandOf("end:t9")).toEqual({ action: "end", terminal: "t9" });
   expect(commandOf("undo:t9")).toEqual({ action: "undo", terminal: "t9" });
   expect(commandOf(`unforget:${S}`)).toEqual({ action: "unforget", session: S });
-  expect(commandOf("sweep")).toEqual({ action: "sweep" });
-  for (const bad of ["sweep:t1", "restore:x", `restore:${S};rm`, "end:vps/t9", "kill:t9", null]) expect(commandOf(bad)).toBeNull();
+  expect(commandOf("sweep")).toEqual({ action: "sweep", by: null });
+  expect(commandOf("sweep:1700000000000")).toEqual({ action: "sweep", by: 1700000000000 });
+  for (const bad of ["sweep:t1", "sweep:", "restore:x", `restore:${S};rm`, "end:vps/t9", "kill:t9", null]) expect(commandOf(bad)).toBeNull();
 });
 
 function app(over: any = {}) {
@@ -188,6 +189,13 @@ test("parked agents: work, a pane, or a refused check keeps it", async () => {
     expect(w.runs).toEqual([]);
     expect(w.store[ENDED]).toBeUndefined();
   }
+  // End pressed while the hour's check ran: its Undo comes first, and the clock stays.
+  const e = app(), [x] = await views(e);
+  e.during = () => { e.store["parked-end.ending"] = { t1: { session: S, at: H } }; };
+  x.tick(e.cx); e.now = H; x.tick(e.cx);
+  await e.settle();
+  expect(e.runs).toEqual([]);
+  expect(e.store["parked-end.since"].t1).toMatchObject({ at: 0 });
   // A turn taken between two looks starts the hour again.
   const t = app(), [u] = await views(t);
   u.tick(t.cx); t.now = H - 1; t.all = [agent({ turn: 4 })]; u.tick(t.cx); t.now = H; u.tick(t.cx);
@@ -229,6 +237,11 @@ test("parked agents: End by hand waits for Undo, and one that can't come back is
   await v.endNow("t3", cx);
   expect(w.runs).toEqual([]);
   expect(w.store["parked-end.cant"]).toMatchObject({ terminal: "t2", why: "only Claude Code can come back" });
+  // The reason is that agent's: another one in the same terminal, or another session, is looked at again.
+  const cant = w.store["parked-end.cant"], t2 = w.all[1];
+  expect(refusal(cant, "t2", w.all)).toBe("only Claude Code can come back");
+  for (const all of [[{ ...t2, foreground: { ...t2.foreground, pid: 88 } }], [{ ...t2, labels: {} }], []]) expect(refusal(cant, "t2", all)).toBeNull();
+  expect(refusal(cant, "t1", w.all)).toBeNull();
   // Listed as ended at once; Undo keeps it.
   let end = v.endNow("t1", cx);
   await Bun.sleep(0);
@@ -298,9 +311,11 @@ test("parked agents: Forget can be undone, and End all ends the idle shells alon
   expect(w.store[ENDED]).toMatchObject([{ session: S, at: 7 }]);
   // Only what the tray counted (t8 was parked since its last look), and never one with a job (t9).
   w.store["parked-end.since"] = { t5: { at: 0 }, t6: { at: 0 }, t9: { at: 0 }, t1: { at: 0 } };
-  await v.sweep();
+  // One whose clock started after the question was drawn was not in its count.
+  w.store["parked-end.since"].t8 = { at: 50 };
+  await v.sweep(49);
   expect(w.runs).toEqual([["terminal.kill", { terminal: "t5" }], ["terminal.kill", { terminal: "t6" }]]);
-  expect(w.store["parked-end.since"]).toEqual({ t9: { at: 0 }, t1: { at: 0 } });
+  expect(w.store["parked-end.since"]).toEqual({ t8: { at: 50 }, t9: { at: 0 }, t1: { at: 0 } });
   expect(w.notes.at(-1).title).toBe("Kept 1 shell with a job in the background");
 });
 

@@ -120,7 +120,7 @@ export const traySpot = (tree, zoom = 1) => ({ x: panelSpot(tree, zoom).x, y: BE
 // closes it), then reaches the row: a close this recent on the same tab counts as that click's own.
 const REOPEN_MS = 400;
 
-// shared OPEN: { id, tab } while the tray (or the script detail) is open, { closedAt, tab } after it
+// shared OPEN: { id, tab } while the tray is open ({ id, script: true } for the script detail), { closedAt, tab } after it
 // closed. tab: "needs" or "parked", which the sidebar's two rows read to draw the open one lit.
 export function panelOpen(value) {
   return typeof value?.id === "string" && value.id ? value.id : null;
@@ -131,9 +131,11 @@ export function panelOpen(value) {
 function togglePanel(tab = "needs", keep = false, now = Date.now()) {
   const state = shared(OPEN);
   const open = panelOpen(state);
-  if (open && (state.tab ?? "needs") !== tab) return setShared(OPEN, { ...state, tab });
-  if (open && keep) return;
-  if (open) {
+  const other = (state?.tab ?? "needs") !== tab;
+  if (open && other && !state.script) return setShared(OPEN, { ...state, tab });
+  if (open && keep && !other) return;
+  if (open && other) closeOverlay(open); // the script detail has no tabs: the tray takes its place
+  else if (open) {
     closeOverlay(open);
     setShared(OPEN, { closedAt: now, tab });
     return;
@@ -161,7 +163,7 @@ function openRow(row) {
 function openScript(name) {
   const zoom = Number(settings()?.zoom) || 1;
   const id = openOverlay({ mod: "astrolabe-asks", kind: "popup", frame: "none", at: panelSpot(layout(), zoom), width: SCRIPT_W, height: PANEL_H, props: { part: "script", name } });
-  setShared(OPEN, { id });
+  setShared(OPEN, { id, script: true });
 }
 
 export default class Asks extends View {

@@ -1022,3 +1022,22 @@ test("astrolabe-asks: a markdown link inside steps shows its validated host befo
   expect(src).toContain('this.button(t, "ask-link-open", "Open"');
   expect(src).toContain('this.quietButton(t, "ask-link-cancel", "Cancel"');
 });
+
+test("the tray opens on Parked over a script's detail, and only turns the page of an open tray", async () => {
+  const store: Record<string, any> = {}, calls: string[] = [];
+  let n = 0;
+  const { togglePanel } = await load("astrolabe-asks", ["togglePanel"], {
+    shared: (k: string) => store[k], setShared: (k: string, v: unknown) => { store[k] = v; }, settings: () => ({}), layout: () => null,
+    openOverlay: () => { calls.push("open"); return `o${++n}`; }, closeOverlay: (id: string) => { calls.push(`close ${id}`); }, run: () => {},
+  });
+  const OPEN = "astrolabe.asks.open";
+  store[OPEN] = { id: "s1", script: true };
+  togglePanel("parked", true);
+  expect([calls, store[OPEN]]).toEqual([["close s1", "open"], { id: "o1", tab: "parked" }]);
+  togglePanel("needs");
+  expect([calls.length, store[OPEN]]).toEqual([2, { id: "o1", tab: "needs" }]);
+  togglePanel("needs", true);
+  expect(calls).toHaveLength(2);
+  togglePanel("needs");
+  expect(calls.at(-1)).toBe("close o1");
+});

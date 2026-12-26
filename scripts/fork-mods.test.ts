@@ -5844,10 +5844,11 @@ test("park-pane closes a shell nobody used, parks a used one without a notice, a
   expect(await go()).toEqual(closes);
   expect(await go({ text: "Last login: Fri Dec 25 on ttys001\n❯\n" })).toEqual(closes);
   expect(await go({ text: "me@mac repo % \n" })).toEqual(closes);
+  expect(await go({ text: "~/code\n❯❯❯\n" })).toEqual(closes);
   // Used, unreadable, blank or with a job in the background: never ended.
   expect(await go({ text: "❯ make\nok\n❯\n" })).toEqual(quiet);
   // One command whose folder or variables would be lost, and one typed but not sent.
-  for (const text of ["~ $ cd work\n~/work $ \n", "me@mac ~ % export A=1\nme@mac ~ % \n", "~/code\n❯ git sta\n"]) expect(await go({ text })).toEqual(quiet);
+  for (const text of ["~ $ cd work\n~/work $ \n", "me@mac ~ % export A=1\nme@mac ~ % \n", "~/code\n❯ git sta\n", "❯cd work\n❯\n", "~ $export A=1\n~ $\n"]) expect(await go({ text })).toEqual(quiet);
   for (const over of [{ code: 1 }, { text: "\n\n" }, { ps: " 1\n 7\n" }]) expect(await go(over)).toEqual(quiet);
   // Named, running something, an agent, pinned or a parent of one: parked, and said.
   for (const term of [{ ...zsh, name: "deploys" }, { ...zsh, foreground: { pid: 9, argv: ["bun", "dev"] } }, { ...zsh, foreground: { pid: 7, argv: ["bash", "x.sh"] } },

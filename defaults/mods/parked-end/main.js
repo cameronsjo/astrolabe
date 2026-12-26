@@ -154,7 +154,7 @@ export default class ParkedEnd extends View {
         if (c?.action === "restore") cx.spawn((cx) => this.restore(c.session, cx));
         if (c?.action === "forget") this.forget(c.session);
         if (c?.action === "unforget") this.unforget(c.session);
-        if (c?.action === "sweep") cx.spawn(() => this.sweep());
+        if (c?.action === "sweep") cx.spawn(() => this.sweep(c.by));
       }
     });
   }
@@ -213,13 +213,14 @@ export default class ParkedEnd extends View {
       : { title: `Ended ${ended.length} idle agents`, level: "info", verb: "Show", action: { name: "astrolabe-asks.parked" } });
   }
 
-  // Every idle shell the tray counted: the ones with a clock. One with a job in its background stays.
-  async sweep() {
+  // Every idle shell the tray counted: the ones with a clock, started no later than `by`, when its question
+  // was drawn. One with a job in its background stays.
+  async sweep(by = null) {
     const ps = await exec("ps", PS).catch(() => null);
     if (ps?.code !== 0) return void notify({ title: "Parked", body: "Couldn't check what the shells run, so none was ended.", level: "warning" });
     const parents = new Set(ps.stdout.split("\n").map((l) => Number(l.trim().split(/\s+/)[1])));
     const { ...clocks } = shared(KEY) ?? {};
-    const all = shells(terminals(), panes(), focused()).filter((t) => clocks[idOf(t)]);
+    const all = shells(terminals(), panes(), focused()).filter((t) => { const c = clocks[idOf(t)]; return c && (by == null || c.at <= by); });
     const ids = all.filter((t) => !parents.has(t.pid)).map(idOf), busy = all.length - ids.length;
     for (const id of ids) delete clocks[id];
     setShared(KEY, clocks);
@@ -262,6 +263,7 @@ export default class ParkedEnd extends View {
     const now = Date.now(), since = shared(KEY) ?? {}, clock = since[id];
     const one = planAgents(terminals(), panes(), since, limitMs(layoutOptions(), "parked_agent_end"), now, focused(), new Set([id])).due.find((d) => d.id === id);
     if (!clock || !one || one.agent !== agent || one.path !== path) return;
+    if (shared(ENDING)?.[id]) return; // End was pressed meanwhile: its Undo comes first
     if (why) {
       if (clock.why !== why) console.log(`parked-end: agent ${id} stays: ${why}`);
       setShared(KEY, { ...since, [id]: { ...clock, why, again: now + AGAIN } });
@@ -290,7 +292,7 @@ export default class ParkedEnd extends View {
       else if (look.stdout.split("\n").includes("config")) r.why = "its session is in another config folder";
     }
     if (!same() || shared(ENDING)?.[terminal]) return; // or pressed twice
-    if (r.why) return setShared(CANT, { terminal, why: r.why, at: Date.now() });
+    if (r.why) return setShared(CANT, { terminal, why: r.why, at: Date.now(), agent: t.foreground?.pid ?? null, path: t.labels?.transcript_path ?? null });
     const { session, name } = r.record;
     const at = Date.now(); // names this press: End, Undo and End again is another
     setShared(ENDED, add(shared(ENDED), r.record, at));

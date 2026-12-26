@@ -191,9 +191,10 @@ export function bringBack(ended, all, session, now) {
 }
 
 // `end:<terminal>`, `undo:<terminal>`, `restore:<session>`, `forget:<session>`, `unforget:<session>` and
-// `sweep` → { action, session | terminal }, else null.
+// `sweep` or `sweep:<ms>` → { action, session | terminal | by }, else null.
 export function commandOf(text) {
-  if (text === "sweep") return { action: "sweep" };
+  const sweep = /^sweep(?::(\d{1,15}))?$/.exec(String(text ?? ""));
+  if (sweep) return { action: "sweep", by: sweep[1] ? Number(sweep[1]) : null };
   const end = /^(end|undo):([A-Za-z0-9_-]{1,64})$/.exec(String(text ?? ""));
   if (end) return { action: end[1], terminal: end[2] };
   const m = /^(restore|forget|unforget):([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(String(text ?? ""));

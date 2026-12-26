@@ -290,14 +290,14 @@ export class Tray {
     this.rows = [];
     const add = (r) => {
       this.rows.push({ key: r.id, i: out.length, act: () => this.back(r) });
-      const why = refused?.terminal === r.id ? refused.why : null;
+      const why = refusal(refused, r.id, terminals());
       out.push(why || this.asking === r.id ? this.confirm(t, r, why) : this.row(t, r, meta(r)));
     };
     loose.forEach(add);
     if (many) {
       out.push(this.asking === "*"
         ? this.ask(t, "sweep", { title: `End ${idle.length} idle shells?`, says: "Nothing runs in them. They can't be brought back." }, "End them", "Keep them",
-          () => run("parked-end.sweep"), () => {})
+          () => run(`parked-end.sweep:${now}`), () => {})
         : this.section(t, "tray-idle", `${idle.length} idle shells`, this.link(t, "tray-sweep", "End all", (cx) => { this.asking = "*"; cx.notify(); })));
       idle.forEach(add);
     }
@@ -331,7 +331,11 @@ export class Tray {
   confirm(t, r, why) {
     const forget = () => { if (shared("parked-end.cant")?.terminal === r.id) setShared("parked-end.cant", null); };
     return this.ask(t, r.id, endAsk(r, why) ?? endAsk({ ...r, status: null }), "End it", "Keep it",
-      () => { forget(); run(...(r.status && !why ? [`parked-end.end:${r.id}`] : ["terminal.kill", { terminal: r.id }])); }, forget);
+      () => {
+        const still = why && refusal(shared("parked-end.cant"), r.id, terminals()); // else parked-end looks again
+        forget();
+        run(...(r.status && !still ? [`parked-end.end:${r.id}`] : ["terminal.kill", { terminal: r.id }]));
+      }, forget);
   }
 
   // A question in a row's place, with verbs for answers.

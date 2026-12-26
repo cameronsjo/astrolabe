@@ -1370,7 +1370,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `transcript_path` label, it is the foreground program, runs in its session's folder and was started with flags the app can carry over, no command it started still runs, and
   it scheduled none. Ended agents are shared `parked-end.ended`, rows on the tray's Parked tab, and the ones ended in one look share a notice.
   Commands: `parked-end.restore:<session>`; `parked-end.end:<terminal>`, which waits 8 s for `parked-end.undo:<terminal>`;
-  `parked-end.forget:<session>` and `parked-end.unforget:<session>`; `parked-end.sweep`, which ends every parked idle shell.
+  `parked-end.forget:<session>` and `parked-end.unforget:<session>`; `parked-end.sweep`, which ends every parked idle shell (`parked-end.sweep:<ms>`: only those whose clock started by then).
   Run the commands with `herdr-app do <mod>.<command>`, `run(...)` or a `keys.json`
   binding. Herdr restores a deleted shipped mod at start. Only the shipped folders run
   this way: a `mod.clone` copy runs where a layout block names it. Don't also name one

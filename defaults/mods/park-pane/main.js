@@ -42,7 +42,7 @@ function idleShell() {
 // Whether nobody used the shell: its text (`hc read`) is one prompt, one or two lines past the login line,
 // that ends in the prompt's sign with nothing typed after it, and it has no child (`ps`'s parent ids), such
 // as a job in the background. Any doubt: false. A cleared screen looks the same as a new one.
-const TYPED = /[$%#>❯➜λ»]\s+\S/; // a command after a prompt's sign: `~ $ cd work`
+const TYPED = /[$%#>❯➜λ»](\s+\S|[^\s$%#>❯➜λ»])/; // a command after a prompt's sign, with or without a space: `~ $ cd work`, `❯cd work`
 function unused(read, ps, pid) {
   if (read?.code !== 0 || ps?.code !== 0) return false;
   const lines = read.stdout.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("Last login:"));

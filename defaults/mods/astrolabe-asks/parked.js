@@ -74,6 +74,14 @@ export function endsIn(clock, limit, now) {
 export const SWEEP_FROM = 3;
 export const idleShells = (rows, clocks) => rows.filter((r) => r.shell && !r.status && clocks?.[r.id]);
 
+// Why parked-end won't end this agent without asking (shared `parked-end.cant`), or null once another agent,
+// or another session, runs in that terminal: the reason was about the one before.
+export function refusal(cant, id, terminals) {
+  if (!cant || cant.terminal !== id) return null;
+  const t = listed(terminals).find((x) => idOf(x) === id);
+  return t && (t.foreground?.pid ?? null) === cant.agent && (t.labels?.transcript_path ?? null) === cant.path ? cant.why : null;
+}
+
 // What End asks before it ends this row → { title, says }, or null when it can be undone: an agent that
 // can come back. `cant`: why parked-end said it can't.
 export function endAsk(row, cant = null) {
