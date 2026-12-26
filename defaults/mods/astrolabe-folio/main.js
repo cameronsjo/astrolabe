@@ -7,7 +7,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, InputState, Input } from "gpui-base";
 import { props, home, readTextFile, watchFolder, theme, checking, run, settings } from "herdr";
-import { FOLIO_KINDS, isValidFolioId, parseIndex, filterItems, sanitizePreviewMarkdown, openInDocArgs } from "./folio.js";
+import { FOLIO_KINDS, isValidFolioId, parseIndex, filterItems, sanitizePreviewMarkdown, openInDocArgs, parseOpenRequest } from "./folio.js";
 import { commands, reach } from "./actions.js";
 import { headRow, mainButton, paneName, segments, toolButton, toolRow } from "./toolbar.js";
 import { TEXT, RADIUS, lift, reaches, sink, quiet } from "./tokens.js";
@@ -19,6 +19,10 @@ const BESIDE_W = 480;
 const NO_FOLDER_MS = 5000;
 // Each kind as one piece's name, and as the choice that shows only those.
 const KINDS = { brief: ["Brief", "Briefs"], walkthrough: ["Walkthrough", "Walkthroughs"], table: ["Table", "Tables"], diagram: ["Diagram", "Diagrams"], proposal: ["Proposal", "Proposals"], note: ["Note", "Notes"] };
+
+// The newest request to open a piece that some Folio pane has answered. The panes share this, and each
+// of them reads the same request.
+let taken = 0;
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -63,13 +67,58 @@ export default class Folio extends View {
     this.loaded = false;
     this.error = null;
     this.watch = null;
+    this.seen = null; // the last request this pane read; null before its first look
+    this.asked = null; // a request that waits for a pane on screen
+    this.wake = null;
     if (checking()) return;
+    cx.spawn(async (cx) => { for (;;) this.show(await new Promise((resolve) => { this.wake = resolve; }), cx); });
     this.reload(cx);
     this.follow(cx);
     cx.timer.every(60_000, (cx) => this.reload(cx)); // keeps "8 min ago" right, and finds what the watch missed
   }
 
   async reload(cx) {
+    if (this.seen === null) await this.readRequest(cx); // first, so one made while the shelf loads counts
+    await this.readShelf(cx);
+    await this.readRequest(cx);
+  }
+
+  // `open.json` names the piece an agent asked to open when a Folio pane is already up.
+  async readRequest(cx) {
+    if (!this.folioDir) return;
+    const raw = await readTextFile(`${this.folioDir}/open.json`).catch(() => null);
+    const next = parseOpenRequest(raw, this.seen ?? 0), first = this.seen === null;
+    this.seen = next?.seq ?? this.seen ?? 0;
+    if (!next) return;
+    // One from before this pane opened is no reason to move: a new pane was told its piece.
+    if (first) { taken = Math.max(taken, next.seq); return; }
+    if (!this.items.some((it) => it.id === next.id)) await this.readShelf(cx); // published since
+    if (this.seen !== next.seq) return; // a newer one came meanwhile
+    this.asked = next;
+    cx.notify();
+  }
+
+  // Only panes on screen draw, so the first to draw answers and one in another tab keeps its place.
+  // With two side by side either may answer: a pane isn't told which one it is.
+  answer() {
+    const { id, seq } = this.asked;
+    this.asked = null;
+    if (seq <= taken) return;
+    taken = seq;
+    this.wake?.(id); // drawing can't change what is drawn
+  }
+
+  // Puts one piece up. A kind or a search that hides it gives way.
+  show(id, cx) {
+    if (!this.items.some((it) => it.id === id)) return;
+    if (!filterItems(this.items, this.kind, this.query).some((it) => it.id === id)) { this.kind = "all"; this.find(false, cx); }
+    this.selectedId = id;
+    this.reading = true;
+    this.loadBody(id, cx);
+    cx.notify();
+  }
+
+  async readShelf(cx) {
     if (!this.folioDir) {
       this.items = [];
       this.loaded = true;
@@ -184,12 +233,7 @@ export default class Folio extends View {
     const id = `folio-item-${it.id}`, where = from(it);
     const row = v_flex().id(id).w_full().h(where ? 68 : 52).flex_none().px(8).gap(2).justify_center().rounded(RADIUS.card).cursor_pointer()
       .when(lit, (el) => el.bg(t.selected)).when(Boolean(it.summary), (el) => el.tooltip(it.summary)).hover(lift(t)).active(sink)
-      .on_click((_e, cx) => {
-        this.selectedId = it.id;
-        this.reading = true;
-        this.loadBody(it.id, cx);
-        cx.notify();
-      });
+      .on_click((_e, cx) => this.show(it.id, cx));
     return reach(row, t, id, v_flex().w_full().min_w(0).gap(2)
       .child(div().truncate().text_size(TEXT.body).font_medium().text_color(t.foreground).child(it.title))
       .child(div().truncate().text_size(TEXT.meta).text_color(t.dim).child([says(it), ago(it.updatedAtMs, Date.now())].filter(Boolean).join(", ")))
@@ -207,6 +251,7 @@ export default class Folio extends View {
   }
 
   render() {
+    if (this.asked) this.answer();
     const t = theme();
     const visible = filterItems(this.items, this.kind, this.query);
     const active = visible.find((it) => it.id === this.selectedId) ?? visible[0] ?? null;
