@@ -85,7 +85,7 @@ const NAMES = {
   "astrolabe-projects.main": ["Show tabs", "Tab", "home back"],
   "astrolabe-needs-you.oldest-ask": ["Go to the oldest ask", "Agent", "jump needs you blocked waiting"],
   "astrolabe-agents.view": ["Group agents by project or state", "Tools", "sidebar view switch"],
-  "astrolabe-asks.open": ["Open Needs you", "Tools", "asks panel approvals"],
+  "astrolabe-asks.show": ["Open Needs you", "Tools", "asks panel approvals"],
   "astrolabe-asks.parked": ["Open Parked", "Tools", "parked terminals ended bring back"],
   "astrolabe-asks.refresh": ["Refresh Needs you", "Tools", "asks panel reload"],
   "astrolabe-needs-you.refresh": ["Rescan for reviews", "Tools", "needs you queue refresh"],
@@ -108,7 +108,7 @@ const CHOICES = {
 };
 
 const CAPTURE = 'mod.open:{"name":"astrolabe-capture"}';
-const RECAP = "astrolabe-asks.open:recap";
+const RECAP = "astrolabe-asks.show:recap";
 const capital = (s) => s.replace(/^./u, (c) => c.toUpperCase());
 
 // An entry as this palette shows it: `title`, `sub` (its group), `cat`, `icon`, `words`.
@@ -135,8 +135,8 @@ export function arrange(all) {
   const out = [];
   for (const e of all) {
     if (e.project || e.agent) continue; // drawn by projects() and sessions()
-    // On this layout it opens the same panel as astrolabe-asks.open.
-    if (e.id === "astrolabe-needs-you.open:{}" && ids.has("astrolabe-asks.open:{}")) continue;
+    // On this layout it opens the same list as astrolabe-asks.show.
+    if (e.id === "astrolabe-needs-you.open:{}" && ids.has("astrolabe-asks.show:{}")) continue;
     const bare = e.id === `${e.name}:{}`;
     // A mod.json palette entry (`modArgs`) keeps the title its mod gave it.
     const theirs = Object.hasOwn(e, "modArgs");

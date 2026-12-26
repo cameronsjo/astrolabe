@@ -1,5 +1,5 @@
 // FORK(astrolabe-home): the home view under a theme that names the look: the dial's runs and arcs
-// (astrolabe-projects/dial.js), and what the view draws and runs (homelook.js) on a stand-in element.
+// (dial.js), and what the view draws and runs (homelook.js) on a stand-in element.
 import { fileURLToPath } from "node:url";
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
@@ -50,8 +50,9 @@ test("dial: noon is on top, midnight at the foot, one track per agent and one pr
   expect(many.every((x: any) => x.a1 >= D.angleOf(at(9, 9)))).toBe(true);
 });
 
-test("draw: the Usage and Timeline panes' copies are the same bytes", async () => {
-  const [ours, ...copies] = await Promise.all(["astrolabe-projects", "astrolabe-cost", "astrolabe-timeline"].map((m) => readFile(new URL(`${m}/draw.js`, mods), "utf8")));
+test("draw: the copies of Home's shared files are the same bytes", async () => {
+  for (const f of ["dial.js", "firstopen.js"]) expect(await readFile(new URL(`astrolabe-asks/${f}`, mods), "utf8"), f).toBe(await readFile(new URL(`astrolabe-projects/${f}`, mods), "utf8"));
+  const [ours, ...copies] = await Promise.all(["astrolabe-projects", "astrolabe-asks", "astrolabe-cost", "astrolabe-timeline"].map((m) => readFile(new URL(`${m}/draw.js`, mods), "utf8")));
   for (const copy of copies) expect(copy).toBe(ours);
   expect(ours).not.toMatch(/\bimport\b/);
 });
@@ -84,7 +85,7 @@ function kit() {
 }
 const { el, path } = kit();
 const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
-const read = (f: string) => readFile(new URL(`astrolabe-projects/${f}`, mods), "utf8");
+const read = (f: string) => readFile(new URL(`astrolabe-asks/${f}`, mods), "utf8");
 const source = strip(await read("tokens.js")) + strip(await read("parts.js")).replace(/const (star|mix) = /g, "var $1 = ") + strip(await read("homelook.js"));
 const { homeLook } = new Function("div", "h_flex", "v_flex", "image", "svg", "shared", "PathBuilder", "Background", "mix", "polar", "strokes", ...Object.keys(D), `${source}\nreturn { homeLook };`)(
   () => el("div"), () => el("div"), () => el("div"), (p: string) => el(p), (p: string) => el(p), () => null, { fill: path, stroke: path }, { linear_gradient: () => "gradient" }, mix, polar, strokes, ...Object.values(D));
@@ -99,35 +100,34 @@ const card = (rows: any[], over = {}) => ({ project: { position: 1, name: "app",
 async function draw(over: Record<string, unknown> = {}) {
   const t = JSON.parse(await readFile(new URL("../themes/astrolabe-dark.json", mods), "utf8")).colors;
   const ran: any[] = [];
-  const act = Object.fromEntries(["go", "openProject", "action", "other", "reopen", "start", "needs"].map((k) => [k, (...a: any[]) => ran.push([k, ...a])]));
+  const act = Object.fromEntries(["go", "openProject", "action", "other", "reopen", "start"].map((k) => [k, (...a: any[]) => ran.push([k, ...a])]));
   const view = homeLook(t, {
-    width: 1172, height: 844, pending: 1, runs: [{ a: "p1", s: "s1", held: true, from: at(9), to: null }], now: at(10), usage: 38, stats: { agents: "2 agents", spend: "$1.00", limit: "38%" },
+    width: 1172, height: 844, needs: { n: 1, unsure: "", els: [el("div").child("the lists")] }, scroll: {}, focus: {}, onKey: () => {}, runs: [{ a: "p1", s: "s1", held: true, from: at(9), to: null }], now: at(10), usage: 38, stats: { agents: "2 agents", spend: "$1.00", limit: "38%" },
     list: [card([row("p1", "Fix login", "blocked", { why: "Approval" }), row("p2", "Docs", "working")])], steps: { p2: [{ name: "A", state: "done" }, { name: "B", state: "now" }] },
     colors: { s1: "ansi6" }, waits: () => "4m", message: "", last: null, act, hovered: null, onHover: () => {}, ...over,
   });
   return { view, ran };
 }
 
-test("home look: what needs you leads, with its Review, then each agent with its steps and the dial", async () => {
+test("home look: what needs you leads, then each agent with its steps and the dial", async () => {
   const { view, ran } = await draw();
   const text = words(view);
-  for (const w of ["One needs you", "Fix login", "Asks to go ahead · app", "waits 4m", "Docs", "3m", "38%", "usage", "New agent"]) expect(text).toContain(w);
+  for (const w of ["One needs you", "Stopped until you answer.", "the lists", "Fix login", "waits 4m", "Docs", "3m", "38%", "usage", "New agent"]) expect(text).toContain(w);
+  expect(text.indexOf("the lists")).toBeLessThan(text.indexOf("Fix login"));
   expect(all(view).some((n) => n.kind.endsWith("dial.svg")) && all(view).some((n) => n.kind.endsWith("corgi.svg"))).toBe(true);
   expect(all(view).flatMap((n) => n.calls).some((c: any[]) => c[0] === "tooltip" && c[1] === "1 of 2 steps done · On: B")).toBe(true);
-  click(byId(view, "home-ask-0-review"));
+  click(byId(view, "home-row-1-agent-p1"));
   expect(ran).toEqual([["go", { command: "pane.focus", args: { pane: "p1" } }]]);
-  expect(text).not.toContain("Needs you");
-  const more = await draw({ pending: 6 }); // what waits outside the cards is one click away
-  expect(words(more.view)).toContain("5 more in Needs you");
-  click(byId(more.view, "home-needs-more"));
-  expect(more.ran).toEqual([["needs"]]);
-  expect(words((await draw({ pending: 2, list: [card([])] })).view)).toContain("Open Needs you");
   expect(text).not.toContain("Diff"); // a project's buttons come up under the pointer
+  // Never "Nothing needs you" while that isn't known.
+  const unsure = words((await draw({ needs: { n: 0, unsure: "Checking what needs you", els: [] } })).view);
+  expect(unsure).toContain("Checking what needs you");
+  expect(unsure).not.toContain("Stopped until you answer.");
 });
 
 test("home look: a project's buttons show under the pointer, and stay while nothing runs there", async () => {
   expect(words((await draw({ hovered: 1 })).view)).toContain("Diff");
-  const { view, ran } = await draw({ list: [card([])], pending: 0 });
+  const { view, ran } = await draw({ list: [card([])], needs: { n: 0, unsure: "", els: [] } });
   expect(words(view)).toContain("Diff");
   click(byId(view, "home-card-1-diff"));
   expect(ran[0][0]).toBe("action");
@@ -137,7 +137,7 @@ test("home look: no room for the dial shows the numbers in words; no project off
   const narrow = words((await draw({ width: 600 })).view);
   expect(narrow).toContain("2 agents · $1.00 today · 38% of limit");
   expect(narrow).not.toContain("usage");
-  const empty = await draw({ list: [], pending: 0, usage: null, message: "projects.json: not valid" });
+  const empty = await draw({ list: [], needs: { n: 0, unsure: "", els: [] }, usage: null, message: "projects.json: not valid" });
   for (const w of ["Nothing needs you", "Open a folder…", "projects.json: not valid", "–"]) expect(words(empty.view)).toContain(w);
   expect(words((await draw({ list: [card([], { openable: false, exists: false })] })).view)).toContain("Folder not found");
 });

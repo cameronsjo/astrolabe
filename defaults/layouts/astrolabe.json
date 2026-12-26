@@ -218,19 +218,6 @@
         { "value": "24", "label": "1 day" }
       ]
     },
-    "asks_panel": {
-      "kind": "switch",
-      "label": "Asks panel",
-      "description": "Keep the Asks list open on the right of the sheet.",
-      "default": false,
-      "set": {
-        "on": {
-          "asks-dock": {
-            "hidden": false
-          }
-        }
-      }
-    },
     "chip_web": {
       "kind": "switch",
       "label": "Web chip",
@@ -464,9 +451,9 @@
                       "type": "block",
                       "background": "background",
                       "content": {
-                        "mod": "astrolabe-projects",
+                        "mod": "astrolabe-asks",
                         "props": {
-                          "part": "first-open"
+                          "part": "home"
                         }
                       }
                     }
@@ -485,20 +472,6 @@
                 "px": 8
               },
               "children": []
-            },
-            {
-              "id": "asks-dock",
-              "type": "block",
-              "size": {
-                "px": 360
-              },
-              "hidden": true,
-              "content": {
-                "mod": "astrolabe-asks",
-                "props": {
-                  "part": "dock"
-                }
-              }
             }
           ]
         },

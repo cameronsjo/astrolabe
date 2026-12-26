@@ -291,7 +291,7 @@ run pane.split "{\"direction\":\"right\",\"mod\":\"astrolabe-timeline\",\"props\
 shoot timeline
 run astrolabe-asks.open
 shoot needs-you
-overlays_off
+run astrolabe-projects.main
 run tab.new '{"name":"chat","mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'
 shoot chat
 run tab.close

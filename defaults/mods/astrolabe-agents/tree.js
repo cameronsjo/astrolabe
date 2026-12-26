@@ -288,7 +288,6 @@ export function clickFor(node) {
     case "group": return node.id ? { command: "tab.select", args: { id: node.id } } : null;
     case "agent":
     case "chip": return node.pane ? { command: "pane.focus", args: { pane: node.pane } } : null;
-    case "parked": return { command: "astrolabe-asks.parked", args: {} };
     default: return null;
   }
 }
@@ -309,17 +308,6 @@ export function chatActionFor(agent, terminals) {
     return { label: "Flip to Chat", command: "session.flip", args: { pane: agent.pane, session } };
   }
   return { label: "Open in Chat", command: "tab.new", args: { mod: "astrolabe-session", props: { session } } };
-}
-
-// How many terminals the tray's Parked tab lists as running: astrolabe-asks/parked.js `parkedRows`'s own
-// test, copied (pinned equal by scripts/fork-mods.test.ts): on this computer, live, with no pane showing
-// it. `ending`: shared `parked-end.ending`, the ones ended a moment ago that Undo can still keep.
-const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
-const local = (id) => !String(id).includes("/");
-export function parkedCount(terminals, panes, ending = null) {
-  const shown = new Set((Array.isArray(panes) ? panes : []).map((p) => p.terminal).filter(Boolean));
-  return (Array.isArray(terminals) ? terminals : [])
-    .filter((t) => (t.state ?? "live") === "live" && idOf(t) && local(idOf(t)) && !shown.has(idOf(t)) && !ending?.[idOf(t)]).length;
 }
 
 // spaces.js rows()' upkeep of `space.colors`: a new space gets the least-used palette color
