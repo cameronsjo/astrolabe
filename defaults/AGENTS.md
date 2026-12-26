@@ -1438,7 +1438,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 <!-- FORK(tab-batch): moving several tabs at once. -->
 - Act on tabs from the astrolabe sidebar: right-click a row for Rename, Pin, Pick, Move to new space…,
   Move to space, Put away, Dismiss errors or Close (`astrolabe-tab-batch`). ⌘-click rows (⇧-click for
-  a run) first to act on several; each row stands for its whole tab. The picked tab ids are in shared
+  a run) first to act on several; each row stands for its whole tab. While rows are picked, a plain
+  click picks too, and the sidebar's foot has Move… and End…; Esc is done picking. Drag a row, or the
+  picked ones, onto a project to move them there. The picked tab ids are in shared
   `astrolabe.picked`. `astrolabe-agents.rename:<tab id>` edits a tab's name in its row.
 <!-- FORK(astrolabe-capture): the Capture box, in one block. -->
 - Capture a thought: `mod.open:astrolabe-capture` (`cmd-shift-k` on macOS, `ctrl-shift-i`
