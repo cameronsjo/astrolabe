@@ -81,5 +81,5 @@ fn the_astrolabe_palette_opens_on_short_groups(cx: &mut TestAppContext) {
     let look = draw(cx, "this.cat = 'look';");
     assert!(look.contains("\"Theme\"") && look.contains("Duplicate layout"), "{look}");
     let typed = draw(cx, "this.query = 'build';");
-    assert!(typed.contains("\"Sessions\""), "{typed}");
+    assert!(typed.contains("\"Go to\""), "{typed}");
 }

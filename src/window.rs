@@ -5043,6 +5043,7 @@ impl AppWindow {
             self.sync_folders(window, cx);
         }
         let now = Instant::now();
+        self.hold_toasts(now, window.viewport_size()); // FORK(toasts): one not drawn yet doesn't time out
         let expired: Vec<String> = self.overlays.iter().filter(|o| o.expires.is_some_and(|e| e <= now)).map(|o| o.id.clone()).collect();
         for id in expired {
             self.close_overlay(&id, window, cx);
@@ -5940,6 +5941,7 @@ impl AppWindow {
         let inset = settings::z(16.0);
         let gap = settings::z(8.0);
         for o in &self.overlays {
+            if self.toast_waits(o, viewport) { continue } // FORK(toasts): none over the open command palette
             let id = o.id.clone();
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };

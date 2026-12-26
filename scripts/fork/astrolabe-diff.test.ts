@@ -723,7 +723,7 @@ for (const own of [true, false]) test(`astrolabe-diff: render calls only gpui-ki
     try { rowsDrawn += render({ start: 0, end: count }).length; } finally { inRows = false; }
   }, own);
   Object.setPrototypeOf(v, strict);
-  v.render({ notify() {} });
+  for (const width of [1000, 320]) { v.width = width; rowsDrawn = 0; v.render({ notify() {} }); } // the files beside the lines, then above
   expect([...unknown]).toEqual([]);
   // The list holds the diff's rows only; notes and the editor sit under it.
   expect(rowsDrawn).toBe(5);

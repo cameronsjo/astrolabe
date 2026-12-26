@@ -346,6 +346,12 @@ test("the Usage pane: the window, today's spend and a row per agent; a name goes
   const fill = byId("cost-ctx-t1").calls.find((c: any[]) => c[0] === "child")[1].calls.find((c: any[]) => c[0] === "bg")[1];
   expect(fill).toBe(t.blocked); // past 80 %
 });
+test("the Usage pane: the dial fits a pane of 260 px, with shallower sides", async () => {
+  const width = (v: any) => v.byId("cost-dial").calls.find((c: any[]) => c[0] === "w")[1];
+  expect(width(await drawLook({ width: 260 }))).toBe(228);
+  expect(width(await drawLook({ width: 480 }))).toBe(360);
+  expect(width(await drawLook({ width: 1180 }))).toBe(400);
+});
 test("the Usage pane: a narrow one moves the program and helpers under the name; what nobody reports is a dash", async () => {
   const narrow = (await drawLook({ width: 480, history: "the history" })).words;
   expect(narrow).toContain("the history"); // FORK(spend): under this look too
