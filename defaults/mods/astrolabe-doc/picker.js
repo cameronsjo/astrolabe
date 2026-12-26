@@ -1,15 +1,17 @@
 // FORK(astrolabe-doc-picker): the "Open a doc" tab. Docs by their titles, with the folder under each:
-// the ones this agent's session wrote, the ones read last, and the rest by folder. A search looks in
+// the ones this agent's session wrote, the newest on the Folio shelf, the ones read last, and the rest
+// by folder. A search looks in
 // names and titles. main.js opens what it picks. The first half is rules only; the tests run it.
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, ScrollHandle } from "gpui-base";
-import { appHome, checking, home, readTextFile, terminals } from "herdr";
+import { appHome, checking, home, readTextFile, run, terminals } from "herdr";
 import { load } from "./actions.js";
 import { parseDocs, readDocsFile, unread } from "./changed.js";
-import { clean, journalsOf, recentDocs, shown, tilde } from "./doc.js";
+import { clean, journalsOf, onShelf, recentDocs, shown, tilde } from "./doc.js";
+import { parseIndex } from "./folio.js";
 import { TEXT, RADIUS, lift, sink } from "./tokens.js";
 
-const DOCS_MAX = 2000, WROTE = 6, READ = 5, ROWS = 200, ROW_H = 52;
+const DOCS_MAX = 2000, WROTE = 6, FOLIO = 3, READ = 5, ROWS = 200, ROW_H = 52;
 
 // Portable: macOS find has no -printf, so stat the files in batches, picking GNU or BSD stat once
 // (GNU `stat -f` also succeeds: it means the filesystem).
@@ -52,6 +54,12 @@ export function writtenOf(stdout) {
 }
 
 export const nameOf = (file) => clean(file.split("/").pop());
+const folioFolder = () => `${home().replace(/\/$/, "")}/.local/state/astrolabe/folio`;
+// A Folio piece as a doc of the list: what it is stands where a doc's folder does.
+export function folioDoc(it, folder) {
+  return { file: `${folder}/${it.id}.md`, time: it.updatedAtMs / 1000, title: it.title, isNew: false, folio: true, about: it.summary || it.title,
+    where: `${it.kind[0].toUpperCase()}${it.kind.slice(1)}, version ${it.version}${it.nodeId === "local" ? "" : `, from ${it.nodeId}`}` };
+}
 const folderOf = (file) => file.replace(/\/[^/]*$/, "") || "/";
 // A session's journal is a tab of its own already.
 const isJournal = (file) => /\/cadence\/sessions\/[^/]+\/journal\.md$/.test(file);
@@ -76,17 +84,17 @@ export function ago(time, now) {
 }
 
 // What the list shows: [{ head, docs }]. `all`: the whole folder, folder by folder.
-export function sections({ docs, wrote, read, query, all, folder }) {
+export function sections({ docs, wrote, folio = [], read, query, all, folder }) {
   if (query.trim()) {
     const seen = new Set(), once = (d) => !seen.has(d.file) && seen.add(d.file); // the first keeps its New
-    return [{ head: null, docs: found([...wrote, ...read, ...docs].filter(once), query) }];
+    return [{ head: null, docs: found([...wrote, ...folio, ...read, ...docs].filter(once), query) }];
   }
   if (all) {
     const by = new Map();
     for (const d of docs) by.set(d.where, [...(by.get(d.where) ?? []), d]);
     return [...by].sort(([a], [b]) => (a === folder ? -1 : b === folder ? 1 : a < b ? -1 : 1)).map(([head, docs]) => ({ head, docs }));
   }
-  const top = [{ head: "This session wrote", docs: wrote }, { head: "You read lately", docs: read }].filter((s) => s.docs.length);
+  const top = [{ head: "This session wrote", docs: wrote }, { head: "From Folio", docs: folio.slice(0, FOLIO) }, { head: "You read lately", docs: read }].filter((s) => s.docs.length);
   const seen = new Set(top.flatMap((s) => s.docs.map((d) => d.file)));
   const rest = docs.filter((d) => !seen.has(d.file)).slice(0, Math.max(4, 12 - seen.size));
   return [...top, ...(rest.length ? [{ head: top.length ? "Changed lately" : "Newest first", docs: rest }] : [])];
@@ -96,7 +104,7 @@ export class Picker {
   // `view` is the Doc pane: its folder, its machine and its agent. `says(text)`: what Read draws of a
   // text, `cut(text)`: as much of a file as the pane reads. Both tell whether a doc changed since it was read.
   constructor(view, says, cut) {
-    Object.assign(this, { view, says, cut, folder: null, note: null, docs: null, wrote: [], read: [], changed: new Set(), query: "", all: false, at: 0 });
+    Object.assign(this, { view, says, cut, folder: null, note: null, docs: null, wrote: [], folio: [], read: [], changed: new Set(), query: "", all: false, at: 0 });
     this.scroll = ScrollHandle.new();
     this.input = InputState.new({ placeholder: "Find a doc by name or title" });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); this.at = 0; cx.notify(); });
@@ -114,7 +122,7 @@ export class Picker {
     if (this.folder !== folder) {
       this.reads.drop(); // a look at the old folder must not fill the new one's list
       this.reads.at = null; // nor count as an answer for it
-      Object.assign(this, { folder, docs: null, wrote: [], read: [], changed: new Set() });
+      Object.assign(this, { folder, docs: null, wrote: [], folio: [], read: [], changed: new Set() });
     }
     if (checking()) { this.docs ??= []; return; }
     this.reads.tick(cx);
@@ -126,11 +134,14 @@ export class Picker {
     // The label is any process's text: only a path that names a session's transcript is read.
     const transcript = journalsOf(label, null).length ? label.trim() : null;
     const none = { stdout: "" }, quietly = (work) => work.catch(() => none);
-    const [list, heads, wrote] = await Promise.all([this.note ? none : sh(LIST, folder), this.note ? none : quietly(sh(TITLES, folder)), transcript ? quietly(sh(WRITTEN, transcript)) : none]);
+    const [list, heads, wrote, shelf] = await Promise.all([this.note ? none : sh(LIST, folder), this.note ? none : quietly(sh(TITLES, folder)), transcript ? quietly(sh(WRITTEN, transcript)) : none,
+      view.on ? null : readTextFile(`${folioFolder()}/index.json`).catch(() => null)]);
     const kept = parseDocs(await readTextFile(readDocsFile(appHome())).catch(() => null)), prefix = `${view.on ?? ""}:`;
     const opened = kept.filter((d) => d.key.startsWith(prefix)).map((d) => d.key.slice(prefix.length)).reverse();
-    const mine = writtenOf(wrote.stdout).filter((f) => !isJournal(f)).slice(0, 40);
-    const lately = opened.filter((f) => f.startsWith("/") && !isJournal(f)).slice(0, 12);
+    // Folio's own group lists these, but only for this computer's shelf.
+    const grouped = (f) => !view.on && onShelf(f);
+    const mine = writtenOf(wrote.stdout).filter((f) => !isJournal(f) && !grouped(f)).slice(0, 40);
+    const lately = opened.filter((f) => f.startsWith("/") && !isJournal(f) && !grouped(f)).slice(0, 12);
     // A file name can hold a new line, and the rest of it would read as another file.
     const within = (file) => file.startsWith(`${folder.replace(/\/$/, "")}/`);
     const found = recentDocs(list.stdout, DOCS_MAX).filter((d) => within(d.file)), titles = new Map([...titlesOf(heads.stdout)].filter(([f]) => within(f)));
@@ -146,15 +157,18 @@ export class Picker {
     go.check(); // dropped while it looked
     const lit = this.at > 0 ? this.lit()?.file : null;
     this.docs = found.map(about);
+    this.folio = parseIndex(shelf).map((it) => folioDoc(it, folioFolder()));
     this.wrote = pick(mine).slice(0, WROTE).map((d) => ({ ...d, isNew: !opened.includes(d.file) }));
     this.read = pick(lately.filter((f) => !this.wrote.some((d) => d.file === f))).slice(0, READ);
     if (lit) this.at = Math.max(0, this.rows().flatMap((s) => s.docs).findIndex((d) => d.file === lit)); // rows moved: the same doc stays lit
     this.compare(go.cx, kept, prefix);
   }
 
-  // Which of the docs on top are not as they were read: after the list is on screen, one by one.
+  // Which of the docs on top are not as they were read, and which Folio pieces, as a search finds them all:
+  // after the list is on screen, one by one.
   compare(cx, kept, prefix) {
-    const files = [...this.wrote.filter((d) => !d.isNew), ...this.read].map((d) => d.file), { on } = this.view;
+    const wasRead = new Set(kept.map((d) => d.key));
+    const files = [...this.wrote.filter((d) => !d.isNew), ...this.folio.filter((d) => wasRead.has(prefix + d.file)), ...this.read].map((d) => d.file), { on } = this.view;
     cx.spawn(async (cx) => {
       const changed = new Set();
       for (const file of files) {
@@ -176,7 +190,7 @@ export class Picker {
 
   rows() {
     let left = ROWS;
-    const parts = sections({ docs: this.docs ?? [], wrote: this.wrote, read: this.read, query: this.query, all: this.all, folder: this.where(`${this.folder ?? ""}/x`) })
+    const parts = sections({ docs: this.docs ?? [], wrote: this.wrote, folio: this.folio, read: this.read, query: this.query, all: this.all, folder: this.where(`${this.folder ?? ""}/x`) })
       .map((s) => { const docs = s.docs.slice(0, left); left -= docs.length; return { ...s, docs, more: s.docs.length - docs.length }; });
     const shown = parts.filter((s) => s.docs.length), more = parts.reduce((n, s) => n + s.more, 0);
     return shown.map((s, i) => ({ ...s, more: i === shown.length - 1 ? more : 0 }));
@@ -216,13 +230,13 @@ export class Picker {
 
   row(t, d, i, wide) {
     const file = nameOf(d.file), changed = this.changed.has(d.file), now = Date.now();
-    return h_flex().id(`doc-pick-${i}`).h(ROW_H).flex_none().px(8).gap(12).items_center().rounded(RADIUS.card).cursor_pointer().tooltip(clean(tilde(d.file, home())))
+    return h_flex().id(`doc-pick-${i}`).h(ROW_H).flex_none().px(8).gap(12).items_center().rounded(RADIUS.card).cursor_pointer().tooltip(d.about ?? clean(tilde(d.file, home())))
       .when(i === this.at, (el) => el.bg(t.selected)).when(i !== this.at, (el) => el.hover(lift(t)).active(sink))
       .on_click((_e, cx) => this.view.open(d.file, cx, "new"))
-      .child(svg("mods/astrolabe-doc/doc.svg").size(16).flex_none().text_color(t.dim))
+      .child(svg(`mods/astrolabe-doc/${d.folio ? "folio" : "doc"}.svg`).size(16).flex_none().text_color(t.dim))
       .child(v_flex().flex_1().min_w(0)
         .child(div().w_full().truncate().font_medium().text_color(t.foreground).child(d.title ?? file))
-        .child(div().w_full().truncate().text_size(TEXT.meta).text_color(t.dim).child(!d.title ? d.where : this.query.trim() ? `${d.where}/${file}` : this.all ? file : d.where)))
+        .child(div().w_full().truncate().text_size(TEXT.meta).text_color(t.dim).child(!d.title || d.folio ? d.where : this.query.trim() ? `${d.where}/${file}` : this.all ? file : d.where)))
       .when(d.isNew, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.done).child("New")))
       .when(changed, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.ansi5).child("Changed since")))
       .when(wide, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(ago(d.time, now))));
@@ -253,6 +267,8 @@ export class Picker {
         .when(count > 0 && !this.query.trim(), (el) => el.child(h_flex().id("doc-pick-all").h(24).px(8).gap(8).items_center().rounded(RADIUS.control).cursor_pointer().text_color(t.foreground).hover(lift(t)).active(sink)
           .on_click((_e, cx) => { this.all = !this.all; this.at = 0; this.scroll.scroll_to_item(0); cx.notify(); })
           .child(this.all ? "Back to the latest" : `All ${count} docs, by folder`)))
+        .when(this.folio.length > 0 && !this.query.trim(), (el) => el.child(h_flex().id("doc-pick-folio").h(24).px(8).gap(8).items_center().rounded(RADIUS.control).cursor_pointer().text_color(t.foreground).hover(lift(t)).active(sink)
+          .on_click(() => run("pane.split", { direction: "right", mod: "astrolabe-folio" })).child("All of Folio")))
         .child(div().flex_1())
         .when(wide, (el) => el.child(key("↑")).child(key("↓")).child(key("Return"))));
   }
