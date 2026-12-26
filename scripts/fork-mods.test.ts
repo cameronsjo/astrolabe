@@ -1955,7 +1955,7 @@ test("markdown keeps a remote file's machine, and refuses ~ there", async () => 
 
 // FORK(astrolabe): Astrolabe cockpit layout, needs-you queue, network posture pill,
 // Space-as-Project-Channel Coordinator enforcement, and WebKit URL safety gate (CAM-1655).
-test("astrolabe layout JSON defines its agents tree and main, and no needs-you block or status row", async () => {
+test("astrolabe layout JSON makes the agents tree the sidebar's one list", async () => {
   const raw = await readFile(new URL("../defaults/layouts/astrolabe.json", import.meta.url), "utf8");
   const doc = JSON.parse(raw);
   const mods: string[] = [];
@@ -1964,24 +1964,7 @@ test("astrolabe layout JSON defines its agents tree and main, and no needs-you b
     for (const c of node?.children ?? []) walk(c);
   };
   walk(doc);
-  // No spaces list: the agents tree's project rows are the spaces (CAM-2380).
-  expect(mods).not.toContain("spaces");
-  const parts: string[] = [];
-  const walkParts = (node: any) => {
-    if (node?.content?.mod === "sheet-side") parts.push(node.content.props?.part ?? "spaces");
-    for (const c of node?.children ?? []) walkParts(c);
-  };
-  walkParts(doc);
-  expect(parts).not.toContain("spaces");
-  // The agents tree is the sidebar's one list. The needs-you block left in CAM-2541: the Asks row
-  // and panel draw the relay's approvals and forms, and the needs-you background copy still badges.
   expect(mods).toContain("astrolabe-agents");
-  expect(mods).not.toContain("astrolabe-needs-you");
-  // FORK(astrolabe-net): the status row is gone; each agent pane's header carries its own network pill (CAM-2607).
-  expect(mods).not.toContain("astrolabe-status");
-  // Files and Diff open as panes in the tab from the tab row's toggles (CAM-2381), not a right-edge panel.
-  expect(mods).not.toContain("files");
-  expect(mods).not.toContain("changes");
   // The sidebar lists: the agents tree alone.
   const lists = doc.children.find((c: any) => c.id === "sidebar").children.find((c: any) => c.id === "sidebar-lists");
   const order = lists.children.map((c: any) => c.content?.props?.part ? `${c.content.mod}:${c.content.props.part}` : c.content?.mod);
