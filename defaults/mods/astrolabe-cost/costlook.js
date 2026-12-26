@@ -8,17 +8,18 @@ import { h_flex, v_flex } from "gpui-base";
 import { DASH, PACE_WARN, money, percent } from "./cost.js";
 import { mix, polar, strokes } from "./draw.js";
 import { HEADLINE, look, spaceHue, star } from "./parts.js";
-import { TEXT, RADIUS, brighten, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, brighten, dimMore, widthFits } from "./tokens.js";
 import { hourMarks, windowOf, windowWords } from "./window.js";
 
 const { arc, disc } = strokes(PathBuilder);
 const paint = (path, fill) => globalThis.window.paint_path(path, fill).absolute().top(0).left(0).size_full();
 // The rim's own ink: its colors are the picture's in every theme, so its marks are too.
 const RIM_INK = "#17122a";
-// From this width the dial sits beside the numbers; under it, above them.
-const WIDE = 860;
-// Under this much for the table, a row's program and helpers go beneath its name.
-const ROOMY = 500;
+// From `wide` the dial sits beside the numbers; under it, above them. With less than 500 px for the
+// table, which is under `roomy`, or `roomyWide` with the dial beside it, a row's program and helpers
+// go beneath its name. Under `padded` the pane's sides are half as deep.
+export const COST_CUTS = Object.freeze({ padded: 420, roomy: 564, wide: 860, roomyWide: 1012 });
+export const costPad = (fits) => (fits.padded ? 32 : 16);
 
 // The five-hour window on the face, `size` px wide: what is used, and where in it now is.
 //   limit: cost.js pace, or null.
@@ -57,12 +58,12 @@ export function windowDial(t, limit, now, size) {
 }
 
 // The whole pane.
-//   width: the pane's, in layout px. limit: cost.js pace. rows: main.js sessions. spend, yesterday, line: dollars or null. input: the
+//   width: the pane's, in layout px. fits: widthFits of COST_CUTS. limit: cost.js pace. rows: main.js sessions. spend, yesterday, line: dollars or null. input: the
 //   daily line's field, typing: whether it has the keyboard. colors: shared "space.colors". go(pane): a click on an agent's name.
 //   history: main.js's drawHistory, across the pane under everything else.
-export function costLook(t, { width, now, limit, rows, spend, yesterday, line, input, typing, colors, go, history }) {
-  const wide = width >= WIDE, roomy = width - 64 - (wide ? 448 : 0) >= ROOMY;
-  const size = wide ? 400 : Math.max(240, Math.min(360, width - 64));
+export function costLook(t, { width, fits = widthFits(width, COST_CUTS), now, limit, rows, spend, yesterday, line, input, typing, colors, go, history }) {
+  const { wide } = fits, roomy = wide ? fits.roomyWide : fits.roomy, pad = costPad(fits);
+  const size = wide ? 400 : Math.max(200, Math.min(360, width - pad * 2));
   const at = windowOf(limit, now);
   const harness = limit?.terminal?.program?.name;
   const key = (color, words) => h_flex().gap(12).items_center().child(div().w(22).h(4).flex_none().rounded(RADIUS.pill).bg(color)).child(div().min_w(0).truncate().child(words));
@@ -109,6 +110,6 @@ export function costLook(t, { width, now, limit, rows, spend, yesterday, line, i
       .when(rows.length === 0, (el) => el.child(div().id("cost-empty").py(12).border_t(1).border_color(t.border).text_color(t.dim).child("No agents running."))));
 
   return v_flex().id("cost-pane").size_full().bg(t.background).text_size(TEXT.body).text_color(t.foreground).overflow_y_scrollbar()
-    .child((wide ? h_flex().items_start().gap(48) : v_flex().items_center().gap(24)).w_full().px(32).pt(24).pb(24).child(left).child(numbers))
+    .child((wide ? h_flex().items_start().gap(48) : v_flex().items_center().gap(24)).w_full().px(pad).pt(24).pb(24).child(left).child(numbers))
     .when(Boolean(history), (el) => el.child(history));
 }

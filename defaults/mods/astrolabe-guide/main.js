@@ -64,7 +64,7 @@ export default class Guide extends View {
   render() {
     const t = theme();
     const grid = () => div().flex().flex_wrap().gap(12);
-    const cell = (name, words, part) => v_flex().w(268).gap(4)
+    const cell = (name, words, part) => v_flex().w(268).max_w_full().gap(4)
       .child(v_flex().h(176).p(8).justify_center().items_center().rounded(RADIUS.card).border_1().border_color(t.border).child(part))
       .child(div().text_size(TEXT.body).font_medium().child(name))
       .child(div().text_size(TEXT.meta).text_color(t.dim).child(words));
