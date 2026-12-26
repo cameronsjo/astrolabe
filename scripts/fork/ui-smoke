@@ -352,7 +352,7 @@ step home astrolabe-projects.home                                              #
 # A highlighted passage stays, with its ✕, after a click into the comment box.
 setup pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$docs/$long\"")"
 sleep "$settle"
-"$sandbox" drag 801 634 1036 634 >/dev/null 2>&1 || true
+"$sandbox" drag 801 676 1036 676 >/dev/null 2>&1 || true
 "$sandbox" click 1000 781 >/dev/null 2>&1 || true
 step doc-pane                                                                  # 7, narrow
 setup pane.close
@@ -389,7 +389,7 @@ setup tab.close
 # A press on an outline row puts that heading at the top: Part 4 in Read, then Part 6 on both sides of Split.
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$docs\",\"file\":\"$docs/field-guide.md\"}}"
 sleep "$settle"
-step doc-outline - click 310 274
+step doc-outline - click 310 316
 "$sandbox" click 1232 97 >/dev/null 2>&1 || true
 sleep 1
 step doc-outline-split - click 310 328
@@ -397,17 +397,17 @@ setup tab.close
 # The zoom levels: Points, then Outline, then a table at Points.
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/attention.md\"}}"
 sleep "$settle"
-step doc-zoom-points - click 923 97
+step doc-zoom-points - click 397 134
 step doc-zoom-outline - key 4                                                  # the level's click left the keys on the text
 "$sandbox" key 3 >/dev/null 2>&1 || true
 sleep 1
-"$sandbox" click 1125 690 >/dev/null 2>&1 || true                               # Claude's picks: the stand-in answers `claude -p`
+"$sandbox" click 1200 134 >/dev/null 2>&1 || true                               # Claude's picks: the stand-in answers `claude -p`
 sleep 2
 step doc-zoom-picks - move 1000 760 700 760
 setup tab.close
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/tiers.md\"}}"
 sleep "$settle"
-step doc-zoom-table - click 923 97
+step doc-zoom-table - click 397 134
 setup tab.close
 # What changed since a doc was last read: an agent saves the file while it is open.
 printf '# Retry failed webhooks\n\nThe queue drops a webhook when the receiver answers slowly.\n\n## What changes\n\nThe worker waits and sends the event again. After three tries it stops and flags the event.\n\n- Store every failed event with its next send time.\n- Double the wait after each failure.\n- Show stuck events on the admin page.\n\n## Rollout\n\nTurn it on for Email first and watch it for a day.\n\nTell support before Billing goes live.\n\n## Out of scope\n\nThe event format.\n' >"$zoom/webhooks.md"

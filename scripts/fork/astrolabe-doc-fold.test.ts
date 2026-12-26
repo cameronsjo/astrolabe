@@ -56,7 +56,7 @@ Last one. Last two.
 test("each level keeps a doc's own first sentences and says how many it left out", () => {
   expect(at(DOC, 2)).toContain("Intro one. Intro two. [+1]");
   const points = at(DOC, 3);
-  for (const want of ["Intro one. [+2]", "- Item one. [+2]\n  - Nested. [+1]\n- [ ] Short\n1. Num one. [+1]", "# not a heading. Really.", "| one | Two. | four |\n\n[whole table]\n\nLast one. [+1]"]) expect(points).toContain(want);
+  for (const want of ["Intro one. [+2]", "- Item one. [+4]\n- [ ] Short\n1. Num one. [+1]", "# not a heading. Really.", "| one | Two. | four |\n\n[whole table]\n\nLast one. [+1]"]) expect(points).toContain(want);
   expect(at(DOC, 4)).toBe("# Title\n\nIntro one. [+4 words]\n\n## List\n\n- Item one. [+13 words]\n\n## Code\n\nAfter code. [+7 words]\n\n## Table\n\n| A | B |\n| --- | --- |\n| one | Two. |\n\n[+7 words]");
   // With no headings there is nothing to outline: it reads as Points.
   expect(at("One. Two.\n\nThree. Four.", 4)).toBe("One. [+1]\n\nThree. [+1]");
@@ -129,6 +129,34 @@ test("no level writes, reorders or loses a word, and every heading stays", async
   }
 });
 
+test("Points keeps a list to its own items, and one link opens what is nested in it", () => {
+  const text = "- One. Two.\n  - In. Side.\n    - Deep.\n\n  More text.\n- Next.\n  ```sh\n  run\n  ```\n  - After code.\n\n[a]: http://x", folded = fold(text, 3);
+  expect(plain(folded.text)).toBe("- One. [+5]\n- Next.\n  ```sh\n  run\n  ```\n  - After code.\n\n[a]: http://x");
+  expect(plain(fold(text, 3, new Set(folded.keys)).text)).toBe("- One. Two.\n  - In. Side.\n    - Deep.\n\n  More text.\n\n  [close]\n\n- Next.\n  ```sh\n  run\n  ```\n  - After code.\n\n[a]: http://x");
+  expect(at(text, 2)).toContain("  - In. Side.\n    - Deep.");
+});
+
+test("Points folds under a task's box too, and leaves an item alone where folding would change what the doc says", () => {
+  expect(plain(fold("- [ ] One. Two.\n  - in\n- [x] next", 3).text)).toBe("- [ ] One. [+2]\n- [x] next");
+  expect(plain(fold("1. [ ] One.\n   - in", 3).text)).toBe("1. [ ] One. [+1]");
+  expect(plain(fold("-\tOne.\n\t- in", 3).text)).toBe("-\tOne. [+1]");
+  expect(plain(fold("1. One.\n   1. a\n   2. b\n2. Two.\n   - `x` y", 3).text)).toBe("1. One. [+2]\n2. Two. [+1]");
+  expect(plain(fold("1. a\n   - b\n2. c\n   - d", 3).text)).toBe("1. a [+1]\n2. c [+1]");
+  expect(fold("- [x] One.\n  ---\n      - ![x](http://a.b/p.png)", 3).keys).toEqual([]);
+  const task = fold("- [ ] A\n\n      deep", 3), opened = fold("- [ ] A\n\n      deep", 3, new Set(task.keys)).text;
+  expect(plain(opened)).not.toMatch(/ {6,}\[close\]/); // six in, the link would be code
+  for (const text of [
+    "- A\n    - b\n\n      ```sh\n      run\n      ```", "- A\n    - b\n      | a | b |\n      |---|---|\n      | c | d |", // code and a table under a nested item
+    "- A\n  - b\n  ---\n\nend", "- A\n  - b\n    - c\n      <!--\n      ![x](http://a.b/p.png)\n\n      -->", // a rule, a comment
+    "- [a]:\n  - b\n\nsee [a]", "- [a]: http://a.b\n  - b\n\nsee [a]", "- A\n  - [a]: http://a.b\n\nsee [a]", // a link's address
+    "- [x]\n  - b", "- A <!X y\n  - b", "- | a | b |\n  |---|---|\n  | c | d |\n  - in", "- A\n  ===\n  - b",
+    "- [ ] Run this:\n\n      make test", // code under a task
+    "- Run `![x](http://a.b/p.png)\n  2. done`", "  1. A\n     - b `x\n    - ![x](http://a.b/p.png)`", // text that only looks like the next item
+    "- A\n  - - [a]: http://a.b\n\nsee [a]", "- A\n  - > [a]: http://a.b\n\nsee [a]", "- A\n  - [a\\]]: http://a.b",
+    "- A\n<b>\n  - b\n- ![x](http://a.b/p.png)", "- A\n  - > ```\n1. b", "-     code\n  - b", "-     [ ] code\n  - b", "- > $$\n  - b", "a\n2. y\n   + b\n2) 4\n=", "1.   s\n     - a\n\t# t\n     ===", "1. One\n   2. a\n      - b\n   2) c\n   ===", "Steps:\n2. a\n3. b\n    - c\n4. d", "- [ ] a\n\n      - echo", "- A\n  - [my\n    label]: http://a.b", "- > q\n      - b\n        - c",
+  ]) expect(fold(text, 3).text).toBe(text);
+});
+
 test("a place in the doc is found again at another level", () => {
   const points = fold(DOC, 3), top = fold(DOC, 4);
   const here = (r: any, o: number) => r.text.slice(o).split("\n")[0];
@@ -146,6 +174,6 @@ test("a cut's link names its block; times read as a person says them", () => {
 
 test("odd text doesn't stall the pane", () => {
   const started = performance.now();
-  for (const text of ["` `` ``` ".repeat(2200), "[".repeat(20000), "](a(".repeat(5000), "![a](".repeat(4000), "a. ".repeat(6000), "- ".repeat(9000), "a" + " ".repeat(60000) + "b", ">".repeat(20000) + " a", "a.\n\n" + "#".repeat(80000), "a|b\n" + " ".repeat(80000) + "x|", "<!--\n\n".repeat(20000), "](a".repeat(60000), "|".repeat(20000) + "\n|-|-|\n" + "a|".repeat(9000)]) for (const level of [2, 3, 4]) fold(text, level);
+  for (const text of ["` `` ``` ".repeat(2200), "[".repeat(20000), "](a(".repeat(5000), "![a](".repeat(4000), "a. ".repeat(6000), "- ".repeat(9000), "a" + " ".repeat(60000) + "b", ">".repeat(20000) + " a", "a.\n\n" + "#".repeat(80000), "a|b\n" + " ".repeat(80000) + "x|", "<!--\n\n".repeat(20000), "](a".repeat(60000), Array.from({ length: 300 }, (_, k) => "\t".repeat(k) + "- a\n").join("") + ("\t".repeat(300) + "- b\n").repeat(1000) + "\t".repeat(300) + "```", "|".repeat(20000) + "\n|-|-|\n" + "a|".repeat(9000)]) for (const level of [2, 3, 4]) fold(text, level);
   expect(performance.now() - started).toBeLessThan(3000);
 });
