@@ -29,7 +29,7 @@
 // clock also restarts when it takes another turn (core's `turn`). Before an end it is checked
 // once more: nothing it started may still run, and its session must have been quiet that long.
 // One that has to stay is asked again ten minutes later, and its clock carries `why`. What is
-// lost: the scrollback, and text typed but not sent. An ended agent is a record in shared
+// lost: the scrollback, text typed but not sent, and jobs left in the background of its shell. An ended agent is a record in shared
 // `parked-end.ended`, which the parked list shows. Commands:
 //   parked-end.restore:<session>   starts it again in a new tab, or shows it if it runs already
 //   parked-end.end:<terminal>      the list's End on an agent: ends it now, keeping a record if
@@ -38,7 +38,7 @@
 
 import { View, div } from "gpui-kit";
 import { terminals, panes, focused, layoutOptions, run, notify, shared, setShared, checking, exec, nextCommand, spaces } from "herdr";
-import { ENDED, LOOK, PS, add, bringBack, comeback, commandOf, forget, holds, prune, resting } from "./agents.js";
+import { ENDED, LOOK, PS, add, bringBack, comeback, commandOf, forget, holds, inMode, prune, resting } from "./agents.js";
 
 const KEY = "parked-end.since";
 const EVERY = 60_000;
@@ -137,11 +137,11 @@ export default class ParkedEnd extends View {
     this.asking = new Set(); // agents being checked
     if (checking()) return;
     cx.timer.every(EVERY, (cx) => this.tick(cx));
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       for (;;) {
         const c = commandOf(await nextCommand());
-        if (c?.action === "end") this.endNow(c.terminal);
-        if (c?.action === "restore") this.restore(c.session);
+        if (c?.action === "end") cx.spawn(() => this.endNow(c.terminal));
+        if (c?.action === "restore") cx.spawn((cx) => this.restore(c.session, cx));
         if (c?.action === "forget") setShared(ENDED, forget(shared(ENDED), c.session));
       }
     });
@@ -177,13 +177,17 @@ export default class ParkedEnd extends View {
     }
   }
 
+  look(path, limit) {
+    return exec("sh", ["-c", LOOK, "sh", path, String(Math.ceil(limit / 60_000))]);
+  }
+
   // Checks an agent whose time is up, then keeps its record and ends it.
   async endAgent({ id, path, agent }) {
     const limit = limitMs(layoutOptions(), "parked_agent_end");
     if (!limit) return;
-    let why;
+    let why, look, ps;
     try {
-      const [look, ps] = await Promise.all([exec("sh", ["-c", LOOK, "sh", path, String(Math.ceil(limit / 60_000))]), exec("ps", PS)]);
+      [look, ps] = await Promise.all([this.look(path, limit), exec("ps", PS)]);
       why = holds(look, ps, agent);
     } catch (e) {
       why = "it could not be checked";
@@ -200,7 +204,7 @@ export default class ParkedEnd extends View {
     }
     const { [id]: _, ...others } = since;
     setShared(KEY, others);
-    setShared(ENDED, add(shared(ENDED), one.record, now)); // before the kill, so it can always come back
+    setShared(ENDED, add(shared(ENDED), inMode(one.record, look), now)); // before the kill, so it can always come back
     const { name, session } = one.record;
     console.log(`parked-end: ending agent ${id} (session ${session}), idle and parked for ${limit / HOUR} h`);
     notify({
@@ -210,19 +214,25 @@ export default class ParkedEnd extends View {
     run("terminal.kill", { terminal: id });
   }
 
-  endNow(terminal) {
+  async endNow(terminal) {
     const t = terminals().find((x) => idOf(x) === terminal && (x.state ?? "live") === "live");
     if (!t) return;
     const r = comeback(t);
-    if (r.record) setShared(ENDED, add(shared(ENDED), r.record, Date.now()));
+    if (r.record) {
+      const look = await this.look(r.path, HOUR).catch(() => null);
+      if (look?.code !== 0) r.why = "its session was never saved, or could not be read";
+      else if (look.stdout.split("\n").includes("config")) r.why = "its session is in another config folder";
+      else setShared(ENDED, add(shared(ENDED), inMode(r.record, look), Date.now()));
+    }
     console.log(`parked-end: ending ${terminal}, asked from the list${r.why ? `; it can't come back: ${r.why}` : ""}`);
     run("terminal.kill", { terminal });
   }
 
   // Starts an ended agent again in a new tab. Its record stays until the session is seen running,
   // so a start that fails can be tried again.
-  restore(session) {
-    const all = terminals(), b = bringBack(shared(ENDED), all, session, Date.now());
+  async restore(session, cx) {
+    let b;
+    while ((b = bringBack(shared(ENDED), terminals(), session, Date.now())).act === "wait") await cx.sleep(200);
     if (b.act === "busy") return;
     if (b.act === "none") return void notify({ title: "Parked", body: "That agent is no longer in the list. `claude --resume` in its folder still finds it.", level: "warning" });
     const here = spaces(), at = here.find((s) => s.id === focused()?.space && !s.machine) ?? here.find((s) => !s.machine);

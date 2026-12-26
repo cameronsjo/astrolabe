@@ -1367,7 +1367,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   it ends nothing), with a notice naming each one. Its clocks are shared `parked-end.since`
   (`{<terminal>: {at, pid}}`). It also ends a parked Claude Code agent idle (or done) for the
   option `parked_agent_end` (default 1 h), only one it can bring back: its terminal has a
-  `transcript_path` label, it runs in its session's folder, no command it started still runs, and
+  `transcript_path` label, it is the foreground program, runs in its session's folder and was started with flags the app can carry over, no command it started still runs, and
   it scheduled none. Ended agents are shared `parked-end.ended`, rows in the parked list.
   Commands: `parked-end.restore:<session>`, `parked-end.end:<terminal>`, `parked-end.forget:<session>`.
   Run the commands with `herdr-app do <mod>.<command>`, `run(...)` or a `keys.json`
