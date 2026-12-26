@@ -30,6 +30,7 @@ export default class Folio extends View {
     this.search = InputState.new({ placeholder: "Filter folio…" });
     this.search.on("change", (ev, cx) => {
       this.query = typeof ev?.value === "string" ? ev.value : this.search.value();
+      this.reading = false; // a narrow pane shows what matches, not the preview over it
       this.syncSelection(cx);
       cx.notify();
     });
@@ -140,6 +141,7 @@ export default class Folio extends View {
           .hover(liftText(t)).active(sink)
           .on_click((_e, cx) => {
             this.kind = k;
+            this.reading = false;
             this.syncSelection(cx);
             cx.notify();
           })
@@ -159,9 +161,10 @@ export default class Folio extends View {
     }
 
     // Without room for both, the shelf is the pane, and what is picked takes its place until ←.
-    this.beside = !this.width || reaches(this.width / (settings().zoom || 1), BESIDE_W, this.beside);
-    const alone = !this.beside && this.reading && active !== null;
-    const list = v_flex().id("folio-list").h_full().min_h(0).when(this.beside, (el) => el.w(268).min_w(200).border_r_1().border_color(t.border)).when(!this.beside, (el) => el.flex_1().min_w(0)).p(8).gap(4).overflow_y_scrollbar()
+    const beside = !this.width || reaches(this.width / (settings().zoom || 1), BESIDE_W, this.beside);
+    if (this.width) this.beside = beside; // a guess before the first layout is no answer to hold to
+    const alone = !beside && this.reading && active !== null;
+    const list = v_flex().id("folio-list").h_full().min_h(0).when(beside, (el) => el.w(268).min_w(200).border_r_1().border_color(t.border)).when(!beside, (el) => el.flex_1().min_w(0)).p(8).gap(4).overflow_y_scrollbar()
       .children(visible.length
         ? visible.map((it) => {
           const lit = active?.id === it.id;
@@ -206,6 +209,6 @@ export default class Folio extends View {
       .child(filters)
       .child(h_flex().flex_1().min_h(0).w_full()
         .when(!alone, (el) => el.child(list))
-        .when(this.beside || alone, (el) => el.child(detail)));
+        .when(beside || alone, (el) => el.child(detail)));
   }
 }

@@ -6,11 +6,11 @@
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Popover, ScrollHandle } from "gpui-base";
-import { run, shared } from "herdr";
+import { run, settings, shared } from "herdr";
 import { badge, profilesOf } from "./badge.js";
 import { TEXT, RADIUS, lift, liftText, reaches, sink } from "./tokens.js";
 
-/** Below this width (px) the row is one menu and the shown page's name. */
+/** Below this width (px, at zoom 1) the row is one menu and the shown page's name. */
 export const NARROW = 340;
 
 /** A tab's height (px) in the header's first row, whose 36 px it fills to the bottom. */
@@ -59,7 +59,7 @@ export default class Strip {
   }
 
   sized(width, cx) {
-    this.narrow = !reaches(width, NARROW, this.narrow === null ? null : !this.narrow);
+    this.narrow = !reaches(width / (settings().zoom || 1), NARROW, this.narrow === null ? null : !this.narrow);
     this.inView = null;
     cx.notify();
   }

@@ -445,7 +445,7 @@ export default class Decisions extends View {
     if (this.phase === "closed") return root.child(this.notice(t, "Closed without sending", "Claude was told you set this slate aside. Nothing was answered."));
     return root.child(this.header(t, s)).child(this.rail(t, s))
       .child(v_flex().id("decisions-body").flex_1().min_h(0).overflow_y_scrollbar().px(18).py(14).gap(12)
-        .on_size_change(({ width }, cx) => { const wide = reaches(width, WIDE, this.wide); if (wide !== this.wide) { this.wide = wide; cx.notify(); } })
+        .on_size_change(({ width }, cx) => { const wide = reaches(width / (settings().zoom || 1), WIDE, this.wide); if (wide !== this.wide) { this.wide = wide; cx.notify(); } })
         .child(s.onReview ? this.review(t, s) : this.page(t, s, s.card())))
       .when(Boolean(this.error), (el) => el.child(div().px(18).pb(8).text_size(12).text_color(t.blocked).child(this.error)))
       .child(this.footer(t, s));
