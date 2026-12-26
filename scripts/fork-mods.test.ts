@@ -2968,12 +2968,13 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
-  for (const f of ["main.js", "sidebar.js", "toggles.js", "marks.js", "cost.js", "parts.js", "screens.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "sidebar.js", "toggles.js", "marks.js", "cost.js", "parts.js", "idle.js", "screens.js"]) files[f] = code(await read(f));
 
   const SOURCES: Record<string, string[]> = {
-    "main.js": ["gpui-kit", "gpui-base", "herdr", "./sidebar.js", "./toggles.js", "./marks.js", "./cost.js", "./tokens.js", "./parts.js", "./screens.js"],
+    "main.js": ["gpui-kit", "gpui-base", "herdr", "./sidebar.js", "./toggles.js", "./marks.js", "./cost.js", "./tokens.js", "./parts.js", "./idle.js", "./screens.js"],
     "sidebar.js": ["herdr"],
     "parts.js": ["gpui-kit", "./tokens.js"], // FORK(astrolabe-parts)
+    "idle.js": [], // FORK(astrolabe-tabs): whether a tab has anything running, pure
     "screens.js": [], // FORK(astrolabe-tabs): which full screens stand as tabs, pure
     "toggles.js": [],
     "marks.js": [],
@@ -3030,7 +3031,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     expect(`${f}: ${src.match(/\b(profile|chrome)\s*:/)?.[0] ?? "none"}`).toBe(`${f}: none`);
     // The only overlays are the tab's right-click menu, the End dialog its ✕ asks with and, when the tabs overflow, the tab picker
     // (the one cmd-p opens) to list them all.
-    for (const [, o] of src.matchAll(/\bopenOverlay\(([^)]*)/g)) expect(o).toMatch(/^\{\s*mod:\s*"(menu|picker|astrolabe-tab-batch)"/);
+    for (const [, o] of src.matchAll(/\bopenOverlay\(([^)]*)/g)) expect(o).toMatch(/^\{\s*mod:\s*("(menu|picker)"|"astrolabe-tab-batch", kind: "dialog", \.\.\.END_DIALOG, props: \{ part: "end", )/);
   }
   expect([...files["main.js"].matchAll(/\baction\.command\b/g)].length).toBe(1);
   expect([...files["main.js"].matchAll(/\bs\.(?:open|close)\b/g)].map(([m]) => m)).toEqual(["s.open", "s.close"]);
@@ -3038,7 +3039,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
 
 // The tab row's main.js and sidebar.js, imports replaced by stand-ins: every element records its id
 // and the handlers it is given, and run() records each call with the element whose handler made it.
-async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown>; scroll?: { viewport: number; content: number; offset?: number }; tabs?: any[]; zoom?: number; stack?: "main" | "first-open"; shared?: Record<string, unknown> }) {
+async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown>; scroll?: { viewport: number; content: number; offset?: number }; tabs?: any[]; zoom?: number; stack?: "main" | "first-open"; terminals?: any[]; shared?: Record<string, unknown> }) {
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export default class (\w+)/m, "class $1").replace(/^export /gm, "");
   const nodes: { id: string | null; handlers: [string, Function][]; texts: string[] }[] = [];
@@ -3079,20 +3080,20 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
       ...(scene.stack ? [{ id: "work-main", type: "stack", active: scene.stack, children: [{ id: "main" }, { id: "first-open", content: { mod: "astrolabe-asks", props: { part: "home" } } }] }] : [])] }),
     layoutOptions: () => scene.options ?? {},
     settings: () => ({ zoom: scene.zoom ?? 1 }),
-    terminals: () => [],
+    terminals: () => scene.terminals ?? [],
   };
   const sidebarNames = ["SIDEBAR", "DEFAULT_SIDEBAR_WIDTH", "expanded", "findNode", "railWidth", "sidebarMode", "sidebarWidthKey", "resizeSidebar", "rememberWidth", "toggleSidebar", "hideSidebar", "showSidebar"];
   const sidebar = new Function(...Object.keys(herdr), `${strip(await read("sidebar.js"))}; return { ${sidebarNames.join(", ")} };`)(...Object.values(herdr));
   const toggles = await tabsModule("toggles.js");
   const marks = await tabsModule("marks.js");
   const cost = await tabsModule("cost.js");
-  const screens = await tabsModule("screens.js");
+  const screens = await tabsModule("screens.js"), idle = await tabsModule("idle.js");
   const ui = { View: class {}, div: el, svg: el, Button: { new: (id: string) => el().id(id) }, h_flex: el, Scrollbar: { horizontal: el }, ScrollHandle: { new: () => scene.scroll
     ? { viewport_size: () => ({ width: scene.scroll!.viewport, height: 35 }), content_size: () => ({ width: scene.scroll!.content, height: 35 }), offset: () => ({ x: scene.scroll!.offset ?? 0, y: 0 }), scroll_to_item() {} }
     : el() },
     // The fades' gradient: mods paint it through the window global, which main.js reads as globalThis.window.
     Background: { linear_gradient: () => null }, PathBuilder: { fill: el }, globalThis: { window: { paint_path: el } } };
-  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ...screens, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, lastTerminals: toggles.lastTerminals, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
+  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ...screens, ...idle, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, lastTerminals: toggles.lastTerminals, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
   const Tabs = new Function(...Object.keys(env), `${strip(inlineTokens(await read("main.js")))}; return Tabs;`)(...Object.values(env));
   const row = new Tabs();
   let task: ((cx: any) => Promise<unknown>) | null = null;
@@ -3144,26 +3145,35 @@ test("astrolabe-tabs: Home's tab opens and closes Home, and the pane toggles wai
 
 // FORK(astrolabe-tabs): a tab's ✕ asks first when something runs in it, and never selects the tab.
 test("astrolabe-tabs: a tab's close asks when something is running, and closes an idle one by name", async () => {
-  const shell = { key: "shell", agent: false, shell: true };
-  const press = async (panes: any[]) => {
-    const scene = await tabRowScene({ panes });
+  const pane = tp("p1", "t2", { terminal: "1" });
+  const idle = { address: "1", pid: 7, status: null, program: { shell: true }, foreground: { pid: 7, argv: ["-zsh"] } };
+  const press = async (terminals: any[], panes: any[] = [pane], count = 1) => {
+    const scene = await tabRowScene({ panes, terminals });
     scene.calls.length = scene.overlays.length = 0;
     let stopped = 0;
-    for (const [, click] of scene.clicks("tab-close-t2")) click({ click_count: 1 }, { stop_propagation: () => stopped++, notify() {} });
+    for (const [, click] of scene.clicks("tab-close-t2")) click({ click_count: count }, { stop_propagation: () => stopped++, notify() {} });
     // The release reaches the tab as well, with no press of its own.
     scene.row.pressed = null;
     for (const [k, up] of scene.nodes.filter((n: any) => n.id === "tab-t2" || n.id === "tab-slot-t2").flatMap((n: any) => n.handlers)) if (k === "on_mouse_up") up({}, {});
     expect(stopped).toBe(1);
     return { calls: scene.calls.map(({ command, args }: any) => [command, args]), asks: scene.overlays };
   };
-  const agent = await press([tp("p1", "t2", { terminal: "1", program: { key: "claude", agent: true } })]);
-  expect(agent.calls).toEqual([]);
-  expect(agent.asks).toEqual([{ mod: "astrolabe-tab-batch", kind: "dialog", width: 400, height: 260, modal: true, props: { part: "end", tabs: ["t2"], name: "Terminal", names: ["Terminal"] } }]);
-  expect((await press([tp("p1", "t2", { terminal: "1", program: shell }), tp("p2", "t2", { terminal: "2", program: { key: "vim", agent: false, shell: false } })])).asks.length).toBe(1);
-  // A program not known yet may be anything.
-  expect((await press([tp("p1", "t2", { terminal: "1" })])).asks.length).toBe(1);
-  for (const panes of [[tp("p1", "t2", { terminal: "1", program: shell })], [tp("p1", "t2", { terminal: null, mod: "files" })]])
-    expect(await press(panes)).toEqual({ calls: [["tab.close", { id: "t2" }]], asks: [] });
+  const asks = [{ mod: "astrolabe-tab-batch", kind: "dialog", width: 400, height: 260, modal: true, props: { part: "end", tabs: ["t2"], name: "Terminal", names: ["Terminal"] } }];
+  const RUNNING: Record<string, any[]> = {
+    "an agent": [{ ...idle, status: "idle", program: { agent: true, shell: false }, foreground: { pid: 7, argv: ["claude"] } }],
+    "a program": [{ ...idle, foreground: { pid: 9, argv: ["vim"] } }],
+    "a script, which is a shell too": [{ ...idle, foreground: { pid: 9, argv: ["bash", "deploy.sh"] } }],
+    "a shell started on a script": [{ ...idle, foreground: { pid: 7, argv: ["bash", "deploy.sh"] } }],
+    "a shell with a helper agent": [idle, { address: "2", parent: "1", status: "working" }],
+    "nothing known in front": [{ ...idle, foreground: undefined }],
+    "a terminal not listed yet": [],
+  };
+  for (const [name, terminals] of Object.entries(RUNNING)) expect([name, await press(terminals)]).toEqual([name, { calls: [], asks }]);
+  const closed = { calls: [["tab.close", { id: "t2" }]], asks: [] };
+  expect(await press([idle])).toEqual(closed);
+  expect(await press([], [tp("p1", "t2", { terminal: null, mod: "files" })])).toEqual(closed);
+  // A double-click's second press lands on whatever slid under the pointer.
+  expect(await press([idle], [pane], 2)).toEqual({ calls: [], asks: [] });
   const batch = await readFile(new URL("../defaults/mods/astrolabe-tab-batch/main.js", import.meta.url), "utf8");
   expect(batch).toContain("END_DIALOG = { width: 400, height: 260, modal: true }");
 });
@@ -3371,6 +3381,8 @@ test("astrolabe-tabs: every click the row can make sends only allowed commands, 
         if (c.command === "pane.split") expect(c.args.mod).toBe(MOD[id.slice(7)]);
       }
     }
+    // Only a tab's ✕ closes a tab: its own, by id, and never past the app's own question.
+    for (const c of calls.filter((c) => c.command === "tab.close")) expect(`${c.from} ${JSON.stringify(c.args)}`).toBe(`${c.from} ${JSON.stringify({ id: c.from.slice("tab-close-".length) })}`);
     // Nothing else (render, tabs, caption buttons, the sidebar, the wheel) sends a toggle command.
     for (const c of calls.filter((c) => !c.from.startsWith("toggle-"))) expect(`${scene.name} ${c.from}: ${TOGGLE_COMMANDS.includes(c.command) ? c.command : "ok"}`).toBe(`${scene.name} ${c.from}: ok`);
     expect(calls.filter((c) => c.from === "render").length).toBeLessThan(3);

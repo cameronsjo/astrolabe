@@ -11,6 +11,7 @@ import { agentMarks } from "./marks.js";
 import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "./cost.js";
 import { TEXT, RADIUS, lift, liftText, sink } from "./tokens.js";
 import { dash, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
+import { running } from "./idle.js";
 import { SCREEN_ICON_WIDTH, SCREEN_WIDTH, screenTabs } from "./screens.js";
 
 
@@ -62,7 +63,6 @@ function label(tab, lead) {
 // Closing a tab ends what runs in it. With an agent, or any program but a shell at its prompt, the ✕
 // asks first (the sidebar's End dialog); else it closes, and the app itself asks about a space's last tab.
 const END_DIALOG = { width: 400, height: 260, modal: true }; // as astrolabe-tab-batch's
-const running = (allPanes, tab) => allPanes.some(p => p.tab === tab && p.terminal && !p.program?.shell);
 
 // Black or white text, whichever reads better on a program's background.
 function inkOn(hex) {
@@ -351,9 +351,10 @@ export default class Tabs extends View {
         .child(div().min_w(0).max_w(170).truncate().child(name))
         .when(!squeeze, el => el.pr(4).child(div().id(`tab-close-${c.id}`).size(20).flex_none().flex().items_center().justify_center().rounded(RADIUS.control)
           .hover(liftText(t)).active(sink).accessibility_label(`Close ${name}`).tooltip("Close tab")
-          .on_mouse_down("left", stop).on_click((_e, cx) => {
+          .on_mouse_down("left", stop).on_click((e, cx) => {
             cx.stop_propagation();
-            if (running(panes(), c.id)) openOverlay({ mod: "astrolabe-tab-batch", kind: "dialog", ...END_DIALOG, props: { part: "end", tabs: [c.id], name, names: [name] } });
+            if (e?.click_count > 1) return; // the first click may have slid the next tab under the pointer
+            if (running(panes(), terminals(), c.id)) openOverlay({ mod: "astrolabe-tab-batch", kind: "dialog", ...END_DIALOG, props: { part: "end", tabs: [c.id], name, names: [name] } });
             else run("tab.close", { id: c.id });
           }).child(svg("mods/workspace-chrome/x.svg").size(12))));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
