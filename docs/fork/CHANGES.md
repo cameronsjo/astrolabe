@@ -424,6 +424,17 @@ Changed 2026-12-11 (polish pass, item 7, first batch): `tokens.js` gains `SPACE`
 
 Changed 2026-12-11 (polish pass, item 7, second batch): the sidebar (`astrolabe-agents`, not its `fork.js`, which stays upstream's), Needs you, Cost and Diff snap onto `SPACE` the same way, and the grid test covers them (22 to 24 for the nested-row indent). Two sidebar values (on four lines) stay off the grid, marked `grid-exempt:` on their line so the test skips them: the 7 px padding under a shown row's 1 px outline (so the row holds still), and the agent row's 9 px gap (so the name sits at 33 px, where upstream's task line under it starts). The Diff note card and editor take 4 px outer padding, so their fixed heights keep room for both lines. Doc and the home page wait for the PRs open there; row heights are not touched yet.
 
+## Pane widths (`FORK(astrolabe-tokens)`, CAM-3226)
+
+Added 2026-12-26: every `tokens.js` has one way to ask what fits a pane's width. `widthClass` gives narrow, medium or wide (cuts at 560 and 900 px), `reaches` answers for one cut and `widthFits` for a pane's own set. Each cut holds until the width is 8 px past it either way, so dragging a divider near one doesn't flip the layout; the Doc pane had this alone (CAM-3211) and its copy is gone.
+
+- Usage, Diff, Files, Work queue, Studio, Decisions, the Browser pane's page tabs and the browser bar ask through it.
+- New at a narrow width: the Diff pane puts its files above the lines (under 400 px, the astrolabe look only), the Folio pane shows the shelf or the preview with a ←, the Files pane's open file keeps its name and its links in view, and the Usage pane has shallower sides and a smaller dial.
+- The Doc pane's width is now divided by the app's zoom, as the other panes' is.
+- The sidebar's 160 px rail stays upstream's rule.
+- Seams: none new. `decisions` gets a copy of `tokens.js`.
+- Tests: `scripts/fork/astrolabe-tokens.test.ts` pins the cuts and the buffer, and fails a pane that compares its width with a number by hand. `scripts/fork/ui-smoke` shoots each pane as `narrow-*`.
+
 ## Chat motion (`FORK(astrolabe-session)`)
 
 Changed 2026-12-11 (polish pass, item 11): the session chat moves like the mods. A row the agent adds while the pane is open fades in and rises 4 px over 180 ms, ease-out (`fork::tokens::arrive`, the native twin of `tokens.js` `rise`); with Reduce motion on it only fades. The first load, a backlog of more than four rows and the person's own message appear still. A step the person opens (thinking, a tool group, a tool call) fades its body in over 120 ms; it can't ease its height, which isn't known before it draws. The working mark on a step and on the status line is the sidebar's spinner (`workspace-chrome/spinner.svg`, one turn per 900 ms, turned in the scene without re-rendering, and still under Reduce motion) in place of a still ring. New rows are tracked by row key, so a row that reshapes or shifts never takes another's fade. `fork::a11y::calm()` gives native views the Reduce motion value the window tick last read. The rules live in `astrolabe_session/view/motion.rs`.

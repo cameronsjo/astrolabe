@@ -18,10 +18,10 @@ import {
   DASH, LEDGER_KEY, LINE_KEY, PACE_WARN, WINDOW_MS, advance, clock, contextOf, dailyLine, money, pace, paceStep, percent,
   runsOutAt, sameLedger, sessionToday, spentToday, spentYesterday,
 } from "./cost.js";
-import { costLook } from "./costlook.js";
+import { COST_CUTS, costLook, costPad } from "./costlook.js";
 import { BY, HISTORY_KEY, PROGRESS_MS, RANGES, SCAN_MS, SCAN_SOON_MS, SCAN_START_MS, historyNote, historyRow, missingNote, readingNote, transcripts } from "./history.js";
 import { look } from "./parts.js";
-import { TEXT, RADIUS, sink } from "./tokens.js";
+import { TEXT, RADIUS, sink, widthFits } from "./tokens.js";
 
 export const PANE_NAME = "Cost and limits";
 // Spend and pace move slowly; the background copy is never drawn, so it polls.
@@ -220,10 +220,12 @@ export default class Cost extends View {
     const yesterday = spentYesterday(ledger, now);
 
     if (look(t)) {
+      const width = (this.width ?? 720) / (settings().zoom || 1);
+      this.fits = widthFits(width, COST_CUTS, this.fits);
       // Fullest context first: that is the agent to look at.
       const sorted = [...rows].sort((a, b) => (b.context ?? -1) - (a.context ?? -1));
       return div().size_full().on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
-        .child(costLook(t, { width: (this.width ?? 720) / (settings().zoom || 1), now, limit, rows: sorted, spend, yesterday, line, input: Input.new(this.line).h(22).bg(t.background).text_color(t.foreground), typing: this.typing, colors: shared("space.colors"), go: (pane) => run("pane.focus", { pane }), history: this.drawHistory(t, 32) }));
+        .child(costLook(t, { width, fits: this.fits, now, limit, rows: sorted, spend, yesterday, line, input: Input.new(this.line).h(22).bg(t.background).text_color(t.foreground), typing: this.typing, colors: shared("space.colors"), go: (pane) => run("pane.focus", { pane }), history: this.drawHistory(t, costPad(this.fits)) }));
     }
 
     const warn = (pct) => (pct !== null && pct >= PACE_WARN ? t.blocked : t.accent);

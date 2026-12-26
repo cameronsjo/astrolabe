@@ -9,7 +9,7 @@ import { TEXT, RADIUS, brighten, dimMore, lift, liftText, sink } from "./tokens.
 import { STOP_W, stopsOf } from "./stops.js";
 
 const LABEL = { whole: "Whole PR", since: "Since you looked", commits: "One commit" };
-const NAV_W = 200, NAV_MIN = 120;
+const NAV_W = 200, NAV_MIN = 120, NAV_H = 132;
 
 // The bottom row's words when it has nothing else to say.
 export const checkWords = (pr) => (pr?.state === "OPEN" ? { green: "Checks passed", failing: "Checks failed", pending: "Checks running" }[pr.checks] ?? "" : "");
@@ -52,13 +52,15 @@ function commitLine(t, { commits, capped, lastLook, picked, width, hue, onCommit
     .when(later > 0, (el) => el.child(more("commits-later", later, "later", stops.at(-1).index + 1)));
 }
 
-function fileList(t, { files, totals, open, mono, onFile, show }) {
+function fileList(t, { files, totals, open, mono, onFile, show, beside }) {
   const row = (f) => v_flex().id(`file-${f.path}`).flex_none().px(8).py(8).rounded(RADIUS.control).cursor_pointer().hover(lift(t)).active(sink)
     .when(open === f.path, (el) => el.bg(t.raised)).on_click((_e, cx) => onFile(f.path, cx)).tooltip(show(f.path))
     .child(div().w_full().truncate().font_family(mono).when(open === f.path, (el) => el.font_semibold()).child(show(f.path)))
     .child(h_flex().gap(4).text_size(TEXT.meta).when(f.binary, (el) => el.text_color(t.dim).child("binary"))
       .when(!f.binary, (el) => el.child(div().text_color(t.ansi2).child(`+${f.add}`)).child(div().text_color(t.ansi1).child(`-${f.del}`))));
-  return v_flex().id("diff-nav").w(NAV_W).min_w(NAV_MIN).flex_shrink(1).h_full().p(8).border_r(1).border_color(t.border)
+  return v_flex().id("diff-nav").p(8).border_color(t.border)
+    .when(beside, (el) => el.w(NAV_W).min_w(NAV_MIN).flex_shrink(1).h_full().border_r(1))
+    .when(!beside, (el) => el.w_full().h(NAV_H).flex_none().border_b(1))
     .child(div().id("diff-count").px(8).pb(8).text_color(t.dim).tooltip(totals).child(`${files.length} ${files.length === 1 ? "file" : "files"}`))
     .child(div().flex_1().min_h(0).relative()
       .child(v_flex().id("diff-files").absolute().inset_0().overflow_y_scroll().gap(2).children(files.map(row)))
@@ -73,17 +75,18 @@ export const noteBox = (t, id, where, body, actions) => h_flex().id(id).flex_non
 
 // The whole pane.
 //   title, subtitle: the work on review. code: the open file's lines. notes: elements, or none.
-//   bar: the bottom row. show(path): its hidden characters written out.
-export function diffLook(t, { title, subtitle, path, code, notes, bar, mono, show, ...rest }) {
+//   bar: the bottom row. show(path): its hidden characters written out. beside: whether the files
+//   have room beside the lines; without it they are a short list above them.
+export function diffLook(t, { title, subtitle, path, code, notes, bar, mono, show, beside = true, ...rest }) {
   return v_flex().size_full().min_h(0)
     .child(h_flex().h(40).flex_none().px(16).gap(12).items_center().border_b(1).border_color(t.border)
-      .child(div().flex_none().max_w(420).truncate().font_semibold().child(title))
+      .child(div().flex_shrink(1).min_w(0).max_w(420).truncate().font_semibold().child(title))
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(subtitle)))
     .child(tabs(t, rest))
     .children([commitLine(t, rest)].filter(Boolean))
-    .child(h_flex().flex_1().min_h(0)
-      .child(fileList(t, { ...rest, open: path, mono, show }))
-      .child(v_flex().flex_1().min_w(rest.minCode).min_h(0).h_full()
+    .child((beside ? h_flex() : v_flex()).flex_1().min_h(0)
+      .child(fileList(t, { ...rest, open: path, mono, show, beside }))
+      .child(v_flex().flex_1().min_h(0).when(beside, (el) => el.min_w(rest.minCode).h_full()).when(!beside, (el) => el.w_full())
         // The open file's whole path, wrapped: the list cuts it, and its end decides what runs it.
         .when(Boolean(path), (el) => el.child(div().id("diff-path").flex_none().w_full().min_w(0).px(16).pt(12).text_size(TEXT.meta).text_color(t.dim).font_family(mono).whitespace_normal().child(show(path))))
         .child(code)))

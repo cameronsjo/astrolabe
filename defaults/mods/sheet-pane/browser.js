@@ -25,6 +25,7 @@ import { h_flex, InputState, Input } from "gpui-base";
 import { browsers, layout, nextCommand, run, openOverlay, shared } from "herdr";
 import { nativeView } from "herdr-native";
 import { badge, profilesOf } from "./badge.js";
+import { reaches } from "./tokens.js";
 
 /** Whether `text` is a hostname by the strict rule (the host's `strict_host`
  *  too, which has no IPv6 case): localhost, an IPv4 address, a bracketed IPv6 literal, or labels of
@@ -394,7 +395,7 @@ export default class BrowserBar {
       .items_center()
       // Only the pointer reports the bar's size: measured while it's over the bar.
       .on_mouse_move((e, cx) => {
-        const narrow = e.bounds.width < NARROW;
+        const narrow = !reaches(e.bounds.width, NARROW, !this.narrow);
         if (narrow !== this.narrow) { this.narrow = narrow; cx.notify(); }
       })
       .child(this.button(t, `pb-back-${pane}`, "back", "browser.back", b?.can_go_back))

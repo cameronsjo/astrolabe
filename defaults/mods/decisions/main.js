@@ -29,6 +29,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView } from "gpui-base";
 import { props, readTextFile, writeTextFile, reviewFile, reviewAnswer, nextCommand, theme, settings, mermaidSvg, run } from "herdr";
+import { reaches } from "./tokens.js";
 import { Slate, parseSlate, parseDir, reviewItemOf, clean, OTHER_ID, OTHER_LABEL, TIE_ID } from "./slate.js";
 import { cardParts, quotePreview, mermaidBlocks, forView, linkRefs, openableLink, svgDataUrl, diagramColors, outline, headingsAsBold, MAX_DIAGRAMS } from "./card-text.js";
 
@@ -56,7 +57,7 @@ export default class Decisions extends View {
     this.openQuotes = new Set();
     // Compare cards: the body's width (side by side when wide), and per card: "tabs" when the
     // person picked one at a time, the tab shown, and whether the raw source shows.
-    this.wide = false;
+    this.wide = null; // not measured yet: one at a time
     this.oneAtATime = new Set();
     this.tab = new Map();
     this.source = new Set();
@@ -444,7 +445,7 @@ export default class Decisions extends View {
     if (this.phase === "closed") return root.child(this.notice(t, "Closed without sending", "Claude was told you set this slate aside. Nothing was answered."));
     return root.child(this.header(t, s)).child(this.rail(t, s))
       .child(v_flex().id("decisions-body").flex_1().min_h(0).overflow_y_scrollbar().px(18).py(14).gap(12)
-        .on_size_change(({ width }, cx) => { const wide = width >= WIDE; if (wide !== this.wide) { this.wide = wide; cx.notify(); } })
+        .on_size_change(({ width }, cx) => { const wide = reaches(width, WIDE, this.wide); if (wide !== this.wide) { this.wide = wide; cx.notify(); } })
         .child(s.onReview ? this.review(t, s) : this.page(t, s, s.card())))
       .when(Boolean(this.error), (el) => el.child(div().px(18).pb(8).text_size(12).text_color(t.blocked).child(this.error)))
       .child(this.footer(t, s));

@@ -35,7 +35,7 @@ place of 8 for all steps in a row:
 |---|---|
 | 1 | The opening, the sidebar, the Doc pane |
 | 2 | The Diff, Files, Queue and Cost panes, asks, review items |
-| 3 | The palette, tab overflow, settings, sessions, decisions, the Astrolabe theme |
+| 3 | The palette, tab overflow, settings, sessions, decisions, the Astrolabe theme, each pane at about 320 px |
 
 Every part runs the opening first (the same two projects and four agents);
 part 1 shoots it, and in the others a problem in it still fails the run. The

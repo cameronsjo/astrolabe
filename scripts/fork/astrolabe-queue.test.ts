@@ -56,6 +56,12 @@ test("queue look: the count of what is ready, in words", () => {
   expect(queue.trackOf("in_progress").map((s: any) => s.state)).toEqual(["done", "now", "todo"]);
 });
 
+test("queue look: a divider dragged at a cut doesn't flip the rows", async () => {
+  const p = await pane({ ...THEME, ...LOOK });
+  const at = (width: number) => { p.view.width = width; p.draw(); return p.view.fits.beside; };
+  expect([600, 553, 551, 567, 568].map(at)).toEqual([true, true, false, false, true]);
+});
+
 test("queue look: each state's tasks, and the way on from each", async () => {
   const p = await pane({ ...THEME, ...LOOK });
   p.view.width = 1180; p.draw();

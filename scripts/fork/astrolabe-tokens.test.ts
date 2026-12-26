@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 // body with that line stripped (and no `shared`, so calm() reads false).
 const TOKENS_SRC = readFileSync(new URL("../../defaults/mods/astrolabe-asks/tokens.js", import.meta.url), "utf8");
 const TOKENS_BODY = TOKENS_SRC.replace(/^import [^\n]*\n/gm, "").replace(/^export /gm, "");
-const { TEXT, RADIUS, MOTION, RISE_PX, rise, fade, riseSoon, PRESS, STATE, lift, liftText, brighten, sink, dim, dimMore } = new Function(`${TOKENS_BODY}; return { TEXT, RADIUS, MOTION, RISE_PX, rise, fade, riseSoon, PRESS, STATE, lift, liftText, brighten, sink, dim, dimMore };`)();
+const { TEXT, RADIUS, WIDTH, reaches, widthFits, widthClass, MOTION, RISE_PX, rise, fade, riseSoon, PRESS, STATE, lift, liftText, brighten, sink, dim, dimMore } = new Function(`${TOKENS_BODY}; return { TEXT, RADIUS, WIDTH, reaches, widthFits, widthClass, MOTION, RISE_PX, rise, fade, riseSoon, PRESS, STATE, lift, liftText, brighten, sink, dim, dimMore };`)();
 import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const mods = new URL("../../defaults/mods/", import.meta.url);
@@ -153,6 +153,61 @@ test("tokens: a spaced mod pads, spaces and gaps only on the grid", async () => 
         for (const hit of line.matchAll(/\.(p|px|py|pt|pb|pl|pr|gap|gap_x|gap_y|m|mx|my|mt|mb|ml|mr)\(([^()]*)\)/g)) {
           for (const n of hit[2].matchAll(/(?<![\w.])(\d+)(?![\w.])/g)) if (!SPACE.includes(Number(n[1]))) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
         }
+      });
+    }
+  }
+  expect(bad).toEqual([]);
+});
+
+// Widths (Linear CAM-3211, CAM-3226): one way for every pane to ask what fits.
+test("widths: the class follows the pane's width, with a 16 px buffer at each cut", () => {
+  expect(WIDTH).toEqual({ medium: 560, wide: 900 });
+  // No width yet keeps the last class; wide at first, as the pane drew before.
+  expect(widthClass(undefined, undefined)).toBe("wide");
+  expect(widthClass(0, "narrow")).toBe("narrow");
+  // The first answer goes by the cut itself.
+  expect([559, 560, 899, 900].map((w) => widthClass(w))).toEqual(["narrow", "medium", "medium", "wide"]);
+  // After that, a class holds until the width is 8 px past the cut either way.
+  expect(widthClass(567, "narrow")).toBe("narrow");
+  expect(widthClass(568, "narrow")).toBe("medium");
+  expect(widthClass(552, "medium")).toBe("medium");
+  expect(widthClass(551, "medium")).toBe("narrow");
+  expect(widthClass(907, "medium")).toBe("medium");
+  expect(widthClass(908, "medium")).toBe("wide");
+  expect(widthClass(892, "wide")).toBe("wide");
+  expect(widthClass(891, "wide")).toBe("medium");
+  // A jump across both cuts lands where the width says.
+  expect(widthClass(300, "wide")).toBe("narrow");
+  expect(widthClass(1200, "narrow")).toBe("wide");
+});
+
+test("widths: a pane's own cuts hold the same buffer, each on its own", () => {
+  expect(reaches(null, 400, null)).toBe(true);
+  expect(reaches(NaN, 400, false)).toBe(false);
+  expect([713, 711].map((w) => reaches(w, 720, true))).toEqual([true, false]);
+  expect([727, 728].map((w) => reaches(w, 720, false))).toEqual([false, true]);
+  const cuts = { a: 400, b: 700 };
+  const first = widthFits(700, cuts);
+  expect(first).toEqual({ a: true, b: true });
+  expect(widthFits(695, cuts, first)).toEqual({ a: true, b: true });
+  const under = widthFits(690, cuts, first);
+  expect(under).toEqual({ a: true, b: false });
+  // Dragging back and forth over the cut changes nothing until it is 8 px past.
+  let held = under, flips = 0;
+  for (const w of [699, 701, 698, 703, 707, 693, 706]) { const now = widthFits(w, cuts, held); if (now.b !== held.b) flips++; held = now; }
+  expect(flips).toBe(0);
+  expect(widthFits(708, cuts, held)).toEqual({ a: true, b: true });
+});
+
+test("widths: no pane compares its width with a cut by hand", async () => {
+  const bad: string[] = [];
+  for (const m of [...MIGRATED, "files", "decisions"]) {
+    // sidebar.js is upstream's rule for the rail, a fold the person sets, not a pane.
+    for (const f of (await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "tokens.js" && f !== "sidebar.js")) {
+      const src = await readFile(new URL(`${m}/${f}`, mods), "utf8");
+      src.split("\n").forEach((line, i) => {
+        const code = line.replace(/\/\/.*$/, "");
+        for (const hit of code.matchAll(/\bwidth\)? (?:<|<=|>|>=) (?:[0-9]{3,}|[A-Z][A-Z_]+)\b/g)) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
       });
     }
   }

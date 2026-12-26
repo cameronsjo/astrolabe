@@ -6,7 +6,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, TextView } from "gpui-base";
 import { exec, focused, props, readTextFile, run, settings, shared, spaces, theme } from "herdr";
-import { TEXT, RADIUS, brighten, dimMore, lift, sink } from "./tokens.js";
+import { TEXT, RADIUS, brighten, dimMore, lift, reaches, sink } from "./tokens.js";
 import { look, spaceHue } from "./parts.js";
 import { folderNote, insideNote, openNote } from "./reading.js";
 import { READ, branchFiles, changedLines, foldersOf, safeConfig } from "./branch.js";
@@ -100,8 +100,10 @@ function openFile(view, t, alone, cx) {
   return v_flex().flex_1().min_w(0).min_h(0).h_full()
     .child(h_flex().h(36).flex_none().px(16).gap(12).items_center().border_b(1).border_color(t.border).text_color(t.dim)
       .when(alone, (el) => el.child(div().id("files-back").flex_none().cursor_pointer().hover(brighten(t)).active(dimMore).on_click((_e, cx) => { view.show(null); cx.notify(); }).child("←")))
-      .child(h_flex().flex_1().min_w(0).font_family(set.font_family)
-        .child(div().min_w(0).truncate().child(view.file.slice(0, cut))).child(div().flex_none().max_w(280).truncate().text_color(t.foreground).child(view.file.slice(cut))))
+      // Alone, the pane is narrow: the name gets the room, and the folder is a hover away.
+      .child(h_flex().id("files-path").flex_1().min_w(0).font_family(set.font_family).tooltip(view.file)
+        .when(!alone, (el) => el.child(div().min_w(0).truncate().child(view.file.slice(0, cut))))
+        .child(div().when(alone, (el) => el.min_w(0)).when(!alone, (el) => el.flex_none().max_w(280)).truncate().text_color(t.foreground).child(view.file.slice(cut))))
       .when(view.markdown != null, (el) => el.child(link("files-open-markdown", "Open", () => open("right", "markdown", place))))
       .when(Boolean(view.branch?.committed.has(place.file)), (el) => el.child(link("files-see-change", "See the change", () => seeChange(view)))))
     .child(view.markdown != null ? div().flex_1().min_h(0).p(12).child(TextView.markdown("files-markdown", view.markdown).scrollable(true).selectable(true).size_full())
@@ -116,7 +118,9 @@ export function filesLook(view, cx) {
   const hue = spaceHue(t, spaces().find((s) => s.active)?.id, shared("space.colors")) ?? own.hues[0], bare = props()?.bare === true;
   readBranch(view, cx);
   markLines(view, hue, cx);
-  const split = (view.width ?? 0) / (settings().zoom || 1) >= SPLIT_MIN, alone = Boolean(view.file) && !split;
+  // Not measured yet, it draws as one column.
+  view.split = Boolean(view.width) && reaches(view.width / (settings().zoom || 1), SPLIT_MIN, view.split);
+  const alone = Boolean(view.file) && !view.split;
   const note = (words) => div().p(8).text_color(t.dim).child(words);
   const tree = () => v_flex().id("files-tree").min_h(0).h_full().overflow_y_scrollbar().p(8)
     .when(Boolean(view.file), (el) => el.w(TREE_W).flex_none().border_r(1).border_color(t.border)).when(!view.file, (el) => el.flex_1())

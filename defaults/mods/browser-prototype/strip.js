@@ -5,7 +5,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, Popover, ScrollHandle } from "gpui-base";
 import { run, shared } from "herdr";
 import { badge, profilesOf } from "./badge.js";
-import { TEXT, RADIUS, lift, liftText, sink } from "./tokens.js";
+import { TEXT, RADIUS, lift, liftText, reaches, sink } from "./tokens.js";
 
 /** Below this width (px) the row is one menu and the shown page's name. */
 export const NARROW = 340;
@@ -48,11 +48,11 @@ export default class Strip {
     this.inView = null; // the shown tab, its place and the count when it was last scrolled to
     this.menu = null; // the page whose menu is open
     this.list = false; // the narrow row's menu is open
-    this.narrow = false;
+    this.narrow = null; // not measured yet: drawn as if there were room
   }
 
   sized(width, cx) {
-    this.narrow = width < NARROW;
+    this.narrow = !reaches(width, NARROW, this.narrow === null ? null : !this.narrow);
     this.inView = null;
     cx.notify();
   }

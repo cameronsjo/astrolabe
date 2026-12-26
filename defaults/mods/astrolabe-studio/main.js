@@ -14,7 +14,7 @@
 import { View, div } from "gpui-kit";
 import { Input, InputState, v_flex } from "gpui-base";
 import { agents, appHome, checking, exec, focused, hc, home, props, readTextFile, run, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { TEXT, RADIUS, quiet } from "./tokens.js";
+import { TEXT, RADIUS, WIDTH, quiet, reaches } from "./tokens.js";
 import { look, spaceHue } from "./parts.js";
 import { FINE, LIMITS, addLink, addPart, arrange, boardId, boardText, copyParts, freeCell, isBox, isId, moveAll, newBoard, partOf, pasteParts, remove, resize, setBoard, setKind, setLink, setNode, tidy, unplaced, within } from "./board.js";
 import { CELL, PART, STEP, ZOOM, bendBy, cellAt, dropAt, fit, hit, inside, knobsOf, onWay, placeOf, reveal, snap, wires, zoomAt } from "./plan.js";
@@ -750,8 +750,8 @@ export default class Studio extends View {
     return lost ? { text: `${lost} ${lost === 1 ? "part has" : "parts have"} no place on the board and can't be shown.`, error: false, actions: [] } : null;
   }
 
-  card(t, width, hue, crew) {
-    if (this.live) return this.liveCard(t, width, crew);
+  card(t, roomy, hue, crew) {
+    if (this.live) return this.liveCard(t, roomy, crew);
     const node = this.node(this.sel), link = node ? null : this.link(this.sel), ids = this.picks();
     const draw = (change, cx) => { this.commitName(); this.edit(setLink(this.board, link.id, change), cx); };
     const act = { remove: (cx) => this.removePicked(cx), copy: (cx) => this.duplicate(cx), arrange: (how, cx) => this.edit(arrange(this.board, ids, how), cx),
@@ -762,19 +762,19 @@ export default class Studio extends View {
       flip: (cx) => { if (!this.board.links.some((l) => l.from === link.to && l.to === link.from)) draw({ from: link.to, to: link.from }, cx); },
       next: (cx) => this.offer("flow", { from: node.id }, cx), change: (cx) => this.offer(partOf(node.kind, this.extra).family, { change: node.id }, cx),
       box: (cx) => { this.commitName(); this.edit(isBox(node) ? resize(this.board, node.id, 1, 1) : resize(this.board, node.id, 3, 2), cx); } };
-    if (ids.length > 1) return manyCard(t, { board: this.board, nodes: ids.map((id) => this.node(id)), width, act });
-    if (node && this.name?.id === node.id) return partCard(t, { board: this.board, node, isBox: isBox(node), width, extra: this.extra, input: this.field(t, this.name.input, "studio-name"), act });
-    if (link && this.name?.id === link.id) return wireCard(t, { link, width, input: this.field(t, this.name.input, "studio-words"), act });
+    if (ids.length > 1) return manyCard(t, { board: this.board, nodes: ids.map((id) => this.node(id)), roomy, act });
+    if (node && this.name?.id === node.id) return partCard(t, { board: this.board, node, isBox: isBox(node), roomy, extra: this.extra, input: this.field(t, this.name.input, "studio-name"), act });
+    if (link && this.name?.id === link.id) return wireCard(t, { link, roomy, input: this.field(t, this.name.input, "studio-words"), act });
     const hint = this.hint(this.sel) ?? this.hints[0];
-    return hint ? hintCard(t, { hint, more: this.hints.length - 1, color: hintColor(t, hue), width, extra: this.extra, act: { keep: (cx) => this.answer(hint, true, cx), drop: (cx) => this.answer(hint, false, cx) } }) : null;
+    return hint ? hintCard(t, { hint, more: this.hints.length - 1, color: hintColor(t, hue), roomy, extra: this.extra, act: { keep: (cx) => this.answer(hint, true, cx), drop: (cx) => this.answer(hint, false, cx) } }) : null;
   }
 
   // The picked part's card while live, else the one that waits for you.
-  liveCard(t, width, crew) {
+  liveCard(t, roomy, crew) {
     const id = this.node(this.sel) ? this.sel : [...crew].find(([, list]) => list[0].state === "waiting")?.[0], node = this.node(id);
     if (!node) return null;
     const here = crew.get(id) ?? [], open = this.open;
-    return liveCard(t, { node, here, ways: ways(this.board, id), others: others(this.near(), here, focused()?.space), starting: this.starting?.file === open.file && this.starting.id === id, width, extra: this.extra, hueOf: this.hueOf(t),
+    return liveCard(t, { node, here, ways: ways(this.board, id), others: others(this.near(), here, focused()?.space), starting: this.starting?.file === open.file && this.starting.id === id, roomy, extra: this.extra, hueOf: this.hueOf(t),
       act: { open: (who) => run("pane.focus", { terminal: who.terminal }), leave: (who, cx) => this.bring(who, null, cx), bring: (who, cx) => this.bring(who, id, cx),
         go: (who, way, cx) => this.bring(who, way.id, cx, (cx) => { if (this.open === open && this.node(id) && this.node(way.id)) { this.edit(moved(this.board, id, way), cx); if (this.live && (this.sel === id || !this.sel)) this.sel = way.id; } }) } });
   }
@@ -800,14 +800,15 @@ export default class Studio extends View {
 
   render(_cx) {
     const t = theme(), z = this.zoomed(), board = this.board, { width, height } = this.stage();
+    const roomy = this.roomy = reaches(width, WIDTH.medium, this.roomy);
     const place = focused()?.space, hue = spaceHue(t, place, shared("space.colors")) ?? look(t)?.hues[0] ?? t.accent;
     const g = this.gesture, view = this.now(), agent = board && this.beside(), crew = board && this.live ? this.crew() : null;
     const root = v_flex().id("astrolabe-studio").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body);
     const title = board ? tidy(board.board.title, LIMITS.title) || this.open.file : this.open?.file ?? "Studio";
     root.child(head(t, { title, open: this.menu === "boards", undo: !this.live && (this.open?.past.length ?? 0) > 0, fit: board ? this.view !== null : null,
-      start: crew && this.startButton(crew, width < 560),
-      send: board && agent ? { label: this.sending ? "Sending…" : this.live && width < 560 ? "Send" : `Send to ${agent.brand}`, busy: this.sending, onClick: (cx) => this.send(cx) } : null,
-      live: this.live, narrow: width < 560, onLive: (on, cx) => this.setLive(on, cx), onBoards: (cx) => this.toggleBoards(cx), onUndo: (cx) => this.undo(cx), onFit: (cx) => { this.view = null; cx.notify(); } }));
+      start: crew && this.startButton(crew, !roomy),
+      send: board && agent ? { label: this.sending ? "Sending…" : this.live && !roomy ? "Send" : `Send to ${agent.brand}`, busy: this.sending, onClick: (cx) => this.send(cx) } : null,
+      live: this.live, narrow: !roomy, onLive: (on, cx) => this.setLive(on, cx), onBoards: (cx) => this.toggleBoards(cx), onUndo: (cx) => this.undo(cx), onFit: (cx) => { this.view = null; cx.notify(); } }));
     const stage = div().id("studio-stage").relative().flex_1().min_h(0).w_full().overflow_hidden()
       .on_size_change((size, cx) => { this.size = { width: size.width / z, height: size.height / z }; cx.notify(); });
     if (!board) {
@@ -825,12 +826,12 @@ export default class Studio extends View {
       .children(boardLook(t, { board: shown, view, drawn, shift, width, height, sel: this.sel, picks: new Set(this.picks()), hovered: this.hovered, extra: this.extra, hue, hints: this.live ? [] : this.hints, live: crew, hueOf: this.hueOf(t),
         handles: g?.moved ? new Set() : this.handles(),
         lines, frame: pulled && g.type === "frame" ? [[g.at.bx * view.s + view.x, g.at.by * view.s + view.y], [g.to.x, g.to.y]] : null, pull: pulled && this.pulling(g, view) }));
-    const picking = this.menu && this.menu !== "boards", note = this.note(), card = this.menu || g?.moved ? null : this.card(t, width, hue, crew);
+    const picking = this.menu && this.menu !== "boards", note = this.note(), card = this.menu || g?.moved ? null : this.card(t, roomy, hue, crew);
     return root.child(stage.child(surface)
       .when(board.nodes.length === 0 && !this.menu && !this.live, (el) => el.child(div().absolute().top(0).left(0).size_full().flex().flex_col().items_center().justify_center().pb(48).text_color(t.dim).child("Pick a part below, or double-click where it should go.")))
       .children(card ? [card] : [])
       .children(picking ? [picker(t, { width, height, input: this.field(t, this.find, "studio-find"), parts: this.choices(), onPart: (p, cx) => this.add(p, cx) })] : [])
-      .children(this.live ? [] : [tray(t, { width, open: picking ? this.menu.family : null, families: new Set(["construct", "work", "needs", "flow", ...this.extra.map((p) => p.family)]),
+      .children(this.live ? [] : [tray(t, { roomy, open: picking ? this.menu.family : null, families: new Set(["construct", "work", "needs", "flow", ...this.extra.map((p) => p.family)]),
         onFamily: (id, cx) => { if (picking && this.menu.family === id) { this.menu = null; cx.notify(); } else this.offer(id, picking ? { from: this.menu.from, at: this.menu.at, change: this.menu.change } : { from: this.node(this.sel) ? this.sel : null }, cx); } })])
       .children(note ? [noteBar(t, note)] : [])
       .when(this.menu === "boards", (el) => el.child(this.list(t, height))));

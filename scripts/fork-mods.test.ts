@@ -2108,7 +2108,7 @@ test("astrolabe layout sits on the one-row frame", async () => {
 
 // FORK(browser): the browser bar's pure parts, its imports and its class removed.
 async function loadBar() {
-  const source = (await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
+  const source = inlineTokens(await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
   return new Function(`${source}; return { decide, plainWords, strictHost, stillHeld, WORD, NUMBER_WORD };`)();
 }
@@ -2225,7 +2225,7 @@ test("browser bar: a held query's note lasts until the page moves off the addres
 // stubbed: the input's submit, the Search button, Esc, typing and follow(). Elements are a
 // chainable stand-in that keeps each id's handlers and children.
 async function barHarness() {
-  const source = (await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
+  const source = inlineTokens(await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
   const runs: [string, any][] = [];
   const byId: Record<string, any> = {};
@@ -6608,31 +6608,6 @@ test("astrolabe-doc: a comment quotes the highlight; Approve plan is a plain mes
 test("astrolabe-doc: a bare pane lists markdown files newest first", async () => {
   const { recentDocs } = await docModule();
   expect(recentDocs("10.5 /r/a.md\n2000 /r/b c.markdown\n3 /r/x.txt\njunk\n")).toEqual(["/r/b c.markdown", "/r/a.md"]);
-});
-
-test("astrolabe-doc: the layout follows the pane's width, with a buffer at each cut (CAM-3211)", async () => {
-  const { widthLayout, splitFits, WIDTH_CUTS } = await docModule();
-  expect(WIDTH_CUTS).toEqual({ medium: 560, wide: 900, split: 720 });
-  // No width yet keeps the last layout; wide at first, as the pane drew before.
-  expect(widthLayout(undefined, undefined)).toBe("wide");
-  expect(widthLayout(0, "narrow")).toBe("narrow");
-  expect(widthLayout(350, undefined)).toBe("narrow");
-  expect(widthLayout(640, undefined)).toBe("medium");
-  expect(widthLayout(1100, undefined)).toBe("wide");
-  // Near a cut, the layout holds until the width is 8 px past it either way.
-  expect(widthLayout(565, "narrow")).toBe("narrow");
-  expect(widthLayout(568, "narrow")).toBe("medium");
-  expect(widthLayout(553, "medium")).toBe("medium");
-  expect(widthLayout(551, "medium")).toBe("narrow");
-  expect(widthLayout(905, "medium")).toBe("medium");
-  expect(widthLayout(908, "medium")).toBe("wide");
-  expect(widthLayout(893, "wide")).toBe("wide");
-  expect(widthLayout(891, "wide")).toBe("medium");
-  // A jump across both cuts lands where the width says.
-  expect(widthLayout(300, "wide")).toBe("narrow");
-  expect(widthLayout(1200, "narrow")).toBe("wide");
-  expect(splitFits(undefined)).toBe(true);
-  expect([splitFits(713, true), splitFits(711, true), splitFits(727, false), splitFits(728, false)]).toEqual([true, false, false, true]);
 });
 
 // The Doc pane may type into an agent's terminal, so its reach is an allowlist: `hc send` only
