@@ -109,7 +109,7 @@ export function sendText(path, file) {
     '{"suggestions": [{"id": "s1", "title": "Add your sign-off?", "why": "Nothing stops the work before it merges.", "part": {"kind": "gate", "label": "Your sign-off"}, "between": ["<node id>", "<node id>"]}]}',
     "Each suggestion's id is letters, digits, - or _.",
     `A suggestion can be a wire instead of a part: "wire": {"from", "to", "verb"}. Part kinds: ${PARTS.map((p) => p.id).join(", ")}.`,
-    "The file saves as I draw, so read it again before you answer anything more about the board. Change the board itself only when I ask: write the whole file, and I can undo it.",
+    "The file saves as I draw, so read it again before you answer anything more about the board. Change the board itself only when I ask: write the whole file, and I can undo it while the board is open.",
     `If you work on one of its parts, show me which: hc label "$HC_TERMINAL_ID" studio=${file}/<node id>`,
   ].join("\n");
 }
