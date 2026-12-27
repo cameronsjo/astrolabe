@@ -230,10 +230,12 @@ export function placeAll(board, places, { near = false } = {}) {
 
 // Tidies the picked nodes, or with `ids` null the whole board. `plan(nodes)` says where they go, counted from its own
 // corner (core-tidy.js planTidy): { w, h, spots }. What is picked stays around its own middle, and in its own box when
-// the picked ones sit in several; a whole board keeps its top left corner.
+// the picked ones sit in several; a whole board keeps its top left corner. One box without room doesn't hold up the rest.
+// { error: "apart" } when no two of the picked ones sit together.
 export function tidyUp(board, ids, plan) {
   const on = ids && new Set([...ids].flatMap((id) => [id, ...within(board, id)])), { parent } = nesting(board.nodes), hold = (id) => id !== undefined && (!on || on.has(id));
-  const groups = new Map(), places = new Map();
+  const groups = new Map();
+  let made = null, refused = null;
   for (const n of board.nodes) {
     if (!cells(n) || !hold(n.id)) continue;
     let top = n.id;
@@ -244,14 +246,16 @@ export function tidyUp(board, ids, plan) {
   }
   for (const nodes of groups.values()) {
     if (nodes.length < 2) continue;
-    const made = plan(nodes), top = nodes.filter((n) => n.inside === null);
+    const to = plan(nodes), top = nodes.filter((n) => n.inside === null);
     const [x, y] = [["x", "w"], ["y", "h"]].map(([axis, size]) => {
       const lo = Math.min(...top.map((n) => n[axis])), hi = Math.max(...top.map((n) => n[axis] + n[size] * FINE));
-      return on && top.length > 1 ? Math.round((lo + hi - made[size]) / (2 * FINE)) * FINE : Math.floor(lo / FINE) * FINE;
+      return on && top.length > 1 ? Math.round((lo + hi - to[size]) / (2 * FINE)) * FINE : Math.floor(lo / FINE) * FINE;
     });
-    for (const [id, p] of made.spots) places.set(id, { ...p, x: x + p.x, y: y + p.y });
+    const put = placeAll(made ?? board, new Map([...to.spots].map(([id, p]) => [id, { ...p, x: x + p.x, y: y + p.y }])), { near: on !== null });
+    if (put.error) refused ??= put; else made = put.board;
   }
-  return places.size ? placeAll(board, places, { near: on !== null }) : { board };
+  if (refused && (made ?? board) === board) return refused;
+  return made || groups.size < 2 ? { board: made ?? board } : { error: "apart" };
 }
 
 // Lines nodes up. "row", "column": in one line, none on another, the first staying. "across", "down": equal

@@ -137,6 +137,11 @@ test("plan: parts picked in two boxes are tidied each in their own", () => {
   expect([core.within(made, "A").sort(), core.within(made, "B")]).toEqual([["a1", "a2"], ["b1"]]);
   expect(made).not.toBe(board);
   expect(made.nodes[4]).toEqual(board.nodes[4]); // alone in its box
+  expect(P.tidied(board, ["a1", "b1"], 900, 600)).toEqual({ error: "apart" });
+  // A box that has to give way a little doesn't stop the other, nor move it.
+  const tight = { ...board, nodes: [node("A", 0, 0, { w: 4, h: 5 }), node("a0", 0, 0), node("a1", 2, 0), node("B", 6, 0, { w: 4, h: 3 }), node("b0", 9, 1), node("b1", 7, 2), node("b2", 9, 0)], links: [["a0", "a1"], ["b0", "b1"], ["b1", "b2"]].map(([from, to]) => ({ id: from, from, to })) };
+  const only = (ids: string[]) => P.tidied(tight, ids, 900, 600).board.nodes.filter((n: any) => ids.includes(n.id));
+  expect(only(["a0", "a1", "b0", "b1", "b2"])).toEqual([...only(["a0", "a1"]), ...only(["b0", "b1", "b2"])]);
 });
 
 test("plan: bending one wire on a busy board leaves the others as they were drawn", () => {

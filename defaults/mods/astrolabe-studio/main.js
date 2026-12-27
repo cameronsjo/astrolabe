@@ -715,6 +715,7 @@ export default class Studio extends View {
     this.commitName();
     const ids = this.untidy(), { width, height } = this.stage(), made = tidied(this.board, ids, width, height);
     const say = (text) => { this.said = { text, error: false, refused: true }; cx.notify(); };
+    if (made.error === "apart") return say("These sit in different boxes, so there is nothing to line up.");
     if (made.error) return say(ids ? "There is no room here to tidy these, so nothing changed." : "This board can't be tidied, so nothing changed.");
     if (made.board === this.board) return say("Already tidy.");
     this.edit(made.board, cx);
