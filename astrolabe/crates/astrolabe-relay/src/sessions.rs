@@ -48,6 +48,9 @@ pub struct TrackedSession {
     /// A freer permission mode a person asked for that the child has not confirmed yet.
     #[serde(skip)]
     pub asked_mode: Option<String>,
+    /// The mode a session in plan mode had before, which its next child goes back to.
+    #[serde(skip)]
+    pub before_plan: Option<String>,
     /// Claude Code's effort, once it was changed from the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
@@ -83,6 +86,7 @@ impl TrackedSession {
             model: None,
             permission_mode: None,
             asked_mode: None,
+            before_plan: None,
             effort: None,
             preset: None,
             state: SessionState::Starting,
@@ -523,6 +527,10 @@ impl SessionManager {
         let Some(s) = self.sessions.get_mut(session_id) else {
             return false;
         };
+        // What the last child was asked for says nothing about what the next one may do.
+        if matches!(event, Observed::Spawning | Observed::Gone) {
+            s.asked_mode = None;
+        }
         let next = next_state(s.state, event);
         if s.state != next {
             s.state = next;
@@ -594,6 +602,21 @@ impl SessionManager {
         self.set_settings(session_id, SessionSettings { permission_mode: Some(mode.into()), ..SessionSettings::default() })
     }
 
+    /// Records settings a person picked while no child runs.
+    pub fn pick_settings(&mut self, session_id: &str, new: SessionSettings) {
+        if new.permission_mode.is_some() {
+            self.forget_ask(session_id);
+        }
+        self.set_settings(session_id, new);
+    }
+
+    /// The child refused the mode it was asked for.
+    pub fn forget_ask(&mut self, session_id: &str) {
+        if let Some(s) = self.sessions.get_mut(session_id) {
+            s.asked_mode = None;
+        }
+    }
+
     /// Records what a child says it runs with. A mode freer than the one kept is recorded only when
     /// a person asked for it: a hook or an approved plan frees the child it ran in, not the next.
     pub fn child_settings(&mut self, session_id: &str, mut new: SessionSettings) -> bool {
@@ -603,7 +626,9 @@ impl SessionManager {
         if new.permission_mode.is_some() && new.permission_mode == s.asked_mode {
             s.asked_mode = None;
         } else if freedom(new.permission_mode.as_deref()) > freedom(s.permission_mode.as_deref()) {
-            new.permission_mode = None;
+            // An approved plan ends plan mode for the next child too, in the mode from before it.
+            let planned = s.permission_mode.as_deref() == Some("plan");
+            new.permission_mode = planned.then(|| s.before_plan.clone().unwrap_or_else(|| "manual".into()));
         }
         self.set_settings(session_id, new)
     }
@@ -623,6 +648,12 @@ impl SessionManager {
                 new.permission_mode.filter(|m| crate::start_policy::check_permission_mode(harness, Some(m)).is_ok()),
             ),
         ];
+        if let (was, Some(now)) = (&*kept[2].0, &kept[2].1)
+            && now == "plan"
+            && was.as_deref() != Some("plan")
+        {
+            s.before_plan.clone_from(was);
+        }
         let mut changed = false;
         for (was, now) in kept {
             if now.is_some() && *was != now {
@@ -875,7 +906,23 @@ mod tests {
         m.ask_mode("cc-1", "manual");
         assert_eq!(m.get("cc-1").unwrap().permission_mode.as_deref(), Some("manual"), "stricter holds at once");
         assert_eq!(says(&mut m, "auto").as_deref(), Some("manual"), "a late answer to the first ask");
-        assert_eq!(says(&mut m, "plan").as_deref(), Some("plan"));
+
+        m.ask_mode("cc-1", "acceptEdits");
+        assert_eq!(says(&mut m, "acceptEdits").as_deref(), Some("acceptEdits"));
+        m.ask_mode("cc-1", "plan");
+        assert_eq!(says(&mut m, "auto").as_deref(), Some("acceptEdits"), "an approved plan goes back to the mode before it");
+        m.ask_mode("cc-1", "manual");
+
+        for forget in [
+            |m: &mut SessionManager| m.forget_ask("cc-1"),
+            |m: &mut SessionManager| m.pick_settings("cc-1", SessionSettings { permission_mode: Some("manual".into()), ..SessionSettings::default() }),
+            |m: &mut SessionManager| drop(m.observe("cc-1", Observed::Gone)),
+            |m: &mut SessionManager| drop(m.observe("cc-1", Observed::Spawning)),
+        ] {
+            m.ask_mode("cc-1", "auto");
+            forget(&mut m);
+            assert_eq!(says(&mut m, "auto").as_deref(), Some("manual"), "the ask is over");
+        }
     }
 
     #[test]

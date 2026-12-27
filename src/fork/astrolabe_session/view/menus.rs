@@ -86,7 +86,8 @@ impl SessionView {
                     list = list.child(self.menu_line(menu, 100 + i, choice, cx));
                 }
             } else {
-                let line = menu_row("as-menu-older".into(), "Older models ›".into(), Some(about), false, false);
+                let on = older.iter().any(|c| c.on);
+                let line = menu_row("as-menu-older".into(), "Older models ›".into(), Some(about), on, false);
                 list = list.child(line.on_click(cx.listener(|this, _, _, cx| {
                     this.older_models = true;
                     cx.notify();

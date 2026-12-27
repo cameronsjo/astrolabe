@@ -12,13 +12,17 @@ pub struct ModelChoice {
     pub on: bool,
 }
 
+/// Whether the harness lists this model by a short name (`opus`), not an id.
+fn short(value: &str) -> bool {
+    !value.contains(['-', '/', '.'])
+}
+
 /// The menu: the models the harness has a short name for, then the older ones it lists by id.
 /// A list with no short names is not split.
 pub fn choices(models: &[String], info: &[ModelInfo], current: Option<&str>) -> (Vec<ModelChoice>, Vec<ModelChoice>) {
     let about = |value: &str| info.iter().find(|i| i.value == value);
     let resolved = |value: &str| about(value).and_then(|i| i.resolved.as_deref()).unwrap_or(value).to_owned();
-    let short = |value: &str| !value.contains(['-', '/', '.']) || value == "default";
-    let split = models.iter().any(|m| short(m));
+    let split = models.iter().any(|m| short(m.as_str()));
     let on = chosen(models, info, current);
     let (mut main, mut older) = (Vec::new(), Vec::new());
     for value in models {
@@ -33,6 +37,10 @@ pub fn choices(models: &[String], info: &[ModelInfo], current: Option<&str>) -> 
         let choice = ModelChoice { value: value.clone(), name, about, on: on == Some(value.as_str()) };
         if split && !named { older.push(choice) } else { main.push(choice) }
     }
+    // One the harness doesn't list, picked when the session started.
+    if let (None, Some(id)) = (on, current.filter(|c| !c.is_empty())) {
+        main.push(ModelChoice { value: id.to_owned(), name: model_name(id), about: None, on: true });
+    }
     (main, older)
 }
 
@@ -41,8 +49,8 @@ fn chosen<'a>(models: &'a [String], info: &[ModelInfo], current: Option<&str>) -
     let current = current.filter(|c| !c.is_empty()).unwrap_or("default");
     let stands_for = |m: &&String| info.iter().any(|i| i.value == **m && i.resolved.as_deref() == Some(current));
     // The short name first: it is the one listed when the id is too.
-    let short = models.iter().filter(|m| *m != "default").find(stands_for);
-    short.or_else(|| models.iter().find(|m| *m == current)).or_else(|| models.iter().find(stands_for)).map(String::as_str)
+    let named = models.iter().filter(|m| *m != "default" && short(m.as_str())).find(stands_for);
+    named.or_else(|| models.iter().find(|m| *m == current)).or_else(|| models.iter().find(stands_for)).map(String::as_str)
 }
 
 /// The model's name for the message box: what it runs, even when it is asked for by a short name.
@@ -159,6 +167,13 @@ mod tests {
         let models = ["default", "sonnet", "claude-opus-5-6"].map(str::to_owned);
         let (_, older) = choices(&models, &[info("default", "claude-opus-5-6", "")], Some("claude-opus-5-6"));
         assert_eq!(older.iter().map(|c| c.on).collect::<Vec<_>>(), [true]);
+    }
+
+    #[test]
+    fn a_model_the_list_leaves_out_gets_a_line() {
+        let (models, info) = listed();
+        let (main, _) = choices(&models, &info, Some("claude-opus-4-8"));
+        assert_eq!(main.iter().filter(|c| c.on).map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Opus 4.8"]);
     }
 
     #[test]

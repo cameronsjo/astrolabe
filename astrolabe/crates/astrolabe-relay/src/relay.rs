@@ -1028,6 +1028,14 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                     st.write_state_file();
                 }
             }
+            RuntimeNotice::ModeRefused {
+                session_id,
+                generation,
+            } => {
+                if is_current_child(&state, &session_id, generation, false) {
+                    lock(&state).sessions.forget_ask(&session_id);
+                }
+            }
             RuntimeNotice::Settings {
                 session_id,
                 generation,
@@ -2149,7 +2157,9 @@ async fn dispatch_client_command(
                     };
                     st.sessions.observe(sid, event);
                 }
-                (ClientCommand::SetPermissionMode { mode, .. }, true) if res.is_ok() => {
+                (ClientCommand::SetPermissionMode { mode, .. }, true)
+                    if res.is_ok() && SessionRuntime::infer_harness(sid) == HarnessKind::ClaudeCode =>
+                {
                     st.sessions.ask_mode(sid, mode);
                 }
                 // No child to ask: the next one starts with it, and the panes hear it now.
@@ -2158,7 +2168,7 @@ async fn dispatch_client_command(
                         && SessionRuntime::infer_harness(sid) == HarnessKind::ClaudeCode
                         && st.sessions.get(sid).is_some()
                     {
-                        st.sessions.set_settings(sid, new.clone());
+                        st.sessions.pick_settings(sid, new.clone());
                         settled = Some(crate::adapters::settings_now(sid, new.model, new.effort, new.permission_mode));
                     }
                 }
