@@ -1175,7 +1175,7 @@ mod tests {
         std::fs::set_permissions(&ctl, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let policy_path = dir.join(POLICY_FILE_NAME);
-        // Omitting builtin_connectors enables the default pair.
+        // Omitting builtin_connectors enables the default trio.
         std::fs::write(&policy_path, r#"{"prompt":{"default_charter":"Desk."}}"#).unwrap();
         std::fs::set_permissions(&policy_path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let (omitted, err) = load_study_policy(&policy_path, euid());

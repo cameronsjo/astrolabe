@@ -6,15 +6,19 @@
 
 use crate::mcp::{
     DEFAULT_LIST_ITEMS, MAX_INDEX_ITEMS, MAX_RECORD_BYTES, MAX_ROOM_BYTES, MAX_TITLE_CHARS,
-    check_existing_private_subdir, check_private_subdir, ensure_private_subdir, is_invisible,
-    is_valid_id, now_ms, open_private_regular_read, sanitize_single_line, write_atomic_private,
+    check_existing_private_subdir, ensure_private_subdir, is_invisible, is_valid_id, now_ms,
+    open_private_regular_read, sanitize_single_line, write_atomic_private,
 };
 use astrolabe_protocol::{
     DIGEST_VERSION_V1, DeskActionAttributes, DeskItemKind, DeskItemStatus, LOCAL_NODE_ID,
-    StandingRuleState, classify_human_floor, compute_input_digest, is_valid_node_id,
+    StandingRule, StandingRuleState, classify_human_floor, compute_input_digest, is_valid_node_id,
+    normalize_action_kind,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::fs::{self, File, OpenOptions};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -22,6 +26,7 @@ const DESK_DIR_NAME: &str = "desk";
 const ITEMS_FILE: &str = "items.json";
 const PROPOSED_RULES_FILE: &str = "proposed-rules.json";
 const HOST_RULES_FILE: &str = "standing-rules.json";
+const LOCK_FILE: &str = ".desk.lock";
 const MAX_INDEX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DETAIL_CHARS: usize = 4_000;
 const MAX_LABEL_CHARS: usize = 200;
@@ -33,6 +38,125 @@ const MAX_TTL_MS: u64 = 7 * 86_400_000;
 const MAX_STATE_JSON_BYTES: usize = 4 * 1024 * 1024;
 
 static DESK_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn euid() -> u32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+fn check_private_mode_0700(path: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(format!("{} must be a regular directory", path.display()));
+    }
+    if meta.uid() != euid() {
+        return Err(format!(
+            "{} is owned by uid {}, expected {}",
+            path.display(),
+            meta.uid(),
+            euid()
+        ));
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(format!(
+            "{} must be private (mode 0700), got {:o}",
+            path.display(),
+            meta.mode() & 0o777
+        ));
+    }
+    Ok(())
+}
+
+fn check_private_file_mode_0600(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("cannot inspect {}: {e}", path.display())),
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(format!("{} must be a regular file", path.display()));
+            }
+            if meta.uid() != euid() {
+                return Err(format!(
+                    "{} is owned by uid {}, expected {}",
+                    path.display(),
+                    meta.uid(),
+                    euid()
+                ));
+            }
+            if meta.mode() & 0o077 != 0 {
+                return Err(format!(
+                    "{} must be private (mode 0600), got {:o}",
+                    path.display(),
+                    meta.mode() & 0o777
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn check_state_dir_private(state_dir: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(state_dir)
+        .map_err(|e| format!("cannot inspect {}: {e}", state_dir.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(format!(
+            "{} must be a non-symlink directory",
+            state_dir.display()
+        ));
+    }
+    if meta.uid() != euid() {
+        return Err(format!(
+            "{} is owned by uid {}, expected {}",
+            state_dir.display(),
+            meta.uid(),
+            euid()
+        ));
+    }
+    if meta.mode() & 0o022 != 0 {
+        return Err(format!(
+            "{} must not be group/other-writable (mode {:o})",
+            state_dir.display(),
+            meta.mode() & 0o777
+        ));
+    }
+    Ok(())
+}
+
+struct DeskLock(File);
+
+impl Drop for DeskLock {
+    fn drop(&mut self) {
+        // SAFETY: fd is live and held exclusively by this guard.
+        unsafe {
+            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+fn acquire_desk_lock(dir: &Path) -> Result<DeskLock, String> {
+    let lock_path = dir.join(LOCK_FILE);
+    check_private_file_mode_0600(&lock_path)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&lock_path)
+        .map_err(|e| format!("cannot open desk lock {}: {e}", lock_path.display()))?;
+    // SAFETY: valid file descriptor.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+    if rc != 0 {
+        return Err(format!(
+            "cannot lock {}: {}",
+            lock_path.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(DeskLock(file))
+}
 
 fn mint_desk_id(prefix: &str, title: &str, ts_ms: u64) -> String {
     let seq = DESK_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -95,8 +219,23 @@ fn parse_attributes(args: &Value) -> Result<DeskActionAttributes, String> {
     }
 }
 
+fn validate_detail_text(detail: &str) -> Result<(), String> {
+    if detail.len() > MAX_DETAIL_CHARS {
+        return Err(format!("detail must be at most {MAX_DETAIL_CHARS} bytes"));
+    }
+    if detail
+        .chars()
+        .any(|c| c != '\n' && c != '\t' && is_invisible(c))
+    {
+        return Err("detail must not contain control, escape, bidi, or invisible characters".into());
+    }
+    Ok(())
+}
+
 fn read_list_file(dir: &Path, filename: &str) -> Result<Vec<Value>, String> {
-    let Some(raw) = open_private_regular_read(&dir.join(filename), MAX_INDEX_BYTES)? else {
+    let path = dir.join(filename);
+    check_private_file_mode_0600(&path)?;
+    let Some(raw) = open_private_regular_read(&path, MAX_INDEX_BYTES)? else {
         return Ok(Vec::new());
     };
     let parsed: Value = serde_json::from_slice(&raw)
@@ -107,7 +246,7 @@ fn read_list_file(dir: &Path, filename: &str) -> Result<Vec<Value>, String> {
     Ok(items.clone())
 }
 
-fn write_list_file(dir: &Path, filename: &str, mut items: Vec<Value>) -> Result<(), String> {
+fn sort_items_newest_first(items: &mut [Value]) {
     items.sort_by(|a, b| {
         let bu = b.get("updatedAtMs").and_then(Value::as_u64).unwrap_or(0);
         let au = a.get("updatedAtMs").and_then(Value::as_u64).unwrap_or(0);
@@ -117,44 +256,97 @@ fn write_list_file(dir: &Path, filename: &str, mut items: Vec<Value>) -> Result<
             ai.cmp(bi)
         })
     });
+}
+
+fn write_list_file(dir: &Path, filename: &str, mut items: Vec<Value>) -> Result<(), String> {
+    for item in &items {
+        let item_bytes = serde_json::to_vec(item)
+            .map_err(|e| format!("cannot serialize desk record: {e}"))?;
+        if item_bytes.len() > MAX_RECORD_BYTES {
+            return Err(format!(
+                "desk record exceeds {MAX_RECORD_BYTES}-byte limit ({} bytes)",
+                item_bytes.len()
+            ));
+        }
+    }
+    sort_items_newest_first(&mut items);
     if items.len() > MAX_INDEX_ITEMS {
         items.truncate(MAX_INDEX_ITEMS);
     }
     let payload = json!({ "version": 1, "items": items });
     let bytes = serde_json::to_vec_pretty(&payload)
         .map_err(|e| format!("cannot serialize desk {filename}: {e}"))?;
+    if bytes.len() > MAX_INDEX_BYTES {
+        return Err(format!(
+            "desk {filename} would exceed {MAX_INDEX_BYTES}-byte limit ({} bytes)",
+            bytes.len()
+        ));
+    }
     write_atomic_private(dir, filename, &bytes)?;
     Ok(())
 }
 
 /// Validates host-owned `standing-rules.json` read-only if present (fail closed on symlink,
-/// group/other-writable, or bad JSON). Never writes to it.
-#[cfg(test)]
+/// wrong uid, non-0600 mode, bad JSON, or invalid `StandingRule` entries). Never writes to it.
 fn check_host_standing_rules(dir: &Path) -> Result<usize, String> {
-    let Some(raw) = open_private_regular_read(&dir.join(HOST_RULES_FILE), MAX_INDEX_BYTES)? else {
+    let path = dir.join(HOST_RULES_FILE);
+    check_private_file_mode_0600(&path)?;
+    let Some(raw) = open_private_regular_read(&path, MAX_INDEX_BYTES)? else {
         return Ok(0);
     };
-    let parsed: Value = serde_json::from_slice(&raw)
-        .map_err(|e| format!("desk {HOST_RULES_FILE} invalid JSON: {e}"))?;
-    let Some(rules) = parsed.as_array() else {
-        return Err(format!("desk {HOST_RULES_FILE} must be a JSON array"));
-    };
+    let rules: Vec<StandingRule> = serde_json::from_slice(&raw)
+        .map_err(|e| format!("desk {HOST_RULES_FILE} invalid StandingRule array: {e}"))?;
     Ok(rules.len())
 }
 
-fn read_needs_you_readonly(state_dir: &Path) -> Vec<Value> {
-    let Ok(Some(raw)) = open_private_regular_read(&state_dir.join("state.json"), MAX_STATE_JSON_BYTES)
+fn read_needs_you_readonly(state_dir: &Path) -> Result<Vec<Value>, String> {
+    check_state_dir_private(state_dir)?;
+    let Some(raw) =
+        open_private_regular_read(&state_dir.join("state.json"), MAX_STATE_JSON_BYTES)?
     else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let Ok(parsed) = serde_json::from_slice::<Value>(&raw) else {
-        return Vec::new();
-    };
-    parsed
+    let parsed: Value =
+        serde_json::from_slice(&raw).map_err(|e| format!("state.json invalid JSON: {e}"))?;
+    Ok(parsed
         .get("needsYou")
         .and_then(Value::as_array)
         .cloned()
-        .unwrap_or_default()
+        .unwrap_or_default())
+}
+
+fn check_existing_item_update(
+    existing: Option<&Value>,
+    expected_kind: &str,
+    requested_room: Option<&str>,
+    now: u64,
+) -> Result<u64, String> {
+    let Some(prev) = existing else {
+        return Ok(1);
+    };
+    if prev.get("kind").and_then(Value::as_str) != Some(expected_kind) {
+        return Err(format!(
+            "desk id already exists with a different kind (expected {expected_kind})"
+        ));
+    }
+    if prev.get("status").and_then(Value::as_str) != Some("pending") {
+        return Err("cannot overwrite a resolved or expired desk item".into());
+    }
+    if prev
+        .get("expiresAtMs")
+        .and_then(Value::as_u64)
+        .is_some_and(|exp| now >= exp)
+    {
+        return Err("cannot overwrite an expired desk item".into());
+    }
+    if prev.get("room").and_then(Value::as_str) != requested_room {
+        return Err("cannot overwrite a desk item from a different room".into());
+    }
+    Ok(prev
+        .get("sourceRevision")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .saturating_add(1))
 }
 
 pub(crate) fn call_desk_list_pending(state_dir: &Path, args: &Value) -> Result<Value, String> {
@@ -179,12 +371,12 @@ pub(crate) fn call_desk_list_pending(state_dir: &Path, args: &Value) -> Result<V
             if n == 0 {
                 return Err("limit must be >= 1".into());
             }
-            (n as usize).min(MAX_INDEX_ITEMS)
+            n.min(MAX_INDEX_ITEMS as u64) as usize
         }
     };
 
     let now = now_ms();
-    let needs_you = read_needs_you_readonly(state_dir);
+    let needs_you = read_needs_you_readonly(state_dir)?;
     let Some(dir) = check_existing_private_subdir(state_dir, DESK_DIR_NAME)? else {
         return Ok(json!({
             "version": 1,
@@ -194,15 +386,8 @@ pub(crate) fn call_desk_list_pending(state_dir: &Path, args: &Value) -> Result<V
             "truncated": false,
         }));
     };
-
-    // Fail closed if host-owned standing-rules.json exists and is unsafe/corrupt.
-    if let Some(raw) = open_private_regular_read(&dir.join(HOST_RULES_FILE), MAX_INDEX_BYTES)? {
-        let parsed: Value = serde_json::from_slice(&raw)
-            .map_err(|e| format!("desk {HOST_RULES_FILE} invalid JSON: {e}"))?;
-        if !parsed.is_array() {
-            return Err(format!("desk {HOST_RULES_FILE} must be a JSON array"));
-        }
-    }
+    check_private_mode_0700(&dir)?;
+    check_host_standing_rules(&dir)?;
 
     let mut items: Vec<Value> = read_list_file(&dir, ITEMS_FILE)?
         .into_iter()
@@ -227,7 +412,12 @@ pub(crate) fn call_desk_list_pending(state_dir: &Path, args: &Value) -> Result<V
         let rules: Vec<Value> = read_list_file(&dir, PROPOSED_RULES_FILE)?
             .into_iter()
             .filter(|r| {
-                r.get("state").and_then(Value::as_str) == Some("proposed")
+                let expired = r
+                    .get("expiresAtMs")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|exp| now >= exp);
+                !expired
+                    && r.get("state").and_then(Value::as_str) == Some("proposed")
                     && room_filter
                         .is_none_or(|rm| r.get("scopeSpace").and_then(Value::as_str) == Some(rm))
             })
@@ -235,6 +425,7 @@ pub(crate) fn call_desk_list_pending(state_dir: &Path, args: &Value) -> Result<V
         items.extend(rules);
     }
 
+    sort_items_newest_first(&mut items);
     let total = items.len();
     items.truncate(limit);
     Ok(json!({
@@ -251,7 +442,9 @@ fn parse_options(raw_opts: Option<&Value>, min_len: usize) -> Result<Vec<Value>,
         .and_then(Value::as_array)
         .ok_or("options array is required")?;
     if arr.len() < min_len || arr.len() > MAX_OPTIONS {
-        return Err(format!("options must have between {min_len} and {MAX_OPTIONS} entries"));
+        return Err(format!(
+            "options must have between {min_len} and {MAX_OPTIONS} entries"
+        ));
     }
     let mut out = Vec::with_capacity(arr.len());
     let mut seen = std::collections::HashSet::new();
@@ -293,14 +486,15 @@ pub(crate) fn call_desk_request_decision(state_dir: &Path, args: &Value) -> Resu
         .get("detail")
         .and_then(Value::as_str)
         .ok_or("detail is required")?;
-    if detail.len() > MAX_DETAIL_CHARS || detail.contains('\0') {
-        return Err(format!("detail must be at most {MAX_DETAIL_CHARS} bytes with no NUL"));
-    }
+    validate_detail_text(detail)?;
     let options = parse_options(args.get("options"), 1)?;
     let room = parse_optional_room(args)?;
     let node_id = parse_optional_node_id(args)?;
     let ttl_ms = parse_ttl_ms(args)?;
     let attributes = parse_attributes(args)?;
+    if attributes.path_traversal_or_revoked_scope {
+        return Err("hard-deny decision request refused (path traversal or revoked scope)".into());
+    }
 
     let now = now_ms();
     let id = match args.get("id") {
@@ -308,20 +502,25 @@ pub(crate) fn call_desk_request_decision(state_dir: &Path, args: &Value) -> Resu
         Some(v) => {
             let s = v.as_str().ok_or("id must be a string")?;
             if !is_valid_id(s) {
-                return Err("id must be 1-64 ASCII letters, digits, '_' or '-' starting with alphanumeric".into());
+                return Err(
+                    "id must be 1-64 ASCII letters, digits, '_' or '-' starting with alphanumeric"
+                        .into(),
+                );
             }
             s.to_owned()
         }
     };
 
     let dir = ensure_private_subdir(state_dir, DESK_DIR_NAME)?;
+    check_private_mode_0700(&dir)?;
+    let _lock = acquire_desk_lock(&dir)?;
+    check_host_standing_rules(&dir)?;
     let mut items = read_list_file(&dir, ITEMS_FILE)?;
-    let prev_rev = items
+    let existing = items
         .iter()
-        .find(|it| it.get("id").and_then(Value::as_str) == Some(id.as_str()))
-        .and_then(|it| it.get("sourceRevision").and_then(Value::as_u64))
-        .unwrap_or(0);
-    let source_revision = prev_rev.saturating_add(1);
+        .find(|it| it.get("id").and_then(Value::as_str) == Some(id.as_str()));
+    let source_revision =
+        check_existing_item_update(existing, DeskItemKind::Decision.as_str(), room.as_deref(), now)?;
     let expires_at_ms = now.saturating_add(ttl_ms);
 
     let payload = json!({
@@ -332,6 +531,7 @@ pub(crate) fn call_desk_request_decision(state_dir: &Path, args: &Value) -> Resu
         "room": room,
         "nodeId": node_id,
         "sourceRevision": source_revision,
+        "expiresAtMs": expires_at_ms,
         "attributes": attributes,
     });
     let input_digest = compute_input_digest(DeskItemKind::Decision.as_str(), &payload);
@@ -383,7 +583,9 @@ pub(crate) fn call_desk_post_slate(state_dir: &Path, args: &Value) -> Result<Val
         .and_then(Value::as_array)
         .ok_or("questions array is required")?;
     if raw_questions.is_empty() || raw_questions.len() > MAX_QUESTIONS {
-        return Err(format!("questions must have between 1 and {MAX_QUESTIONS} entries"));
+        return Err(format!(
+            "questions must have between 1 and {MAX_QUESTIONS} entries"
+        ));
     }
     let mut questions = Vec::with_capacity(raw_questions.len());
     let mut seen_q = std::collections::HashSet::new();
@@ -417,20 +619,25 @@ pub(crate) fn call_desk_post_slate(state_dir: &Path, args: &Value) -> Result<Val
         Some(v) => {
             let s = v.as_str().ok_or("id must be a string")?;
             if !is_valid_id(s) {
-                return Err("id must be 1-64 ASCII letters, digits, '_' or '-' starting with alphanumeric".into());
+                return Err(
+                    "id must be 1-64 ASCII letters, digits, '_' or '-' starting with alphanumeric"
+                        .into(),
+                );
             }
             s.to_owned()
         }
     };
 
     let dir = ensure_private_subdir(state_dir, DESK_DIR_NAME)?;
+    check_private_mode_0700(&dir)?;
+    let _lock = acquire_desk_lock(&dir)?;
+    check_host_standing_rules(&dir)?;
     let mut items = read_list_file(&dir, ITEMS_FILE)?;
-    let prev_rev = items
+    let existing = items
         .iter()
-        .find(|it| it.get("id").and_then(Value::as_str) == Some(id.as_str()))
-        .and_then(|it| it.get("sourceRevision").and_then(Value::as_u64))
-        .unwrap_or(0);
-    let source_revision = prev_rev.saturating_add(1);
+        .find(|it| it.get("id").and_then(Value::as_str) == Some(id.as_str()));
+    let source_revision =
+        check_existing_item_update(existing, DeskItemKind::Slate.as_str(), room.as_deref(), now)?;
     let expires_at_ms = now.saturating_add(ttl_ms);
 
     let payload = json!({
@@ -440,6 +647,7 @@ pub(crate) fn call_desk_post_slate(state_dir: &Path, args: &Value) -> Result<Val
         "room": room,
         "nodeId": node_id,
         "sourceRevision": source_revision,
+        "expiresAtMs": expires_at_ms,
     });
     let input_digest = compute_input_digest(DeskItemKind::Slate.as_str(), &payload);
 
@@ -482,14 +690,24 @@ pub(crate) fn call_desk_propose_rule(state_dir: &Path, args: &Value) -> Result<V
         .and_then(Value::as_str)
         .ok_or("action_kind is required")?;
     if !is_valid_id(action_kind) {
-        return Err("action_kind must be 1-64 ASCII letters, digits, '_' or '-' starting with alphanumeric".into());
+        return Err(
+            "action_kind must be 1-64 ASCII letters, digits, '_' or '-' starting with alphanumeric"
+                .into(),
+        );
+    }
+    let normalized_action_kind = normalize_action_kind(action_kind);
+    if action_kind != normalized_action_kind {
+        return Err("action_kind must be canonical lowercase snake_case (no uppercase or '-')".into());
     }
     let tool_or_surface = args
         .get("tool_or_surface")
         .and_then(Value::as_str)
         .ok_or("tool_or_surface is required")?;
     if !is_valid_id(tool_or_surface) {
-        return Err("tool_or_surface must be 1-64 ASCII letters, digits, '_' or '-' starting with alphanumeric".into());
+        return Err(
+            "tool_or_surface must be 1-64 ASCII letters, digits, '_' or '-' starting with alphanumeric"
+                .into(),
+        );
     }
     let scope_space = match args.get("scope_space") {
         None | Some(Value::Null) => None,
@@ -512,7 +730,8 @@ pub(crate) fn call_desk_propose_rule(state_dir: &Path, args: &Value) -> Result<V
         return Err("cannot propose a Standing Rule for path-traversal or revoked scopes".into());
     }
     let now = now_ms();
-    if let Some(floor) = classify_human_floor(&attributes, action_kind, None, now, true) {
+    if let Some(floor) = classify_human_floor(&attributes, &normalized_action_kind, None, now, true)
+    {
         return Err(format!(
             "cannot propose a Standing Rule over un-waivable human floor {:?}",
             floor.as_str()
@@ -524,7 +743,7 @@ pub(crate) fn call_desk_propose_rule(state_dir: &Path, args: &Value) -> Result<V
     let payload = json!({
         "ruleId": rule_id,
         "title": title,
-        "actionKind": action_kind,
+        "actionKind": normalized_action_kind,
         "toolOrSurface": tool_or_surface,
         "scopeSpace": scope_space,
         "expiresAtMs": expires_at_ms,
@@ -532,6 +751,9 @@ pub(crate) fn call_desk_propose_rule(state_dir: &Path, args: &Value) -> Result<V
     let rule_digest = compute_input_digest("standing_rule", &payload);
 
     let dir = ensure_private_subdir(state_dir, DESK_DIR_NAME)?;
+    check_private_mode_0700(&dir)?;
+    let _lock = acquire_desk_lock(&dir)?;
+    check_host_standing_rules(&dir)?;
     let mut proposals = read_list_file(&dir, PROPOSED_RULES_FILE)?;
 
     let mut record = json!({
@@ -539,7 +761,7 @@ pub(crate) fn call_desk_propose_rule(state_dir: &Path, args: &Value) -> Result<V
         "ruleId": rule_id,
         "kind": DeskItemKind::RuleProposal,
         "title": title,
-        "actionKind": action_kind,
+        "actionKind": normalized_action_kind,
         "toolOrSurface": tool_or_surface,
         "state": StandingRuleState::Proposed,
         "approvedByHuman": false,
@@ -558,7 +780,24 @@ pub(crate) fn call_desk_propose_rule(state_dir: &Path, args: &Value) -> Result<V
     Ok(record)
 }
 
+fn attributes_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "touches_credentials_or_sudo": { "type": "boolean" },
+            "destructive": { "type": "boolean" },
+            "writes_unowned_or_external": { "type": "boolean" },
+            "sends_external_message": { "type": "boolean" },
+            "mutates_standing_rules": { "type": "boolean" },
+            "factory_human_go": { "type": "boolean" },
+            "path_traversal_or_revoked_scope": { "type": "boolean" }
+        },
+        "additionalProperties": false
+    })
+}
+
 pub(crate) fn desk_tool_definitions() -> Value {
+    let attrs = attributes_schema();
     json!([
         {
             "name": "desk_list_pending",
@@ -599,7 +838,7 @@ pub(crate) fn desk_tool_definitions() -> Value {
                     "room": { "type": "string" },
                     "node_id": { "type": "string" },
                     "ttl_ms": { "type": "integer", "minimum": 1, "maximum": MAX_TTL_MS },
-                    "attributes": { "type": "object" }
+                    "attributes": attrs
                 },
                 "required": ["title", "detail", "options"],
                 "additionalProperties": false
@@ -660,7 +899,7 @@ pub(crate) fn desk_tool_definitions() -> Value {
                     "tool_or_surface": { "type": "string" },
                     "scope_space": { "type": "string" },
                     "ttl_ms": { "type": "integer", "minimum": 1, "maximum": MAX_TTL_MS },
-                    "attributes": { "type": "object" }
+                    "attributes": attributes_schema()
                 },
                 "required": ["title", "action_kind", "tool_or_surface"],
                 "additionalProperties": false
@@ -669,19 +908,12 @@ pub(crate) fn desk_tool_definitions() -> Value {
     ])
 }
 
-#[allow(dead_code)]
-fn _check_record_cap() -> usize {
-    let _ = check_private_subdir as fn(&Path, &str) -> Result<std::path::PathBuf, String>;
-    MAX_RECORD_BYTES
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mcp::{McpRole, parse_role, serve_stdio};
-    use std::fs;
     use std::io::{BufReader, Cursor};
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -747,7 +979,6 @@ mod tests {
         assert_eq!(rule["approvedByHuman"], false);
         assert!(rule["ruleDigest"].as_str().unwrap().starts_with("sha256:"));
 
-        // Human-floor rule proposals refused outright.
         assert_eq!(lines[5]["result"]["isError"], true);
         assert_eq!(lines[6]["result"]["isError"], true);
 
@@ -755,7 +986,6 @@ mod tests {
         assert_eq!(listed["total"], 3);
         assert_eq!(listed["needsYou"].as_array().unwrap().len(), 1);
 
-        // Mutation tools do not exist (-32602).
         for idx in [8, 9, 10] {
             assert_eq!(lines[idx]["error"]["code"], -32602, "expected unknown tool error at {idx}");
         }
@@ -770,7 +1000,7 @@ mod tests {
     }
 
     #[test]
-    fn desk_fails_closed_on_symlink_and_group_writable_host_rules() {
+    fn desk_fails_closed_on_symlink_bad_mode_and_corrupt_files() {
         let dir = temp_dir("hostrules");
         let ddir = ensure_private_subdir(&dir, DESK_DIR_NAME).unwrap();
         let outside = dir.join("outside.json");
@@ -781,12 +1011,112 @@ mod tests {
 
         fs::remove_file(&host_path).unwrap();
         fs::write(&host_path, "[]").unwrap();
-        fs::set_permissions(&host_path, fs::Permissions::from_mode(0o664)).unwrap();
+        fs::set_permissions(&host_path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(call_desk_list_pending(&dir, &json!({})).is_err());
 
         fs::set_permissions(&host_path, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&host_path, r#"[{"bad":true}]"#).unwrap();
+        assert!(call_desk_list_pending(&dir, &json!({})).is_err());
+
+        fs::write(&host_path, "[]").unwrap();
         assert_eq!(check_host_standing_rules(&ddir).unwrap(), 0);
         assert!(call_desk_list_pending(&dir, &json!({})).is_ok());
+
+        // Corrupt state.json must fail closed instead of returning empty needsYou.
+        fs::write(dir.join("state.json"), "{corrupt").unwrap();
+        fs::set_permissions(dir.join("state.json"), fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(call_desk_list_pending(&dir, &json!({})).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desk_rejects_noncanonical_action_kind_unknown_attrs_spoof_detail_and_collisions() {
+        let dir = temp_dir("hardening");
+
+        // Uppercase or hyphenated action_kind rejected.
+        for bad_kind in ["Sudo", "force-push", "READ_STATUS"] {
+            let err = call_desk_propose_rule(
+                &dir,
+                &json!({"title":"Bad","action_kind":bad_kind,"tool_or_surface":"shell"}),
+            )
+            .unwrap_err();
+            assert!(err.contains("canonical"), "{bad_kind}: {err}");
+        }
+
+        // Unknown attribute key rejected.
+        assert!(
+            call_desk_propose_rule(
+                &dir,
+                &json!({"title":"Bad attr","action_kind":"read_status","tool_or_surface":"shell","attributes":{"is_destructive":true}})
+            )
+            .is_err()
+        );
+
+        // Bidi / escape control chars rejected in detail; newline/tab allowed.
+        assert!(
+            call_desk_request_decision(
+                &dir,
+                &json!({"title":"Spoof","detail":"ok\u{202e}spoof","options":[{"id":"y","label":"Y"}]})
+            )
+            .is_err()
+        );
+        assert!(
+            call_desk_request_decision(
+                &dir,
+                &json!({"title":"Esc","detail":"ok\x1b[31mred","options":[{"id":"y","label":"Y"}]})
+            )
+            .is_err()
+        );
+        let ok = call_desk_request_decision(
+            &dir,
+            &json!({"id":"shared-1","title":"OK","detail":"line1\n\tline2","room":"r1","options":[{"id":"y","label":"Y"}]}),
+        )
+        .unwrap();
+        assert!(ok.get("expiresAtMs").is_some());
+
+        // Cross-kind and cross-room overwrites refused.
+        assert!(
+            call_desk_post_slate(
+                &dir,
+                &json!({"id":"shared-1","title":"Collide","room":"r1","questions":[{"id":"q1","prompt":"?","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]}]})
+            )
+            .is_err()
+        );
+        assert!(
+            call_desk_request_decision(
+                &dir,
+                &json!({"id":"shared-1","title":"Wrong room","room":"r2","options":[{"id":"y","label":"Y"}]})
+            )
+            .is_err()
+        );
+
+        // Hard-deny attribute refused on decision creation.
+        assert!(
+            call_desk_request_decision(
+                &dir,
+                &json!({"title":"Deny","detail":"bad","options":[{"id":"y","label":"Y"}],"attributes":{"path_traversal_or_revoked_scope":true}})
+            )
+            .is_err()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_list_file_enforces_record_and_index_byte_caps() {
+        let dir = temp_dir("caps");
+        let ddir = ensure_private_subdir(&dir, DESK_DIR_NAME).unwrap();
+        let big = json!({ "id": "big", "updatedAtMs": 1, "detail": "x".repeat(MAX_RECORD_BYTES) });
+        assert!(write_list_file(&ddir, ITEMS_FILE, vec![big]).is_err());
+
+        // Many valid-sized items near 60 KiB each must fail index cap before corrupting disk.
+        let chunk = "y".repeat(60 * 1024);
+        let items: Vec<Value> = (0..40)
+            .map(|i| json!({ "id": format!("i-{i}"), "updatedAtMs": i, "detail": chunk }))
+            .collect();
+        assert!(write_list_file(&ddir, ITEMS_FILE, items).is_err());
+        assert!(!ddir.join(ITEMS_FILE).exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

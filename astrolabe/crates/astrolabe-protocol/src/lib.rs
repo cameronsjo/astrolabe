@@ -3,7 +3,7 @@ pub mod desk;
 pub use desk::{
     DIGEST_VERSION_V1, DeskActionAttributes, DeskEvaluation, DeskItemKind, DeskItemStatus,
     HumanFloorReason, StandingRule, StandingRuleState, canonical_json_bytes, classify_human_floor,
-    compute_input_digest, evaluate_desk_action,
+    compute_input_digest, evaluate_desk_action, is_valid_sha256_digest, normalize_action_kind,
 };
 
 use serde::{Deserialize, Serialize};

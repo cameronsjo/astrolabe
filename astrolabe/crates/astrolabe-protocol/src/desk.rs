@@ -85,7 +85,7 @@ impl HumanFloorReason {
 
 /// Structured safety attributes attached to a Desk action before rule evaluation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct DeskActionAttributes {
     pub touches_credentials_or_sudo: bool,
     pub destructive: bool,
@@ -115,9 +115,31 @@ pub struct StandingRule {
     pub approved_by_human: bool,
 }
 
+/// Normalizes an `action_kind` string for consistent human-floor classification and rule
+/// matching: trims surrounding whitespace, converts ASCII letters to lowercase, and maps
+/// `'-'` to `'_'`.
+pub fn normalize_action_kind(raw: &str) -> String {
+    raw.trim()
+        .bytes()
+        .map(|b| match b {
+            b'-' => '_',
+            other => other.to_ascii_lowercase() as char,
+        })
+        .collect()
+}
+
+/// Returns `true` when `digest` strictly matches `"sha256:<64-lowercase-hex>"`.
+pub fn is_valid_sha256_digest(digest: &str) -> bool {
+    let Some(hex) = digest.strip_prefix("sha256:") else {
+        return false;
+    };
+    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 impl StandingRule {
     /// Returns `true` only when the rule is active, explicitly approved by a human,
-    /// not expired at `now_ms`, and matches the requested scope, action kind, and surface.
+    /// not expired at `now_ms`, and matches the requested scope, normalized action kind, and
+    /// surface.
     pub fn matches_active(
         &self,
         scope_space: Option<&str>,
@@ -131,7 +153,9 @@ impl StandingRule {
         if self.expires_at_ms.is_some_and(|exp| now_ms >= exp) {
             return false;
         }
-        if self.action_kind != action_kind || self.tool_or_surface != tool_or_surface {
+        if normalize_action_kind(&self.action_kind) != normalize_action_kind(action_kind)
+            || self.tool_or_surface != tool_or_surface
+        {
             return false;
         }
         match self.scope_space.as_deref() {
@@ -242,30 +266,50 @@ pub fn classify_human_floor(
     if expires_at_ms.is_some_and(|exp| now_ms >= exp) {
         return Some(HumanFloorReason::DigestExpired);
     }
+    let normalized = normalize_action_kind(action_kind);
     if attributes.touches_credentials_or_sudo
-        || matches!(action_kind, "credential" | "credentials" | "secret" | "sudo")
+        || matches!(
+            normalized.as_str(),
+            "credential" | "credentials" | "secret" | "secrets" | "sudo"
+        )
     {
         return Some(HumanFloorReason::CredentialOrSudo);
     }
-    if attributes.destructive || matches!(action_kind, "destructive" | "delete" | "force_push") {
+    if attributes.destructive
+        || matches!(
+            normalized.as_str(),
+            "destructive" | "delete" | "force_push" | "rm_rf"
+        )
+    {
         return Some(HumanFloorReason::DestructiveOrHardToReverse);
     }
     if attributes.writes_unowned_or_external
-        || matches!(action_kind, "external_write" | "unowned_repo_write")
+        || matches!(
+            normalized.as_str(),
+            "external_write" | "unowned_repo_write" | "external_repo_write"
+        )
     {
         return Some(HumanFloorReason::ExternalRepoOrAccountWrite);
     }
     if attributes.sends_external_message
-        || matches!(action_kind, "external_message" | "send_message")
+        || matches!(
+            normalized.as_str(),
+            "external_message" | "send_message" | "third_party_message"
+        )
     {
         return Some(HumanFloorReason::ExternalThirdPartyMessage);
     }
     if attributes.mutates_standing_rules
-        || matches!(action_kind, "standing_rule_mutation" | "standing_rule")
+        || matches!(
+            normalized.as_str(),
+            "standing_rule_mutation" | "standing_rule" | "standing_rules"
+        )
     {
         return Some(HumanFloorReason::StandingRuleMutation);
     }
-    if attributes.factory_human_go || matches!(action_kind, "factory_human_go" | "human_go") {
+    if attributes.factory_human_go
+        || matches!(normalized.as_str(), "factory_human_go" | "human_go")
+    {
         return Some(HumanFloorReason::FactoryHumanGo);
     }
     None
@@ -311,8 +355,9 @@ pub fn evaluate_desk_action(
     }
 
     // Stage 2: Un-waivable human floors (Standing Rules never consulted).
-    let digest_valid = !expected_digest.is_empty()
-        && provided_digest.is_some_and(|got| ct_eq(got, expected_digest));
+    let digest_valid = is_valid_sha256_digest(expected_digest)
+        && provided_digest
+            .is_some_and(|got| is_valid_sha256_digest(got) && ct_eq(got, expected_digest));
     if let Some(floor) =
         classify_human_floor(attributes, action_kind, expires_at_ms, now_ms, digest_valid)
     {
@@ -538,6 +583,72 @@ mod tests {
         assert_eq!(
             evaluate_desk_action(Some("desk"), "note", "study-desk", &digest, Some(&digest), Some(5_000), 1_000, &attrs, &[good]),
             DeskEvaluation::StandingRuleAllow { rule_id: "rule-1".into() }
+        );
+    }
+
+    #[test]
+    fn action_kind_normalization_unknown_fields_and_digest_format_fail_closed() {
+        let digest = compute_input_digest("decision", &json!({"k": "v"}));
+        let attrs = DeskActionAttributes::default();
+        for (raw, want) in [
+            ("Sudo", HumanFloorReason::CredentialOrSudo),
+            ("SUDO", HumanFloorReason::CredentialOrSudo),
+            (" sudo ", HumanFloorReason::CredentialOrSudo),
+            ("force-push", HumanFloorReason::DestructiveOrHardToReverse),
+            ("External-Message", HumanFloorReason::ExternalThirdPartyMessage),
+            ("standing-rules", HumanFloorReason::StandingRuleMutation),
+            ("human-go", HumanFloorReason::FactoryHumanGo),
+        ] {
+            let rule = active_rule(Some("desk"), raw, "shell");
+            assert_eq!(
+                evaluate_desk_action(
+                    Some("desk"),
+                    raw,
+                    "shell",
+                    &digest,
+                    Some(&digest),
+                    Some(5_000),
+                    1_000,
+                    &attrs,
+                    &[rule],
+                ),
+                DeskEvaluation::HumanFloor { reason: want },
+                "action_kind={raw:?}"
+            );
+        }
+
+        // Malformed expected_digest must fail closed even when provided_digest matches verbatim.
+        for bad in ["", "abc", "sha256:short", &format!("sha256:{}", "A".repeat(64))] {
+            assert!(!is_valid_sha256_digest(bad), "{bad:?}");
+            assert_eq!(
+                evaluate_desk_action(
+                    Some("desk"),
+                    "note",
+                    "study-desk",
+                    bad,
+                    Some(bad),
+                    Some(5_000),
+                    1_000,
+                    &attrs,
+                    &[active_rule(Some("desk"), "note", "study-desk")],
+                ),
+                DeskEvaluation::HumanFloor {
+                    reason: HumanFloorReason::DigestMissingOrMismatched
+                },
+                "bad digest={bad:?}"
+            );
+        }
+
+        // Unknown fields on DeskActionAttributes must fail deserialization.
+        assert!(
+            serde_json::from_value::<DeskActionAttributes>(
+                json!({ "touchesCredentialsOrSudo": true })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<DeskActionAttributes>(json!({ "is_destructive": true }))
+                .is_err()
         );
     }
 }
