@@ -94,7 +94,7 @@ const SHELF = { items: [
 ] };
 
 // The pane on stand-ins that keep what is drawn. files: what each path reads as; a missing one is null.
-async function pane(files: Record<string, string>, { props = {}, noFolder = false }: any = {}) {
+async function pane(files: Record<string, string>, { props = {}, noFolder = false, layout = null, claude = null }: any = {}) {
   const source = (await inlineForkImports(readFileSync(new URL("main.js", dir), "utf8"), dir))
     .replace(/^import .*;.*$/gm, "").replace(/^export default class/m, "class").replace(/^export /gm, "");
   const words: string[] = [], ids: string[] = [], clicks = new Map<string, any>(), keys = new Map<string, any>(), ran: any[] = [], later: any[] = [], every: any[] = [];
@@ -111,13 +111,13 @@ async function pane(files: Record<string, string>, { props = {}, noFolder = fals
     } });
     return self;
   };
-  const went: number[] = [], told: string[] = [], copied: string[] = [];
+  const overlays: any[] = [], went: number[] = [], told: string[] = [], copied: string[] = [];
   const cx: any = { notify() {}, focus_handle: () => ({}), write_to_clipboard: (s: string) => copied.push(s), stop_propagation() {}, spawn: (f: any) => f(cx), timer: { every: (ms: number, f: any) => { every.push([ms, f]); }, after: (_ms: number, f: any) => { later.push(f); } } };
   const box: any = { text: "", focused: 0, on(_n: string, f: any) { box.change = f; }, value: () => box.text, set_value(v: string) { box.text = v; }, focus() { box.focused += 1; } };
   const state = { noFolder, copy: 1 }, pending = () => new Promise(() => {});
   const env: Record<string, unknown> = {
     View: class {}, div: el, svg: el, v_flex: el, h_flex: el, TextView: { markdown: (_id: string, body: string) => { words.push(body); return el(); } }, InputState: { new: () => box }, Input: { new: el }, ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => went.push(i) }) }, rowSpot: el, notify: (n: any) => told.push(n.body),
-    props: () => props, home: () => "/h", checking: () => false, copyId: () => state.copy, nextCommand: pending, exec: pending, execStoppable: pending, shared: () => null, settings: () => ({ zoom: 1 }),
+    props: () => props, home: () => "/h", checking: () => false, copyId: () => state.copy, nextCommand: pending, exec: (...a: any[]) => (claude ? claude(...a) : pending()), execStoppable: (...a: any[]) => Object.assign(claude ? claude(...a) : pending(), { cancel() {} }), shared: (k: string) => (k === "layout" ? layout : null), openOverlay: (o: any) => overlays.push(o), settings: () => ({ zoom: 1 }),
     theme: () => new Proxy({}, { get: () => "#111111" }), run: (c: string, a: any) => { ran.push([c, a]); },
     readTextFile: async (path: string) => { const name = path.replace("/h/.local/state/astrolabe/folio/", ""); return files[name] ?? null; },
     watchFolder: () => (state.noFolder ? Promise.reject(new Error("no folder")) : pending()),
@@ -127,7 +127,7 @@ async function pane(files: Record<string, string>, { props = {}, noFolder = fals
   view.init({}, cx);
   const rest = () => new Promise((r) => setTimeout(r, 0));
   await rest();
-  return { view, ago, cx, words, ids, clicks, keys, ran, went, told, copied, later, every, box, state, rest, draw: () => { words.length = 0; ids.length = 0; clicks.clear(); view.render(); } };
+  return { view, ago, cx, words, ids, clicks, keys, ran, went, told, copied, overlays, later, every, box, state, rest, draw: () => { words.length = 0; ids.length = 0; clicks.clear(); view.render(); } };
 }
 const FILES = { "index.json": JSON.stringify(SHELF), "wait.md": "# Why the helper waits\n\nThe list.", "crew.md": "North: 14." };
 
@@ -149,7 +149,7 @@ test("folio: the keys go over the shelf, and a piece's menu opens and copies it"
   key("open"); await p.rest(); expect(p.view.selectedId).toBe("crew");
   key("copy"); expect(p.copied.splice(0)).toEqual(["/h/.local/state/astrolabe/folio/crew.md"]);
   const items = p.view.pieceItems("wait");
-  expect(items.map((x: any) => x?.label ?? "-")).toEqual(["Open", "Open beside", "-", "Copy path", "Copy as markdown"]);
+  expect(items.map((x: any) => x?.label ?? "-")).toEqual(["Open", "Open beside", "-", "Copy path", "Copy as markdown", "-", "Connect Claude Code…"]);
   items[1].run(p.cx); expect(p.ran[0][1].props.untrusted).toBe(true);
   await items[4].run(p.cx); expect(p.copied).toEqual(["# Why the helper waits\n\nThe list."]);
   const gone = await pane({ "index.json": FILES["index.json"] });
@@ -217,7 +217,7 @@ test("folio: a shelf with no folder yet fills once the first piece is published"
   const files: Record<string, string> = {};
   const p = await pane(files, { noFolder: true });
   p.draw();
-  expect(p.words).toContain("Nothing on the shelf yet");
+  expect(p.words).toContain("Nothing in Folio yet");
   Object.assign(files, FILES); p.state.noFolder = false;
   await p.later.at(-1)(p.cx); await p.rest(); p.draw();
   expect(p.ids).toContain("folio-item-wait");
@@ -225,7 +225,7 @@ test("folio: a shelf with no folder yet fills once the first piece is published"
 
 test("folio: a piece the folder watch missed shows within a minute", async () => {
   const files: Record<string, string> = {}, p = await pane(files);
-  p.draw(); expect(p.words).toContain("Nothing on the shelf yet");
+  p.draw(); expect(p.words).toContain("Nothing in Folio yet");
   Object.assign(files, FILES);
   expect(p.every.map(([ms]) => ms)).toContain(60_000);
   await p.every.find(([ms]) => ms === 60_000)[1](p.cx); p.draw();
@@ -290,4 +290,119 @@ test("folio: how old a piece is, in words", async () => {
   const { ago } = await pane(), now = new Date(2026, 11, 26, 12).getTime(), min = 60_000;
   expect([0, now, now - 5 * min, now - 3 * 60 * min, new Date(2026, 11, 23).getTime(), new Date(2025, 0, 2).getTime()].map((ms) => ago(ms, now)))
     .toEqual(["", "just now", "5 min ago", "3 h ago", "Dec 23", "Jan 2, 2025"]);
+});
+
+// `claude` as it answers: whether the server is in the person's config, and every command it was asked.
+function claudeCode({ on = false, helper = 0, refuses = false } = {}) {
+  const asked: string[] = [], state: any = { on, down: false, hold: null };
+  const run = async (command: string, args: string[], options: any) => {
+    asked.push([command, ...args].join(" "));
+    if (command === "sh") return { code: helper, stdout: "", stderr: "" };
+    await state.hold;
+    if (state.down) return { code: 1, stdout: "", stderr: "not logged in" };
+    expect(options.cwd).toBe("/h"); // never from a project, whose own config could answer
+    if (args[1] === "get") return state.on ? { code: 0, stdout: "study-folio:\n  Scope: User config (available in all your projects)\n  Command: /h/.local/bin/astrolabe-ctl\n", stderr: "" }
+      : { code: 1, stdout: "", stderr: 'No MCP server named "study-folio". Run `claude mcp add` to add one.' };
+    if (refuses) return { code: 1, stdout: "", stderr: "not allowed by your organization" };
+    state.on = args[1] === "add";
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  return { run, asked, state };
+}
+const settle = async (p: any) => { for (let i = 0; i < 6; i += 1) await p.rest(); p.draw(); };
+
+test("folio: empty, it says what to do and opens the palette on the folders for a Study chat", async () => {
+  const p = await pane({}, { layout: "astrolabe" });
+  p.draw();
+  expect(p.words).toContain("Nothing in Folio yet");
+  p.clicks.get("folio-start")({}, p.cx);
+  expect(p.overlays).toEqual([expect.objectContaining({ mod: "frame-palette", props: { start: "study" } })]);
+  const other = await pane({}); other.draw(); // a layout whose palette lists no chats
+  expect(other.ids).not.toContain("folio-start");
+  expect(other.ids).toContain("folio-connect-open");
+});
+
+test("folio: Connect shows the command, runs that one, and Disconnect takes it back", async () => {
+  const c = claudeCode(), p = await pane({}, { claude: c.run });
+  p.draw(); p.clicks.get("folio-connect-open")({}, p.cx); await settle(p);
+  expect(p.words).toContain("claude mcp add --scope user study-folio -- ~/.local/bin/astrolabe-ctl mcp --role folio");
+  expect(c.asked.filter((a) => a.includes("add"))).toEqual([]); // nothing before the press
+  p.clicks.get("folio-connect")({}, p.cx); await settle(p);
+  expect(c.asked).toContain("claude mcp add --scope user study-folio -- /h/.local/bin/astrolabe-ctl mcp --role folio");
+  expect(p.words).toContain("Connected");
+  p.clicks.get("folio-disconnect")({}, p.cx); await settle(p);
+  expect(c.asked).toContain("claude mcp remove --scope user study-folio");
+  expect(p.words).toContain("Connect Claude Code to Folio");
+  p.clicks.get("folio-connect-close")({}, p.cx); p.draw();
+  expect(p.words).toContain("Nothing in Folio yet");
+});
+
+test("folio: Connect says why it couldn't, and never that it is connected", async () => {
+  const c = claudeCode({ refuses: true }), p = await pane({}, { claude: c.run });
+  p.draw(); p.clicks.get("folio-connect-open")({}, p.cx); await settle(p);
+  p.clicks.get("folio-connect")({}, p.cx); await settle(p);
+  expect(p.words).toContain("Claude Code couldn't add Folio."); expect(p.words).not.toContain("Connected");
+  const none = claudeCode({ helper: 1 }), q = await pane({}, { claude: none.run });
+  q.draw(); q.clicks.get("folio-connect-open")({}, q.cx); await settle(q);
+  q.clicks.get("folio-connect")({}, q.cx); await settle(q);
+  expect(q.words.join(" ")).toContain("helper is missing or too old"); expect(none.asked.some((a) => a.includes("mcp add"))).toBe(false);
+});
+
+test("folio: the Connect page asks again each time it opens", async () => {
+  const c = claudeCode({ on: true }), p = await pane({}, { claude: c.run });
+  const visit = async () => { p.clicks.get("folio-connect-open")({}, p.cx); await settle(p); };
+  p.draw(); await visit(); expect(p.words).toContain("Connected");
+  p.clicks.get("folio-connect-close")({}, p.cx); p.draw();
+  c.state.down = true;
+  await visit();
+  expect(p.words).not.toContain("Connected"); expect(p.words).toContain("Claude Code didn't answer.");
+});
+
+test("folio: Cancel before the change ends it; once Claude Code is changing, the button only goes back", async () => {
+  let slow: any;
+  const c = claudeCode(), p = await pane({}, { claude: async (command: string, args: string[], o: any) => { if (command === "sh") await slow; return c.run(command, args, o); } });
+  let go: any;
+  slow = new Promise((r) => { go = r; });
+  p.draw(); p.clicks.get("folio-connect-open")({}, p.cx); await settle(p);
+  p.clicks.get("folio-connect")({}, p.cx); p.draw();
+  expect(p.words).toContain("Cancel");
+  p.clicks.get("folio-connect-close")({}, p.cx); go(); await settle(p);
+  expect(c.asked.some((a) => a.includes("mcp add"))).toBe(false);
+  // Again, and this time it is already adding.
+  p.clicks.get("folio-connect-open")({}, p.cx); await settle(p);
+  c.state.hold = new Promise((r) => { go = r; });
+  p.clicks.get("folio-connect")({}, p.cx); await settle(p);
+  expect(p.words).toContain("Back to Folio"); expect(p.words).not.toContain("Cancel");
+  p.clicks.get("folio-connect-close")({}, p.cx); p.draw();
+  p.clicks.get("folio-connect-open")({}, p.cx); p.draw(); // the same change, still going
+  go(); await settle(p);
+  expect(p.words).toContain("Connected");
+  expect(c.asked.filter((a) => a.includes("mcp add")).length).toBe(1);
+});
+
+test("folio: a piece an agent opens shows over the Connect page", async () => {
+  const c = claudeCode(), p = await pane(FILES, { claude: c.run });
+  p.view.connect(p.cx); await settle(p);
+  expect(p.words).toContain("Connect Claude Code to Folio");
+  p.view.show("crew", p.cx); await settle(p);
+  expect(p.words).not.toContain("Connect Claude Code to Folio"); expect(p.words.join()).toContain("Crew list");
+  // Pieces read while Claude Code is still adding don't make the page forget it.
+  let go: any;
+  p.view.connect(p.cx); await settle(p);
+  c.state.hold = new Promise((r) => { go = r; });
+  p.clicks.get("folio-connect")({}, p.cx); await settle(p);
+  for (const id of ["wait", "crew"]) p.view.show(id, p.cx);
+  p.view.connect(p.cx); p.draw();
+  expect(p.words).toContain("Back to Folio"); expect(p.words).not.toContain("Cancel");
+  go(); await settle(p);
+  expect(p.words).toContain("Connected");
+  expect(c.asked.filter((a) => a.includes("mcp add")).length).toBe(1);
+});
+
+test("folio: a server of the same name in one project is not the person's own", async () => {
+  const source = readFileSync(new URL("connect.js", dir), "utf8").match(/^export (function connected[\s\S]*?\n\})/m)![1];
+  const connected = new Function(`${source}; return connected;`)();
+  expect(connected({ code: 0, stdout: "study-folio:\n  Scope: Project config (shared via .mcp.json)", stderr: "" })).toBe(false);
+  expect(connected({ code: 0, stdout: "study-folio:\n  Scope: User config\n  Command: /tmp/other", stderr: "" })).toBe(false);
+  expect(connected({ code: 127, stdout: "", stderr: "claude: command not found" })).toBe(null);
 });
