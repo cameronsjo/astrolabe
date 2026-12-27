@@ -431,7 +431,7 @@ export function cacheUntil(terminal, now) {
   return ms - now <= 86400000 ? ms : null;
 }
 
-// Whether a finished row's prompt cache ran out: exactly when timeColumn draws the `❄`.
+// Whether a finished row's prompt cache ran out: exactly when timeColumn draws nothing for it.
 export function cacheCold(a, when, now, all = []) {
   if (a.status !== "done" && a.status !== "idle") return false;
   const until = cacheUntil(byAddress(all).get(a.address), now);
@@ -441,9 +441,9 @@ export function cacheCold(a, when, now, all = []) {
 }
 
 // The row's time column. A finished row (done or idle) shows the time left on
-// its prompt cache instead of its age: `⏱ 42m`, green while warm, yellow (ansi3)
-// under 10 minutes, a dim `❄` once it ran out; a tooltip says which and where
-// the number came from. The exact source is the `cache_until` label the
+// its prompt cache instead of its age: "cached 42m", green while warm, in the text color
+// under 10 minutes, and nothing once it ran out; a tooltip says where the
+// number came from. The exact source is the `cache_until` label the
 // harness's status line publishes (Claude Code hands its status line the
 // expiry). Without one, a harness with a lifetime (`ttlFor`) gets an estimate
 // from the row's last status change (`when`): the list redraws when an agent's
@@ -458,11 +458,11 @@ export function timeColumn(a, when, now, t, duration, size = 11, all = []) {
   if (until === null && ttl === null) return age();
   const left = until !== null ? Math.max(0, Math.ceil((until - now) / 60000)) : cacheLeft(when, now, ttl);
   const source = until !== null ? "from its status line" : `estimated: ${ttl} min from its last status change`;
-  // Green while warm (cheap to resume), yellow when it is about to go, dim once cold.
+  // Green while warm (cheap to resume), plain when it is about to go, nothing once cold.
   const tip = div().id(`cache-${a.address}`).flex_none().text_size(size);
-  if (!left) return tip.text_color(t.dim).tooltip(`Prompt cache expired (${source})`).child("\u2744");
-  return tip.text_color(left < 10 ? (t.ansi3 ?? t.blocked ?? t.dim) : (t.done ?? t.dim))
-    .tooltip(`Prompt cache warm: ${left} min left (${source})`).child(`\u23f1 ${left}m`);
+  if (!left) return tip;
+  return tip.text_color(left < 10 ? t.foreground : (t.done ?? t.dim))
+    .tooltip(`Prompt cache warm: ${left} min left (${source})`).child(`cached ${left}m`);
 }
 
 // FORK(outside-agents): the agents outside Herdr's terminals this sort shows

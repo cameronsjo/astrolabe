@@ -20,7 +20,7 @@ async function lookModule(env: Record<string, unknown>) {
 // diffrows.js on rowkeys.js, on the same stand-ins too.
 async function rowsModule(env: Record<string, unknown>) {
   const [find, keys, own] = await Promise.all(["find.js", "rowkeys.js", "diffrows.js"].map(async (f) => inlineTokens(await readFile(new URL(f, dir), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "")));
-  const all: Record<string, unknown> = { ...env, rowSpot: env.div, copyId: () => 1, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ y: 0 }), content_size: () => ({ height: 100 }) }) }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
+  const all: Record<string, unknown> = { ...env, rowSpot: env.div, svg: env.div, copyId: () => 1, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ y: 0 }), content_size: () => ({ height: 100 }) }) }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
   return new Function(...Object.keys(all), `const { Find, WIDE } = (() => { ${find}; return { Find, WIDE }; })();\n${keys}\n${own}; return { diffKeys, fileRow, lineText, prRow, sideways, startRows };`)(...Object.values(all));
 }
 const SHA_A = "a".repeat(40), SHA_B = "b".repeat(40), SHA_C = "c".repeat(40);

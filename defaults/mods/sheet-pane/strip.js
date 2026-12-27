@@ -4,7 +4,7 @@
 // pane with more than one page. sheet-pane/strip.js is a copy of browser-prototype/strip.js, held
 // equal by scripts/fork/browser-profiles.test.ts (a mod can't import another's code).
 
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Popover, ScrollHandle } from "gpui-base";
 import { run, settings, shared } from "herdr";
 import { badge, profilesOf } from "./badge.js";
@@ -99,7 +99,7 @@ export default class Strip {
   close(t, page) {
     return div().id(`page-close-${page.browser}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
       // Not the header's click too: that one focuses the pane, which closes with its only page.
-      .hover(liftText(t)).active(sink).on_click((_e, cx) => { cx.stop_propagation(); run("browser.page_close", { browser: page.browser }); }).child("✕");
+      .hover(liftText(t)).active(sink).on_click((_e, cx) => { cx.stop_propagation(); run("browser.page_close", { browser: page.browser }); }).child(svg("mods/workspace-chrome/x.svg").size(12));
   }
 
   tab(t, page, pages, top) {

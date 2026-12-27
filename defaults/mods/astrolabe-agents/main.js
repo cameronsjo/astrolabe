@@ -963,9 +963,9 @@ export default class Agents extends View {
         .when(full && why, (el) => el.child(div().flex_none().max_w(110).truncate().text_size(TEXT.meta).text_color(t.muted).child(reasonOf(a))))
         .when(!skin, (el) => el.child(this.status(t, a)))
         // A pinned row says so last, so the pin keeps one column whatever sits before it
-        // (cache time, snowflake, reason, status mark; Cameron, 2026-12-16). The status mark sits one
+        // (cache time, reason, status mark; Cameron, 2026-12-16). The status mark sits one
         // pin-width left of an unpinned row's; in the State view pinned rows are their own run.
-        .when(a.pinned === true, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.accent)))
+        .when(a.pinned === true, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.dim)))
         .when(true, joinLook(`ag-${a.address}`)); // FORK(tab-join)
       // The level's margin goes on the row with its task line, so the two stay aligned.
       // Under a look the task line starts under the name, as past an icon; withTask draws a row with no

@@ -11,7 +11,7 @@ function world(on: any = {}) {
   const el = (): any => { const self: any = new Proxy(() => {}, { get: (_t, k) => (k === "when" ? (yes: boolean, f: any) => { if (yes) f(self); return self; } : k === "child" ? (x: any) => { if (typeof x === "string") log.push(x); return self; } : () => self) }); return self; };
   const box: any = { text: "", on: (k: string, f: any) => { fired[k] = f; }, value: () => box.text, focus: () => log.push("focus"), blur: () => log.push("blur"), set_selected_range() {} };
   const body = canonical.replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
-  const lib = new Function("div", "h_flex", "Input", "InputState", "RADIUS", "STATE", "TEXT", "liftText", "sink", "Date", `${body}; return { Find, WIDE };`)(el, el, { new: el }, { new: () => box }, {}, {}, {}, () => {}, {}, { now: () => now });
+  const lib = new Function("svg", "div", "h_flex", "Input", "InputState", "RADIUS", "STATE", "TEXT", "liftText", "sink", "Date", `${body}; return { Find, WIDE };`)(el, el, el, { new: el }, { new: () => box }, {}, {}, {}, () => {}, {}, { now: () => now });
   const cx: any = { notify() {}, stop_propagation() {}, spawn: (f: any) => { spawned.push(f(cx)); }, sleep: async () => {}, timer: { after: (_ms: number, f: any) => timers.push(f) } };
   const find = new lib.Find({ can: () => true, ...on });
   return { ...lib, find, cx, log, el, rest: () => Promise.all(spawned.splice(0)), run: () => timers.splice(0).forEach((f) => f()), open: (late = 0) => find.hear(`find:${now - late}`, cx), type: (s: string) => { box.text = s; fired.change(null, cx); }, enter: (shift = false) => fired.submit({ shift }, cx) };

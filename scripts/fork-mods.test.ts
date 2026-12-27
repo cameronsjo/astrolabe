@@ -4098,7 +4098,7 @@ test("astrolabe-agents: the header switches to the state view, headed groups who
   at(stale.nodes, "run-stale").handlers.on_click({}, cx);
   expect(old.redraw().ids).not.toContain("ag-w7");
   expect(JSON.parse(old.store.get("runsFolded")!)).toEqual(["frozen", "stale"]);
-  // A cold prompt cache (the row's snowflake) freezes a recent idle agent; a warm one stays in Idle,
+  // A cold prompt cache freezes a recent idle agent; a warm one stays in Idle,
   // and so does a finish nobody has looked at, cold or not.
   const sec = Math.floor(Date.now() / 1000);
   const cache = await treeScene({
@@ -4121,7 +4121,8 @@ test("astrolabe-agents: the header switches to the state view, headed groups who
     stored: { view: "state", runsFolded: "[]", changed: JSON.stringify(Object.fromEntries([["w1", 61], ["w2", 5], ["w3", 61]].map(([a, min]) => [a, { s: "idle", at: Date.now() - Number(min) * 60000 }]))) },
   });
   expect(["ag-w1", "ag-w2", "ag-w3"].map((id) => inRun(id, guess.nodes))).toEqual(["run-frozen", "run-idle", "run-idle"]);
-  expect(textOf(at(guess.nodes, "ag-w1"))).toContain("❄");
+  expect(textOf(at(guess.nodes, "ag-w1"))).not.toContain("cached"); // an expired cache says nothing
+  expect(textOf(at(guess.nodes, "ag-w3"))).not.toContain("cached");
   // The old key, which could hold it open, is dropped: it starts folded.
   const before = await treeScene({ workers: [{ address: "w7", space: "s1", tab: "tW7", parent: "", status: "idle" }], since: { w7: 1 }, stored: { sections: JSON.stringify({ stale: false }), staleOpen: "1", view: "state" } });
   expect(before.ids).not.toContain("ag-w7");
@@ -5133,7 +5134,7 @@ async function loadUpdateLine() {
     return proxy;
   };
   const stub = () => () => ({});
-  return new Function("div", "h_flex", "TEXT", "RADIUS", "lift", "sink", "brighten", "dimMore",
+  return new Function("div", "h_flex", "TEXT", "RADIUS", "lift", "sink", "dim", "dimMore",
     `${source}; return { updateWords, updateLine, updateDot };`)(el, el, { meta: 12 }, { card: 9, control: 6, pill: 999 }, stub, {}, stub, {}) as {
       updateWords: (s: unknown) => { text: string; action: string };
       updateLine: (t: unknown, s: unknown, act: () => void) => El;
@@ -5160,6 +5161,7 @@ test("astrolabe-agents update.js: the words, the action's id and click, and the 
     const line = updateLine(t, state, () => clicked++);
     expect(text(line)).toEqual([...words]);
     const action: any = line.kids[2];
+    expect(action.calls).toContainEqual(["text_color", ["#fg"]]); // gold is for what needs you
     expect(id(action)).toBe(actionId);
     (action.calls.find(([k]: [string]) => k === "on_click")[1][0] as () => void)();
     expect(clicked).toBe(1);
@@ -7295,7 +7297,7 @@ test("astrolabe-doc: Read lifts front matter into chips, titles callouts and mar
     "> [!tip]", "", "a ==hot== b `==code==` c ==", "```", "==fence==", "> [!note] in code", "```"].join("\n");
   const r = forReading(doc);
   expect(r.props).toEqual([{ key: "status", value: "in progress" }, { key: "date", value: "2026-12-11" }]);
-  expect(r.text.split("\n")).toEqual(["# T", "", "> **⚠ Mind the gap**", ">", "> body", "", "> **✦ Tip**", ">", "",
+  expect(r.text.split("\n")).toEqual(["# T", "", "> **Warning: Mind the gap**", ">", "> body", "", "> **Tip**", ">", "",
     "a <mark>hot</mark> b `==code==` c ==", "```", "==fence==", "> [!note] in code", "```"]);
   // No front matter, or an unclosed one, is left alone; the chips stop at the cap.
   expect(forReading("---\nx: 1").props).toEqual([]);
@@ -7320,7 +7322,7 @@ test("astrolabe-doc: Read swaps mermaid blocks for their drawings, and says why 
   const out = withDiagrams(doc, drawn).split("\n");
   expect(out.slice(0, 2)).toEqual(["# T", `![${DIAGRAM_ALT}](${url})`]);
   expect(out.slice(3, 9)).toEqual(["````md", "```mermaid", "inside", "```", "````", ""]);
-  expect(out.slice(9)).toEqual(["~~~ Mermaid", "bad", "~~~", "", "*⚠ Diagram didn't draw: unknown \\*header\\*. Showing the text.*", "```mermaid", "```"]);
+  expect(out.slice(9)).toEqual(["~~~ Mermaid", "bad", "~~~", "", "*Diagram didn't draw: unknown \\*header\\*. Showing the text.*", "```mermaid", "```"]);
   // Not drawn yet: the text stays.
   expect(withDiagrams(doc, () => null)).toBe(doc);
   // A copied part gets its diagram text back; an image the pane didn't draw is left as is.

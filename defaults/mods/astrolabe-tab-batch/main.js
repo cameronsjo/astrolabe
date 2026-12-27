@@ -498,7 +498,7 @@ export default class TabBatch extends View {
       .when(!this.busy && !batch.length, (el) => el.child(div().px(12).text_color(t.dim).child("Those tabs have closed.")))
       .when(!this.busy && batch.length > 0, (el) => el
         .child(row(0).text_color(t.foreground)
-          .child(svg("mods/workspace-chrome/folder-plus.svg").size(14).flex_none().text_color(t.accent))
+          .child(svg("mods/workspace-chrome/folder-plus.svg").size(14).flex_none().text_color(t.dim))
           .child(div().flex_1().child("New space"))
           .when(this.at === 0, (r) => r.child(kbd("↵"))))
         .child(h_flex().h(32).flex_none().ml(42) // grid-exempt: 4 + 12 + 14 + 12 puts the box under the New space label

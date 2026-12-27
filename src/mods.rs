@@ -1831,6 +1831,7 @@ pub fn apply_theme(cx: &mut App) {
             let theme = gpui_base::Theme::global_mut(cx);
             theme.appearance = if crate::settings::get().dark { gpui_base::ThemeAppearance::Dark } else { gpui_base::ThemeAppearance::Light };
             theme.tokens.colors = colors;
+            crate::fork::scrollbar::style(theme); // FORK(scrollbar)
         }
         Err(e) => tracing::error!("theme did not map onto mod tokens: {e}"),
     }

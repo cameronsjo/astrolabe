@@ -1536,8 +1536,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   With one space listed, rows omit its name. In the priority sorts, agents sharing a tab
   show as a pair: one group in the most urgent member's section, under the tab's name
   (else the Claude member's title), each named by its harness; pinned agents stay alone.
-  A done or idle row shows its prompt cache's time left (`⏱ 42m`, yellow under 10 minutes,
-  then a dim `❄`): exact when the harness's status line sets the terminal's `cache_until`
+  A done or idle row shows its prompt cache's time left (`cached 42m`, plain text under 10 minutes,
+  then nothing): exact when the harness's status line sets the terminal's `cache_until`
   label (Unix seconds), else estimated from the last status change by shared
   `agents.cacheTtlMin` (minutes; a number for Claude, default 60, or `{"antigravity": 30}`).
 - `outside-agents` lists agents that run outside Herdr's terminals (cmux, a plain terminal,

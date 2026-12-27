@@ -5,7 +5,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { TEXT, RADIUS, lift, sink, brighten, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink, dim, dimMore } from "./tokens.js";
 
 // The line's words, or null when nothing is held. sheet-side held-fork.js holds a copy (mods can't
 // import across folders); scripts/fork/held-close.test.ts pins the two equal.
@@ -22,9 +22,9 @@ export function heldLine(t, label, act) {
     .text_size(TEXT.meta).text_color(t.dim)
     .child(div().min_w(0).truncate().child(label))
     .child(div().flex_none().child("·"))
-    .child(div().id("held-line-reopen").flex_none().text_color(t.accent).cursor_pointer()
+    .child(div().id("held-line-reopen").flex_none().font_medium().text_color(t.foreground).cursor_pointer()
       .tooltip("Bring back what you closed")
-      .hover(brighten(t)).active(dimMore)
+      .hover(dim).active(dimMore)
       .on_click(act)
       .child("Bring back"));
 }
