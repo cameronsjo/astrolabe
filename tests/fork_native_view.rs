@@ -158,8 +158,9 @@ mod spike {
                         .children(PAGE_VIEW.with_borrow(Clone::clone))
                         .child(div().absolute().left(px(bx)).top(px(by)).size(px(bs)).bg(rgb(BADGE_COLOR))),
                 )
-                // Painted last, across the sidebar and the page.
-                .child(div().absolute().left(px(mx)).top(px(my)).w(px(mw)).h(px(mh)).bg(rgb(MENU_COLOR)))
+                // Painted last, across the sidebar and the page. It takes the mouse, as
+                // the app's menus do: one that didn't would leave its points to the page.
+                .child(div().occlude().absolute().left(px(mx)).top(px(my)).w(px(mw)).h(px(mh)).bg(rgb(MENU_COLOR)))
         }
     }
 
@@ -307,9 +308,11 @@ mod spike {
                 }
 
                 // 9. Accessibility clients see the page.
-                window
-                    .update(cx, |spike, _, _| unsafe { accessible(&spike.web_view) })
-                    .unwrap();
+                // Asked for as macOS does, not from inside an update: GPUI then
+                // says that every point is its own.
+                let web_view = window.update(cx, |spike, _, _| spike.web_view.clone()).unwrap();
+                // SAFETY: a live view in this window, on the main thread.
+                unsafe { accessible(&web_view) };
 
                 // 8. The helper window for hidden pages.
                 let mtm = objc2::MainThreadMarker::new().unwrap_or_else(|| fail("8. not on the main thread"));
