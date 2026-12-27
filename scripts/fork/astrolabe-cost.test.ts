@@ -302,11 +302,11 @@ test("the window: how much has gone, and its hours where they fall", () => {
 
 test("the window in words: where the pace leads, and nothing about it too early", () => {
   const say = (pct: number, now: number, reset = at(19)) => W.windowWords({ pct, reset }, now);
-  expect(say(38, at(16, 42))).toBe("At this pace you end at about 70% when it resets at 7:00 pm.");
-  expect(say(80, at(16, 30))).toBe("At this pace you run out at 5:07 pm. It resets at 7:00 pm.");
-  for (const quiet of [say(9, at(14, 10)), say(0, at(17))]) expect(quiet).toBe("It resets at 7:00 pm.");
-  expect(say(100, at(17))).toBe("Used up. It resets at 7:00 pm.");
-  expect(say(12, at(9), at(19) + 2 * 86400000)).toBe("Resets Wednesday at 7:00 pm.");
+  expect(say(38, at(16, 42))).toBe("At this pace you end at about 70% when it resets at 7:00 PM.");
+  expect(say(80, at(16, 30))).toBe("At this pace you run out at 5:07 PM. It resets at 7:00 PM.");
+  for (const quiet of [say(9, at(14, 10)), say(0, at(17))]) expect(quiet).toBe("It resets at 7:00 PM.");
+  expect(say(100, at(17))).toBe("Used up. It resets at 7:00 PM.");
+  expect(say(12, at(9), at(19) + 2 * 86400000)).toBe("Resets Wednesday at 7:00 PM.");
   expect(W.windowWords(null, at(9))).toBe("No agent has reported its limit yet.");
 });
 

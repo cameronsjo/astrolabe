@@ -195,11 +195,11 @@ export function money(v, short = false) {
 
 export const percent = (v) => (v === null || v === undefined || !Number.isFinite(v) ? DASH : `${Math.round(v)}%`);
 
-// "3:10 pm", local time.
+// "3:10 PM", local time.
 export function clock(ms) {
   const d = new Date(ms);
   const h = d.getHours();
-  return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
+  return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
 }
 
 // The chip's words: "72% · $12", a dash for what no harness reports.

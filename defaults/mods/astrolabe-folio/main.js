@@ -12,6 +12,7 @@ import { commands, reach } from "./actions.js";
 import { connection, connectPage, empty } from "./connect.js";
 import { LINE, copy, item, open, rows } from "./rowkeys.js"; // FORK(text-menu)
 import { headRow, mainButton, paneName, segments, toolButton, toolRow } from "./toolbar.js";
+import { ago } from "./times.js";
 import { TEXT, RADIUS, lift, reaches, sink, quiet } from "./tokens.js";
 
 const BODY_LIMIT = 200000;
@@ -25,20 +26,6 @@ const KINDS = { brief: ["Brief", "Briefs"], walkthrough: ["Walkthrough", "Walkth
 // The newest request to open a piece that some Folio pane has answered. The panes share this, and each
 // of them reads the same request.
 let taken = 0;
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-// "8 min ago", then the day; "" for a piece with no time.
-export function ago(ms, now) {
-  if (!(ms > 0)) return "";
-  const min = Math.floor(Math.max(0, now - ms) / 60_000);
-  if (min < 1) return "just now";
-  if (min < 60) return `${min} min ago`;
-  if (min < 1440) return `${Math.floor(min / 60)} h ago`;
-  // Spelled out here: the app's JavaScript has only one date format, 12/25/2026.
-  const day = new Date(ms), year = day.getFullYear();
-  return `${MONTHS[day.getMonth()]} ${day.getDate()}${year === new Date(now).getFullYear() ? "" : `, ${year}`}`;
-}
 
 const pieces = (n) => `${n} piece${n === 1 ? "" : "s"}`;
 const says = (it) => `${KINDS[it.kind][0]}, version ${it.version}`;

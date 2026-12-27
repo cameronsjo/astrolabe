@@ -309,14 +309,14 @@ test("load: the first answer fills the pane, and a failed refresh keeps the old 
   w.calls[2].reject(new Error("offline"));
   await w.settle();
   expect([l.pane(T), l.value]).toEqual([null, "rows"]);
-  expect(words(l.stale(T))).toEqual(["From 2 min ago. Couldn't refresh.", "Try again", "Details"]);
+  expect(words(l.stale(T))).toEqual(["From 2m ago. Couldn't refresh.", "Try again", "Details"]);
   // Try again shows that it runs, and can be stopped.
   await w.press(l.stale(T), "q-again");
-  expect(words(l.stale(T))).toEqual(["From 2 min ago."]);
+  expect(words(l.stale(T))).toEqual(["From 2m ago."]);
   await w.pass(300);
   expect(words(l.stale(T))).toEqual(["Refreshing", "Stop"]);
   await w.press(l.stale(T), "q-stop");
-  expect(words(l.stale(T))).toEqual(["From 2 min ago. Stopped refreshing.", "Try again"]);
+  expect(words(l.stale(T))).toEqual(["From 2m ago. Stopped refreshing.", "Try again"]);
 });
 
 test("load: a failure stays through the pane's own next read, and Try again meanwhile shows that one", async () => {

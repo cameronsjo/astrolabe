@@ -340,7 +340,7 @@ fn a_finished_claude_row_shows_its_cache_time_left(cx: &mut TestAppContext) {
     assert_eq!(color_before(&tree, "cached 5m"), plain, "{tree}");
     assert_eq!(color_before(&tree, "cached 40m"), green, "{tree}");
     // A tooltip says what the number is.
-    assert!(tree.contains("Prompt cache warm: 5 min left"), "{tree}");
+    assert!(tree.contains("Prompt cache warm: 5m left"), "{tree}");
 }
 
 /// Unix seconds `mins` minutes and `secs` seconds from now, as a `cache_until` label.
@@ -366,7 +366,7 @@ fn a_published_cache_expiry_wins_for_every_harness(cx: &mut TestAppContext) {
     // A lifetime by harness gives Antigravity an estimate; a label that is not a time is ignored.
     let set = format!("setShared('agents.cacheTtlMin', {{ claude: 60, antigravity: 30 }}); {seed}");
     let tree = scene(cx, &set, json!({"c2": {"cache_until": "soon"}}));
-    assert!(tree.contains("cached 12m") && tree.contains("estimated: 30 min"), "{tree}");
+    assert!(tree.contains("cached 12m") && tree.contains("estimated: 30m"), "{tree}");
     assert_eq!(tree.matches("Prompt cache warm").count(), 2, "{tree}");
     // A past expiry says nothing, not even the row's age.
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();

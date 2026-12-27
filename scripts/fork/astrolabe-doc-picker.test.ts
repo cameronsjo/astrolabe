@@ -77,7 +77,7 @@ test.skipIf(process.platform === "win32")("picker: titles, this session's docs f
   for (let i = 0; i < 9; i++) p.key({ key: "down" }, cx);
   expect(p.at).toBe(3);
   words.length = 0; p.draw({});
-  for (const w of ["Retry failed calls here", "New", "Changed since", "2 min ago", "Yesterday", "no-heading.md", "All 3 docs, by folder"]) expect(words).toContain(w);
+  for (const w of ["Retry failed calls here", "New", "Changed since", "2m ago", "1d ago", "no-heading.md", "All 3 docs, by folder"]) expect(words).toContain(w);
   p.query = "retry"; words.length = 0; p.draw({}); expect(words).toContain("New");
   // A search looks everywhere, by title, name or folder.
   p.query = "note head"; expect(p.rows()[0].docs.map((d: any) => d.file)).toEqual([plain]);
@@ -97,7 +97,7 @@ test("picker: a title is plain words, and a time is short", async () => {
   expect(plainTitle("title: 'Quoted\u202e'")).toBe("Quoted");
   expect(plainTitle(`# ${"long ".repeat(60)}`).length).toBe(120);
   const at = Date.UTC(2026, 11, 26, 12), s = at / 1000;
-  expect([10, 300, 7200, 30 * 3600, 4 * day].map((n) => ago(s - n, at))).toEqual(["Just now", "5 min ago", "2 h ago", "Yesterday", "4 days ago"]);
+  expect([10, 300, 7200, 30 * 3600, 4 * day].map((n) => ago((s - n) * 1000, at))).toEqual(["just now", "5m ago", "2h ago", "1d ago", "4d ago"]);
   expect(writtenOf('"file_path":"/a.md"\n"file_path":"/b.md"\n"file_path":"/a.md"\n')).toEqual(["/a.md", "/b.md"]);
 });
 

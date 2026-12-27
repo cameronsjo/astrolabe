@@ -9,6 +9,8 @@
 // the tab bar, the Dock badge and the sidebar draw, is the same sum over the same lists.
 // forgectl's own blocked-worker rows are left out: the agents list already names those.
 
+import { age, ago } from "./times.js";
+
 // What a row of each forgectl kind becomes.
 const KINDS = {
   pr: "pr",
@@ -93,7 +95,7 @@ export function sourceNotes(sources, failure, now = Date.now()) {
     if (sources.asks === "remote") notes.push("Desk asks live on another machine and are not listed here.");
     const at = Date.parse(sources.sweepGeneratedAt ?? "");
     if (sources.sweep === "ok" && Number.isFinite(at) && now - at > 24 * 3600 * 1000) {
-      notes.push(`PRs are from a sweep ${Math.floor((now - at) / 3600000)} h ago.`);
+      notes.push(`PRs are from a sweep ${ago(at, now)}.`);
     }
   }
   // The Factory's orders have no source yet (Linear CAM-2364): like everything unbuilt, the
@@ -309,7 +311,7 @@ export function recapLines(before, agents, now = Date.now(), crashed = null) {
     let text, wait = "", go;
     if (a.status === "blocked") {
       text = askedFor(a);
-      if (since) wait = `Waiting ${minutes(now - since)} min.`;
+      if (since) wait = `Waiting ${minutes(now - since)}m.`;
       go = "Answer";
     } else if (a.status === "done") {
       text = "Finished.";
@@ -363,11 +365,11 @@ export function recapLine(l) {
 // A recap this old is dropped, read or not.
 export const RECAP_TTL_MS = 12 * 3600 * 1000;
 
-// "Since you left · 47 min" for a stretch away.
+// "Since you left · 47m" for a stretch away.
 export function awayLabel(leftAt, backAt) {
   const span = Number(backAt) - Number(leftAt);
   const m = minutes(Number.isFinite(span) ? Math.max(0, span) : 0);
-  return m < 120 ? `Since you left · ${m} min` : `Since you left · ${Math.floor(m / 60)} h ${m % 60} min`;
+  return m < 120 ? `Since you left · ${m}m` : `Since you left · ${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
 // The same stretch for the tray: "47m", "2h 10m".
@@ -657,14 +659,8 @@ export function waitingRows(state, spaceList = [], now = Date.now()) {
   return rows;
 }
 
-// How long an ask has waited, in a row's detail or the heading: "4 min", "2 h", "3 d".
-export function ageLabel(ms) {
-  const m = Math.max(0, Math.floor((Number(ms) || 0) / 60000));
-  if (m < 1) return "just now";
-  if (m < 60) return `${m} min`;
-  const h = Math.floor(m / 60);
-  return h < 48 ? `${h} h` : `${Math.floor(h / 24)} d`;
-}
+// How long an ask has waited, in a row's detail or the heading: "4m", "2h", "3d".
+export const ageLabel = (ms) => age(ms) || "just now";
 
 // The one count (CAM-2797): every approval, form, waiting agent, blocking review item and forgectl
 // row something is stopped on (`rows`: `arrange`'s blocking ones), plus one for a relay file that won't parse (something may be waiting in it). The

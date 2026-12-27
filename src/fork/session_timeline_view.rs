@@ -617,70 +617,13 @@ impl TimelineView {
     }
 
     fn render_facts(&self) -> AnyElement {
-        let dim = crate::settings::color("dim");
-        let fg = crate::settings::color("foreground");
-        let raised = crate::settings::color("raised");
-        let border = crate::settings::color("border");
-        let facts = &self.shown.facts;
-
-        let mut row = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
+        div()
             .px(px(8.))
             .py(px(6.))
             .text_size(tokens::text::META)
-            .text_color(dim);
-
-        if let Some(harness) = facts.harness {
-            row = row.child(
-                div()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded(tokens::radius::CONTROL)
-                    .bg(raised)
-                    .border_1()
-                    .border_color(border)
-                    .text_size(tokens::text::META)
-                    .text_color(fg)
-                    .child(harness.label()),
-            );
-        }
-
-        let mut items: Vec<(String, &'static str)> = Vec::new();
-        if let Some(model) = facts.model.as_deref() {
-            items.push((short_model(model), ""));
-        }
-        if facts.started_ms.is_some() {
-            items.push((self.clock(facts.started_ms), "Started "));
-        }
-        if let Some(ctx) = context_label(facts.branch.as_deref(), facts.cwd.as_deref()) {
-            items.push((ctx, ""));
-        }
-        items.push((facts.asks.to_string(), if facts.asks == 1 { " ask" } else { " asks" }));
-        if facts.compactions > 0 {
-            items.push((facts.compactions.to_string(), if facts.compactions == 1 { " compaction" } else { " compactions" }));
-        }
-        if facts.commits > 0 {
-            items.push((facts.commits.to_string(), if facts.commits == 1 { " commit" } else { " commits" }));
-        }
-        if facts.files_touched > 0 {
-            items.push((facts.files_touched.to_string(), if facts.files_touched == 1 { " file" } else { " files" }));
-        }
-        if !facts.prs.is_empty() {
-            items.push((facts.prs.len().to_string(), if facts.prs.len() == 1 { " PR" } else { " PRs" }));
-        }
-
-        for (i, (value, word)) in items.into_iter().enumerate() {
-            if i > 0 {
-                row = row.child("·");
-            }
-            let (before, after) = if word == "Started " { (word, "") } else { ("", word) };
-            row = row.child(div().flex().flex_row().child(before).child(div().text_color(fg).child(SharedString::from(value))).child(after));
-        }
-        row.into_any_element()
+            .text_color(crate::settings::color("dim"))
+            .child(SharedString::from(facts_line(&self.shown.facts, &self.clock(self.shown.facts.started_ms))))
+            .into_any_element()
     }
 
     fn render_filters(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -746,7 +689,7 @@ impl TimelineView {
         let mark = if ask.from_peer {
             div().size(px(7.)).rounded(tokens::radius::PILL).border_1().border_color(dim)
         } else {
-            div().size(px(7.)).rounded(tokens::radius::PILL).bg(accent)
+            div().size(px(7.)).rounded(tokens::radius::PILL).bg(dim)
         };
 
         let mut body = div().flex_1().min_w(px(0.)).flex().flex_col().gap(px(3.));
@@ -932,7 +875,7 @@ impl TimelineView {
                 this.remeasure_row(i);
                 cx.notify();
             }))
-            .child(div().w(px(38.)).flex_none().pt(px(1.)).text_size(tokens::text::META).text_color(dim).child(SharedString::from(time)))
+            .child(div().w(px(56.)).flex_none().pt(px(1.)).text_size(tokens::text::META).text_color(dim).child(SharedString::from(time)))
             .child(div().w(px(14.)).flex_none().flex().justify_center().pt(px(5.)).child(mark))
             .child(body)
             .into_any_element()
@@ -1138,10 +1081,30 @@ fn short_ref(reference: &str) -> String {
     }
 }
 
-/// `HH:MM` for `ms` since the epoch, `offset_min` minutes from UTC.
+/// The session in a line: "Claude, started 1:02 PM. 5 asks, 1 PR."
+fn facts_line(facts: &Facts, started: &str) -> String {
+    let count = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let mut done = vec![count(facts.asks, "ask", "asks")];
+    if facts.commits > 0 {
+        done.push(count(facts.commits, "commit", "commits"));
+    }
+    if !facts.prs.is_empty() {
+        done.push(count(facts.prs.len(), "PR", "PRs"));
+    }
+    let who = match (facts.harness.map(|h| h.label()), started) {
+        (Some(who), "") => format!("{who}. "),
+        (Some(who), at) => format!("{who}, started {at}. "),
+        (None, "") => String::new(),
+        (None, at) => format!("Started {at}. "),
+    };
+    format!("{who}{}.", done.join(", "))
+}
+
+/// "1:02 PM" for `ms` since the epoch, `offset_min` minutes from UTC.
 fn clock(ms: i64, offset_min: i64) -> String {
     let minutes = (ms.div_euclid(60_000) + offset_min).rem_euclid(24 * 60);
-    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+    let (hour, minute) = (minutes / 60, minutes % 60);
+    format!("{}:{minute:02} {}", if hour % 12 == 0 { 12 } else { hour % 12 }, if hour < 12 { "AM" } else { "PM" })
 }
 
 #[cfg(test)]
@@ -1152,10 +1115,10 @@ mod tests {
     #[test]
     fn clock_shifts_to_local_minutes() {
         let ms = 1_797_000_385_123;
-        assert_eq!(clock(ms, 0), "14:46");
-        assert_eq!(clock(ms, -6 * 60), "08:46");
-        assert_eq!(clock(ms, 10 * 60), "00:46");
-        assert_eq!(clock(0, -60), "23:00");
+        assert_eq!(clock(ms, 0), "2:46 PM");
+        assert_eq!(clock(ms, -6 * 60), "8:46 AM");
+        assert_eq!(clock(ms, 10 * 60), "12:46 AM");
+        assert_eq!(clock(0, -60), "11:00 PM");
     }
 
     #[test]

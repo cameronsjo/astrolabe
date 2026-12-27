@@ -20,6 +20,7 @@ import { REPLAY_PY } from "./replay.js";
 import { action, commands, failure, load, plain, reach } from "./actions.js";
 import { copy, open, rows } from "./rowkeys.js";
 import { headRow, paneName, segments, toolButton, toolRow } from "./toolbar.js";
+import { ago } from "./times.js";
 import { TEXT, RADIUS, lift, sink, quiet, widthFits } from "./tokens.js";
 
 const CUTS = Object.freeze({ beside: 760, chips: 480 });
@@ -151,7 +152,7 @@ export default class GuardRange extends View {
     if (!all.length && !s) return [head];
     const chips = all.slice(0, this.fits?.chips === false ? CHIPS - 1 : CHIPS);
     if (s && !chips.includes(s)) chips[Math.max(0, chips.length - 1)] = s;
-    const show = (x, i) => ({ id: `range-session-${i}`, label: oneLine(x.name, 24), tip: x.at ? `${x.name}: ${plural(x.commands, "command")}, ${day(x.at, Date.now())}` : x.name, on: x === s && !this.picking, press: (cx) => this.show(x, cx) });
+    const show = (x, i) => ({ id: `range-session-${i}`, label: oneLine(x.name, 24), tip: x.at ? `${x.name}: ${plural(x.commands, "command")}, ${ago(x.at, Date.now())}` : x.name, on: x === s && !this.picking, press: (cx) => this.show(x, cx) });
     const more = all.length > chips.length && reach(toolButton(t, "range-more", this.picking).tooltip(this.picking ? "Close the list" : `All ${all.length} sessions`).on_click((_e, cx) => { this.picking = !this.picking; cx.notify(); }), t, "range-more", "More…", true);
     return [head, toolRow(t, "range-bar").child(segments(t, "range-sessions-row", chips.map(show))).children(more ? [more] : []).child(div().flex_1())
       .children(bad ? [div().flex_none().text_color(t.dim).child(plural(bad, "bad call")), this.writes.button(t, { primary: true, small: true })] : [])];
@@ -163,7 +164,7 @@ export default class GuardRange extends View {
         .when(s === this.session, (el) => el.bg(t.selected)).on_click((_e, cx) => this.show(s, cx))
         .child(v_flex().flex_1().min_w(0)
           .child(div().truncate().font_medium().child(s.name))
-          .child(div().truncate().text_size(TEXT.meta).text_color(t.dim).child(`${base(s.folder) || "no folder"} · ${day(s.at, Date.now())}`)))
+          .child(div().truncate().text_size(TEXT.meta).text_color(t.dim).child(`${base(s.folder) || "no folder"} · ${ago(s.at, Date.now())}`)))
         .child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(plural(s.commands, "command"))))));
   }
 

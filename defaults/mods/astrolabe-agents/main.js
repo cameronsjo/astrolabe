@@ -212,7 +212,7 @@ export default class Agents extends View {
     // Tabs folded by hand: a tab of two or more agents folds to its row, as a project does.
     try { this.tabsFolded = new Set(JSON.parse(localStorage.getItem("tabsFolded") ?? "[]").filter((x) => typeof x === "string")); } catch { this.tabsFolded = new Set(); }
     // By project (the tree) or by state (headed runs, most urgent first), whose headings each fold;
-    // Frozen and Idle over 8 h start folded. `sections` and `staleOpen`, the keys before `runsFolded`, are dropped.
+    // Frozen and Idle over 8h start folded. `sections` and `staleOpen`, the keys before `runsFolded`, are dropped.
     // Tabs opened by hand in the State view, where a shared tab starts folded.
     this.view = localStorage.getItem("view") === "state" ? "state" : "projects";
     try { this.runsFolded = new Set(JSON.parse(localStorage.getItem("runsFolded") ?? '["frozen","stale"]').filter((x) => typeof x === "string")); } catch { this.runsFolded = new Set(["frozen", "stale"]); }
@@ -1097,7 +1097,7 @@ export default class Agents extends View {
         })
         .child(svg(`mods/workspace-chrome/chevron-${p.open ? "down" : "right"}.svg`).size(11).flex_none()))));
 
-    const HEADS = { pinned: "Pinned", blocked: "Needs you", working: "Working", idle: "Idle", frozen: "Frozen", terminals: "Terminals", stale: `Idle over ${Math.round(STALE_MS / 3600000)} h` };
+    const HEADS = { pinned: "Pinned", blocked: "Needs you", working: "Working", idle: "Idle", frozen: "Frozen", terminals: "Terminals", stale: `Idle over ${Math.round(STALE_MS / 3600000)}h` };
     // A click on a heading folds its run, and is remembered. Folded, it keeps its count.
     const heading = (run) => {
       const folded = this.runsFolded.has(run.status);

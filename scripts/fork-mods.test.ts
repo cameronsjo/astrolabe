@@ -4085,7 +4085,7 @@ test("astrolabe-agents: the header switches to the state view, headed groups who
   const old = await treeScene({ workers: [{ address: "w7", space: "s1", tab: "tW7", parent: "", status: "idle" }], since: { w7: 1 } });
   old.nodes.find((n) => n.id === "view-state").handlers.on_click({}, cx);
   let stale = old.redraw();
-  expect(textOf(at(stale.nodes, "run-stale")).replace(/\s+/g, " ").trim()).toBe("Idle over 8 h 1");
+  expect(textOf(at(stale.nodes, "run-stale")).replace(/\s+/g, " ").trim()).toBe("Idle over 8h 1");
   expect(stale.ids).not.toContain("ag-w7");
   // Folded, the keys skip it too.
   expect(old.orders.at(-1)).not.toContain("w7");
@@ -4908,7 +4908,7 @@ test("the tray's Parked tab: what each row says, and what End asks first", async
   expect(endsIn(undefined, 4 * H, 0)).toBeNull();
   expect(endsIn({ at: 0 }, null, 0)).toBeNull();
   expect([endedAgo(0, 5), endedAgo(0, 5 * 60_000), endedAgo(0, 3 * H), endedAgo(0, 50 * H)]).toEqual(["ended just now", "ended 5m ago", "ended 3h ago", "ended 2d ago"]);
-  expect([shortAge(0), shortAge(59 * 60_000), shortAge(47 * H)]).toEqual(["", "59m", "47h"]);
+  expect([shortAge(0), shortAge(59 * 60_000), shortAge(47 * H)]).toEqual(["", "59m", "1d"]);
   const claude = { name: "Claude Code", agent: true }, zsh = { name: "zsh", shell: true };
   const rows = parkedRows([
     { address: "t1", program: claude, status: "idle", cwd: "/h/code/forgectl", name: "docs outline" },
@@ -7207,11 +7207,11 @@ test("astrolabe-doc plan: an answer keeps notes with text, cut to the bridge's l
 
 test("astrolabe-doc plan: the strip names each state, and only an open plan takes an answer", async () => {
   const { reviewStrip, canAnswer, noteFate } = await planModule();
-  expect(reviewStrip("open", { minutes: 4 })).toEqual({ level: "wait", title: "Waiting for your answer", detail: "4 min" });
-  expect([90, 60 * 50].map((minutes) => reviewStrip("open", { minutes }).detail)).toEqual(["1 h", "2 d"]);
+  expect(reviewStrip("open", { minutes: 4 })).toEqual({ level: "wait", title: "Waiting for your answer", detail: "4m" });
+  expect([90, 60 * 50].map((minutes) => reviewStrip("open", { minutes }).detail)).toEqual(["1h", "2d"]);
   expect(reviewStrip("open", { minutes: 0.2 }).detail).toBe("just now");
   expect(reviewStrip("open", { changes: 3 })).toEqual({ level: "wait", title: "Revised plan", detail: "3 changes since you read it · just now" });
-  expect(reviewStrip("open", { changes: 1, minutes: 3 }).detail).toBe("1 change since you read it · 3 min");
+  expect(reviewStrip("open", { changes: 1, minutes: 3 }).detail).toBe("1 change since you read it · 3m");
   expect(reviewStrip("open", { changes: 0 }).detail).toBe("nothing changed since you read it · just now");
   expect(reviewStrip("answered", { notes: 2, choice: "approve" }).title).toBe("Approved · 2 notes");
   expect(reviewStrip("answered", { choice: "feedback" }).title).toBe("Feedback sent");
@@ -7231,7 +7231,7 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-doc/" + p, import.meta.url), "utf8");
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
-  for (const f of ["main.js", "doc.js", "fold.js", "link.js", "html.js", "look.js", "phrases.js", "picks.js", "plan.js", "review.js", "versions.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "doc.js", "fold.js", "link.js", "html.js", "look.js", "phrases.js", "picks.js", "plan.js", "review.js", "times.js", "versions.js"]) files[f] = code(await read(f));
   const imports = (src: string) => [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"([^"]+)"/g)].map((m) => [m[2], m[1].split(",").map((x) => x.trim()).filter(Boolean)]);
   expect(imports(files["doc.js"])).toEqual([]);
   expect(imports(files["fold.js"])).toEqual([]);
@@ -7239,7 +7239,8 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   expect(imports(files["html.js"])).toEqual([]);
   expect(imports(files["look.js"])).toEqual([["./doc.js", ["isDark"]]]);
   expect(imports(files["phrases.js"])).toEqual([]);
-  expect(imports(files["plan.js"])).toEqual([]);
+  expect(imports(files["plan.js"])).toEqual([["./times.js", ["age"]]]);
+  expect(imports(files["times.js"])).toEqual([]);
   expect(Object.fromEntries(imports(files["link.js"]))).toEqual({ herdr: ["run"] });
   // The app's script engine has no TextEncoder: a call throws, and the click does nothing.
   for (const [f, s] of Object.entries(files)) expect(`${f}: ${s.includes("TextEncoder")}`).toBe(`${f}: false`);

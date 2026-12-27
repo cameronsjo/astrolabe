@@ -125,9 +125,9 @@ export function reviewGroup() {
 const waited = (ms) => {
   const m = Math.max(0, Math.floor((Number(ms) || 0) / 60000));
   if (m < 1) return "just now";
-  if (m < 60) return `${m} min`;
+  if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);
-  return h < 48 ? `${h} h` : `${Math.floor(h / 24)} d`;
+  return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
 };
 
 // Opens an item's file in the Doc pane beside its session's pane, drawn untrusted (images, raw
@@ -457,12 +457,12 @@ export function timeColumn(a, when, now, t, duration, size = 11, all = []) {
   const ttl = until === null ? ttlFor(a.program?.key) : null;
   if (until === null && ttl === null) return age();
   const left = until !== null ? Math.max(0, Math.ceil((until - now) / 60000)) : cacheLeft(when, now, ttl);
-  const source = until !== null ? "from its status line" : `estimated: ${ttl} min from its last status change`;
+  const source = until !== null ? "from its status line" : `estimated: ${ttl}m from its last status change`;
   // Green while warm (cheap to resume), plain when it is about to go, nothing once cold.
   const tip = div().id(`cache-${a.address}`).flex_none().text_size(size);
   if (!left) return tip;
   return tip.text_color(left < 10 ? t.foreground : (t.done ?? t.dim))
-    .tooltip(`Prompt cache warm: ${left} min left (${source})`).child(`cached ${left}m`);
+    .tooltip(`Prompt cache warm: ${left}m left (${source})`).child(`cached ${left}m`);
 }
 
 // FORK(outside-agents): the agents outside Herdr's terminals this sort shows

@@ -1627,3 +1627,8 @@ Added 2026-12-27. The astrolabe sidebar listed agents only, so a plain shell cou
 - The network pill (pane header, status row) draws only for a posture it knows. While the relay gives none, there is no "Net: unknown".
 - Settings: removing a machine or a device repeats its own verb ("Remove") instead of "Confirm" (`confirmStrip`'s optional last argument in `defaults/frame/settings/ui.js`).
 - A Studio suggestion's buttons read "Add it" and "Skip it".
+
+## One way to write a time (`FORK(astrolabe-times)`)
+
+- Ages read `4m`, `2h`, `3d` ("4m ago" in a sentence), and a date (`Dec 3`) once a week has passed. A clock reads `1:02 PM`. `times.js` holds the ages for the fork's mods, one byte-for-byte copy each (canonical in `astrolabe-asks`); `scripts/fork/astrolabe-times.test.ts` fails on a copy that drifts and on "4 min" or "3:10 pm" in a fork mod. Amounts in prose (reading time, how long an Undo lasts) stay in words.
+- Timeline: its tabs are words, and "Live", which stood beside every session, finished or not, is gone. The list's summary is one line ("Claude, started 1:02 PM. 5 asks, 1 PR."), and an ask's dot is grey, since the accent is for what needs you.

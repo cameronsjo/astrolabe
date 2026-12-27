@@ -24,7 +24,7 @@ import {
 import { actions, commands, failure } from "./actions.js";
 import { recapBar, recapPage, tabBar } from "./recaplook.js";
 import { headRow, paneName, toolRow } from "./toolbar.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT } from "./tokens.js";
 
 // A command of your own may take minutes: the model may read the whole session.
 const RECAP_TIMEOUT = 600000;
@@ -136,9 +136,7 @@ export default class Timeline extends View {
     return root.child(recap !== null ? bar : title(name)).when(tab !== null, (el) => el
       .child(toolRow(t, "timeline-head")
         .child(div().flex_none().child("Everything you asked"))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(recap !== null ? name : ""))
-        .child(h_flex().flex_none().gap(8).items_center().text_color(t.done)
-          .child(div().size(6).rounded(RADIUS.pill).bg(t.done)).child("Live")))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(recap !== null ? name : "")))
       .child(div().flex_1().min_h(0).child(sessionTimeline(path, utcOffsetMinutes()))));
   }
 }

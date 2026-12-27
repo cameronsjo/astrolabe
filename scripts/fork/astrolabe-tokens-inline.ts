@@ -25,10 +25,14 @@ const ACTIONS_IMPORT = /^import \{ ([\w, ]+) \} from "\.\/actions\.js";[^\n]*\n/
 const TOOLBAR = readFileSync(new URL("../../defaults/mods/astrolabe-doc/toolbar.js", import.meta.url), "utf8");
 const TOOLBAR_EXPORTED = [...TOOLBAR.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
 const TOOLBAR_IMPORT = /^import \{ ([\w, ]+) \} from "\.\/toolbar\.js";[^\n]*\n/m;
+// times.js (ages and days) draws nothing and imports nothing.
+const TIMES = readFileSync(new URL("../../defaults/mods/astrolabe-asks/times.js", import.meta.url), "utf8").replace(/^export /gm, "");
+const TIMES_IMPORT = /^import \{ ([\w, ]+) \} from "\.\/times\.js";[^\n]*\n/m;
 const PARTS_IMPORT = /^import \{ ([\w, ]+) \} from "\.\/parts\.js";[^\n]*\n/m;
 const IMPORT = /^import \{ ([\w, ]+) \} from "\.\/tokens\.js";[^\n]*\n/m;
 
 export function inlineTokens(source: string): string {
+  source = source.replace(TIMES_IMPORT, (_line, names: string) => bind("times.js", names, ["age", "ago"], TIMES));
   return inlineParts(source.replace(TOOLBAR_IMPORT, (_line, names: string) => bind("toolbar.js", names, TOOLBAR_EXPORTED, drawing(TOOLBAR))).replace(ACTIONS_IMPORT, (_line, names: string) => bind("actions.js", names, ACTIONS_EXPORTED, drawing(ACTIONS)))).replace(IMPORT, (_line, names: string) => bind("tokens.js", names, EXPORTED, BODY));
 }
 

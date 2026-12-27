@@ -203,14 +203,4 @@ export function fixList(calls, now) {
   return out.join("\n");
 }
 
-// "today", "3 days ago", then the date.
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-export function day(ms, now) {
-  const a = new Date(ms), b = new Date(now), mid = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const days = Math.round((mid(b) - mid(a)) / 86_400_000);
-  if (days <= 0) return "today";
-  if (days === 1) return "yesterday";
-  if (days < 7) return `${days} days ago`;
-  return `${MONTHS[a.getMonth()]} ${a.getDate()}${a.getFullYear() === b.getFullYear() ? "" : `, ${a.getFullYear()}`}`;
-}
 export const base = (path) => String(path ?? "").replace(/\/+$/, "").split("/").pop() || "";
