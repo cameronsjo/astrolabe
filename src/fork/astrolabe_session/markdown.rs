@@ -153,7 +153,7 @@ impl IncrementalMarkdownScanner {
 }
 
 /// Fast non-cryptographic content hash for memoizing completed Markdown chunks.
-fn hash_chunk(text: &str) -> u64 {
+pub(super) fn hash_chunk(text: &str) -> u64 {
     let mut h = DefaultHasher::new();
     text.hash(&mut h);
     h.finish()

@@ -1,6 +1,7 @@
 //! FORK(astrolabe-session): Chat timeline rows: user and agent text, thinking, activity groups, approvals, notices.
 
 use super::*;
+use super::super::markdown::MarkdownChunk;
 use super::rows::{StepState, activity_summary, step_body, step_detail, step_mark, step_row, tool_title};
 
 impl SessionView {
@@ -72,7 +73,7 @@ impl SessionView {
                     .bg(hover)
                     .text_size(tokens::text::BODY)
                     .text_color(fg)
-                    .child(SharedString::from(text.clone())),
+                    .child(self.find_in_text(block_id, text, cx)),
             );
         let copy = (!*optimistic).then_some(block_index);
         let pending = optimistic.then_some("Sending…");
@@ -95,7 +96,10 @@ impl SessionView {
         if let Some(look) = &self.text_look {
             container = look.frame(container).gap(TextLook::block_gap(&style, px(4.)));
         }
-        for chunk in &chunks.completed {
+        // A finished message's last paragraph is as settled as the others, so it is kept like them.
+        let last = find::last_piece(block_id, chunks, *complete).map(|((_, index, hash), text)| MarkdownChunk { index, hash, text: text.to_owned() });
+        let writing = if last.is_some() { String::new() } else { strip_invisible(&chunks.streaming) };
+        for chunk in chunks.completed.clone().iter().chain(&last) {
             let state = cached_markdown_entity(
                 &mut self.markdown_cache,
                 &mut self.markdown_cache_order,
@@ -105,19 +109,18 @@ impl SessionView {
                 &chunk.text,
                 cx,
             );
-            container = container.child(
-                TextView::new(&state)
-                    .style(style.clone())
-                    .shared_code_block_highlighter(CODE_BLOCK_HIGHLIGHTER.clone())
-                    .scrollable(false)
-                    .selectable(true)
-                    .markdown_raw_html(false)
-                    .on_link_click(open_link),
-            );
+            let view = TextView::new(&state)
+                .style(style.clone())
+                .shared_code_block_highlighter(CODE_BLOCK_HIGHLIGHTER.clone())
+                .scrollable(false)
+                .selectable(true)
+                .markdown_raw_html(false)
+                .on_link_click(open_link);
+            container = container.child(self.find_in_markdown((block_id, chunk.index, chunk.hash), &state, view, cx));
         }
-        if !chunks.streaming.trim().is_empty() {
+        if !writing.trim().is_empty() {
             container = container.child(
-                TextView::markdown(ElementId::Name(format!("as-stream-{block_id}").into()), strip_invisible(&chunks.streaming))
+                TextView::markdown(ElementId::Name(format!("as-stream-{block_id}").into()), writing)
                     .style(style)
                     .scrollable(false)
                     .selectable(true)

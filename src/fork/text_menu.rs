@@ -138,7 +138,13 @@ pub fn return_spent(ev: &KeyDownEvent) -> bool {
 pub fn offer(offers: impl IntoIterator<Item = Offer>, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
     OFFERS.with_borrow_mut(|held| held.extend(offers));
     // The text heard the press first, so its menu has taken the offers by now.
-    window.defer(cx, move |window, cx| open(offered(take_offers(), None), at, window, cx));
+    window.defer(cx, move |window, cx| {
+        let mut entries = offered(take_offers(), None);
+        if !entries.is_empty() && let Some(find) = crate::window::pressed_find(window, cx) {
+            entries.extend([Entry::Line, find]);
+        }
+        open(entries, at, window, cx);
+    });
 }
 
 pub fn take_offers() -> Vec<Offer> {

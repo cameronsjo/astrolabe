@@ -27,7 +27,7 @@ mod utils;
 
 use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString, Window};
 pub use fork_ink::{ForkInk, fork_with_ink}; // FORK(word-colors)
-pub use fork_find::fork_find_in; // FORK(find)
+pub use fork_find::{fork_find_in, fork_render_markdown}; // FORK(find)
 pub use fork_scroll::fork_text_view_state; // FORK(textview-scroll)
 pub use inline_element::*;
 pub use markdown_ext::*;

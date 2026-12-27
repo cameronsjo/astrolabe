@@ -145,6 +145,8 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
   ends. Escape closes it and the keyboard goes back to the pane. ⌘F again picks the words, to type others.
 - What is found is what is drawn: a link's address or a heading's `#` is not. Case never matters.
 - In a pane that shows one file of many, such as Files and Diff, it searches the open one.
+- In a Chat it searches your messages and the agent's, not its steps. The app draws that bar itself
+  (`astrolabe_session/view/find.rs`): keep the two alike. With nothing on screen or below, it goes to the nearest above.
 - A pane whose mod has no `find.js` doesn't take ⌘F.
 
 ## The keyboard

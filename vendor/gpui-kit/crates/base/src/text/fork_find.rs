@@ -7,9 +7,24 @@
 //!
 //! [`TextView`]: super::TextView
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
-use super::RenderedText;
+use gpui::EntityId;
+
+use super::{RenderedText, format, markdown_ext::MarkdownExtensions, node::NodeContext};
+
+/// The text a Markdown [`TextView`](super::TextView) of `source` draws, without
+/// a view, so on any thread. Its ranges fit such a view's own
+/// [`rendered_text`](super::TextViewState::rendered_text). `raw_html` as in
+/// [`TextView::markdown_raw_html`](super::TextView::markdown_raw_html).
+pub fn fork_render_markdown(source: &str, raw_html: bool) -> Option<RenderedText> {
+    let mut cx = NodeContext {
+        markdown_extensions: Arc::new(MarkdownExtensions::default().raw_html(raw_html)),
+        ..NodeContext::default()
+    };
+    let document = format::markdown::parse(source, &mut cx).ok()?;
+    Some(RenderedText::new(EntityId::from(0), 0, document, Arc::default()))
+}
 
 impl RenderedText {
     /// The first `most` places of `words`, in order, as byte ranges of

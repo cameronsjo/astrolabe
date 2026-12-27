@@ -75,6 +75,14 @@ pub fn press_stop(window_id: WindowId, session_id: &str, window: &mut gpui::Wind
     }
 }
 
+/// FORK(find): opens Find in the shown Chat of `session_id`.
+pub fn open_find(window_id: WindowId, session_id: &str, window: &mut gpui::Window, cx: &mut gpui::App) {
+    let view = VIEWS.with_borrow(|map| map.get(&(window_id, session_id.to_owned())).cloned());
+    if let Some(view) = view {
+        view.update(cx, |view, cx| view.open_find(window, cx));
+    }
+}
+
 /// Evicts all retained `SessionView` entries belonging to `window_id`.
 pub fn evict_window(window_id: WindowId) {
     VIEWS.with_borrow_mut(|map| {

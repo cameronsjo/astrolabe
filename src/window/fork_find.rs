@@ -1,6 +1,6 @@
 //! FORK(find): Find in a pane that shows text. ⌘F (or Edit, Find…) goes to the focused
 //! pane as `find:<ms>` when its mod ships `find.js`, the shared file that draws the bar and
-//! looks for the words. A terminal keeps its own Find (`terminal.search`), a page its own.
+//! looks for the words. A Chat has its own bar, drawn here in the app. A terminal keeps its own Find (`terminal.search`), a page its own.
 //!
 //! The key goes there before any binding, from the pane's text boxes too: with no terminal
 //! focused it had nothing to do.
@@ -19,25 +19,48 @@ fn is_find(stroke: &gpui::Keystroke) -> bool {
     find && stroke.key == "f"
 }
 
+/// What looks for the words in a pane.
+pub(super) enum Finder {
+    /// A mod's copy, by its shared file.
+    Mod(u64),
+    /// The Chat of this session.
+    Chat(String),
+}
+
+impl Finder {
+    fn open(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Mod(copy) => fork_stop::send_key(*copy, "find"),
+            Self::Chat(session) => crate::fork::astrolabe_session::open_find(window.window_handle().window_id(), session, window, cx),
+        }
+    }
+}
+
 impl AppWindow {
     /// Opens Find in the focused pane; false when it has none.
-    pub(super) fn fork_find(&self, window: &Window, cx: &App) -> bool {
-        if crate::fork::astrolabe_modal::open_in(window.window_handle().window_id()) {
-            return false;
-        }
-        let copy = self.stop_target(window, cx).and_then(|slot| self.copies.get(&slot)).filter(|copy| self.finds(copy));
-        copy.inspect(|copy| fork_stop::send_key(copy.id, "find")).is_some()
+    pub(super) fn fork_find(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.find_target(window, cx).inspect(|find| find.open(window, cx)).is_some()
     }
 
-    /// Whether a pane can look for words: its mod has the shared file that does.
-    fn finds(&self, copy: &Copy) -> bool {
-        self.view_mod(&copy.inst.name).is_some_and(|m| m.dir.join("find.js").is_file())
+    fn find_target(&self, window: &Window, cx: &App) -> Option<Finder> {
+        if crate::fork::astrolabe_modal::open_in(window.window_handle().window_id()) {
+            return None;
+        }
+        self.finder(self.copies.get(&self.stop_target(window, cx)?)?)
+    }
+
+    /// What finds words in a pane: its mod has the shared file that does, or it is a Chat.
+    fn finder(&self, copy: &Copy) -> Option<Finder> {
+        if copy.inst.name == "astrolabe-session" {
+            return Some(Finder::Chat(copy.inst.props.get("session")?.as_str()?.trim().to_owned()));
+        }
+        self.view_mod(&copy.inst.name)?.dir.join("find.js").is_file().then_some(Finder::Mod(copy.id))
     }
 
     /// "Find…" for the text menu, when the mod copy pressed has Find.
     pub(super) fn find_item(&self, pressed: Option<u64>) -> Option<Item> {
-        let copy = self.copies.values().find(|copy| Some(copy.id) == pressed && self.finds(copy))?.id;
-        Some(Item::new("Find…", move |_, _| fork_stop::send_key(copy, "find")).keys("cmd-f", "ctrl-shift-f"))
+        let find = self.finder(self.copies.values().find(|copy| Some(copy.id) == pressed)?)?;
+        Some(Item::new("Find…", move |window, cx| find.open(window, cx)).keys("cmd-f", "ctrl-shift-f"))
     }
 
     pub(super) fn fork_find_key(&self, window: &Window, cx: &mut Context<Self>) {
@@ -46,7 +69,8 @@ impl AppWindow {
             if !is_find(&event.keystroke) || window.window_handle() != home || window.has_pending_keystrokes() || text_menu::open_in(home.window_id()) {
                 return;
             }
-            if this.upgrade().is_some_and(|this| this.read(cx).fork_find(window, cx)) {
+            if let Some(find) = this.upgrade().and_then(|this| this.read(cx).find_target(window, cx)) {
+                find.open(window, cx);
                 cx.stop_propagation();
             }
         })
@@ -156,6 +180,10 @@ export default class Probe extends View {
             this.run("terminal.search", json!({}), window, cx);
         });
         assert_eq!(settle(cx)[1], "true:dog:1 / 1");
+        // A Chat looks for them itself.
+        view.update_in(cx, |this, window, cx| this.run("pane.split", json!({ "direction": "right", "mod": "astrolabe-session", "props": { "session": "s" } }), window, cx));
+        settle(cx);
+        view.update_in(cx, |this, window, cx| assert!(matches!(this.find_target(window, cx), Some(super::Finder::Chat(session)) if session == "s")));
         // A pane without find.js keeps the key.
         view.update_in(cx, |this, window, cx| {
             this.run("pane.focus", json!({ "pane": "pt" }), window, cx);
