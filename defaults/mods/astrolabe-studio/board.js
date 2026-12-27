@@ -148,7 +148,7 @@ export function setKind(board, id, part, extra = []) {
 export function copyParts(board, ids) {
   const made = core.copyParts(board, ids);
   if (made.error === "not-found") return null;
-  return made.error ? { error: `${made.count} of these can't be copied whole, so nothing was copied.` } : made;
+  return made.error ? { error: `${made.count ? `${made.count} of these can't be copied whole` : "This is too much to copy at once"}, so nothing was copied.` } : made;
 }
 
 // Copied parts put on the board as new ones: the top left one at cell `at`, else just below where they were,

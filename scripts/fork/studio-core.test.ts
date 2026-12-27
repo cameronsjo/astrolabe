@@ -52,6 +52,8 @@ test("core: copying never loses a part, and pasting takes only what a board know
   expect(C.copyParts(change({ kind: "No Such" }), ["a", "b"])).toEqual({ error: "cannot-copy", count: 2 }); // its wire goes too
   expect(C.copyParts(b, ["a"], { kinds: new Set(["plan"]) })).toEqual({ error: "cannot-copy", count: 1 });
   expect(C.copyParts(b, ["gone"])).toEqual({ error: "not-found" });
+  const crowd = boardOf({ nodes: Array.from({ length: 301 }, (_v, i) => ({ id: `n${i}`, x: i, y: 0 })) });
+  expect(C.copyParts(crowd, crowd.nodes.map((n: any) => n.id))).toEqual({ error: "cannot-copy" });
   const text = JSON.stringify({ format: "cadence-studio-parts", nodes: [{ id: "a", data: { kind: "step", label: "A", x: 0, y: 0, dx: 9, evil: 1, __proto__: { w: 5 } } }, { id: "z", data: { kind: "step", label: "", x: 0, y: 0 } }], links: [{ data: { from: "a", to: "z" } }] });
   expect(C.readParts(text)).toEqual({ nodes: [{ id: "a", data: { kind: "step", label: "A", state: "idle", x: 0, y: 0 } }], links: [] });
   expect(C.pasteParts(b, text, () => null)).toEqual({ error: "id-clash" });
@@ -65,4 +67,15 @@ test("core: a plan of places keeps every part in its box, or moves as a whole", 
   expect(C.placeAll(b, new Map([["a", { x: 4, y: 4 }]])).board.nodes[1]).toMatchObject({ x: 1, y: 1 });
   expect(C.placeAll(b, new Map([["c", { x: 0, y: 0 }]]), { near: true }).board.nodes[2]).toMatchObject({ x: -1, y: 0 }); // the other cells near it are in the box
   expect(C.placeAll(b, new Map([["box", { x: 0, y: 0, w: 13, h: 2 }]]))).toEqual({ error: "bad-size" });
+});
+
+test("core: a check of any change: what a new part may not land on, and what was so before", () => {
+  const n = (id: string, x: number, y: number, more = {}) => ({ id, x, y, ...more }), on = (...ids: string[]) => new Set(ids);
+  const a = n("a", 0, 0), box = n("box", 2, 0, { w: 3, h: 2 });
+  expect(C.check([a], [a, n("new", 0, 0)], on("new"))).toEqual({ error: "occupied-cell", x: 0, y: 0 });
+  expect(C.check([a], [a, n("new", 0, 0, { dy: 2 })], on("new"))).toMatchObject({ error: "occupied-cell" });
+  expect(C.check([n("a", 0, 0, { dy: -2 })], [n("a", 0, 0, { dy: -2 }), n("new", 0, 0, { dy: 1 })], on("new"))).toBeNull();
+  expect(C.check([box], [box, n("new", 4, 1, { w: 2, h: 2 })], on("new"))).toEqual({ error: "partial-overlap" });
+  expect(C.check([a, n("lost", null as any, 0)], [a, n("lost", 0, 0)], on("lost"))).toMatchObject({ error: "occupied-cell" }); // it had no place before
+  expect(C.check([a], [a, box, n("two", 4, 1, { w: 2, h: 2 })], on("box", "two"))).toBeNull(); // they came like that
 });
