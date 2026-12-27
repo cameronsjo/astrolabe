@@ -49,6 +49,7 @@ A pane has two rows at the top, the same in every one. `toolbar.js` draws them; 
 `defaults/mods/astrolabe-doc/` and add the mod to `OWN_HEAD` in `src/window/fork_browser.rs`, so the app
 draws no header of its own over them. A web pane's rows are drawn by `sheet-pane` and look the same.
 
+- **The corner**: the window draws the button that makes the pane fill its tab there, the same on every pane (`src/window/fork_fill.rs`). `headRow` keeps the room; put nothing in it.
 - **First row** (`headRow`): what is open. Tabs (`topTab`) and a + when it can hold several, or its name and which one (`paneName`).
 - **Second row** (`toolRow`), left: how you see it. A choice of a few is one group of `segments`.
 - **Second row**, right: what you can do. Quiet buttons (`toolButton`), then at most one solid one
@@ -167,7 +168,6 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
   only where it is shown: Tab counts every one that is built.
 - `button()`, `view()`, `line()` and `plain()` in `actions.js` do this. A clickable `div` of your own is
   not reached, so draw buttons with those. For one that isn't a pill, like a tab, use `reach()`. It adds a
-  border and side padding for the ring, so put it on an inner element that fills its cell (`tabBar` in
-  `astrolabe-timeline/recaplook.js`).
+  border and side padding for the ring, so give the element that much padding, or put it on an inner one that fills its cell.
 - An input keeps its own Tab. Terminals, Chat, the sidebar and dialogs don't change.
 - The pane doesn't scroll to the ring yet: put what matters where it can be seen.

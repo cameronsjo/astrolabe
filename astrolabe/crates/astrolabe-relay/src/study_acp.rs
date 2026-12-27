@@ -2,8 +2,8 @@
 //!
 //! Reads an optional operator-owned `<state dir>/acp-study.json` (max 64 KiB, regular file,
 //! owned by the relay's `euid`, not group/other-writable). A missing file (or one that omits
-//! `builtin_connectors`) enables the default built-in connectors (`folio`, `panes`) with no
-//! external servers or preamble; `"builtin_connectors": []` opts out. Any ownership, mode, size,
+//! `builtin_connectors`) enables the default built-in connectors (`folio`, `panes`, `desk`) with
+//! no external servers or preamble; `"builtin_connectors": []` opts out. Any ownership, mode, size,
 //! JSON, or schema error fails closed to all connectors disabled (`Some(vec![])`) and returns a
 //! reason for the relay log.
 
@@ -133,6 +133,7 @@ pub struct StudyPromptConfig {
 pub enum BuiltinStudyConnector {
     Folio,
     Panes,
+    Desk,
 }
 
 impl BuiltinStudyConnector {
@@ -140,6 +141,7 @@ impl BuiltinStudyConnector {
         match self {
             Self::Folio => "folio",
             Self::Panes => "panes",
+            Self::Desk => "desk",
         }
     }
 
@@ -147,6 +149,7 @@ impl BuiltinStudyConnector {
         match self {
             Self::Folio => "study-folio",
             Self::Panes => "study-panes",
+            Self::Desk => "study-desk",
         }
     }
 }
@@ -156,6 +159,7 @@ impl BuiltinStudyConnector {
 pub const DEFAULT_BUILTIN_CONNECTORS: &[BuiltinStudyConnector] = &[
     BuiltinStudyConnector::Folio,
     BuiltinStudyConnector::Panes,
+    BuiltinStudyConnector::Desk,
 ];
 
 fn deserialize_non_null_builtins<'de, D>(
@@ -818,7 +822,7 @@ mod tests {
             .iter()
             .filter_map(|v| v.get("name").and_then(Value::as_str))
             .collect();
-        assert_eq!(names, vec!["study-folio", "study-panes"]);
+        assert_eq!(names, vec!["study-folio", "study-panes", "study-desk"]);
         assert_eq!(
             policy
                 .compile_preamble(Some("ops-room"), None, None, euid())
@@ -1171,7 +1175,7 @@ mod tests {
         std::fs::set_permissions(&ctl, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let policy_path = dir.join(POLICY_FILE_NAME);
-        // Omitting builtin_connectors enables the default pair.
+        // Omitting builtin_connectors enables the default trio.
         std::fs::write(&policy_path, r#"{"prompt":{"default_charter":"Desk."}}"#).unwrap();
         std::fs::set_permissions(&policy_path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let (omitted, err) = load_study_policy(&policy_path, euid());
@@ -1182,7 +1186,7 @@ mod tests {
         );
         let default_injected =
             omitted.mcp_servers_for_session_with_builtins(Some("desk"), Some(&ctl), Some(&dir));
-        assert_eq!(default_injected.len(), 2);
+        assert_eq!(default_injected.len(), 3);
 
         // Explicit empty list opts out.
         std::fs::write(&policy_path, r#"{"builtin_connectors":[]}"#).unwrap();
@@ -1232,6 +1236,14 @@ mod tests {
             "mcp_servers": [{ "name": "study-folio", "command": "other" }]
         });
         std::fs::write(&policy_path, col_default.to_string()).unwrap();
+        let (refused, err) = load_study_policy(&policy_path, euid());
+        assert!(err.is_some());
+        assert!(refused.effective_builtin_connectors().is_empty());
+
+        let col_desk = json!({
+            "mcp_servers": [{ "name": "study-desk", "command": "other" }]
+        });
+        std::fs::write(&policy_path, col_desk.to_string()).unwrap();
         let (refused, err) = load_study_policy(&policy_path, euid());
         assert!(err.is_some());
         assert!(refused.effective_builtin_connectors().is_empty());

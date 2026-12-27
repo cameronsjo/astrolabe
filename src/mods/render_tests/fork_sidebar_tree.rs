@@ -294,6 +294,7 @@ fn a_row_dragged_onto_a_project_moves_its_tab(cx: &mut TestAppContext) {
     };
     let docs = find(&mut visual, &mut click, "pane.focus", json!({"pane":"p-d1"}));
     let other = find(&mut visual, &mut click, "space.select", json!({"id":"s2"}));
+    let agent = find(&mut visual, &mut click, "pane.focus", json!({"pane":"p-o1"}));
 
     let mut drag = |visual: &mut VisualTestContext, path: &[f32]| {
         visual.simulate_mouse_move(point(px(90.), px(docs)), None, none);
@@ -311,4 +312,7 @@ fn a_row_dragged_onto_a_project_moves_its_tab(cx: &mut TestAppContext) {
     assert_eq!(drag(&mut visual, &[docs + 20., docs]), []);
     let moved = drag(&mut visual, &[docs + 20., other, other + 2.]);
     assert_eq!(moved, [("tab.move_to_space".into(), json!({"space":"s2","id":"docs"}))]);
+    // FORK(tab-join): on an agent's row, the tab joins that agent's instead.
+    let joined = drag(&mut visual, &[docs + 20., agent, agent + 2.]);
+    assert_eq!(joined, [("astrolabe-projects.main".into(), json!({})), ("tab.arrange".into(), json!({"id":"queue","from":"docs","how":"side-by-side"}))]);
 }

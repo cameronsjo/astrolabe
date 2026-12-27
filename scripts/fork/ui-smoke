@@ -550,6 +550,10 @@ tab_ids() { app ls 2>/dev/null | python3 -c 'import json,sys; print(next(("%s\t%
 show_space_of() { local ids; ids=$(tab_ids "$1"); setup space.select "{\"id\":\"${ids%%$'\t'*}\"}"; tab_json="{\"id\":\"${ids#*$'\t'}\"}"; }
 show_space_of "extra tab 6"
 step tab-overflow-middle tab.select "$tab_json"
+# FORK(tab-join): a second tab joins the shown one, side by side; then it is taken apart, as the sidebar's Undo does.
+into=$(tab_ids "extra tab 6"); into=${into#*$'\t'}; from=$(tab_ids "extra tab 7"); from=${from#*$'\t'}
+step tab-joined tab.arrange "{\"id\":\"$into\",\"from\":\"$from\",\"how\":\"side-by-side\"}"
+step tab-apart tab.arrange "{\"id\":\"$into\",\"from\":\"$from\",\"how\":\"apart\"}"
 step settings app.settings
 # FORK(browser-links): Settings > Browser, where web links from terminals open.
 step settings-browser app.settings '{"section":"browser"}'
@@ -560,6 +564,9 @@ close_overlays
 step terminal-beside pane.split '{"direction":"right","argv":["bash"]}'  # FORK(terminal-rows): a terminal in an agent's tab has a row under it
 step move-pane mod.open '{"name":"move-pane"}'
 close_overlays
+# FORK(fill-tab): the same split pane filling its tab, then both panes with their buttons.
+step fill-tab pane.zoom '{}'
+step fill-tab-back pane.zoom '{}'
 # FORK(browser-profiles): the browser bar's profile menu. No engine here keeps named profiles, so it lists Personal alone.
 step browser-profiles mod.open '{"name":"browser-profiles"}'
 close_overlays
@@ -602,7 +609,7 @@ for i, task in enumerate(tasks, 1):
 PY
 }
 tasks_for "$transcript" "Find the failing test=completed" "Retry the refresh=completed" "Add the backoff=in_progress" "Run the tests=pending" "Open the PR=pending"
-# A saved recap for that session, so the shot shows the pinned card (asks after 13:45 count as since).
+# A saved recap for that session, so the shot shows the Recap page (asks after 13:45 count as since).
 mkdir -p "$root/home/astrolabe/recaps"
 if [[ $is_macos == true ]]; then
   recap_ts=$(date -u -j -f "%Y-%m-%dT%H:%M:%SZ" 2026-12-11T13:45:00Z +%s)
@@ -616,7 +623,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $transcript.terminal ]] && break; sleep 
 # Without the label the pane shows a note, not an error: count it here so the run fails.
 [[ -s $transcript.terminal ]] || { failed=$((failed + 1)); printf 'setup timeline-label\tfailed\t\n' >>"$out/steps.tsv"; echo "timeline: the stand-in never labeled its terminal" >&2; }
 step timeline-pane pane.split "{\"direction\":\"right\",\"mod\":\"astrolabe-timeline\",\"props\":{\"agent\":\"$(cat "$transcript.terminal" 2>/dev/null)\"}}"
-step timeline-list - click 1150 102                                       # the pane's Timeline tab: the rows themselves (a gpui::list)
+step timeline-list - click 915 67                                       # the pane's Timeline tab: the rows themselves (a gpui::list)
 
 # The Decisions pane on a card with a lead, bullets, a folded quote and a diagram.
 slate=$beta/.claude/decisions/ui-smoke
