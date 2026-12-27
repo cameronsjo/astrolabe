@@ -357,6 +357,15 @@ pub(super) fn notify_extensions_changed() {
     send(Event::ExtensionsChanged);
 }
 
+/// The person's pages on screen in the window with this content view, for
+/// `page_a11y`. Not an agent's page, one waiting for Undo, or one in a hidden tab.
+pub fn pages_in(content: &NSView) -> Vec<Retained<NSView>> {
+    let mut pages: Vec<(String, Retained<WKWebView>)> =
+        STATE.with_borrow(|s| s.pages.iter().filter(|(_, p)| !p.agent_profile && !p.held && !p.child).map(|(id, p)| (id.clone(), p.web.clone())).collect());
+    pages.sort_by(|a, b| a.0.cmp(&b.0)); // one order for every read
+    pages.into_iter().filter(|(id, web)| web.isDescendantOf(content) && super::view::is_visible(id)).map(|(_, web)| web.into_super()).collect()
+}
+
 /// Whether at least one person-profile WebExtension is currently loaded.
 pub fn has_loaded_extensions() -> bool {
     super::webkit_extensions::has_loaded_extensions()
