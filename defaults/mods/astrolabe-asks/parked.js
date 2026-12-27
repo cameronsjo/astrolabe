@@ -7,7 +7,7 @@
 import { clean } from "./rows.js";
 
 const HOUR = 3_600_000;
-const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
+export const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
 const local = (id) => !String(id).includes("/");
 const live = (t) => (t.state ?? "live") === "live";
 const listed = (x) => (Array.isArray(x) ? x : []);

@@ -1124,9 +1124,9 @@ test("several of Home's rows have one menu, and an approval is never picked with
   const [keys, own] = await Promise.all(["rowkeys.js", "tray.js"].map(async (f) => strip(await readFile(here(`mods/astrolabe-asks/${f}`), "utf8"))));
   const { endAsk, idleShells, SWEEP_FROM } = await import("../../defaults/mods/astrolabe-asks/parked.js");
   const el: any = new Proxy(() => el, { get: () => el });
-  const ran: any[] = [], said: any[] = [], store: any = {}, live = ["t-n1", "t-n2"].map((address) => ({ address, status: "blocked", reason: "error" }));
+  const asking: string[] = [], ran: any[] = [], said: any[] = [], store: any = {}, live = ["t-n1", "t-n2"].map((address) => ({ address, status: "blocked", reason: "error" }));
   const env: any = { div: () => el, copyId: () => 1, rowSpot: () => null, RADIUS: {}, sink: el, agents: () => live, run: (c: string, a: any) => ran.push(a ? [c, a] : [c]), notify: (n: any) => said.push(n),
-    spaces: () => [{ id: "s1" }], focused: () => ({ space: "s1" }), endAsk, shared: (k: string) => store[k], layoutOptions: () => ({}), limitMs: () => null, terminals: () => [], home: () => "/h",
+    spaces: () => [{ id: "s1" }], focused: () => ({ space: "s1" }), endAsk, shared: (k: string) => store[k], layoutOptions: () => ({}), limitMs: () => null, idOf: (x: any) => x.address, terminals: () => asking.map((address) => ({ address, status: "blocked" })), home: () => "/h",
     endedRows: () => [], endsIn: () => null, refusal: () => null, idleShells, SWEEP_FROM };
   const Tray = new Function(...Object.keys(env), `const { LINE, copy, item: entry, open: first, rows: rowKeys } = (() => { ${keys}; return { LINE, copy, item, open, rows }; })(); ${own}; return Tray;`)(...Object.values(env));
   let focus = 0;
@@ -1160,6 +1160,8 @@ test("several of Home's rows have one menu, and an approval is never picked with
   tray.endThese({}, [rows[4], rows[6]].map((r: any) => r.parked));
   expect([ask.title, ask.says]).toEqual(["End 2?", "1 of them can't be brought back."]);
   ask.end(); expect(ran.splice(0)).toEqual([["parked-end.end:p1"], ["terminal.kill", { terminal: "sh" }]]);
+  asking.push("p1"); ask.end(); expect([ran.splice(0), said.splice(0)[0].title]).toEqual([[["terminal.kill", { terminal: "sh" }]], "Kept 1 waiting for you"]); // it came to a question since
+  menu = pick("p1", "p2"); menu[3].run(cx); expect(ran.splice(0)).toEqual([["parked-end.end:p2"]]); asking.length = said.length = 0;
   tray.endThese({}, [{ id: "a", status: "idle", kids: true }, { id: "b", status: "idle" }]);
   expect([ask.title, ask.says]).toEqual(["End 2 and their helpers?", "Helpers end too, and can't be brought back."]);
   // Drawn in another order than the terminals are in, it still asks, once, over the first of them.

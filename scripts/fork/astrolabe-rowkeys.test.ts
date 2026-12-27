@@ -116,6 +116,13 @@ test("rows: ⌘-click takes rows in and out, with the one the keys are on first;
   const plain = picking({ group: null }); plain.one("a1"); expect([plain.list.picks(), plain.done]).toEqual([[], ["go a1"]]);
 });
 
+test("rows: a picked one that can no longer be picked with others is let go at the next draw", () => {
+  let asks = "";
+  const w = picking({ kin: (id: string) => (id === asks ? null : "a") });
+  w.one("a1"); w.one("a2"); w.one("a3"); asks = "a2"; w.draw("a1", "a2", "a3");
+  expect([w.list.picks(), w.list.taking, w.list.itemsOf("a1")[0].label]).toEqual([["a1", "a3"], ["a1", "a3"], "Copy 2"]);
+});
+
 test("rows: ⇧ takes all between from the same place, by click and by key, within one list", () => {
   const w = picking();
   w.click("a3"); w.to("a1"); expect(w.list.picks()).toEqual(["a1", "a2", "a3"]);

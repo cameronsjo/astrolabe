@@ -315,6 +315,15 @@ test("parked agents: several end with one notice and one Undo, and the ones that
   v.undo("t1");
   wake(); await end;
   expect(w.runs).toEqual([["terminal.kill", { terminal: "t2" }]]);
+  // One that comes to a question is no longer ended with others: at once, or while Undo is open.
+  w.notes.length = w.runs.length = 0; w.store[ENDED] = []; w.store["parked-end.ending"] = {};
+  const one = agent({ status: "blocked" }), two = { ...second };
+  w.all = [one, two];
+  const both = v.endNow(["t1", "t2"], cx);
+  await Bun.sleep(0);
+  expect(w.notes.map((n: any) => n.title)).toEqual(["Kept 1 waiting for you", "Ended Fix login"]);
+  two.status = "blocked"; wake(); await both;
+  expect([w.runs, w.store[ENDED], w.store["parked-end.ending"]]).toEqual([[], [], {}]);
   // Forgotten together, and back together.
   w.store[ENDED] = [S, other].map((session) => ({ ...comeback(agent()).record, session, at: 7 }));
   v.forget([S, other]);

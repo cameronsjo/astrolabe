@@ -295,7 +295,8 @@ export default class ParkedEnd extends View {
   // One terminal, or several: then one notice says so, and one more how many it had to leave.
   async endNow(terminals, cx) {
     const ids = [terminals].flat(), begun = await Promise.all(ids.map((id) => this.begin(id, ids.length > 1)));
-    const going = begun.filter((b) => b?.end), stay = begun.filter((b) => b?.stays).length;
+    const going = begun.filter((b) => b?.end), stay = begun.filter((b) => b?.stays).length, asks = begun.filter((b) => b?.asks).length;
+    if (asks) notify({ title: `Kept ${asks} waiting for you`, level: "info" });
     if (stay) notify({ title: `Kept ${stay} that couldn't be brought back`, body: "To end one of them anyway, end it by itself.", level: "warning" });
     if (!going.length) return;
     notify({ title: `Ended ${going.length > 1 ? `${going.length} agents` : going[0].name}`, level: "info", timeout: UNDO_MS, verb: "Undo", action: { name: `parked-end.undo:${going.map((b) => b.terminal).join(",")}` } });
@@ -303,7 +304,7 @@ export default class ParkedEnd extends View {
     for (const b of going) b.end();
   }
 
-  // Lists an agent as ended → { terminal, name, end() once Undo's time is up }, { stays } for one of `several` that can't come back, or nothing.
+  // Lists an agent as ended → { terminal, name, end() once Undo's time is up }, { stays } or { asks } for one of `several` that can't come back or waits for an answer, or nothing.
   async begin(terminal, several) {
     const live = () => terminals().find((x) => idOf(x) === terminal && (x.state ?? "live") === "live");
     const shown = () => panes().some((p) => p.terminal === terminal);
@@ -318,6 +319,8 @@ export default class ParkedEnd extends View {
       else if (look.stdout.split("\n").includes("config")) r.why = "its session is in another config folder";
     }
     if (!same() || shared(ENDING)?.[terminal]) return; // or pressed twice
+    const asks = () => several && live()?.status === "blocked"; // nobody chose to end that one: it was one of many
+    if (asks()) return { asks: true };
     if (r.why && several) return { stays: true };
     if (r.why) return void setShared(CANT, { terminal, why: r.why, at: Date.now(), agent: t.foreground?.pid ?? null, path: t.labels?.transcript_path ?? null });
     const { session, name } = r.record;
@@ -327,7 +330,7 @@ export default class ParkedEnd extends View {
     const end = () => {
       const { [terminal]: still, ...others } = shared(ENDING) ?? {};
       if (still?.session !== session || still.at !== at) return; // kept
-      if (live() && !same()) return void this.undo(terminal);
+      if (live() && (!same() || asks())) return void this.undo(terminal);
       setShared(ENDING, others);
       if (!live()) return; // it ended by itself, and can come back all the same
       // Its time to go starts now (bringBack's "wait"), unless it was forgotten meanwhile.

@@ -73,7 +73,7 @@ class Rows {
   // a row of the same name is another row, so nothing is picked and an open menu does nothing.
   start(source = "") {
     if (source !== this.source) { this.at = this.menu = this.from = this.lone = null; this.shown = false; this.picked.clear(); }
-    this.taking = this.picks();
+    this.taking = this.picks().filter((id) => this.kin(id) !== null); // one may be for picking no more
     if (this.order().length) this.picked = new Set(this.taking); // one no longer drawn is let go: nobody sees it
     this.ids = [];
     this.drawn = new Set();
@@ -275,5 +275,5 @@ class Rows {
 // undefined or false. moved(id, place, cx): the keys went to that row, for a list that scrolls to it.
 // group(ids): the items for several rows, only what works for each of them, with their number in the words.
 // kin(id): the list a row is in, for a pane with more than one; rows are picked within one. null: never with
-// others, and refuse(id, cx) says so. focus(): gives the pane the keyboard, where area() isn't used.
+// others, and refuse(id, cx) says so; one picked before that is let go. focus(): gives the pane the keyboard, where area() isn't used.
 export const rows = (cx, items, more) => new Rows(cx, items, more);
