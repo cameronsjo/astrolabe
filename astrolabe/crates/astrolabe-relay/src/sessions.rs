@@ -603,9 +603,8 @@ impl SessionManager {
             s.asked_mode = Some(mode.into());
             return false;
         }
-        // Plan picked again by a child already in it: Claude Code sends no new report for that.
-        let again = s.asked_mode.take().is_none() && mode == "plan" && s.permission_mode.as_deref() == Some("plan");
-        s.planning &= again;
+        s.asked_mode = None;
+        s.planning = false;
         self.set_settings(session_id, SessionSettings { permission_mode: Some(mode.into()), ..SessionSettings::default() })
     }
 
@@ -926,7 +925,6 @@ mod tests {
         m.ask_mode("cc-1", "plan");
         assert_eq!(says(&mut m, "auto").as_deref(), Some("plan"), "a late answer from before the child planned");
         assert_eq!(says(&mut m, "plan").as_deref(), Some("plan"));
-        m.ask_mode("cc-1", "plan");
         assert_eq!(says(&mut m, "auto").as_deref(), Some("acceptEdits"), "an approved plan goes back to the mode before it");
         m.ask_mode("cc-1", "manual");
 

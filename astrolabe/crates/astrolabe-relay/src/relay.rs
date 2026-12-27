@@ -2084,7 +2084,6 @@ async fn dispatch_client_command(
     // The state lock is held from the mode check through the spawn (state, then runtime:
     // the order every other nested take uses), so a handoff either runs before and the
     // command is refused, or after and kills the child spawned here.
-
     let cmd_res = {
         let mut st = lock(state);
         if let Some(sid) = terminal_bound(&st, &cmd) {
