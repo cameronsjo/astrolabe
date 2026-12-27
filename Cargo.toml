@@ -125,7 +125,7 @@ raw-window-handle = { version = "0.6", optional = true }
 # The `browser-webkit` feature only: WKWebView, from the OS.
 objc2-web-kit = { version = "0.3.2", default-features = false, features = [
     "std", "block2", "objc2-app-kit", "objc2-core-foundation",
-    "WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKDownload", "WKDownloadDelegate", "WKFindConfiguration", "WKFindResult",
+    "WKBackForwardList", "WKBackForwardListItem", "WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKDownload", "WKDownloadDelegate", "WKFindConfiguration", "WKFindResult",
     "WKFrameInfo", "WKHTTPCookieStore", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKOpenPanelParameters",
     "WKPreferences", "WKScriptMessage", "WKScriptMessageHandler", "WKScriptMessageHandlerWithReply", "WKSecurityOrigin", "WKSnapshotConfiguration", "WKUIDelegate",
     "WKUserContentController", "WKUserScript", "WKWebExtension", "WKWebExtensionAction", "WKWebExtensionContext",

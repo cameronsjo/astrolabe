@@ -50,7 +50,7 @@ use objc2_foundation::{
     NSURLSessionAuthChallengeDisposition, NSUUID,
 };
 use objc2_web_kit::{
-    WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKDownload, WKDownloadDelegate, WKDownloadRedirectPolicy, WKFindConfiguration,
+    WKBackForwardListItem, WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKDownload, WKDownloadDelegate, WKDownloadRedirectPolicy, WKFindConfiguration,
     WKFindResult, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
     WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKPermissionDecision, WKScriptMessage,
     WKScriptMessageHandler, WKSecurityOrigin, WKSnapshotConfiguration, WKUIDelegate, WKUserContentController, WKUserScript,
@@ -108,8 +108,11 @@ enum Blank {
     No,
     /// The data is going: `decide_action` lets nothing but a blank page load.
     Held,
-    /// The address is loading again; a load that fails still leaves it blank.
+    /// The address is loading again, or failed to load; a load that fails still leaves it blank.
     Returning,
+    /// A load failed over a page: it goes, and `decide_action` lets nothing but
+    /// the blank page load in its place, until the person asks for something.
+    Clearing,
 }
 
 /// One open page.
@@ -897,6 +900,12 @@ fn place_child(mtm: MainThreadMarker, id: &str, parent: &Retained<NSView>) -> bo
     true
 }
 
+/// Whether the page a load failed over is still there: the blank one that takes
+/// its place hasn't come, so the history still stands at that page.
+fn clearing(id: &str) -> bool {
+    STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.blank == Blank::Clearing))
+}
+
 /// Whether nothing has come from a link's address yet (`Page::unseen`).
 pub fn unseen(id: &str) -> bool {
     STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.page.unseen))
@@ -1059,6 +1068,8 @@ pub fn navigate(id: &str, url: &str) -> Result<(), String> {
             if let Some(p) = s.pages.get_mut(id) {
                 if url.trim() == "about:blank" {
                     p.blank = Blank::No; // FORK(browser-profiles): asked for, so it is the address
+                } else if p.blank == Blank::Clearing {
+                    p.blank = Blank::Returning;
                 }
                 p.allowed_local_pdf = None;
                 p.opener = None; // FORK(browser-tabs): it is the person's now, not its link's
@@ -1084,10 +1095,63 @@ pub fn navigate(id: &str, url: &str) -> Result<(), String> {
     Err(format!("only http, https and about:blank pages open, not {}", agent::loggable(url)))
 }
 
+/// A load of `url` failed over a page. The page goes, for a blank one, and the
+/// pane stands at `url`, out of sight as a link's page is until something comes
+/// (`Page::unseen`): so nothing of the old page can show under that address,
+/// now or while a new try loads.
+fn clear_failed(id: &str, generation: u64, url: &str) {
+    let Some(web) = current(id, generation) else { return };
+    let there = |p: &Wk| !matches!(p.committed.as_str(), "" | "about:blank");
+    let clear = STATE.with_borrow_mut(|s| {
+        let p = s.pages.get_mut(id)?;
+        p.blank = if there(p) { Blank::Clearing } else { Blank::Returning };
+        p.asked = None;
+        p.provisional = false;
+        Some(there(p))
+    });
+    let back = past(&web, -1, 0, url).is_some();
+    changed(id, |p| *p = Page { url: url.to_owned(), title: String::new(), loading: false, unseen: true, can_go_back: back, can_go_forward: false, ..p.clone() });
+    if clear == Some(true)
+        && let Some(blank) = request(BLANK)
+    {
+        overtake(id);
+        // SAFETY: a main-thread call on a live view.
+        unsafe { web.loadRequest(&blank) };
+    }
+}
+
+/// The nearest page in the history from the one `from` steps back that is a
+/// page: not the blank one a failed load left, nor `failed`, the address that
+/// just failed. `step`: -1 back, 1 forward.
+fn past(web: &WKWebView, step: isize, from: isize, failed: &str) -> Option<Retained<WKBackForwardListItem>> {
+    // SAFETY: main-thread reads of a live view.
+    let list = unsafe { web.backForwardList() };
+    (from..).map_while(|i| unsafe { list.itemAtIndex(step * i) }).find(|item| {
+        let url = unsafe { item.URL() }.absoluteString().map(|u| u.to_string()).unwrap_or_default();
+        url != BLANK && url != failed
+    })
+}
+
 /// -1 back, 1 forward.
 pub fn history(id: &str, step: i32) -> Result<(), String> {
     may_move(id)?;
     let web = need(id)?;
+    // FORK(browser-tabs): past the blank page a failed load left.
+    let failed = STATE.with_borrow(|s| s.pages.get(id).filter(|p| p.page.unseen && p.came_up).map(|p| p.page.url.clone()));
+    if let Some(item) = past(&web, step as isize, 1 - isize::from(clearing(id)), failed.as_deref().unwrap_or_default()) {
+        STATE.with_borrow_mut(|s| {
+            if let Some(p) = s.pages.get_mut(id).filter(|p| p.blank == Blank::Clearing) {
+                p.blank = Blank::Returning;
+            }
+        });
+        overtake(id);
+        // SAFETY: a main-thread call on a live view.
+        drop(unsafe { web.goToBackForwardListItem(&item) });
+        return Ok(());
+    }
+    if failed.is_some() {
+        return Err(format!("browser {id} has nothing to go {} to", if step < 0 { "back" } else { "forward" }));
+    }
     // SAFETY: main-thread calls on a live view.
     unsafe {
         match step {
@@ -1102,7 +1166,7 @@ pub fn history(id: &str, step: i32) -> Result<(), String> {
 
 pub fn reload(id: &str) -> Result<(), String> {
     // FORK(browser-profiles): after a sign-out whose load failed, the address and not the blank page.
-    if let Some(url) = STATE.with_borrow(|s| s.pages.get(id).filter(|p| p.blank == Blank::Returning).map(|p| p.page.url.clone())) {
+    if let Some(url) = STATE.with_borrow(|s| s.pages.get(id).filter(|p| matches!(p.blank, Blank::Returning | Blank::Clearing)).map(|p| p.page.url.clone())) {
         return navigate(id, &url);
     }
     may_move(id)?;
@@ -2663,7 +2727,7 @@ define_class!(
                 let Ivars { id: raw_id, generation, agent_profile } = self.ivars();
                 let id = super::log_safe(raw_id);
                 // FORK(browser-profiles): `empty_pages`.
-                if url != "about:blank" && STATE.with_borrow(|s| s.pages.get(raw_id).is_some_and(|p| p.blank == Blank::Held)) {
+                if url != "about:blank" && STATE.with_borrow(|s| s.pages.get(raw_id).is_some_and(|p| p.blank == Blank::Held || p.blank == Blank::Clearing)) {
                     handler.call((WKNavigationActionPolicy::Cancel,));
                     return;
                 }
@@ -2812,6 +2876,9 @@ define_class!(
                     p.came_up |= !url.is_empty() && url != BLANK;
                     p.js_dialogs_shown = 0;
                     p.js_dialogs_suppressed = false;
+                    if p.blank == Blank::Clearing {
+                        p.blank = Blank::Returning;
+                    }
                     if p.blank == Blank::Returning && !matches!(url.as_str(), "" | "about:blank") {
                         p.blank = Blank::No; // FORK(browser-profiles)
                     }
@@ -2821,8 +2888,13 @@ define_class!(
                     Some(p.loader)
                 });
                 let Some(loader) = loader else { return };
+                // An empty page the person asked for, after a load that failed.
+                let empty = url == BLANK && STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.came_up && p.blank == Blank::No));
                 changed(id, |p| {
+                    p.unseen &= !empty;
                     if !url.is_empty() && url != BLANK {
+                        // A page that takes a failed one's place says so, however fast it came.
+                        p.loading |= p.unseen;
                         p.unseen = false;
                         p.url.clone_from(&url);
                     }
@@ -2866,14 +2938,14 @@ define_class!(
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn did_fail(&self, _web: &WKWebView, _navigation: Option<&WKNavigation>, error: &NSError) {
             guard::quiet("did_fail", || {
-                self.failed(error);
+                self.failed(error, true);
             });
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
         fn did_fail_provisional(&self, _web: &WKWebView, _navigation: Option<&WKNavigation>, error: &NSError) {
             guard::quiet("did_fail_provisional", || {
-                self.failed(error);
+                self.failed(error, false);
             });
         }
 
@@ -3490,7 +3562,8 @@ impl Delegate {
         Some(popup_web)
     }
 
-    fn failed(&self, error: &NSError) {
+    /// A load failed. `partly`: after some of its page had come.
+    fn failed(&self, error: &NSError, partly: bool) {
         let Ivars { id, generation, agent_profile } = self.ivars();
         if current(id, *generation).is_none() {
             return;
@@ -3499,7 +3572,8 @@ impl Delegate {
         let domain = error.domain().to_string();
         let code = error.code();
         // FORK(browser-profiles): `decide_action` stopped it for a sign-out; the page loads again after.
-        let held = STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.blank == Blank::Held));
+        // FORK(browser-tabs): or it came from a page that is going (`clear_failed`).
+        let held = STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| matches!(p.blank, Blank::Held | Blank::Clearing)));
         // NSURLErrorCancelled: a newer navigation replaced this load, which is normal.
         if held || (code == -999 && domain == "NSURLErrorDomain") {
             tracing::debug!("browser: {} load cancelled by a newer one", super::log_safe(id));
@@ -3509,7 +3583,7 @@ impl Delegate {
             after(Duration::ZERO, move || {
                 // SAFETY: a main-thread read of a live view.
                 if current(&id, generation).is_some_and(|web| unsafe { !web.isLoading() })
-                    && let Some(url) = STATE.with_borrow(|s| s.pages.get(&id).filter(|p| p.page.unseen && p.blank == Blank::No).map(|p| p.page.url.clone()))
+                    && let Some(url) = STATE.with_borrow(|s| s.pages.get(&id).filter(|p| p.page.unseen && matches!(p.blank, Blank::No | Blank::Returning)).map(|p| p.page.url.clone()))
                 {
                     send(Event::Failed { browser: id, url, why: "The page was stopped before it loaded." });
                 }
@@ -3523,27 +3597,34 @@ impl Delegate {
                 format!("{domain} error {code}")
             };
             proxy::set_load_error(id, &reason);
-            // FORK(browser-tabs): when no page ever came up here, the person's page
-            // itself says why (`Entry::failed`); else a toast, over the page still
-            // there. A page left blank by another one keeps the toast: it may hold what
-            // that one wrote.
+            // FORK(browser-tabs): the person's page itself says why (`Entry::failed`),
+            // in place of the page that was there, as browsers do (`clear_failed`). A
+            // toast only where part of the new page is on screen, or in an agent's.
             // Also for one that waits for a profile's Undo: it says so when it is back.
-            let blank = !*agent_profile && STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.generation == *generation && !p.came_up));
+            let came_up = STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.came_up));
+            let in_pane = !*agent_profile && (!partly || !came_up);
             let failing = error.userInfo().objectForKey(&*ns("NSErrorFailingURLStringKey")).and_then(|u| u.downcast::<NSString>().ok()).map(|u| u.to_string());
             // 102: the load became a download or went to another app.
             let left = domain == "WebKitErrorDomain" && code == 102;
             let unseen = STATE.with_borrow(|s| s.pages.get(id).filter(|p| p.page.unseen).map(|p| p.page.url.clone()));
-            match failing.filter(|u| blank && agent::allowed_url(u) && !left) {
+            match failing.filter(|u| agent::allowed_url(u) && !left) {
                 None if unseen.is_some() => send(Event::Failed {
                     browser: id.to_owned(),
                     url: unseen.unwrap_or_default(),
                     why: if left { "This link has no page: it is a download or opens another app." } else { super::registry::why_failed(&domain, code) },
                 }),
-                Some(url) => send(Event::Failed { browser: id.to_owned(), url, why: super::registry::why_failed(&domain, code) }),
-                None => send(Event::Notice {
+                Some(url) if in_pane => {
+                    if came_up {
+                        clear_failed(id, *generation, &url);
+                    }
+                    send(Event::Failed { browser: id.to_owned(), why: super::registry::why_failed_at(&url, &domain, code), url });
+                }
+                // The page there stays, and what the load became says so itself.
+                None if left && !*agent_profile => {}
+                failing => send(Event::Notice {
                     browser: id.to_owned(),
                     title: "Page failed to load".into(),
-                    body: reason,
+                    body: super::registry::failed_notice(failing.as_deref(), &domain, code),
                     error: true,
                 }),
             }
