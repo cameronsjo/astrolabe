@@ -2,7 +2,7 @@
 // (defaults/mods/astrolabe-agents/terminals.js). main.js draws it.
 import { expect, test } from "bun:test";
 // @ts-ignore: a plain JS mod file
-import { atPrompt, Clocks, folderText, rowWords, terminalTabs, underAgents, whatRuns } from "../../defaults/mods/astrolabe-agents/terminals.js";
+import { atPrompt, Clocks, folderText, foldTerms, rowWords, terminalTabs, underAgents, whatRuns } from "../../defaults/mods/astrolabe-agents/terminals.js";
 
 const zsh = { key: "shell", name: "zsh", shell: true, agent: false };
 const shell = (address: string, over: any = {}) => ({ address, state: "live", pid: 10, argv: ["/bin/zsh"], program: zsh, foreground: { pid: 10, argv: ["-zsh"] }, cwd: "/h/me/code", ...over });
@@ -86,6 +86,12 @@ test("terminal rows: a terminal stands under the agent that opened it, or whose 
   expect(terminalTabs([{ id: "s", tabs: [{ id: "t" }] }], [pane("t", "x")], [shell("x")], () => false)[0].terminals[0].pane).toBe("p-x");
   // A helper's tab: its parent has the row.
   expect(say([], [tab("kid", "beside")])).toEqual({ a: ["beside"] });
+});
+
+test("terminal rows: a fold stays while its agent's terminal is there, or on another machine", () => {
+  const live = new Map([["a", 1], ["crashed", 1]]);
+  expect([...foldTerms(new Set(["gone", "vps/t7", "a"]), "crashed", true, live)]).toEqual(["vps/t7", "a", "crashed"]);
+  expect([...foldTerms(new Set(["a", "crashed"]), "a", false, live)]).toEqual(["crashed"]);
 });
 
 test("terminal rows: a command too short to read never shows, and times survive a restart without the command", () => {

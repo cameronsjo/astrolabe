@@ -109,6 +109,13 @@ export function underAgents(own, shared, { rows, parentOf, agentsIn }) {
   return under;
 }
 
+// The agents whose terminals are folded, once `address` folds or opens. Those whose terminal is gone (`live`:
+// every terminal by address, a crashed agent's too) drop out; another machine's stay, as it can be away for now.
+export function foldTerms(folded, address, fold, live) {
+  const next = new Set([...folded].filter((x) => x !== address && (x.includes("/") || live.has(x))));
+  return fold ? next.add(address) : next;
+}
+
 // How long each terminal has been at what it does now. The core keeps no times, so the sidebar notes
 // them as it sees them; `seen` (address -> { pid, front, since, next }) is kept over restarts and holds no command.
 export class Clocks {

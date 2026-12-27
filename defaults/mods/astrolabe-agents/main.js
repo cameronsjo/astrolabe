@@ -19,7 +19,7 @@ import { RowDrag, pickFill } from "./drag.js"; // FORK(tab-batch): rows dragged 
 import { STEPS_KEY, STEPS_EVERY_MS, pollSteps } from "./steps.js"; // FORK(astrolabe-steps)
 import { heldLabel, heldLine, heldDot } from "./held.js"; // FORK(held-close): the foot's Held line
 import { UNDO_KEY, undoState, undoLine } from "./undo.js"; // FORK(undo-line): the last thing taken away, with Undo
-import { Clocks, rowWords, terminalTabs, underAgents } from "./terminals.js"; // FORK(terminal-rows): tabs with a terminal and no agent
+import { Clocks, rowWords, foldTerms, terminalTabs, underAgents } from "./terminals.js"; // FORK(terminal-rows): tabs with a terminal and no agent
 
 // FORK(tab-batch): the most the tab menu's popup takes; it is as tall as its items (that mod's mod.json says the same).
 const BATCH_MENU_H = 460;
@@ -831,9 +831,7 @@ export default class Agents extends View {
         .tooltip(open ? "Fold its terminals" : `Show its ${n === 1 ? "terminal" : `${n} terminals`}`)
         .on_click((_e, cx) => {
           cx.stop_propagation();
-          open ? this.termsFolded.add(a.address) : this.termsFolded.delete(a.address);
-          // Another machine's stay: it can be away for now.
-          for (const x of this.termsFolded) if (!x.includes("/") && !byAddress.has(x)) this.termsFolded.delete(x);
+          this.termsFolded = foldTerms(this.termsFolded, a.address, open, terminalOf);
           localStorage.setItem("termsFolded", JSON.stringify([...this.termsFolded]));
           cx.notify();
         })
