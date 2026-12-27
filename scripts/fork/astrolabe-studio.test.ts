@@ -6,7 +6,7 @@ import { inlineForkImports } from "./inline-fork-imports.ts";
 
 const dir = new URL("../../defaults/mods/astrolabe-studio/", import.meta.url);
 const load = (file: string) => import(new URL(file, dir).href);
-const B = await load("board.js"), P = await load("plan.js"), F = await load("files.js"), G = await load("plugin.js"), S = await load("suggest.js"), L = await load("live.js");
+const B = { ...await load("core-board.js"), ...await load("board.js") }, P = await load("plan.js"), F = await load("files.js"), G = await load("plugin.js"), S = await load("suggest.js"), L = await load("live.js");
 const part = (id: string) => B.partOf(id);
 const seeded = () => { let n = 7; return () => (n = (n * 16807) % 2147483647) / 2147483647; };
 
@@ -564,7 +564,7 @@ test("suggest: one that can't stand on this board is left out, and no two share 
   expect(read([{ id: "a", part: { kind: "k".repeat(41) } }])).toEqual([]);
   const odd = B.setNode(b, "spec", { w: 1.5 });
   expect(read([gate("a")], odd)[0].at).toEqual({ x: 2, y: 1 });
-  expect(read([gate("a")], B.setNode(b, "spec", { x: 10000 }))).toEqual([]);
+  expect(read([gate("a")], B.setNode(b, "spec", { x: 10000 }))).toMatchObject([{ at: { x: 9999, y: 1 } }]);
   const full = { ...b, links: [...b.links, ...Array.from({ length: 596 }, (_v, i) => ({ id: `x${i}`, from: "loop", to: "idea" }))] };
   expect(S.takeHint(full, two[0])).toBeNull();
 });

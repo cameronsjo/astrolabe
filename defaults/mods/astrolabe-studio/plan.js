@@ -1,7 +1,7 @@
 // FORK(astrolabe-studio): where a board draws, in board pixels: parts, boxes, the way a wire takes, what
 // is under the pointer, and the view that shows it all. Pure, tested with board.js.
 
-import { FINE, cells, isBox, nudge, wireLook } from "./board.js";
+import { FINE, cells, isBox, nudge, wireLook } from "./core-board.js";
 
 export const CELL = { w: 150, h: 156 };
 // A part's middle inside its cell, half its picture, and how far a wire ends from it.
