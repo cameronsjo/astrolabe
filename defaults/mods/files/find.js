@@ -9,6 +9,9 @@
 // can():  whether there is text to search now.
 // code(): the open EditorState when the text is in an editor, else null: it looks and marks by itself.
 // go(offset, cx), top(): for a pane that scrolls its TextView itself: go there, and the offset it is scrolled to.
+// lines(): for a pane that draws its own lines, { of, lines }: what they are of, and the same array for as long
+//   as they are the same. pieces(line, t) then says how to draw one, and an offset is its line times WIDE plus
+//   the column: that is what go() gets and top() answers.
 // back(cx): gives the keyboard to the pane when the bar closes. An editor gets it by itself.
 //
 // The app sends "find:<when>" to a pane that has this file (src/window/fork_find.rs). Return goes to the next
@@ -20,10 +23,29 @@ import { RADIUS, STATE, TEXT, liftText, sink } from "./tokens.js";
 
 const SOON = 400; // a key read later than this was for something else
 const DRAWN = 60; // the places marked on each side of the current one
+const MOST = 1000; // the places looked for, as a TextView does
+export const WIDE = 2 ** 20;
 const NONE = Object.freeze({ places: [], more: false });
 
 // Takes an editor's marks away; its file may be closed by now.
 function forget(editor) { try { editor?.find(""); } catch { /* released */ } }
+
+// A letter case that makes no difference, at the same columns: "İ" is two letters when small, so such a line keeps its capitals but A to Z.
+function plain(text) {
+  const small = text.toLowerCase();
+  return (small.length === text.length ? small : text.replace(/[A-Z]+/g, (s) => s.toLowerCase())).replace(/\s/g, " ");
+}
+
+function placesIn(lines, words) {
+  const places = [];
+  if (words) for (let n = 0; n < lines.length; n++) {
+    for (let i = lines[n].indexOf(words); i >= 0; i = lines[n].indexOf(words, i + words.length)) {
+      if (places.length === MOST * 2) return { places, more: true };
+      places.push(n * WIDE + i, n * WIDE + i + words.length);
+    }
+  }
+  return { places, more: false };
+}
 
 export class Find {
   constructor(on) {
@@ -90,7 +112,8 @@ export class Find {
   look(cx) {
     const editor = this.editor();
     this.eager = true;
-    if (editor) { this.asked = editor; this.told = editor.find(this.words); }
+    if (this.on.lines) this.lines(cx);
+    else if (editor) { this.asked = editor; this.told = editor.find(this.words); }
     else if (!this.words) { this.found = NONE; this.at = -1; }
     else if (this.answered === this.words) this.heard({ words: this.words, ...this.found }, cx);
     cx.notify();
@@ -100,11 +123,45 @@ export class Find {
     if (this.again) { if (!words) { this.again = false; cx.notify(); } return; }
     this.answered = words;
     if (words !== this.words) return;
-    this.found = { places, more };
-    this.at = this.count() ? Math.max(0, places.findIndex((p, i) => i % 2 === 0 && p >= this.from) / 2) : -1;
+    this.take(places, more);
     if (this.eager && this.shown) this.show(cx);
     this.eager = false;
     cx.notify();
+  }
+
+  take(places, more) {
+    this.found = { places, more };
+    this.at = this.count() ? Math.max(0, places.findIndex((p, i) => i % 2 === 0 && p >= this.from) / 2) : -1;
+  }
+
+  // Looks in the pane's own lines, when they or the words are others than last time. cx: goes to what is found.
+  lines(cx) {
+    const { of, lines } = this.on.lines();
+    if (lines !== this.read || this.answered !== this.words) {
+      if (of !== this.key) { this.key = of; if (!cx) this.from = 0; }
+      if (lines !== this.read) { this.read = lines; this.small = lines.map(plain); }
+      this.answered = this.words;
+      const { places, more } = placesIn(this.small, plain(this.words));
+      this.take(places, more);
+    }
+    if (cx && this.shown) this.show(cx);
+    this.eager = false;
+  }
+
+  // A line's text as it is drawn: [part, its color or null], in order; null when nothing in it is marked.
+  pieces(line, t) {
+    if (!this.shown || !this.words || this.answered !== this.words) return null;
+    const { places } = this.found, text = this.on.lines().lines[line], out = [];
+    let i = 0, end = places.length, at = 0; // the first place in this line or after it
+    while (i < end) { const half = (i + end) >> 2 << 1; if (places[half] < line * WIDE) i = half + 2; else end = half; }
+    for (; places[i] < (line + 1) * WIDE; i += 2) {
+      const from = places[i] - line * WIDE, to = places[i + 1] - line * WIDE;
+      if (from > at) out.push([text.slice(at, from), null]);
+      out.push([text.slice(from, to), t.accent + (i / 2 === this.at ? "8c" : "38")]);
+      at = to;
+    }
+    if (out.length && at < text.length) out.push([text.slice(at), null]);
+    return out.length ? out : null;
   }
 
   // The editor's text changed: its count is only right again at the next Return, which goes on from there.
@@ -151,6 +208,7 @@ export class Find {
   // What holds the text, with the bar over its top right corner. Escape in it closes the bar.
   area(el, t, cx) {
     if (!this.shown || !this.on.can()) return el;
+    if (this.on.lines) this.lines();
     const editor = this.editor(), before = this.asked;
     if (editor !== before) { // another file or view, with the bar still open
       this.asked = editor; this.told = null;

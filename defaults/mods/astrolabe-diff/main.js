@@ -11,7 +11,7 @@ import { action, actions, commands, failure, plain, pulse, waiting } from "./act
 import { TEXT, RADIUS, lift, sink, quiet, reaches } from "./tokens.js";
 import { headRow, paneName, segments, toolRow } from "./toolbar.js";
 import { checkWords, diffLook, noteBox } from "./difflook.js";
-import { diffKeys, fileRow, prRow, startRows } from "./diffrows.js";
+import { diffKeys, fileRow, lineText, prRow, sideways, startRows } from "./diffrows.js";
 import { look, spaceHue } from "./parts.js";
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
@@ -642,7 +642,7 @@ export default class Diff extends View {
 
   diffRow(row, t, size, i, noted) {
     const height = rowHeight(size);
-    if (row.kind === "@") return div().id(`r${i}`).w_full().px(16).h(height).flex_none().truncate().text_color(t.dim).child(row.text);
+    if (row.kind === "@") return div().id(`r${i}`).w_full().px(16).h(height).flex_none().truncate().text_color(t.dim).child(lineText(this, row.text, i, t));
     const add = row.kind === "+", del = row.kind === "-";
     return h_flex().id(`r${i}`).relative().children(this.list.mark(t, `${this.rowsGen}:${i}`)).w_full().h(height).flex_none().gap(12).px(4)
       .when(add, (e) => e.bg(t.ansi2 + "22").text_color(t.ansi2))
@@ -650,7 +650,7 @@ export default class Diff extends View {
       .when(row.number !== undefined, (e) => e.cursor_pointer().hover(lift(t)).active(sink))
       .child(div().w(this.gutter(size)).flex_none().text_right().text_color(noted ? look(t) ? t.foreground : t.accent : t.dim).when(noted, (e) => e.font_medium()).child(row.number === undefined ? "" : String(row.number)))
       // No ellipsis: a cut-off tail would hide code. The row's box is sized to the widest line.
-      .child(div().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().child(row.text));
+      .child(div().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().child(lineText(this, row.text, i, t)));
   }
 
   noteCard(n, t, owner, block) {
@@ -702,12 +702,11 @@ export default class Diff extends View {
     const spot = (n) => `${n.side}:${n.line}`, noted = new Set([...notes, ...(editing ? [editing] : [])].map(spot));
     const modeLabel = (m) => m.key === "whole" && !this.pr ? "Whole branch" : m.label;
     const commit = this.mode === "commits" ? this.commits?.[this.commitIndex] : null;
-    const code = div().flex_1().min_h(0).relative().pt(12).font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
-      .child(div().id("diff-x").size_full().overflow_x_scrollbar()
-        .child(div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + this.gutter(size) + 40)).h_full()
+    const drawnLines = div().flex_1().min_h(0).relative().pt(12).font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
+      .child(sideways(this, div().id("diff-x").size_full().overflow_x_scrollbar(), div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + this.gutter(size) + 40)).h_full()
           .child(v_virtual_list("diff-rows", this.rows.length, rowHeight(size), (i) => `${this.rowsGen}:${i}`,
             (range) => this.rows.slice(range.start, range.end).map((row, k) => this.diffRow(row, t, size, range.start + k, row.number !== undefined && noted.has(`${row.side}:${row.number}`))))
-            .on_item_click((key, cx) => this.clickRow(key, cx)).on_item_secondary_click((key, _e, cx) => this.list.press(key, cx)).track_scroll(this.lineScroll).size_full())))
+            .on_item_click((key, cx) => this.clickRow(key, cx)).on_item_secondary_click((key, _e, cx) => this.list.press(key, cx)).track_scroll(this.lineScroll).size_full()), ({ line, column }) => 4 + this.gutter(size) + 12 + displayWidth((this.rows[line]?.text ?? "").slice(0, column)) * size * 0.6))
       .child(Scrollbar.vertical("diff-rows").viewport_from_layout().absolute().inset_0())
       .when(!this.rows.length, (e) => e.child(div().absolute().inset_0().flex().font_family(settings().ui_font_family)
         .child(this.reading() ? waiting(t, "diff-loading", "Reading the change", this.readingAt ?? Date.now())
@@ -715,6 +714,7 @@ export default class Diff extends View {
           : quiet(div, t, this.message ? { id: "diff-message", title: this.message }
           : this.files.length ? { id: "diff-pick", title: "Pick a file", hint: "Its changes show here." }
           : { id: "diff-none", title: "No changes" }))));
+    const code = this.find.area(v_flex().flex_1().min_h(0).child(drawnLines), t, cx);
     const noteList = notes.length > 0 || editing ? v_flex().id("diff-notes").flex_none().max_h(NOTES_MAX_H).overflow_y_scroll().py(8).border_t(1).border_color(t.border)
       .when(Boolean(editing), (e) => e.child(this.editor(t))).children(notes.map((n) => this.noteCard(n, t, owner, block))) : null;
     // What went wrong last, else the news, then why a button is off: said here, not left to a tooltip.

@@ -11,7 +11,7 @@ function world(on: any = {}) {
   const el = (): any => { const self: any = new Proxy(() => {}, { get: (_t, k) => (k === "when" ? (yes: boolean, f: any) => { if (yes) f(self); return self; } : k === "child" ? (x: any) => { if (typeof x === "string") log.push(x); return self; } : () => self) }); return self; };
   const box: any = { text: "", on: (k: string, f: any) => { fired[k] = f; }, value: () => box.text, focus: () => log.push("focus"), blur: () => log.push("blur"), set_selected_range() {} };
   const body = canonical.replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
-  const lib = new Function("div", "h_flex", "Input", "InputState", "RADIUS", "STATE", "TEXT", "liftText", "sink", "Date", `${body}; return { Find };`)(el, el, { new: el }, { new: () => box }, {}, {}, {}, () => {}, {}, { now: () => now });
+  const lib = new Function("div", "h_flex", "Input", "InputState", "RADIUS", "STATE", "TEXT", "liftText", "sink", "Date", `${body}; return { Find, WIDE };`)(el, el, { new: el }, { new: () => box }, {}, {}, {}, () => {}, {}, { now: () => now });
   const cx = { notify() {}, stop_propagation() {}, timer: { after: (_ms: number, f: any) => timers.push(f) } };
   const find = new lib.Find({ can: () => true, ...on });
   return { ...lib, find, cx, log, el, run: () => timers.splice(0).forEach((f) => f()), open: (late = 0) => find.hear(`find:${now - late}`, cx), type: (s: string) => { box.text = s; fired.change(null, cx); }, enter: (shift = false) => fired.submit({ shift }, cx) };
@@ -135,4 +135,23 @@ test("find: a key read late, or with nothing to look in, opens nothing", () => {
   const late = world(); expect(late.open(5_000)).toBe(true); expect(late.find.shown).toBe(false);
   const none = world({ can: () => false }); none.open(); expect(none.find.shown).toBe(false);
   expect(none.find.hear("row-down:1", none.cx)).toBe(false);
+});
+
+test("find: in a pane's own lines it answers at once, marks parts of a line, and starts at the line on screen", () => {
+  let now = { of: "a", lines: ["Cat cat", "", "a\tCAT.", "İ cat"] }; const went: number[][] = [];
+  const w = world({ lines: () => now, top: () => 2 * w.WIDE, go: (at: number) => went.push([Math.floor(at / w.WIDE), at % w.WIDE]) });
+  const t = { accent: "#aa0000" };
+  w.open(); w.type("cat");
+  expect([went, w.find.says()]).toEqual([[[2, 2]], "3 / 4"]);
+  expect(w.find.pieces(0, t)).toEqual([["Cat", "#aa000038"], [" ", null], ["cat", "#aa000038"]]);
+  expect(w.find.pieces(1, t)).toBe(null);
+  expect(w.find.pieces(2, t)).toEqual([["a\t", null], ["CAT", "#aa00008c"], [".", null]]);
+  w.enter(); w.enter(); expect(went.slice(1)).toEqual([[3, 2], [0, 0]]);
+  w.type("a cat"); expect(w.find.pieces(2, t)).toEqual([["a\tCAT", "#aa00008c"], [".", null]]);
+  // Another file: counted in the draw, and not gone to.
+  now = { of: "b", lines: ["a cat"] }; went.length = 0;
+  w.find.area(w.el(), t, w.cx); expect([went, w.find.says()]).toEqual([[], "1 / 1"]);
+  now = { of: "b", lines: Array(3000).fill("a cat") }; w.find.area(w.el(), t, w.cx);
+  expect(w.find.says()).toBe("1 / 1000+"); expect(w.find.pieces(2000, t)).toBe(null);
+  w.type("cow"); expect([w.find.says(), w.find.pieces(0, t)]).toEqual(["No matches", null]);
 });

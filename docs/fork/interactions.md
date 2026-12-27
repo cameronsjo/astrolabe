@@ -144,6 +144,7 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
 - Typing goes to the first place on screen or below. Return goes to the next, ⇧Return to the one before, round the
   ends. Escape closes it and the keyboard goes back to the pane. ⌘F again picks the words, to type others.
 - What is found is what is drawn: a link's address or a heading's `#` is not. Case never matters.
+- In a pane that shows one file of many, such as Files and Diff, it searches the open one.
 - A pane whose mod has no `find.js` doesn't take ⌘F.
 
 ## The keyboard
