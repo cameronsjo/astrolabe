@@ -4,15 +4,16 @@
 
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { notify, run, settings, spaces } from "herdr";
+import { notify, run, setShared, settings, shared, spaces } from "herdr";
 import { TEXT, RADIUS } from "./tokens.js";
+import { UNDO_KEY, undoRecord } from "./undo.js";
 
 const START_PX = 5; // a press that moves less is a click
 const CLICK_MS = 150; // the click a drag's release can still send is not one
 const LAND_MS = 3000;
 const LAND_REMOTE_MS = 8000; // another machine's core answers slower
 const POLL_MS = 80;
-const UNDO_MS = 8000;
+const UNDO_MS = 20_000; // docs/fork/interactions.md; the foot offers it for longer (undo.js)
 
 const plural = (n) => `${n} tab${n === 1 ? "" : "s"}`;
 const homeOf = (tab) => spaces().find((s) => (s.tabs ?? []).some((c) => c.id === tab)) ?? null;
@@ -136,6 +137,7 @@ export class RowDrag {
       !all && "The rest stayed where they were. Drag them again to retry.",
       shut.length > 0 && `${shut.length > 2 ? `${shut.length} projects` : shut.join(" and ")} had no tab left and closed${back.length ? ", so Undo leaves its tabs here" : ", so this can't be undone"}.`,
     ].filter(Boolean).join(" ");
+    if (back.length) setShared(UNDO_KEY, undoRecord(`Moved ${plural(moved.length)}`, `astrolabe-agents.unmove:${key}`));
     notify({
       title: all ? `Moved ${plural(moved.length)} to ${name}` : moved.length ? `Moved ${moved.length} of ${plural(tabs.length)} to ${name}` : `Nothing moved to ${name}`,
       level: all ? "success" : "warning",
@@ -150,6 +152,7 @@ export class RowDrag {
     const move = this.moves.get(key);
     if (!move) return;
     this.moves.delete(key);
+    if (shared(UNDO_KEY)?.action === `astrolabe-agents.unmove:${key}`) setShared(UNDO_KEY, null);
     let kept = 0;
     for (const x of [...move.tabs].sort((a, b) => a.index - b.index)) {
       if (homeOf(x.id)?.id === move.to && spaces().some((s) => s.id === x.space)) run("tab.move_to_space", { space: x.space, id: x.id, index: x.index });

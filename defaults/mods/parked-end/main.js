@@ -241,7 +241,7 @@ export default class ParkedEnd extends View {
     if (!record) return;
     this.forgotten.set(session, record);
     setShared(ENDED, forget(shared(ENDED), session));
-    notify({ title: `Forgot ${record.name}`, level: "info", timeout: UNDO_MS, verb: "Undo", action: { name: `parked-end.unforget:${session}` } });
+    notify({ title: `Forgot ${record.name}`, level: "info", timeout: 20_000, verb: "Undo", action: { name: `parked-end.unforget:${session}` } });
   }
 
   unforget(session) {

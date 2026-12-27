@@ -15,6 +15,7 @@
 //! - `tools.rs`: tool call rows and their diff and output previews.
 //! - `tabs.rs`: the Plan and Files tabs.
 //! - `composer.rs`: everything below the timeline.
+//! - `find.rs`: Find (⌘F) in the messages.
 //! - `motion.rs`: new rows arriving and opened steps unfolding.
 //! - `quiet.rs`: the Chat view before its first row (empty, connecting, relay down).
 
@@ -52,6 +53,7 @@ use super::store::{
 };
 
 mod composer;
+mod find;
 mod header;
 mod message_actions;
 mod motion;
@@ -86,6 +88,7 @@ pub struct SessionView {
     rendered_row_count: usize,
     /// New rows and opened steps, for their fade-in.
     motion: motion::ChatMotion,
+    find: find::ChatFind,
     composer: Entity<TextareaState>,
     _subscriptions: Vec<Subscription>,
     /// Memoized `TextViewState` entities for completed Markdown chunks, keyed by
@@ -178,9 +181,11 @@ impl SessionView {
             }
         });
 
-        // Background 16 ms coalescing drain loop on GPUI foreground executor.
+        // Background 16 ms coalescing drain loop on GPUI foreground executor. Not in a test: the client's
+        // own thread would wake it at any moment, which GPUI's test scheduler panics on. Tests hand the
+        // view its events with `apply_client_batch`.
         let events_rx = client.events.clone();
-        let drain_task = cx.spawn_in(window, async move |weak, cx| {
+        let drain_task = if cfg!(test) { gpui::Task::ready(()) } else { cx.spawn_in(window, async move |weak, cx| {
             while let Ok(first) = events_rx.recv().await {
                 let mut batch = vec![first];
                 // Coalesce bursts arriving within a single 16 ms frame budget.
@@ -198,7 +203,7 @@ impl SessionView {
                     break;
                 }
             }
-        });
+        }) };
 
         Self {
             store,
@@ -209,6 +214,7 @@ impl SessionView {
             text_look: None,
             rendered_row_count: 0,
             motion: motion::ChatMotion::default(),
+            find: find::ChatFind::default(),
             composer,
             _subscriptions: vec![sub],
             markdown_cache: HashMap::new(),
@@ -258,6 +264,7 @@ impl SessionView {
         } else {
             self.sync_list_state();
         }
+        self.find_again(cx);
         self.track_busy(cx);
         if let Some(handoff) = self.store.take_terminal_handoff() {
             // The window is busy drawing or updating this view now: open the terminal after.
@@ -307,9 +314,9 @@ impl SessionView {
         if new_len != self.rendered_row_count {
             if new_len > self.rendered_row_count {
                 let delta = new_len - self.rendered_row_count;
-                let splice_start = self.rendered_row_count.saturating_sub(2);
-                let replaced = self.rendered_row_count - splice_start;
-                self.list_state.splice(splice_start..self.rendered_row_count, replaced + delta);
+                // Measured again, not replaced: a reader in one of them keeps their line.
+                self.list_state.remeasure_items(self.rendered_row_count.saturating_sub(2)..self.rendered_row_count);
+                self.list_state.splice(self.rendered_row_count..self.rendered_row_count, delta);
                 let keys: Vec<String> = (self.rendered_row_count..new_len)
                     .filter_map(|ix| self.store.timeline_row(ix).map(|row| row.row_key().to_owned()))
                     .collect();
@@ -322,8 +329,7 @@ impl SessionView {
         } else if new_len > 0 {
             // The last two rows may have changed height: the live one, and the one above a
             // turn-end row (a late tool result lands there after the turn's own end).
-            let start = new_len.saturating_sub(2);
-            self.list_state.splice(start..new_len, new_len - start);
+            self.list_state.remeasure_items(new_len.saturating_sub(2)..new_len);
         }
         if self.store.scroll_mode == ScrollMode::PinnedBottom && new_len > 0 {
             self.list_state.scroll_to_end();
@@ -617,13 +623,10 @@ const MAX_MARKDOWN_CACHE: usize = 256;
 pub(super) fn cached_markdown_entity(
     cache: &mut HashMap<(u64, usize, u64), Entity<TextViewState>>,
     order: &mut VecDeque<(u64, usize, u64)>,
-    block_id: u64,
-    chunk_index: usize,
-    hash: u64,
+    key: (u64, usize, u64),
     text: &str,
     cx: &mut Context<SessionView>,
 ) -> Entity<TextViewState> {
-    let key = (block_id, chunk_index, hash);
     if let Some(existing) = cache.get(&key) {
         return existing.clone();
     }
@@ -647,7 +650,7 @@ impl Focusable for SessionView {
 }
 
 impl Render for SessionView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = crate::settings::color("background");
         let fg = crate::settings::color("foreground");
         let space = crate::fork::look::space_of(self.window_handle.window_id(), &self.store.session_id);
@@ -668,6 +671,7 @@ impl Render for SessionView {
             self.list_state.remeasure();
         }
 
+        self.find_follows(window);
         let body: AnyElement = match self.store.active_tab {
             SessionTab::Chat if self.store.timeline_len() == 0 => {
                 self.render_empty_chat().map_or_else(|| div().into_any_element(), |el| el.into_any_element())
@@ -708,6 +712,7 @@ impl Render for SessionView {
                                 .child("↓ Jump to latest"),
                         )
                     })
+                    .children(self.render_find(cx))
                     .into_any_element()
             }
             SessionTab::Plan => self.render_plan_tab().into_any_element(),
@@ -717,11 +722,13 @@ impl Render for SessionView {
         div()
             .id(ElementId::Name(format!("astrolabe-session-{}", self.store.session_id).into()))
             .track_focus(&self.focus_handle)
-            // Esc closes an open chip menu wherever focus sits in the pane (a chip click can
+            // Esc closes an open chip menu, else Find, wherever focus sits in the pane (a chip click can
             // leave focus on the pane root, outside the composer's own key handler).
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" && this.open_menu.is_some() {
-                    this.open_menu = None;
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key != "escape" {
+                    return;
+                }
+                if this.open_menu.take().is_some() || (this.finding() && this.close_find(window, cx)) {
                     cx.stop_propagation();
                     cx.notify();
                 }

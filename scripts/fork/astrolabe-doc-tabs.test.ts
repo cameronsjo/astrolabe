@@ -41,8 +41,9 @@ async function pane(tabs: string[], active: number, layout: string, working: any
   const source = inlineTokens(await readFile(new URL("main.js", mods), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
   const revealed: number[] = [], hints: string[] = [], drew: string[] = [];
+  const icons = new Function("svg", `${inlineTokens(await readFile(new URL("icons.js", mods), "utf8")).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "")}; return { icon, spot };`)(() => el("svg"));
   const env = {
-    View: class {}, div: () => el("div"), svg: () => el("svg"), h_flex: () => el("h_flex"), v_flex: () => el("v_flex"),
+    View: class {}, div: () => el("div"), svg: () => el("svg"), ...icons, h_flex: () => el("h_flex"), v_flex: () => el("v_flex"),
     Popover: { new: (id: string) => el("Popover", id) }, Editor: { new: () => el("Editor") }, EditorState: {},
     TextView: { markdown: (id: string) => el("TextView", id) }, Input: { new: () => el("Input") },
     InputState: { new: () => ({ on() {}, set_placeholder(text: string) { hints.push(text); } }) }, ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => { revealed.push(i); } }) },
@@ -52,6 +53,7 @@ async function pane(tabs: string[], active: number, layout: string, working: any
     ...(await import(new URL("look.js", mods).href)), ...(await import(new URL("phrases.js", mods).href)), ...(await import(new URL("fold.js", mods).href)), ...(await import(new URL("picks.js", mods).href)), shared: () => null, setShared() {},
     mermaidSvg: async (source: string) => { drew.push(source); return "<svg/>"; },
     Picker: class { start() {} focus() {} },
+    Find: class { hear() { return false; } changed() {} area(shown: any) { return shown; } mark(view: any) { return view; } },
     OtherTabs: (await loadMarks({ div: () => el("div") })).OtherTabs,
   };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
@@ -143,18 +145,28 @@ test("astrolabe-doc: the zoom levels are in the second row in Read, in every wid
     Object.assign(view, { folded: { shown: 40, total: 200, level: 3 }, level: 3 });
     expect(find("doc-fold")!.at(-1)!.kids[0]).toStartWith("40 of 200");
     expect(Boolean(find("doc-picks-claude"))).toBe(true);
+    // The menu beside it: the models with the one in use marked, and Pick again only once there are picks.
+    const rows = () => { const pop: any[] = []; (function walk(n: any) { if (!n || typeof n !== "object") return; if (n.kind === "Popover" && n.key === "doc-picks-pop") pop.push(n); for (const k of n.kids ?? []) walk(k); })(bar()); return pop[0].kids.at(-1).kids.map((k: any) => k.key); };
+    const models = ["haiku", "sonnet", "opus"].map((m) => `doc-picks-model-${m}`);
+    expect(rows(), layout).toEqual(models);
+    view.using = { by: "opus", get: () => undefined, has: () => true };
+    expect(rows(), layout).toEqual([...models, "doc-picks-rule", "doc-picks-again-item"]);
+    expect(find("doc-picks-claude")!.at(-1)!.calls.find(([c]) => c === "tooltip")![1][0]).toStartWith("Opus picked");
+    expect(find("doc-picks-again")).toBeNull();
+    view.uncovered = true;
+    expect(Boolean(find("doc-picks-again")), layout).toBe(true);
     Object.assign(view, { mode: "Edit", editor: {}, folded: null });
     expect([find("doc-levels"), find("doc-fold"), find("doc-picks-claude")]).toEqual([null, null, null]);
   }
 });
 
-test("astrolabe-doc: word colors and stock phrases show only at Full", async () => {
+test("astrolabe-doc: word colors show at every level, stock phrases only at Full", async () => {
   const { view } = await pane(["/r/a.md"], 0, "wide"), look = view.look();
   view.look = () => ({ ...look, words: true, kinds: ["verb"], stock: true });
   const drawn = () => trail(view.reader({ ansi1: "#f00", ansi4: "#00f" }), "doc-text")!.at(-1)!.calls.map((c: any[]) => c[0]).filter((n: string) => n === "word_color" || n === "mark_phrases");
   expect(new Set(drawn())).toEqual(new Set(["word_color", "mark_phrases"]));
   view.folded = { shown: 40, total: 200, level: 2 };
-  expect(drawn()).toEqual([]);
+  expect(drawn()).toEqual(["word_color"]);
 });
 
 // FORK(page-track)

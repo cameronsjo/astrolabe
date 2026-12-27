@@ -89,8 +89,12 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
 
 ## Taking things away
 
-- If it can be put back, do it at once and offer Undo for 8 seconds. Don't ask first.
-- If it tells someone else (clearing a review item tells its session), wait those 8 seconds before
+- If it can be put back, do it at once and offer Undo on its notice for 20 seconds. Don't ask first.
+  Then the sidebar's foot keeps the last one for 10 minutes: "Removed lab · Undo". A mod offers its own
+  with `setShared("astrolabe.undo", { label, action, until })`, and adds its command to `UNDOES` in
+  `astrolabe-agents/undo.js`. That command checks its own argument.
+- If there is nothing to put back (a terminal nobody typed in), just do it with no notice.
+- If it tells someone else (clearing a review item tells its session), wait 8 seconds before
   sending. Keep the wait in a background copy, so closing the pane doesn't lose it. Never delay an approval.
 - If it can't be put back, ask in place, name the thing, and put the verb on both buttons
   ("End it", "Keep it"). Never "Confirm".
@@ -133,6 +137,21 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
   back is no new work.) A Return on a row or a menu that goes to a terminal is never typed there, held or doubled.
 - The menu is a second way in, so nothing is only there. Web pages keep the Mac's own menu, and a terminal
   program that asked for right-clicks still gets them.
+
+## Find
+
+- ⌘F opens Find in the focused pane, and so does "Find…" in the menu over its text. The bar is `find.js`'s
+  (canonical in `astrolabe-doc`, a byte-for-byte copy in each other mod that uses it): don't draw another. Having the
+  file is what makes a pane take ⌘F, so a mod that doesn't use it doesn't ship it.
+- It sits at the top right of the text it searches, over it, so nothing moves. It says which place it is at and
+  how many there are ("2 / 7"), or "No matches".
+- Typing goes to the first place on screen or below. Return goes to the next, ⇧Return to the one before, round the
+  ends. Escape closes it and the keyboard goes back to the pane. ⌘F again picks the words, to type others.
+- What is found is what is drawn: a link's address or a heading's `#` is not. Case never matters.
+- In a pane that shows one file of many, such as Files and Diff, it searches the open one.
+- In a Chat it searches your messages and the agent's, not its steps. The app draws that bar itself
+  (`astrolabe_session/view/find.rs`): keep the two alike. With nothing on screen or below, it goes to the nearest above.
+- A pane whose mod has no `find.js` doesn't take ⌘F.
 
 ## The keyboard
 

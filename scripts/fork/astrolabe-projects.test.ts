@@ -278,17 +278,20 @@ test("astrolabe-projects: a remove is undone from its toast, and a failed write 
   const first = text;
   let fails: string[] = [];
   const toasts: any[] = [];
-  const Home = new Function("remove", "restore", "readTextFile", "writeTextFile", "notify", "clip", "UNDO_MS", "STAYS_MS", `return class { removed = new Map(); order = []; path = "p"; ${methods} };`)(
+  let foot: any = null; // the sidebar's Undo line
+  const Home = new Function("remove", "restore", "readTextFile", "writeTextFile", "notify", "clip", "UNDO_MS", "STAYS_MS", "UNDO_KEY", "UNDO_FOR", "shared", "setShared", `return class { removed = new Map(); order = []; path = "p"; ${methods} };`)(
     P.remove, P.restore, async () => text,
     async (_p: string, next: string, was: string) => { expect(was).toBe(text); const e = fails.shift(); if (e) throw new Error(e); text = next; },
-    (n: any) => toasts.push(n), (s: string) => s, 8000, 86_400_000);
+    (n: any) => toasts.push(n), (s: string) => s, 20_000, 86_400_000, "astrolabe.undo", 600_000, () => foot, (_k: string, v: any) => { foot = v; });
   const v = new Home();
   // The file changed in between: read again, once.
   fails = ["file changed"];
   await v.removeNamed("lab");
   expect(JSON.parse(text).projects.map((p: any) => p.name)).toEqual(["a"]);
-  expect(toasts.pop()).toEqual({ title: "Removed lab", body: "Click to put it back in the list.", level: "success", timeout: 8000, verb: "Undo", action: { name: "astrolabe-projects.restore:lab" } });
+  expect(toasts.pop()).toEqual({ title: "Removed lab", body: "Click to put it back in the list.", level: "success", timeout: 20_000, verb: "Undo", action: { name: "astrolabe-projects.restore:lab" } });
+  expect(foot).toMatchObject({ label: "Removed lab", action: "astrolabe-projects.restore:lab" });
   await v.restoreNamed("lab");
+  expect(foot).toBeNull();
   expect(JSON.parse(text)).toEqual(JSON.parse(first));
   // A second click puts nothing back twice.
   await v.restoreNamed("lab");
@@ -405,7 +408,7 @@ async function harness(over: Record<string, unknown> = {}) {
   };
   const source = inlineTokens(await readFile(here("main.js"), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1");
   const mod = new Function("View", "div", "v_flex", "h_flex", ...Object.keys(env), `${source}; return { ${MAIN_NAMES.join(", ")} };`)(class {}, () => el, () => el, () => el, ...Object.values(env));
-  const background = () => Object.assign(new mod.Projects(), { role: "background", adding: false, homeDir: "/h", dir: "/h/app/astrolabe", path: "/h/app/astrolabe/projects.json", parsed: null, problem: null, sent: null, started: 0, noTabTicks: 0, pending: null });
+  const background = () => Object.assign(new mod.Projects(), { role: "background", adding: false, homeDir: "/h", dir: "/h/app/astrolabe", path: "/h/app/astrolabe/projects.json", parsed: null, problem: null, sent: null, started: 0, noTabTicks: 0, held: null, pending: null });
   const block = () => Object.assign(new mod.Projects(), { role: "block", adding: false });
   const cx = { timer: { after: (_ms: number, f: () => void) => f(), every: () => {} }, spawn: () => {}, notify: () => {} };
   // The band's gradient layer: `window` in main.js is herdr's, the painter is the global one.
@@ -451,12 +454,8 @@ test("astrolabe-projects: the stack switches on the noTab predicate, skips loadi
   lay = astro("first-open");
   v.stackTick();
   expect(h.calls.length).toBe(1);
-  // A tab while the launch's home view is held (CAM-2799): home stays.
+  // Launch never holds Home: a tab, and the tabs show at once, before any focus.
   sp = [sp_("s1", "/x", ["t1"])];
-  v.stackTick();
-  expect(h.calls.length).toBe(1);
-  // The person picks a pane: main at once, and it stays main.
-  foc = { space: "s1", tab: "t1", pane: "p1" };
   v.stackTick();
   expect(h.calls.at(-1)).toEqual(["layout.select", { stack: "work-main", child: "main" }]);
   lay = astro("main");
@@ -1641,26 +1640,25 @@ test("home: closing its tab shows the tabs and keeps it off the row until Home i
   expect([h.calls.at(-1), h.store[CLOSED]]).toEqual([["layout.select", { stack: "work-main", child: "first-open" }], false]);
 });
 
-test("home: launch holds only on the astrolabe layout, waits for a focus, and Home holds at the next one", async () => {
-  let lay: any = astro("main", "menu");
+test("home: launch shows the tabs, not Home, keeps a closed Home closed, and Home holds at the next focus", async () => {
+  let lay: any = astro("main");
   let foc: any = null;
   const sp = [sp_("s1", "/x", ["t1"])];
-  const h = await harness({ layout: () => lay, spaces: () => sp, focused: () => foc });
-  const v = h.background();
-  // Started on another layout: never held, so switching to astrolabe later shows the tabs.
-  v.stackTick();
-  expect(v.held).toBeNull();
+  const h = await harness({ layout: () => lay, spaces: () => sp, focused: () => foc, props: () => ({ background: true }) });
+  // Quit with Home in front, started again: the tabs come back, with or without a focus.
+  const CLOSED = "astrolabe-projects.home_closed";
+  h.store[CLOSED] = true;
+  const w: any = new h.mod.Projects();
+  w.init({}, h.cx); // the real start, with its first wait still running
   lay = astro("first-open");
-  v.stackTick();
-  expect(h.calls.at(-1)).toEqual(["layout.select", { stack: "work-main", child: "main" }]);
-  // A fresh launch on astrolabe with no focus yet: holds (home shows) and takes the first focus.
-  const w = h.background();
-  lay = astro("main");
   w.stackTick();
-  expect(w.held).toBeUndefined();
+  expect(h.calls.at(-1)).toEqual(["layout.select", { stack: "work-main", child: "main" }]);
+  expect(h.store[CLOSED]).toBe(true);
+  lay = astro("main");
+  const n = h.calls.length;
   foc = { space: "s1", tab: "t1", pane: "p1" };
   w.stackTick();
-  expect(w.held).toBe("pane/p1");
+  expect([w.held, h.calls.length]).toEqual([null, n]);
   // Home while the palette has the keyboard (no focus): held at the next focus, not released by it.
   await w.command("main");
   foc = null;

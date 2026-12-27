@@ -1675,7 +1675,8 @@ impl AppWindow {
     /// painted by the window after the bar's mod, into the spot the bar's
     /// `nativeView("address", id)` reports (`element::spot`, inside this
     /// header). The text comes from Herdr's own record (`page_url`) and goes
-    /// only to the screen: `address::painted_text` gives the host while a
+    /// to the screen, and to the bar's own mod when the person opens the box
+    /// (`address::for_bar`): `address::painted_text` gives the host while a
     /// shot renders. None for a pane whose block isn't this window's browser.
     pub(super) fn fork_header_address(&self, n: &Node) -> Option<AnyElement> {
         let b = n.content().and_then(block::block_ref)?;
@@ -1684,6 +1685,7 @@ impl AppWindow {
         }
         let url = self.fork.browsers.page_url(b.browser).filter(|u| !u.is_empty())?;
         let browser = b.browser.to_owned();
+        crate::browser::address::in_header(&browser, &url);
         // Accessibility clients get the host alone (CAM-2562), never the
         // whole address the canvas paints.
         let label = crate::browser::address::a11y_host_label(&url);
@@ -1697,7 +1699,12 @@ impl AppWindow {
                 .child(
                     canvas(|_, _, _| {}, move |header, _, window, cx| {
                         if let Some(spot) = crate::browser::element::spot(crate::browser::element::Kind::Address, &browser, header) {
+                            crate::browser::address::box_closed(&browser);
                             paint_address(&browser, &url, spot, window, cx);
+                        } else if crate::browser::address::cover_box() {
+                            // A shot goes to any control client: the open box, which holds the whole address, is not in it.
+                            // Opaque, whatever the theme's background is: the box is drawn below.
+                            window.paint_quad(gpui::fill(header, Hsla { a: 1.0, ..c("background") }));
                         }
                     })
                     .absolute()
@@ -2503,6 +2510,19 @@ mod window_tests {
         for unlabelled in [".aria_value(", ".aria_description(", ".accessibility_id(", ".aria_placeholder("] {
             assert!(!body.contains(unlabelled), "{unlabelled} would publish more than the host");
         }
+    }
+
+    /// A shot covers an open address box, with nothing showing through.
+    #[test]
+    fn a_shot_covers_the_open_box_with_an_opaque_header() {
+        let source = include_str!("fork_browser.rs").replace("\r\n", "\n");
+        let start = source.find("fn fork_header_address(").unwrap();
+        let body = &source[start..start + source[start..].find("\n    }\n").unwrap()];
+        let at = |s: &str| body.find(s).unwrap_or_else(|| panic!("{s}"));
+        let (spot, closed, painted) = (at("if let Some(spot)"), at("address::box_closed(&browser)"), at("paint_address("));
+        let (covers, quad) = (at("} else if crate::browser::address::cover_box()"), at("fill(header, Hsla { a: 1.0,"));
+        assert!(spot < closed && closed < painted && painted < covers && covers < quad);
+        assert!(at(".child(\n") < spot, "drawn by the header's own element, after the bar");
     }
 
     /// `Browsers::page_url` hands out a page's whole url, so its callers are

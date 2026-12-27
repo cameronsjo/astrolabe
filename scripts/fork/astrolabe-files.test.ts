@@ -74,6 +74,7 @@ const LOOK = { needs: "#fc0", needs_fill: "#fc1", needs_ink: "#100", hue1: "#d79
 
 // The whole mod on stand-ins that keep what is drawn: every text, and each click by its element id.
 const THEMES: { now: any } = { now: null };
+let layoutName: string | null = null;
 async function pane(theme: any, answers: (args: string[]) => string = () => "", terminal: string | null = "p1") {
   const source = (await inlineForkImports(await readFile(new URL("main.js", dir), "utf8"), dir)).replace(/^import .*;.*$/gm, "").replace("export default class", "class");
   const words: string[] = [], ids: string[] = [], clicks = new Map<string, any>(), ran: any[] = [], git: string[][] = [], dirs: string[] = [], marked: any[] = [], scrolled: number[] = [], copied: string[] = [];
@@ -103,7 +104,7 @@ async function pane(theme: any, answers: (args: string[]) => string = () => "", 
       return { code: 0, stdout: answers(rest), stderr: "" };
     },
     readTextFile: async () => "one\ntwo\n", theme: () => THEMES.now ?? theme, settings: () => ({ zoom: 1 }), window: () => ({ active: true, platform: "macos" }), props: () => (pinned ? { bare: true, folder: "/r", ...at } : { bare: true }),
-    run: (c: string, a: any) => ran.push([c, a]), shared: () => null, setShared: () => null, now: Date.now, copyId: () => 1, nextCommand: () => new Promise(() => {}),
+    run: (c: string, a: any) => ran.push([c, a]), shared: (k: string) => (k === "layout" ? layoutName : null), setShared: () => null, now: Date.now, copyId: () => 1, nextCommand: () => new Promise(() => {}),
   };
   const Files = new Function(...Object.keys(env), `${source}; return Files;`)(...Object.values(env));
   const view = new Files();
@@ -314,6 +315,39 @@ test("files rows: the menu says what a file or a folder can do here, in the guid
   p.view.list.hear(`row-pick:${run.at(-1)}01`, p.cx);
   expect(p.ran).toEqual([]);
   expect(p.view.list.hear("stop:1", p.cx)).toBe(false);
+});
+
+test("files: Open on a Markdown file goes to Doc on the astrolabe layout, and to the plain viewer on another", async () => {
+  try {
+    for (const [layout, mod] of [["astrolabe", "astrolabe-doc"], ["main", "markdown"]]) {
+      layoutName = layout;
+      for (const theme of [{ ...THEME, ...LOOK }, THEME]) {
+        const p = await pane(theme, answers);
+        p.view.show("docs/a.md", p.cx); await p.settle(); p.draw(); await p.settle(); p.draw();
+        p.ran.length = 0;
+        p.clicks.get("files-open-markdown")({}, p.cx);
+        expect(p.ran).toEqual([["pane.split", { direction: "right", mod, props: { file: "/r/docs/a.md", on: null } }]]);
+      }
+    }
+    // A layout terminal can't split, so it is a tab.
+    const p = await pane({ ...THEME, ...LOOK }, answers);
+    focusedOn = { tab: "t1", pane: null, terminal: "1", space: "s1" };
+    p.view.list.at = "a.md"; p.view.list.show(false); p.ran.length = 0;
+    p.view.show("a.md", p.cx); await p.settle(); p.draw(); await p.settle(); p.draw();
+    p.clicks.get("files-open-markdown")({}, p.cx);
+    expect(p.ran).toEqual([["tab.new", { mod: "markdown", props: { file: "/r/a.md", on: null } }]]);
+  } finally { layoutName = null; focusedOn = null; }
+});
+
+test("files: the settings lines at the top of a Markdown file are drawn as code, never as a heading", async () => {
+  const source = (await readFile(new URL("filerows.js", dir), "utf8")).match(/const FRONT = .*;\nexport function withFrontMatter[\s\S]*?\n}/)![0].replace("export ", "");
+  const drawn = new Function(`${source}; return withFrontMatter;`)() as (text: string) => string;
+  expect(drawn("---\nname: a\ndescription: b\n---\n\n# Title\n")).toBe("```yaml\nname: a\ndescription: b\n```\n\n# Title\n");
+  expect(drawn("---\r\nname: a\r\n---\r\ntext")).toBe("```yaml\nname: a\n```\r\ntext");
+  expect(drawn("---\nnote: ```x```\n---")).toBe("````yaml\nnote: ```x```\n````");
+  expect(drawn("\uFEFF---\nLast updated: today\ntags:\n  - a\n\nid: 1\n---\n")).toBe("```yaml\nLast updated: today\ntags:\n  - a\n\nid: 1\n```\n");
+  expect(drawn("---\n# who\nname: a\n---\n")).toBe("```yaml\n# who\nname: a\n```\n");
+  for (const plain of ["---\n\n# Release 2\n\nNote: breaking\n\n---\n\nrest", "---\n---\n\n# T\n\nwarning: x\n\n---", "---\n## Part one: a\n\nwords\n\n---\nmore", "---\n#tag\ntext\n---\n", "# Title\n\n---\nname: a\n---\n", "---\n\nJust words\n\n---\nmore", "---\nname: never closed\n", ""]) expect(drawn(plain)).toBe(plain);
 });
 
 test("files rows: a path goes to the terminal used last, never to a guess between two", async () => {

@@ -1,9 +1,11 @@
 // FORK(text-menu): the right-click menu and the keys of the Diff pane: the open file's lines, and the menu of
-// the files beside them and of the pull request (rowkeys.js). A line is "<rowsGen>:<index>", as its list names it, a file "file:<path>".
+// the files beside them and of the pull request (rowkeys.js), and Find in those lines (find.js). A line is "<rowsGen>:<index>", as its list names it, a file "file:<path>".
 
-import { VirtualListScrollHandle } from "gpui-base";
+import { div } from "gpui-kit";
+import { ScrollHandle, VirtualListScrollHandle } from "gpui-base";
 import { run } from "herdr";
 import { githubUrl } from "./review.js";
+import { Find, WIDE } from "./find.js";
 import { LINE, copy, item, open, rows } from "./rowkeys.js";
 
 const FILE = "file:";
@@ -48,7 +50,40 @@ export function diffKeys(view, cx) {
   view.lineScroll = VirtualListScrollHandle.new();
   view.list = rows(cx, (id) => (id === PR ? prItems(view) : id.startsWith(FILE) ? fileItems(view, id.slice(FILE.length)) : lineItems(view, id)),
     { moved: (id) => view.lineScroll.scroll_to_item(Number(id.split(":")[1]), "center") });
-  return (text, cx) => view.list.hear(text, cx);
+  view.find = findLines(view);
+  return (text, cx) => view.find.hear(text, cx) || view.list.hear(text, cx);
+}
+
+// FORK(find): in the open file's lines, as they are drawn.
+function findLines(view) {
+  view.sideScroll = ScrollHandle.new();
+  let texts = { lines: [] };
+  const lines = () => (texts.rows === view.rows ? texts : (texts = { rows: view.rows, of: view.open, lines: view.rows.map((row) => row.text) }));
+  return new Find({
+    can: () => view.rows.length > 0, lines, back: () => view.handle.focus(),
+    top: () => Math.ceil(view.lineScroll.offset().y / (view.lineScroll.content_size().height / view.rows.length)) * WIDE,
+    go: (at) => {
+      const line = Math.floor(at / WIDE);
+      view.lineScroll.scroll_to_item(line, "center");
+      view.found = { line, column: at % WIDE };
+      view.sideways = true;
+    },
+  });
+}
+
+// A line's text, with the words found marked.
+export function lineText(view, text, i, t) {
+  const pieces = view.find.pieces(i, t);
+  return pieces ? div().flex().children(pieces.map(([part, color]) => div().flex_none().when(Boolean(color), (e) => e.bg(color)).child(part))) : text;
+}
+
+// The box that scrolls sideways, on `wide`, what is in it. A box with nothing in it stands where the place found
+// is and to its right, where the bar would lie over it, so scrolling to that box shows it. left(place): how far from the left it is, at a guess.
+export function sideways(view, el, wide, left) {
+  const at = view.find.shown ? view.found : null;
+  if (view.sideways) { view.sideways = false; if (at) view.sideScroll.scroll_to_item(1); }
+  return el.track_scroll(view.sideScroll).child(wide)
+    .when(Boolean(at), (e) => e.child(div().absolute().top(0).left(Math.max(0, left(at) - 60)).w(440).h(1)));
 }
 
 // In every render, first: the lines the keys go over are the ones a note can be on.

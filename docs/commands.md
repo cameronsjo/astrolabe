@@ -75,12 +75,13 @@ Make a tab in a space (default: the caller's space when run via `herdr-app do` f
 
 ## `tab.close`
 
-Close a tab and end its terminals. Closed by the person (a key, a click, a menu) without confirmed: true, the tab is held instead: its terminals keep running for `hold_close_s` (default 10 minutes) and `held.reopen` brings it back; then they end. Agents and scripts, and any close passing confirmed: true, end them now.
+Close a tab; end its terminals. Closed by the person (a key, a click, a menu) without confirmed: true, the tab is held instead: its terminals keep running for `hold_close_s` (default 10 minutes) and `held.reopen` brings it back; then they end. `quiet: true` holds it with no notice. Agents and scripts, and any close passing confirmed: true, end them now.
 
 | Argument | Required |
 |---|---|
 | `id` | no |
 | `confirmed` | no |
+| `quiet` | no |
 
 ## `tab.rename`
 
@@ -103,7 +104,7 @@ Move a tab (the active one if no id) to a position in its space (1 = first), or 
 
 ## `tab.move_to_space`
 
-Move a tab (the active one if no id) with its panes and terminals to another space on the same machine, at a position (1 = first; default: last). Moving a space's last tab takes the space away; its terminals keep running. A shown tab stays shown.
+Move a tab to another space. Moves a tab (the active one if no id) with its panes and terminals to another space on the same machine, at a position (1 = first; default: last). Moving a space's last tab takes the space away; its terminals keep running. A shown tab stays shown.
 
 | Argument | Required |
 |---|---|
@@ -122,7 +123,7 @@ Move every tab of a space (default: the shown one) to the end of another space o
 
 ## `tab.arrange`
 
-Put every pane of a tab (the shown one if no id) in one row of equal widths, in their current order. `how` is "side-by-side". Refused for a tab with a stacked group; the zoom is cleared; focus and pane ids stay.
+Arrange a tab's panes. Puts every pane of a tab (the shown one if no id) in one row of equal widths, in their current order. `how` is "side-by-side". Refused for a tab with a stacked group; the zoom is cleared; focus and pane ids stay.
 
 | Argument | Required |
 |---|---|
@@ -140,7 +141,7 @@ Flip to Chat or back. Its terminal and its native Astrolabe session view (`astro
 
 ## `session.start`
 
-Start a new local Astrolabe relay session (`claude-code`, `pi`, `codex` or `acp`) in `folder` and open it in a new Chat (`astrolabe-session`) tab. Palette-only: refused on the control socket and from other mods.
+Start a Chat in a folder. Starts a new local Astrolabe relay session (`claude-code`, `pi`, `codex` or `acp`) in a new Chat (`astrolabe-session`) tab. `allow_folder` is the key of the app's own "Allow chats in ...?" question, sent when the person allows it. Palette-only: refused on the control socket and from other mods.
 
 | Argument | Required |
 |---|---|
@@ -150,6 +151,7 @@ Start a new local Astrolabe relay session (`claude-code`, `pi`, `codex` or `acp`
 | `permission_mode` | no |
 | `preset` | no |
 | `space_id` | no |
+| `allow_folder` | no |
 
 ## `pane.split`
 
@@ -647,6 +649,16 @@ Open the app's right-click menu for a row of a mod's pane. A mod calls it throug
 | `token` | no |
 | `row` | no |
 
+## `pane.atmosphere`
+
+Glass atmosphere over a pane. Draws a pass-through particle overlay ("embers", "shimmer", "frost", "snow" or "off") over `pane` (default: the caller's or focused one, or "all" with "off") for `seconds` (0.5 to 120). Sweeps clear when you type or leave the window, and skips animation with Reduce motion on.
+
+| Argument | Required |
+|---|---|
+| `preset` | yes |
+| `pane` | no |
+| `seconds` | no |
+
 ## `terminal.peek`
 
 Peek at a running terminal over the tab, with keep-as-tab and close controls.
@@ -987,7 +999,7 @@ Post a system notification as Herdr. A later one with the same tag (1 to 64 lett
 
 ## `app.withdraw_notification`
 
-Take down the system notification app.notify posted with this tag.
+Withdraw a notification. Takes down the system notification app.notify posted with this tag.
 
 | Argument | Required |
 |---|---|

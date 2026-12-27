@@ -448,8 +448,9 @@ impl SessionView {
                     if ev.keystroke.key == "escape" && this.open_menu.is_some() {
                         // Esc closes an open chip menu before it interrupts the agent.
                         this.open_menu = None;
+                        cx.stop_propagation();
                         cx.notify();
-                    } else if ev.keystroke.key == "escape" && this.store.is_busy() {
+                    } else if ev.keystroke.key == "escape" && !this.finding() && this.store.is_busy() {
                         this.send_interrupt(cx);
                     }
                 }))

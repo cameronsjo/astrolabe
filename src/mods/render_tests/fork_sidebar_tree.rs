@@ -152,6 +152,58 @@ fn the_sidebar_tree_draws_projects_tab_groups_and_agents(cx: &mut TestAppContext
     assert!(!tree.contains("outside-agents"), "{tree}");
 }
 
+/// FORK(terminal-rows): a plain shell in a tab of its own has one row: under the agent that opened it, or
+/// under Terminals when that agent has no row. One beside an agent stands under it too.
+#[gpui::test]
+fn a_plain_terminal_stands_under_its_agent_or_under_terminals(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let (staged, mut values) = tree_fixture("[]", 268, None);
+    let zsh = json!({"key":"shell","name":"zsh","icon":null,"tint":true,"agent":false,"shell":true});
+    for terminal in values.get_mut("terminals").unwrap().as_array_mut().unwrap() {
+        if terminal["address"] == "z1" {
+            terminal["program"] = zsh.clone();
+            terminal["parent"] = json!("c1"); // the agent that opened it
+        }
+    }
+    values.get_mut("panes").unwrap().as_array_mut().unwrap().push(json!({"pane":"p-z1","terminal":"z1","tab":"empty","title":"zsh","cwd":"/fixture/work/api","branch":null,"status":null,"app":null,"program":zsh,"focused":false,"zoomed":false}));
+    let mut beside = values["terminals"].as_array().unwrap().iter().find(|x| x["address"] == "z1").unwrap().clone();
+    beside["address"] = json!("z2");
+    beside["parent"] = json!(null);
+    beside["argv"] = json!(["bun", "dev"]);
+    beside["program"] = json!(null);
+    values.get_mut("terminals").unwrap().as_array_mut().unwrap().push(beside);
+    let c1_tab = values["agents"].as_array().unwrap().iter().find(|a| a["address"] == "c1").unwrap()["tab"].clone();
+    values.get_mut("panes").unwrap().as_array_mut().unwrap().push(json!({"pane":"p-z2","terminal":"z2","tab":c1_tab.clone(),"title":"bun","cwd":"/fixture/work","branch":null,"status":null,"app":null,"program":null,"focused":false,"zoomed":false}));
+    let nested = describe_with_values(cx, &staged, "", values.clone(), None).unwrap();
+    assert!(at(&nested, "ag-c1") < at(&nested, "term-empty") && at(&nested, "term-empty") < at(&nested, "beside-z2"), "{nested}");
+    assert!(node(&nested, "terms-c1").contains("\"2\"") && node(&nested, "beside-z2").contains("bun dev") && node(&nested, "beside-z2").lines().next().unwrap().contains(".pl[Number(32.0)]"), "{nested}");
+    assert!(node(&nested, "ag-list").contains("\"term-empty\"") && !nested.contains("run-terminals") && !nested.contains("sub-z"), "{nested}");
+
+    // The tab's only agent, crashed, keeps its row and its terminals.
+    let mut crashed = values.clone();
+    crashed.get_mut("agents").unwrap().as_array_mut().unwrap().retain(|a| a["tab"] != c1_tab);
+    // `outside` is spliced into the scene's script, so this sets the shared trouble after it.
+    let trouble = json!({"crashed":{"c1":{"pane":"p-c1","terminal":"c1","space":"s1","tab":c1_tab,"name":"c1"}}});
+    let (troubled, _) = tree_fixture(&format!("[]); setShared('astrolabe.trouble', {trouble}"), 268, None);
+    let kept = describe_with_values(cx, &troubled, "", crashed, None).unwrap();
+    assert!(at(&kept, "ag-c1") < at(&kept, "term-empty") && at(&kept, "term-empty") < at(&kept, "beside-z2"), "{kept}");
+
+    // Its agent gone, the tab's row is at the sidebar's foot.
+    for terminal in values.get_mut("terminals").unwrap().as_array_mut().unwrap() {
+        if terminal["address"] == "z1" {
+            terminal["parent"] = json!("gone");
+        }
+    }
+    let tree = describe_with_values(cx, &staged, "", values, None).unwrap();
+    assert!(at(&tree, "ag-o1") < at(&tree, "run-terminals") && at(&tree, "run-terminals") < at(&tree, "term-empty"), "{tree}");
+    // Their list stands beside the scrolling tree, not in it, so a long one never hides it.
+    assert!(node(&tree, "id[Str(\"terminals\")").contains("\"term-empty\"") && !node(&tree, "ag-list").contains("\"term-empty\""), "{tree}");
+    let row = node(&tree, "term-empty");
+    assert!(row.contains("\"Empty\"") && row.contains("Work · ~/work/api"), "{row}");
+    // Not a name row under its project, nor a helper with no parent.
+    assert!(!tree.contains("grp-empty") && !tree.contains("fold-c1") && !tree.contains("sub-z1") && !tree.contains("\"strays\""), "{tree}");
+}
+
 #[gpui::test]
 fn the_sidebar_tree_marks_the_shown_tab_and_lists_elsewhere_last(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);

@@ -19,9 +19,9 @@ async function lookModule(env: Record<string, unknown>) {
 }
 // diffrows.js on rowkeys.js, on the same stand-ins too.
 async function rowsModule(env: Record<string, unknown>) {
-  const [keys, own] = await Promise.all(["rowkeys.js", "diffrows.js"].map(async (f) => inlineTokens(await readFile(new URL(f, dir), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "")));
-  const all: Record<string, unknown> = { ...env, rowSpot: env.div, copyId: () => 1, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
-  return new Function(...Object.keys(all), `${keys}\n${own}; return { diffKeys, fileRow, prRow, startRows };`)(...Object.values(all));
+  const [find, keys, own] = await Promise.all(["find.js", "rowkeys.js", "diffrows.js"].map(async (f) => inlineTokens(await readFile(new URL(f, dir), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "")));
+  const all: Record<string, unknown> = { ...env, rowSpot: env.div, copyId: () => 1, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ y: 0 }), content_size: () => ({ height: 100 }) }) }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
+  return new Function(...Object.keys(all), `const { Find, WIDE } = (() => { ${find}; return { Find, WIDE }; })();\n${keys}\n${own}; return { diffKeys, fileRow, lineText, prRow, sideways, startRows };`)(...Object.values(all));
 }
 const SHA_A = "a".repeat(40), SHA_B = "b".repeat(40), SHA_C = "c".repeat(40);
 
@@ -190,7 +190,7 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   expect(drawn).not.toMatch(/\bimport\s*\(|\b(?:run|exec|hc|fetch)\(/);
   // A row's menu and keys open a file beside, and nothing else.
   const rows = code(await readFile(new URL("diffrows.js", dir), "utf8"));
-  expect((rows.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.trim())).toEqual(['import { VirtualListScrollHandle } from "gpui-base";', 'import { run } from "herdr";', 'import { githubUrl } from "./review.js";', 'import { LINE, copy, item, open, rows } from "./rowkeys.js";']);
+  expect((rows.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.trim())).toEqual(['import { div } from "gpui-kit";', 'import { ScrollHandle, VirtualListScrollHandle } from "gpui-base";', 'import { run } from "herdr";', 'import { githubUrl } from "./review.js";', 'import { Find, WIDE } from "./find.js";', 'import { LINE, copy, item, open, rows } from "./rowkeys.js";']);
   expect([...rows.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1])).toEqual(["pane.split", "browser.open"]);
   expect(rows).not.toMatch(/\bimport\s*\(|\b(?:exec|hc|send|fetch|merge)\(/);
   expect(code(await readFile(new URL("stops.js", dir), "utf8"))).not.toMatch(/\bimport\b/);
@@ -248,11 +248,11 @@ async function pane(scene: Scene) {
   Object.assign(env, await lookModule(env), await rowsModule(env));
   const Diff = new Function(...Object.keys(env), `${source}; return Diff;`)(...Object.values(env));
   const view = new Diff();
-  (env.diffKeys as any)(view, { focus_handle: () => ({}) }); // some tests draw it without init()
+  const hears = (env.diffKeys as any)(view, { focus_handle: () => ({}) }); // some tests draw it without init()
   const tasks: Promise<unknown>[] = [];
-  const cx = { notify() {}, spawn: (f: (cx: any) => Promise<unknown>) => { tasks.push(f(cx)); }, stop_propagation() {}, focus_handle: () => ({ focus() {} }), timer: { every() {} } };
+  const cx = { notify() {}, spawn: (f: (cx: any) => Promise<unknown>) => { tasks.push(f(cx)); }, stop_propagation() {}, sleep: async () => {}, focus_handle: () => ({ focus() {} }), timer: { every() {} } };
   const settle = async () => { while (tasks.length) await tasks.shift(); };
-  return { view, cx, calls, settle, sharedState };
+  return { view, cx, calls, settle, sharedState, hears };
 }
 
 // A view already showing PR 212 whole, as a finished load leaves it.
@@ -1376,4 +1376,21 @@ test("astrolabe-diff: a line's menu and keys note, open and copy it, and old lin
   expect(copied.splice(3)).toEqual(["\tif x\t{", "a\\u{202e}b"]); // tabs as they are; what can't be seen, spelled out
   p.view.setLines(["@@ -1 +1 @@", "+x"]); press("copy");
   expect([copied.length, names(`${gen}:1`)]).toEqual([3, []]);
+});
+
+test("astrolabe-diff: ⌘F looks in the open file's lines, scrolls to one and marks it; other keys reach the lines", async () => {
+  const p = await pane({}); showing(p.view);
+  const went: any[] = []; p.view.lineScroll.scroll_to_item = (...a: any[]) => went.push(a);
+  const box: any = { text: "", on(k: string, f: any) { box[k] = f; }, value: () => box.text, focus() {} };
+  const hear = p.hears;
+  expect(hear(`find:${Date.now()}`, p.cx)).toBe(true); expect(p.view.find.shown).toBe(false); // no lines yet
+  p.view.open = "src/a.ts"; p.view.setLines(["@@ -1 +1 @@ total", "-let total = 1;", "+let sum = total + total;"]);
+  p.view.find.input = box; p.view.find.shown = true;
+  box.text = "TOTAL"; p.view.find.typed(p.cx); await p.settle();
+  expect([p.view.find.says(), went]).toEqual(["1 / 4", [[0, "center"]]]);
+  p.view.find.step(-1, p.cx);
+  expect([p.view.find.says(), went.at(-1), p.view.found]).toEqual(["4 / 4", [2, "center"], { line: 2, column: 18 }]);
+  expect(p.view.find.pieces(2, { accent: "#aa0000" }).map((x: any) => x[0])).toEqual(["let sum = ", "total", " + ", "total", ";"]);
+  p.view.render(p.cx);
+  expect([p.view.find.hear("row-down:1", p.cx), hear("row-down:1", p.cx)]).toEqual([false, true]);
 });

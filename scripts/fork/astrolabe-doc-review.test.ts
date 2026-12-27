@@ -43,7 +43,7 @@ async function open({ state = "open", kind = "plan", terminals = LIVE, store = n
   const world: any = { rows: [{ folder: id, id, state, kind, raisedMs: Date.now() - 4 * 60000 }], more: false, sent: [], refuse: null, reads: 0, scans: [] };
   const box = { text: "" };
   const env = {
-    div: el, v_flex: el, h_flex: el, Input: { new: el },
+    div: el, icon: (_t: any, name: string) => name, spot: (e: any) => e, v_flex: el, h_flex: el, Input: { new: el },
     InputState: { new: () => ({ on() {}, value: () => box.text, set_value: (v: string) => { box.text = v; } }) },
     terminals: () => terminals,
     reviewItems: async (dir: string, waiting: boolean) => { world.scans.push([dir, waiting]); return { rows: world.rows, more: world.more }; },

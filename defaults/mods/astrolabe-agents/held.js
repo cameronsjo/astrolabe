@@ -1,6 +1,6 @@
 // FORK(held-close): a line at the foot of the sidebar while closed spaces or tabs are held
-// (shared "fork.held", published by src/window/fork_held.rs): "Held 2 · 1 agent · Reopen".
-// Reopen runs held.reopen: the newest comes back, or the person gets a list when several are
+// (shared "fork.held", published by src/window/fork_held.rs): "2 closed · 1 agent · Bring back".
+// Bring back runs held.reopen: the newest comes back, or the person gets a list when several are
 // held. It is drawn as the update line is (update.js), under it, so the foot's lines read as one.
 
 import { div } from "gpui-kit";
@@ -13,7 +13,7 @@ export function heldLabel(held) {
   const count = Number(held?.count) || 0;
   if (!count) return null;
   const agents = Number(held?.agents) || 0;
-  return agents ? `Held ${count} · ${agents} agent${agents === 1 ? "" : "s"}` : `Held ${count}`;
+  return agents ? `${count} closed · ${agents} agent${agents === 1 ? "" : "s"}` : `${count} closed`;
 }
 
 // The line, in the update line's place and size (8 px margin, 8 px padding, 28 px tall).
@@ -23,17 +23,17 @@ export function heldLine(t, label, act) {
     .child(div().min_w(0).truncate().child(label))
     .child(div().flex_none().child("·"))
     .child(div().id("held-line-reopen").flex_none().text_color(t.accent).cursor_pointer()
-      .tooltip("Reopen closed (held.reopen)")
+      .tooltip("Bring back what you closed")
       .hover(brighten(t)).active(dimMore)
       .on_click(act)
-      .child("Reopen"));
+      .child("Bring back"));
 }
 
 // The rail's form: the count alone, its tooltip the line.
 export function heldDot(t, label, act) {
-  const count = /^Held (\d+)/.exec(label)?.[1] ?? "";
+  const count = /^(\d+) closed/.exec(label)?.[1] ?? "";
   return h_flex().id("held-dot").h(28).flex_none().items_center().justify_center().cursor_pointer()
-    .tooltip(`${label} · Reopen`)
+    .tooltip(`${label} · Bring back`)
     .hover(lift(t)).active(sink)
     .on_click(act)
     .text_size(TEXT.meta).text_color(t.dim)

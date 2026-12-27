@@ -1472,6 +1472,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let click_mod = inst.name.clone();
     let (notify_as, withdraw_as) = (inst.name.clone(), inst.name.clone());
     let (ready_mod, answer_mod) = (inst.name.clone(), inst.name.clone()); // FORK(ask-answer): ask_host.rs answers for one mod only
+    let bar_mod = inst.name.clone(); // FORK(browser): address.rs answers for the address bar's mod only
     let (scan_mod, history_mod) = (inst.name.clone(), inst.name.clone()); // FORK(spend): spend.rs answers one mod only
     let module = HostModule::new("herdr")
         .async_function("spendScan", move |a| Ok(crate::fork::spend::scan_future(scan_mod.clone(), strings(a.get(0))))) // FORK(spend): src/fork/spend.rs
@@ -1652,6 +1653,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
         .function("panes", reader(reads.clone(), "panes", |s| &s.panes))
         .function("browsers", reader(reads.clone(), "browsers", |s| &s.browsers)) // FORK(browser)
+        .function("browserAddress", move |a| Ok(crate::browser::address::for_bar(&bar_mod, a.string(0)?).map_or(HostValue::Null, |t| HostValue::Str(t.into())))) // FORK(browser): src/browser/address.rs
         .function("setAgentOrder", |a| {
             AGENT_ORDER.with(|s| *s.borrow_mut() = strings(a.get(0)));
             Ok(HostValue::Null)
