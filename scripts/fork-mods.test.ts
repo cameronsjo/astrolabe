@@ -2258,10 +2258,10 @@ async function barHarness() {
   const opened: any[] = [];
   const profiles: any = { on: false, list: [] };
   const settings: any = { zoom: 1 };
-  const BrowserBar = new Function("run", "InputState", "Input", "h_flex", "div", "svg", "browsers", "nativeView", "openOverlay", "shared", "badge", "profilesOf", "Strip", "settings",
+  const BrowserBar = new Function("run", "InputState", "Input", "h_flex", "div", "svg", "browsers", "nativeView", "openOverlay", "shared", "badge", "profilesOf", "Strip", "settings", "browserAddress",
     `${source}; return BrowserBar;`)(
     (name: string, args: any) => runs.push([name, args]), FakeInput, { new: el }, el, el, el, () => [page], el,
-    (o: any) => opened.push(o), () => profiles, (_t: any, name: string) => `(${name[0]})`, (s: any) => s, class {}, () => settings);
+    (o: any) => opened.push(o), () => profiles, (_t: any, name: string) => `(${name[0]})`, (s: any) => s, class {}, () => settings, () => page.whole ?? null);
   const cx = { notify() {}, stop_propagation() {}, timer: { after(_ms: number, f: () => void) { f(); } } };
   const theme = new Proxy({}, { get: () => "#000000" });
   const bar = new BrowserBar();
@@ -2386,6 +2386,92 @@ test("browser bar: Enter holds a token, only Search sends it, Esc and typing cle
   expect(h.navigates()).toEqual([]);
 });
 
+// Cameron, 2026-12-27: the bar showed a page's whole address, and the opened field only its host.
+test("browser bar: the opened field holds the whole address, to edit or copy", async () => {
+  const h = await barHarness();
+  const whole = "https://example.test/settings/new?scopes=repo#top";
+  h.page.whole = whole;
+  const click = () => { h.draw(); h.byId["pb-addr-p1"].handlers.on_mouse_down({}, h.cx); h.draw(); h.fire("focus"); h.draw(); };
+  click();
+  expect(h.bar.input.value()).toBe(whole);
+  // Enter on it unchanged only leaves, a second one before the keyboard goes too.
+  h.fire("submit");
+  h.fire("submit");
+  expect(h.navigates()).toEqual([]);
+  h.fire("blur");
+  h.draw();
+  // Closed, the bar keeps only what browsers() gives.
+  expect([h.bar.whole, h.bar.input.value()]).toEqual([null, "https://example.test"]);
+  // The path cut off by hand is another address.
+  click();
+  h.bar.input.set_value("https://example.test");
+  h.fire("submit");
+  expect(h.navigates()).toEqual([["browser.navigate", { browser: "b1", url: "https://example.test" }]]);
+  h.fire("blur");
+  // Esc puts the whole address back.
+  click();
+  h.bar.input.set_value("something else");
+  h.byId["pb-url-p1"].handlers.on_key_down({ key: "escape" }, h.cx);
+  expect(h.bar.input.value()).toBe(whole);
+  h.fire("blur");
+  // cmd-l while typing keeps what is typed.
+  click();
+  h.bar.input.set_value("half typed");
+  h.bar.open(h.cx);
+  expect(h.bar.input.value()).toBe("half typed");
+  h.fire("blur");
+  // A page change while the box opens doesn't put the host over the address.
+  h.draw();
+  h.byId["pb-addr-p1"].handlers.on_mouse_down({}, h.cx);
+  h.page.url = "https://moved.test";
+  h.draw();
+  expect(h.bar.input.value()).toBe(whole);
+  h.fire("focus");
+  // Held and left: Esc on it still has the whole address to go back to.
+  h.bar.input.set_value("madeupKey0000000000000000Q");
+  h.fire("submit");
+  h.fire("blur");
+  h.draw();
+  h.fire("focus");
+  h.byId["pb-url-p1"].handlers.on_key_down({ key: "escape" }, h.cx);
+  expect(h.bar.input.value()).toBe(whole);
+  h.fire("blur");
+  h.draw();
+  expect([h.bar.whole, h.bar.input.value()]).toEqual([null, "https://moved.test"]);
+  h.page.url = "https://example.test";
+  h.draw();
+  // With no whole address to be had, the host as before.
+  h.page.whole = null;
+  click();
+  expect(h.bar.input.value()).toBe("https://example.test");
+});
+
+test("browser bar: a space in the shown address's path is part of it, and other text after an address is held", async () => {
+  const { decide } = await loadBar();
+  const shown = "https://a.test/cb?token=T";
+  expect(decide(shown + "&q=two words", shown)).toEqual({ open: "https://a.test/cb?token=T&q=two%20words" });
+  for (const s of ["https://b.test/x my notes", "https://a.test/x https://b.test/y?token=T", "https://a.test two words"]) expect([s, "held" in decide(s, shown)]).toEqual([s, true]);
+  expect("held" in decide("https://a.test/x two", "https://a.test")).toBe(true);
+});
+
+// The next page must never start with the last one's address in its box: Enter would open it.
+test("browser bar: another page's box starts empty, whether the last one was open or not", async () => {
+  for (const state of ["closed", "opening", "editing", "blurred"]) {
+    const h = await barHarness();
+    h.page.whole = "https://example.test/reset?token=T";
+    h.draw(false, { focused: true });
+    if (state !== "closed") h.byId["pb-addr-p1"].handlers.on_mouse_down({}, h.cx);
+    if (state === "editing" || state === "blurred") h.fire("focus");
+    if (state === "blurred") h.fire("blur");
+    Object.assign(h.page, { browser: "b2", url: "about:blank", whole: null });
+    h.draw(false, { browser: "b2", focused: true });
+    expect([state, h.bar.whole, h.bar.input.value()]).toEqual([state, null, ""]);
+    if (state !== "editing") h.fire("focus");
+    h.fire("submit");
+    expect(h.navigates()).toEqual([]);
+  }
+});
+
 // CAM-2531: while the field is edited the address slot stays in the bar at zero width, so the
 // window gets an empty report and paints nothing over the field. A missing slot would leave
 // the window painting the last spot it was given.
@@ -2494,7 +2580,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     // FORK(astrolabe-cost): only context.js reads terminals() and opens the Cost pane.
     // FORK(astrolabe-trouble): only trouble.js reads agents() for a stall and shared state for a crash.
     // FORK(astrolabe-head): fork.js reads terminals() and spaces() for an agent pane's session name.
-    const herdrOk = (n: string) => HERDR.includes(n) || ((f === "context.js" || f === "fork.js") && n === "terminals") || (f === "fork.js" && (n === "spaces" || n === "shared" || n === "settings")) || ((f === "tokens.js" || f === "browser.js" || f === "strip.js") && n === "shared") || ((f === "browser.js" || f === "strip.js") && n === "settings") || (f === "trouble.js" && (n === "agents" || n === "shared"));
+    const herdrOk = (n: string) => HERDR.includes(n) || ((f === "context.js" || f === "fork.js") && n === "terminals") || (f === "browser.js" && n === "browserAddress") || (f === "fork.js" && (n === "spaces" || n === "shared" || n === "settings")) || ((f === "tokens.js" || f === "browser.js" || f === "strip.js") && n === "shared") || ((f === "browser.js" || f === "strip.js") && n === "settings") || (f === "trouble.js" && (n === "agents" || n === "shared"));
     for (const n of herdr) expect(`${f}: herdr.${n}`).toBe(`${f}: herdr.${herdrOk(n) ? n : "<not allowed>"}`);
     // CAM-2531: herdr-native gives only nativeView, and only the address slot: the bar never places
     // a page (or an approval card), it only says where the window paints the address.
