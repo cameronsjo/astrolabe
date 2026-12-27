@@ -837,7 +837,7 @@ fn apply_ordered_client_events(store: &mut ThreadStore, batch: Vec<ClientEvent>)
                         clear_pending_perm = true;
                     }
                     super::protocol::SessionSocketFrame::Event { event }
-                        if matches!(&event.event, super::protocol::RelayEvent::SystemNotice { subtype, .. } if subtype == "setting_refused") =>
+                        if matches!(&event.event, super::protocol::RelayEvent::SystemNotice { subtype, message, .. } if subtype == "setting_refused" && message.contains("permission mode")) =>
                     {
                         clear_pending_perm = true;
                     }

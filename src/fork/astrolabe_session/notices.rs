@@ -5,6 +5,9 @@ use serde_json::Value;
 use super::protocol::HookRun;
 use super::view::strip_invisible;
 
+/// The most of one hook's words that is kept, in bytes: enough to read, and quick to lay out.
+const WORDS_MAX: usize = 64 * 1024;
+
 /// A hook that ran.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookNote {
@@ -21,7 +24,7 @@ pub struct HookNote {
 impl HookNote {
     pub fn new(ran_for: &str, output: Option<&str>, run: Option<HookRun>) -> Self {
         let run = run.unwrap_or_default();
-        let (title, text) = readable(&said(output.unwrap_or_default()));
+        let (title, text) = readable(&cut(said(output.unwrap_or_default())));
         Self { ran_for: ran_for.to_owned(), failed: run.failed, exit_code: run.exit_code, text, title }
     }
 
@@ -64,13 +67,27 @@ fn said(output: &str) -> String {
         inner.and_then(|i| i.get("additionalContext")),
     ];
     let words: Vec<&str> = parts.into_iter().flatten().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).collect();
-    // JSON with fields this doesn't know still shows, so nothing a hook says is lost.
-    let known = |key: &str| ["continue", "suppressOutput", "hookSpecificOutput", "systemMessage", "stopReason", "reason", "decision"].contains(&key);
-    if words.is_empty() && !top.keys().all(|key| known(key)) {
+    // Without words, JSON that decides something, or has a field this doesn't know, shows whole.
+    let quiet = |(key, value): (&String, &Value)| match key.as_str() {
+        "suppressOutput" => true,
+        "continue" => value != &Value::Bool(false),
+        "systemMessage" | "stopReason" | "reason" => value.as_str().is_none_or(|s| s.trim().is_empty()),
+        "hookSpecificOutput" => value.as_object().is_none_or(|o| o.keys().all(|k| ["hookEventName", "additionalContext"].contains(&k.as_str()))),
+        _ => false,
+    };
+    if words.is_empty() && !top.iter().all(quiet) {
         let pretty = serde_json::to_string_pretty(&Value::Object(top)).unwrap_or_default();
         return format!("```json\n{pretty}\n```");
     }
     words.join("\n\n")
+}
+
+fn cut(mut text: String) -> String {
+    if text.len() > WORDS_MAX {
+        text.truncate(text.floor_char_boundary(WORDS_MAX));
+        text.push_str("\n\n… (truncated)");
+    }
+    text
 }
 
 /// A name for the text, and the text with the tags around its parts turned into headings.
@@ -159,6 +176,19 @@ pub fn notice_words(subtype: &str, message: &str, detail: Option<&str>) -> (Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_decision_without_words_still_shows_and_long_words_are_cut() {
+        let text = |output: &str| HookNote::new("PreToolUse:Bash", Some(output), None).text;
+        for says in [r#"{"continue":false}"#, r#"{"decision":"block"}"#, r#"{"hookSpecificOutput":{"permissionDecision":"deny"}}"#] {
+            assert!(text(says).starts_with("```json"), "{says}");
+        }
+        for quiet in ["{}", r#"{"continue":true,"suppressOutput":true}"#, r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse"}}"#] {
+            assert_eq!(text(quiet), "", "{quiet}");
+        }
+        let long = text(&"é".repeat(WORDS_MAX));
+        assert!(long.len() < WORDS_MAX + 40 && long.ends_with("(truncated)"));
+    }
 
     fn note(out: &str) -> HookNote {
         HookNote::new("SessionStart:startup", Some(out), None)
