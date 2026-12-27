@@ -1601,10 +1601,10 @@ Added 2026-12-27. The rules are in `docs/fork/interactions.md` (Several rows at 
 Added 2026-12-27. `defaults/mods/files/remember.js`.
 
 - A folder's open folders, its open file and how far down both were scrolled come back, after a restart too. They are kept under the shared key `files.places` by machine and folder: the 40 folders used last, 100 open folders in each. Names of folders and files only, and no filter.
-- It is written once what is on screen has stood still for half a second, and only when it changed. What is gone is skipped: a kept file is read before it is shown, and an open folder its parent no longer lists is closed, where it was an error over the whole tree.
+- It is written once what is on screen has stood still for half a second, and only when it changed. What is gone is skipped: a kept file is read before it is shown (and read again later when the read fails, as with a machine not reached yet), and an open folder its parent no longer lists is closed, where it was an error over the whole tree.
 - A pane opened on a file (`props().file`) keeps to that file and writes nothing.
 - `EditorState.scroll_y(y?)` is new in the mod API (`crates/herdr-shell/src/fork_editor_scroll.rs`), since a code file's scroll could not be read.
-- The tree keeps the last whole row in sight, not a number of pixels: a scroll area can only be told to show a row.
+- The tree keeps the row at its top, not a number of pixels: a scroll area can only be told to show a row. Under upstream's themes the tree's scroll is not kept, the rest is.
 - Seams: `defaults/mods/files/main.js` (two lines), and the method's registration in `crates/herdr-shell` (`lib.rs`, `typings.rs`, `engine/quickjs/mod.rs`, `engine/quickjs/entity_api.rs`).
 - Pins: `scripts/fork/astrolabe-files.test.ts`.
 

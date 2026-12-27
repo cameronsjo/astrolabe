@@ -3,7 +3,8 @@
 // what is in them. What is gone is skipped. A pane opened on a file (props().file) keeps to that file, and says nothing here.
 //
 //   { "[machine, folder]": { folders, file, top, row, at } }
-//   top: the file's scroll, as its view says it (pixels, or a place in a Markdown file's text). row: the last whole row in sight.
+//   top: the file's scroll, as its view says it (pixels, or a place in a Markdown file's text). row: the one at the top of the
+//   tree, since how much is in sight changes with the pane.
 
 import { props, readTextFile, setShared, shared } from "herdr";
 
@@ -11,6 +12,8 @@ const KEY = "files.places";
 const PLACES = 40, FOLDERS = 100; // folders kept, and open ones in each
 const LOOK = 500; // how often what is on screen is looked at; it is written once it has stood still for one more look
 const SETTLES = 1000; // how long after a file is drawn again its scroll is not yet its own
+const AGAIN = 5000; // a file that could not be read (a machine not reached yet) is tried again, each time after twice as long
+const FULL = 500; // main.js lists no more of a folder
 const ROW = 28, PAD = 8; // fileslook.js's rows, in the pixels a scroll handle counts in
 
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
@@ -39,31 +42,30 @@ export function keep(all, id, place, now) {
 
 export function remember(view, cx) {
   const own = () => typeof props()?.file === "string";
-  let back = null; // what is still to be brought back: { root, on, row, file (being looked for) }
+  let back = null; // what is still to be brought back: { file, top, row, tree }
   let row = null, before = "", written = "";
 
-  // The last row that is whole on screen: going to it from the top scrolls as far.
-  const lastRow = () => {
-    if (back?.row) return back.row;
+  // The row at the tree's top, which may be cut off.
+  const topRow = () => {
+    if (back?.tree) return back.row;
     if (!view.treeDrawn || view.filter.words) return row; // out of sight, it is where it was
-    const y = view.scroll.offset().y;
-    if (!(y > 0)) return null;
-    const last = Math.floor((y + view.scroll.viewport_size().height - PAD) / ROW) - 1;
-    let found = row;
-    for (const [path, i] of view.places) if (i <= last) found = path;
+    const first = Math.floor((view.scroll.offset().y - PAD) / ROW);
+    let found = null;
+    if (first > 0) for (const [path, i] of view.places) if (i <= first) found = path;
     return found;
   };
-  const top = () => {
-    const was = view.reopened;
-    if (was?.file === view.file) return was.top;
-    return Math.round(count(view.code ? view.code.scroll_y() : view.markdown != null ? view.find.scrolled : 0));
+  // The open file and its scroll. One still to come back is as it was kept.
+  const reading = () => {
+    if (back?.file && !view.file) return { file: back.file, top: back.top };
+    if (view.reopened && view.reopened.file === view.file) return { file: view.file, top: view.reopened.top };
+    if (!view.file || view.fileError) return { file: null, top: 0 };
+    return { file: view.file, top: Math.round(count(view.code ? view.code.scroll_y() : view.markdown != null ? view.find.scrolled : 0)) };
   };
   const save = (leaving) => {
     const { root, on } = view;
-    if (!root || own() || view.error || back?.file || !view.entries.has("")) return;
-    row = lastRow();
-    const file = view.fileError ? null : view.file ?? null;
-    const place = { folders: [...view.folders].slice(0, FOLDERS), file, top: file ? top() : 0, row }, id = idOf(root, on), text = JSON.stringify([id, place]);
+    if (!root || own() || view.error || !view.entries.has("")) return;
+    row = topRow();
+    const place = { folders: [...view.folders].slice(0, FOLDERS), ...reading(), row }, id = idOf(root, on), text = JSON.stringify([id, place]);
     const still = text === before;
     before = text;
     if (text === written || !(still || leaving)) return;
@@ -80,14 +82,18 @@ export function remember(view, cx) {
     const place = !root || own() ? null : placeOf(shared(KEY), idOf(root, on));
     written = place ? JSON.stringify([idOf(root, on), place]) : "";
     if (!place) return undefined;
-    const mine = back = { row: place.row, file: place.file };
+    const mine = back = { file: place.file, top: place.top, row: place.row, tree: true };
     if (place.file) cx.spawn(async (cx) => {
-      const text = await readTextFile(under(root, place.file), { on: on ?? null }).catch(() => null);
-      if (back !== mine) return; // gone on to another folder
+      for (let wait = AGAIN; back === mine && !view.file; wait = Math.min(wait * 2, 60_000)) {
+        let text;
+        try { text = await readTextFile(under(root, place.file), { on: on ?? null }); }
+        catch { await cx.sleep(wait); continue; }
+        if (back !== mine) return; // gone on to another folder
+        if (text === null || view.file) break; // it is gone, or the person opened another
+        view.show(place.file, cx);
+        view.reopened = { file: place.file, top: place.top }; // until goBack has drawn it there: in a tab behind, that is later
+      }
       mine.file = null;
-      if (text === null || view.file) return; // it is gone, or the person opened another
-      view.show(place.file, cx);
-      view.reopened = { file: place.file, top: place.top }; // until goBack has drawn it there: in a tab behind, that is later
       cx.notify();
     });
     return { folders: place.folders };
@@ -96,10 +102,30 @@ export function remember(view, cx) {
   // An open folder that isn't there any more, once the one it is in was read again: it is closed, not an error.
   view.gone = (path) => {
     if (!path || !view.folders.has(path)) return Boolean(path);
-    const name = path.slice(path.lastIndexOf("/") + 1);
-    if (view.entries.get(upOf(path))?.some((e) => e.dir && e.name === name)) return false;
+    const name = path.slice(path.lastIndexOf("/") + 1), beside = view.entries.get(upOf(path));
+    if (beside?.some((e) => e.dir && e.name === name)) return false;
+    if (view.limited || beside?.length >= FULL) return true; // it may be one main.js left out: nobody sees it, and it stays open
     for (const folder of [...view.folders]) if (folder === path || folder.startsWith(`${path}/`)) { view.folders.delete(folder); view.entries.delete(folder); }
     return true;
+  };
+
+  // The tree goes to its row. A scroll area only brings a row into sight, by the shortest way: from the top, the
+  // row a screen further down puts this one at the top.
+  const tree = async (mine, cx) => {
+    await cx.sleep(50); // drawn once, so it has a height
+    const ready = () => back === mine && view.treeDrawn && !view.filter.words && view.places.size > 0;
+    if (!ready() || !(view.scroll.viewport_size().height > 0)) return; // a file covers it, say: when it is drawn
+    if (view.scroll.offset().y > 0) { // the folder before this one was scrolled
+      view.scroll.scroll_to_item(0);
+      cx.notify();
+      await cx.sleep(50);
+      if (!ready()) return;
+    }
+    const at = view.places.get(mine.row);
+    if (at !== undefined) view.scroll.scroll_to_item(Math.min(at + Math.ceil(view.scroll.viewport_size().height / ROW) - 1, Math.max(...view.places.values())));
+    cx.notify();
+    await cx.sleep(50);
+    row = mine.row; mine.tree = false;
   };
 
   // In every render: scrolls to where it was, once what it scrolls is there.
@@ -112,20 +138,14 @@ export function remember(view, cx) {
         await cx.sleep(50); // laid out once, so it can scroll
         if (code && view.code === code && was.top > 0) code.scroll_y(was.top);
         await cx.sleep(SETTLES);
+        for (let i = 0; !code && was.top > 0 && !view.find.scrolled && i < 10; i++) await cx.sleep(SETTLES); // a long text takes a while to read
         if (view.reopened === was) view.reopened = null;
       });
     }
     const mine = back;
-    if (!mine?.row || mine.going || view.loading) return;
+    if (!mine?.tree || mine.going || view.loading || view.error || !view.entries.has("")) return;
     mine.going = true;
-    cx.spawn(async (cx) => {
-      await cx.sleep(50);
-      mine.going = false;
-      if (back !== mine || !view.treeDrawn || view.filter.words) return; // a file covers the tree: when it is back
-      if (view.places.has(mine.row)) view.scroll.scroll_to_item(view.places.get(mine.row));
-      row = mine.row; mine.row = null;
-      cx.notify();
-    });
+    cx.spawn(async (cx) => { try { await tree(mine, cx); } finally { mine.going = false; } });
   };
 
   cx.timer.every(LOOK, () => save(false));
