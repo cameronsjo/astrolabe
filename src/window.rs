@@ -6957,6 +6957,7 @@ impl Render for AppWindow {
                     }
                 }
             }))
+            .capture_key_up(|ev, _, _| crate::fork::text_menu::key_up(ev)) // FORK(row-picks): the Return that opened something is let go
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
                     if this.pane_drag.is_some() {

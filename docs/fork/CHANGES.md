@@ -1589,7 +1589,7 @@ Added 2026-12-27. The rules are in `docs/fork/interactions.md` (Several rows at 
 - ⌘-click, ⇧-click, ⇧↑ ⇧↓ and ⌘A pick rows in Files, Diff's files and Queue, and one menu works on all of them (`rowkeys.js`, a `group` per list). `src/window/fork_rows.rs` sends the new keys.
 - Files and Diff offer "Mention in Chat" and "Put path in the terminal" for one file or many, in the pane last used (`rowplaces.js`).
 - `terminal.put_path` takes a list of paths, and a Chat pane, where it types mentions. Still a person's alone.
-- No new seam: the one changed line in an upstream file is the command's text in `src/commands.rs`, on the fork's own row.
+- One seam in `src/window.rs`: the root tells `text_menu.rs` when a key is let go, so a Return still down from "Mention in Chat" never sends the message. The other changed line in an upstream file is the command's text in `src/commands.rs`, on the fork's own row.
 
 ## Closing says less, Undo stays longer (`FORK(blank-shell)`, `FORK(undo-line)`)
 
