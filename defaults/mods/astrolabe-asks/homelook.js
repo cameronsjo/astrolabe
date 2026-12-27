@@ -1,14 +1,13 @@
 // FORK(astrolabe-home): the home view when the theme names the look's colors (parts.js look): what
-// needs you first, every project's agents with their step lines, and today on a 24-hour dial under
-// the sky, with the corgi. It draws what homeview.js hands it and runs only the callbacks it is given.
-// The lists of what needs you come drawn (tray.js home). The rim and the corgi are pictures (dial.svg, corgi.svg); everything that changes is drawn here.
+// needs you first, every project's agents with their step lines, and the same agents as constellations
+// in the sky, with the corgi. It draws what homeview.js hands it and runs only the callbacks it is given.
+// The lists of what needs you come drawn (tray.js home). The corgi is a picture (corgi.svg); everything that changes is drawn here.
 
 import { Background, PathBuilder, div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { TEXT, RADIUS, brighten, dim, dimMore, lift, sink } from "./tokens.js";
 import { HEADLINE, look, spaceHue, star, statusMark, stepLine } from "./parts.js";
-import { BRIGHT, STARS, angleOf, arcs, headline, split } from "./dial.js";
-import { mix, polar, strokes } from "./draw.js";
+import { NAME_W, STARS, doing, headline, place, split } from "./constellations.js";
 
 const ART = "mods/astrolabe-asks";
 const paint = (path, fill) => globalThis.window.paint_path(path, fill).absolute().top(0).left(0).size_full();
@@ -16,48 +15,48 @@ const RECT = () => PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").
 // The ground: a low hill across the foot.
 const HILL = () => PathBuilder.fill().move_to("0%", "46%").cubic_bezier_to("64%", "26%", "22%", "0%", "44%", "58%").cubic_bezier_to("100%", "30%", "76%", "8%", "90%", "8%").line_to("100%", "100%").line_to("0%", "100%").close().build();
 
-const { arc, disc, point4 } = strokes(PathBuilder);
-
 // Behind everything: the sky from its top color to its low one, the stars, the hill.
-function sky(t, own) {
+function sky(t) {
   return div().id("home-sky").absolute().top(0).left(0).size_full().overflow_hidden()
     .child(paint(RECT(), Background.linear_gradient(180, t.sky1 ?? t.canvas, t.sky2 ?? t.canvas)))
     .children(STARS.map(([x, y, size, o], i) => div().id(`star-${i}`).absolute().left(`${x}%`).top(`${y}%`).size(size).rounded(RADIUS.pill).bg(t.star ?? t.foreground).opacity(o)))
-    .children(BRIGHT.map(([x, y, hue], i) => div().id(`bright-${i}`).absolute().left(`${x}%`).top(`${y}%`).child(star(own.hues[hue], 14))))
     .child(div().absolute().left(0).bottom(0).w_full().h(96).child(paint(HILL(), t.canvas)));
 }
 
-// Today on the face, `size` px wide: a run per arc, the needle at now, the usage ring.
-//   runs: dial.js runsOf. hueOf(space): its project's color. usage: percent of the limit, or null.
-export function dial(t, { runs, now, size, usage, hueOf }) {
+// Px from the top and the foot of the sky that stay free of constellations: the corgi and the hill are at the foot.
+const SKY_TOP = 40;
+const SKY_FOOT = 150;
+
+// A star's name when it needs no answer, or has no room for its own: under the pointer.
+const SAYS = { blocked: "needs you", working: "working", done: "done", idle: "idle" };
+
+// Each project's agents as a constellation, over a sky `width` by `height` px.
+//   list: home.js cards (`agents` holds every one). hueOf(space): its project's color. act: as homeLook's.
+export function constellations(t, { list, width, height, hueOf, act }) {
   const own = look(t);
-  const k = size / 480, cx = 238 * k, cy = 294 * k;
-  const needle = angleOf(now);
-  const line = 6 * k;
-  const cap = (deg, r, color) => { const [x, y] = polar(cx, cy, r, deg); return div().absolute().left(x - line / 2).top(y - line / 2).size(line).rounded(RADIUS.pill).bg(color); };
-  const ux = cx + 18 * k, uy = cy + 100 * k, ur = 58 * k;
-  const pct = Number.isFinite(usage) ? Math.max(0, Math.min(100, usage)) : null;
-  const tip = polar(cx, cy, 194 * k, needle), left = polar(cx, cy, 5 * k, needle + 90), right = polar(cx, cy, 5 * k, needle - 90);
-  return div().id("home-dial").relative().flex_none().w(size).h(540 * k)
-    .tooltip("Today, noon at the top: each arc is one agent's work, gold while it waits for you")
-    .child(image(`${ART}/dial.svg`).absolute().top(0).left(0).w(size).h(540 * k))
-    .child(paint(disc(cx, cy, 197 * k), Background.linear_gradient(135, t.dial1 ?? t.surface, t.dial2 ?? t.canvas)))
-    .children(arcs(runs, now).flatMap((a) => {
-      const r = (186 - a.track * 12) * k, full = a.held ? own.needs : hueOf(a.s);
-      // A finished run is mixed into the face, not see-through: its round ends lie over the arc.
-      const color = a.over ? mix(full, t.dial1 ?? t.surface, 0.55) : full;
-      return [paint(arc(cx, cy, r, a.a0, a.a1, line), color), cap(a.a0, r, color), cap(a.a1, r, color)];
-    }))
-    // The ring is a disc under a smaller one.
-    .child(paint(disc(ux, uy, ur + 4 * k), pct >= 99.5 ? t.working : mix(own.hues[1], t.dial_hub ?? t.canvas, 0.55)))
-    .child(paint(disc(ux, uy, ur - 4 * k), t.dial_hub ?? t.canvas))
-    .when(pct > 0 && pct < 99.5, (el) => el.child(paint(arc(ux, uy, ur, 0, pct * 3.6, 8 * k), t.working)))
-    .child(v_flex().id("home-usage").absolute().left(ux - ur).top(uy - ur).size(ur * 2).items_center().justify_center()
-      .child(div().when(pct !== null, (el) => el.font_family(HEADLINE.face)).text_size(Math.max(16, 26 * k)).line_height(`${Math.max(18, 28 * k)}px`).text_color(t.foreground).child(pct === null ? "–" : `${Math.round(pct)}%`))
-      .child(div().text_size(TEXT.meta).text_color(t.dim).child("usage")))
-    .child(paint(PathBuilder.fill().move_to(...left).line_to(...tip).line_to(...right).close().build(), own.needs))
-    .child(paint(point4(cx, cy, 38 * k, needle), own.needs))
-    .child(div().absolute().left(cx - 5 * k).top(cy - 5 * k).size(10 * k).rounded(RADIUS.pill).bg("#fffaf0"));
+  const cards = new Map(list.map((c) => [c.project.position, c]));
+  const shapes = place(list.map((c) => ({ id: c.project.position, rows: c.agents })), width, Math.max(0, height - SKY_TOP - SKY_FOOT));
+  const spot = (x, y, size) => div().absolute().left(x - size / 2).top(y - size / 2).size(size).rounded(RADIUS.pill);
+  const drawn = (s) => {
+    const { project, space } = cards.get(s.id), hue = hueOf(space?.id), key = `sky-${s.id}`;
+    const agent = ({ row, x, y }) => {
+      const loud = row.needs ? own.needs : row.status === "working" ? hue : null;
+      return spot(x, y, row.needs ? 40 : 28).id(`${key}-${row.key}`).flex().items_center().justify_center().tooltip(`${row.name} · ${SAYS[row.status]}`)
+        .when(Boolean(row.click), (el) => el.cursor_pointer().hover((h) => h.bg((loud ?? t.dim) + "33")).active(dimMore).on_click(() => act.go(row.click)))
+        .when(Boolean(loud), (el) => el.child(div().absolute().top(row.needs ? 0 : 4).left(row.needs ? 0 : 4).size(row.needs ? 40 : 20).rounded(RADIUS.pill).bg(loud + (row.needs ? "21" : "2e"))))
+        .child(row.needs ? star(own.needs, 30) : div().size(loud ? 10 : 7).rounded(RADIUS.pill).bg(loud ?? t.dim + "b3"));
+    };
+    return [
+      ...s.lines.map(([x0, y0, x1, y1]) => paint(PathBuilder.stroke(1.2).move_to(x0, y0).line_to(x1, y1).build(), hue + "80")),
+      ...s.stars.map(agent),
+      ...s.stars.filter((a) => a.name !== null).map((a) => div().absolute().left(a.x - NAME_W / 2).top(a.name).w(NAME_W).truncate().text_center().text_size(TEXT.meta).font_semibold().text_color(t.foreground).child(a.row.name)),
+      v_flex().id(key).absolute().left(s.left).top(s.words).max_w(Math.max(NAME_W, width - s.left - 16))
+        .child(div().id(`${key}-name`).truncate().text_size(TEXT.body).font_semibold().text_color(hue).child(project.shownName ?? project.name)
+          .when(project.openable, (el) => el.cursor_pointer().hover(dim).active(dimMore).on_click(() => act.openProject(project.name))))
+        .child(div().truncate().text_size(TEXT.meta).text_color(t.dim).child(doing(cards.get(s.id).agents))),
+    ];
+  };
+  return div().id("home-constellations").absolute().right(0).top(SKY_TOP).w(width).h(height - SKY_TOP - SKY_FOOT).children(shapes.flatMap(drawn));
 }
 
 // The whole view.
@@ -66,7 +65,7 @@ export function dial(t, { runs, now, size, usage, hueOf }) {
 //   needs: { n, unsure, els }: how many things are stopped on you, or why that can't be said, and the lists, drawn. scroll, focus, onKey: the list's scroll and keys.
 //   act: { go(click), openProject(name), action(card, a), other(), reopen(), start() }. last: a last session no card shows, as words.
 //   hovered: the project under the pointer. onHover(position, on).
-export function homeLook(t, { width, height, list, needs, scroll, focus, onKey, runs, now, usage, stats, steps, colors, waits, message, last, act, hovered, onHover }) {
+export function homeLook(t, { width, height, list, needs, scroll, focus, onKey, stats, steps, colors, waits, message, last, act, hovered, onHover }) {
   const own = look(t);
   const room = split(width, height);
   const hueOf = (space) => (space ? spaceHue(t, space, colors) : null) ?? t.muted;
@@ -116,10 +115,10 @@ export function homeLook(t, { width, height, list, needs, scroll, focus, onKey, 
     .child(h_flex().flex_none().pt(24).px(8).gap(16).items_center().min_w(0)
       .child(div().id("home-needs").flex_1().min_w(0).pb(4).truncate().font_family(HEADLINE.face).text_size(HEADLINE.size).line_height(`${HEADLINE.line}px`).text_color(t.foreground).child(needs.unsure || headline(needs.n)))
       .when(startable, (el) => el.child(button("home-new", "New agent", act.start))))
-    // The dial shows usage; without one the numbers sit here.
+    // With no room for the sky the numbers sit here.
     .child(v_flex().flex_none().px(8).pb(8).text_size(TEXT.meta).text_color(t.dim)
       .when(needs.n > 0, (el) => el.child("Stopped until you answer."))
-      .when(!room.dial, (el) => el.child([stats.agents, stats.spend && `${stats.spend} today`, stats.limit && `${stats.limit} of limit`].filter(Boolean).join(" · "))))
+      .when(!room.sky, (el) => el.child([stats.agents, stats.spend && `${stats.spend} today`, stats.limit && `${stats.limit} of limit`].filter(Boolean).join(" · "))))
     .children(needs.els)
     .child(v_flex().id("home-projects").flex_none().px(8).pt(24).gap(8)
       .when(Boolean(message), (el) => el.child(div().id("first-open-message").text_size(TEXT.meta).text_color(t.blocked).child(message)))
@@ -129,9 +128,9 @@ export function homeLook(t, { width, height, list, needs, scroll, focus, onKey, 
         .when(Boolean(last), (el) => el.child(link("first-open-reopen", [`Reopen ${last.name}`, last.program, last.ago].filter(Boolean).join(" · "), act.reopen).tooltip(`Opens a shell in ${last.folder}`)))));
 
   return div().id("first-open").relative().size_full().min_h(0).overflow_hidden().bg(t.canvas).text_size(TEXT.body)
-    .child(sky(t, own))
-    .when(room.dial > 0, (el) => el
-      .child(div().absolute().top(Math.max(28, Math.round((height - 540 * (room.dial / 480)) * 0.28))).right(28).child(dial(t, { runs, now, size: room.dial, usage, hueOf })))
+    .child(sky(t))
+    .when(room.sky > 0, (el) => el
+      .child(constellations(t, { list, width: room.sky, height, hueOf, act }))
       .child(image(`${ART}/corgi.svg`).id("home-corgi").absolute().right(24).bottom(18).w(150).h(121)))
     .child(left);
 }

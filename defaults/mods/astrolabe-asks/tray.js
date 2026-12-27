@@ -291,9 +291,9 @@ export class Tray {
     const body = !open ? null : i.question ? this.view.askBody(t, i.question) : i.acts();
     const empty = Array.isArray(body) && body.length === 0;
     const own = look(t);
-    // On Home, what is stopped on you is a card in the needs-you color; everything else is a plain row.
+    // On Home, what is stopped on you is a card; everything else is a plain row. A row has an outline only while the keys are on it.
     const card = this.onHome && i.hot, at = this.at === i.key;
-    return v_flex().id(`asks-${i.key}`).flex_none().min_w(0).rounded(RADIUS.card).border_1().border_color(card ? (at ? t.foreground : own?.needs ?? t.accent) : at ? t.border : "#00000000")
+    return v_flex().id(`asks-${i.key}`).flex_none().min_w(0).rounded(RADIUS.card).border_1().border_color(at ? (card ? t.foreground : t.border) : "#00000000")
       .when(card, (el) => el.mb(8).bg(t.surface))
       .when(open && !card, (el) => el.bg(t.hover))
       .child(this.menued(t, i.key, this.head(t, { ...i, open, end: i.chip ?? i.wait, mark: i.hot ? mark(own ? star(own.needs) : div().size(8).rounded(RADIUS.pill).bg(t.accent)) : spot(t.dim) })

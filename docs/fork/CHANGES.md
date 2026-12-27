@@ -436,19 +436,20 @@ A pane header with room names the steps under their marks, at most five around t
 
 ### Home view (`FORK(astrolabe-home)`)
 
-With those colors, the home view leads with what needs you, lists every project's agents with their step lines, and shows today on a 24-hour dial under a night sky (a dawn one in light), with the corgi. Any other theme keeps the cards.
+With those colors, the home view leads with what needs you, lists every project's agents with their step lines, and draws the same agents as constellations in a night sky (a dawn one in light), with the corgi. Any other theme keeps the cards.
 
-- `astrolabe-projects/homelook.js` draws it from the same data as the cards (`home.js`), and `main.js` runs its clicks. `dial.js` holds the pure parts: today's runs, the arcs, how the view splits its room; `draw.js` the paths on a circle. In a narrow window the dial goes and the numbers show in words.
-- The dial: noon on top, midnight at the foot, one track per agent (the 11 that moved last), gold while one waits. The small ring is the usage limit. The background copy keeps the runs in shared `astrolabe.day`, shared at most every 15 seconds, once a minute while nothing changes, and only with such a theme on. A run left open when the app closed ends when it was last seen, unless its agent has been at it the whole time. It starts empty the day the theme is first used.
+- `astrolabe-asks/homelook.js` draws it from the same data as the cards (`home.js`), and `homeview.js` runs its clicks. `constellations.js` holds the pure parts: the shapes, where each one goes, how the view splits its room. In a narrow or low window the sky's shapes go and the numbers show in words.
+- Each project is a constellation in its hue, one star per agent, chats too: lit while it works, small and faint when done or idle, and the gold four-point star with its name while it needs you. A click on a star goes to the agent, one on the project's name opens the project; the pointer names any star. Up to twelve stars each, and as many projects as the sky has room for, the ones that need you first; the list beside it has them all. A star keeps its place when its state changes (they go by address). It replaced a 24-hour dial (2026-12-27, Cameron: "I don't like this pocketwatch thing"); shared `astrolabe.day`, which only the dial read, is gone.
+- What needs you is a filled card with no gold outline, the approval card too (`src/fork/astrolabe_card.rs`, wherever it shows); a row has an outline only while the arrow keys are on it.
 - A needs-you card has one button, Review: an approval is still given on the approval card.
-- `dial.svg` (the rim, with its numerals as outlines) and `corgi.svg` are pictures; what changes is drawn as paths. `assets/fonts/BodoniModa-Display.ttf` is Bodoni Moda (OFL) at weight 500 and optical size 28, basic Latin only, for the headline and the dial's number. Seam: one marked line in `BUNDLED_FONTS` (`src/settings.rs`).
+- `corgi.svg` is a picture; what changes is drawn. `assets/fonts/BodoniModa-Display.ttf` is Bodoni Moda (OFL) at weight 500 and optical size 28, basic Latin only, for the headline and the Usage pane's number. Seam: one marked line in `BUNDLED_FONTS` (`src/settings.rs`).
 
 ### Chat on a track (`FORK(astrolabe-chat)`)
 
 With those colors, the session chat runs along one line in its project's color: a ring where you said something (with the time), a tick for each step the agent took, a branch for a helper, the star where it waits for you, and the next step of its plan at the end. The plan also shows in the header as named steps, as many as the pane has room for. The composer is one line, with the run's numbers beside the model, effort and mode. Any other theme draws the chat as before.
 
 - `src/fork/look.rs` is the native twin of `parts.js` `look`: the theme's colors, the project's hue (from shared `space.colors`; `reconcile_window` notes which space shows which session) and the drawn parts. `astrolabe_session/view/track.rs` places the rows. The words, the buttons and the approval card are the plain chat's.
-- An approval card has the needs-you color for its border and label with those colors, wherever it shows.
+- An approval card has the needs-you color for its label and no outline with those colors, wherever it shows.
 - The UI check seeds one short conversation from a stand-in relay (`scripts/fork/ui-smoke-fixtures/relay.py`), in CI only.
 
 ### Doc along a line (`FORK(page-track)`)
@@ -798,7 +799,7 @@ Added 2026-12-23. A second fork theme pair, `astrolabe-dark` and `astrolabe-ligh
 - `scripts/fork/theme-contrast.test.ts` holds both pairs to 4.5:1 for every text color on every surface (moved from `scripts/`, where no CI job ran it).
 - `needs`, `needs_fill`, `needs_ink` and `hue1` to `hue3` are extra names in the pair's `colors`: the needs-you mark, the needs-you row, and the project colors. A mod reads them from `theme()`, where any other theme leaves them unset, so a screen can follow a look without checking a theme's name. `parts.js` draws with them.
 - Changing a color later: an installed theme file is only rewritten when it equals a known earlier text, so add the old text to `PREVIOUS` in `src/settings/fork_artificer.rs` in the same change.
-- `sky1`, `sky2`, `star`, `dial1`, `dial2` and `dial_hub` color the home view's sky and dial (`FORK(astrolabe-home)`).
+- `sky1`, `sky2`, `star`, `dial1`, `dial2` and `dial_hub` color the home view's sky and the Usage pane's dial (`FORK(astrolabe-home)`).
 - `scripts/fork/ui-smoke` shoots the busy window and the home view in each half (`astrolabe-dark`, `astrolabe-dark-home`, `astrolabe-light-home`, `astrolabe-light`), then goes back to Artificer.
 
 ## Decisions pane
