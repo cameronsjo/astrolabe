@@ -27,6 +27,9 @@ def tool(tool_id, minutes_ago, name, given, output="", took=None):
 
 add("session.state", 95, state="working", harness="claude-code", cwd="/work/alpha", model="opus", effort="medium", permissionMode="manual")
 add("session.capabilities", 95, models=["opus", "sonnet"], slashCommands=[])
+for detail, failed in [("<using-notes>\n# Using notes\n\n- **Bugs:** find the cause first\n- **Features:** write a spec\n</using-notes>", False), ("exit 1", True), (None, False), (None, False)]:
+    detail = json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": detail}}) if detail and not failed else detail
+    add("system.notice", 95, subtype="hook_response", message="SessionStart:startup", **({"detail": detail} if detail else {}), hook={"event": "SessionStart", "failed": failed, **({"exitCode": 1} if failed else {})})
 add("user.message", 95, messageId="u1", text="The client calls the server three times at once when it drops. Space the calls out, and show me it works.")
 say("a1", 94, "It counts three calls but never waits between them. I'll add a wait that grows, with a little randomness, then run it against a server that `drops on purpose`.")
 tool("t1", 93, "Read", {"file_path": "src/retry.js"})

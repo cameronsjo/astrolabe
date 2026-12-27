@@ -432,6 +432,14 @@ With those colors, the session chat runs along one line in its project's color: 
 - An approval card has the needs-you color for its border and label with those colors, wherever it shows.
 - The UI check seeds one short conversation from a stand-in relay (`scripts/fork/ui-smoke-fixtures/relay.py`), in CI only.
 
+### Hooks and notices in the chat (`FORK(astrolabe-session)`)
+
+Added 2026-12-27. Hooks that ran one after another are one quiet line ("Session started · 6 hooks ran"), which opens to a row for each hook that said something or failed, and each of those to its words as Markdown. Before, every hook was a box of raw JSON.
+
+- The relay's `system.notice` says which event a hook ran for and how it ended (`hook`). `astrolabe_session/notices.rs` holds the words, with no GPUI: the JSON envelope is opened, and a tag around a block of context becomes its title. `astrolabe_session/view/notices.rs` draws them.
+- Outside a session's start, a hook shows only when it failed or said something.
+- An API retry is one line that counts up, and `commands_changed` is not shown.
+
 ### Doc along a line (`FORK(page-track)`)
 
 With those colors, the Doc pane's Read view runs along one line in the color of the project its agent works in: a ring at the title, a tick at each section. Titles take the display face, tables keep only thin rules, code sits on the darker ground, and the comment box is one filled row. Any other theme draws the doc as before.

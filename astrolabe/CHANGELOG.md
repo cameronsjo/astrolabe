@@ -4,6 +4,10 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- `system.notice` carries `hook` (`event`, `failed`, `exitCode`) for a Claude Code hook, and the message of an `api_retry` notice says which attempt it is.
+
 ### Fixed
 
 - The relay wrote `events.jsonl` once per streamed delta, tens of times a second per session, and the app pays about 0.76 ms of its main thread for each write in the state folder. Text, thinking and tool-input deltas now reach the file in batches at most 100 ms apart (about 10 writes a second however many sessions stream, from about 45 a second for one session and 90 to 190 for five); every other event is still written at once, and subscribers still get every event as it happens. A relay killed before writing its waiting deltas no longer lets the next relay reuse their seqs, which made a reconnecting app skip new events: without the clean-stop marker `events.jsonl.clean`, the next relay starts its seqs past any the old one could have handed out, and a client that saw a lost delta reseeds.
