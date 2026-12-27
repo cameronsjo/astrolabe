@@ -127,7 +127,8 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
   copy in each mod that uses it). A pane lists what a row can do once, and both follow: Return is the item
   marked `open`, ⌘C the one marked `copy`, ⌥⌘C the longer `copy`. Put the reading in `commands(cx, handler)`,
   and call `start(what they are rows of)` first in every render, also one that draws no rows.
-  Return never starts an agent, ends or sends anything; those are in the menu alone.
+  Return never starts new work, ends or sends anything; those are in the menu alone. (Bringing a parked agent
+  back is no new work.) A Return on a row or a menu that goes to a terminal is never typed there, held or doubled.
 - The menu is a second way in, so nothing is only there. Web pages keep the Mac's own menu, and a terminal
   program that asked for right-clicks still gets them.
 

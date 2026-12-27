@@ -47,15 +47,15 @@ impl AppWindow {
         .detach();
     }
 
-    /// The copy in a tab's pane that takes these keys. An input keeps its own, and so does a mod without
-    /// `reader`, the shared file that reads them.
+    /// The copy that takes these keys: a tab's pane, or for the rows' keys Home and an open popup too. An input
+    /// keeps its own, and so does a mod without `reader`, the shared file that reads them.
     pub(super) fn keys_target(&self, stack: &[gpui::KeyContext], reader: &str, window: &Window, cx: &App) -> Option<u64> {
         // The window, a mod's block and its root are the only contexts around a pane's own buttons, and the ring's own.
         let typing = stack.last().is_some_and(|c| !["Herdr", "Mod", "ShellRoot", "Ring"].iter().any(|own| c.contains(own)));
         if typing || crate::fork::astrolabe_modal::open_in(window.window_handle().window_id()) {
             return None;
         }
-        let slot = self.stop_target(window, cx).filter(|slot| self.model.tab_of(slot).is_some())?;
+        let slot = self.stop_target(window, cx).filter(|slot| reader == "rowkeys.js" || self.model.tab_of(slot).is_some())?;
         let copy = self.copies.get(&slot)?;
         self.view_mod(&copy.inst.name)?.dir.join(reader).is_file().then_some(copy.id)
     }

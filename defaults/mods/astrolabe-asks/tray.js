@@ -3,8 +3,8 @@
 // gets them as a tray, two tabs in a popup (`draw`). This file draws them and keeps which row is open;
 // what a row can do is main.js's (`view`).
 //
-// Keys: up and down move, Enter opens a row (or brings a parked one back), Esc closes. No key approves,
-// answers or ends anything.
+// Keys: up and down move, Enter goes where the row's menu says first (its agent, its pull request; a parked one
+// comes back), Esc closes. No key approves, answers or ends anything. The app sends all but Esc (rowkeys.js).
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
@@ -14,6 +14,7 @@ import { parkedRows, endedRows, endedAgo, endsIn, limitMs, shortAge, idleShells,
 import { TEXT, RADIUS, lift, sink, liftText, brighten, dim, dimMore } from "./tokens.js";
 import { look, star, statusMark } from "./parts.js"; // FORK(astrolabe-parts)
 import { homeInFront } from "./homeview.js";
+import { LINE, copy, item as entry, open as first, rows as rowKeys } from "./rowkeys.js"; // FORK(text-menu)
 
 export const TRAY_W = 440;
 export const TRAY_H = 626;
@@ -24,6 +25,12 @@ const TICK_MS = 400;
 const HOME_ABOVE = 2;
 // How many Parked rows the Parked command brings into view with their line.
 const REVEAL = 5;
+
+// The terminal of a waiting agent whose note can be put away (agent.dismiss refuses a real question), or null.
+const dismissable = (r) => {
+  const a = agents().find((x) => (r.open?.pane ? x.pane === r.open.pane : r.open?.terminal && x.address === r.open.terminal));
+  return a?.status === "blocked" && (a.reason === "error" || a.reason === "attention") ? a.address : null;
+};
 
 // The mark's column, so every row's words start at the same place: 8, the mark's 16, 8.
 const mark = (child) => div().size(16).flex_none().flex().items_center().justify_center().when(Boolean(child), (el) => el.child(child));
@@ -36,11 +43,11 @@ export class Tray {
     this.onHome = onHome;
     this.unfolded = false; // Home's Parked list is shown
     this.open = undefined; // the open row's key; null: the person closed it; undefined: the first one
-    this.at = null; // the row the arrow keys are on
+    this.list = rowKeys(cx, (id) => this.rows.find((r) => r.key === id)?.menu(), { moved: (id, _i, cx) => this.moved(id, cx) }); // FORK(text-menu)
     this.over = null; // the parked row under the pointer
     this.asking = null; // the parked row whose End asks first ("*": all idle shells)
     this.since = Date.now();
-    this.rows = []; // the tab's rows as last drawn, for the keys: { key, act(cx) }
+    this.rows = []; // the tab's rows as last drawn, for the keys and the menu: { key, i, menu() → its items }
     this.approved = null; // the approvals Home last drew, so a new one is brought into view
     this.wantsKeys = false; // a person just asked for Home: it takes the keys, as the tray does
     this.first = null; // the open row's question, to read once it is drawn
@@ -51,6 +58,25 @@ export class Tray {
     }
     cx.timer.every(TICK_MS, (cx) => this.read(cx));
     cx.timer.every(30_000, (cx) => cx.notify()); // the times count
+  }
+
+  // The row the arrow keys and the menu are on.
+  get at() { return this.list.at; }
+  set at(id) { this.list.at = id; }
+
+  hear(text, cx) { this.list.hear(text, cx); }
+
+  moved(id, cx) {
+    this.asking = null;
+    const row = this.rows.find((r) => r.key === id);
+    if (row) this.view.rowsAt.scroll_to_item(row.i);
+    cx.notify();
+  }
+
+  // FORK(text-menu): a right press on a row's line opens its menu. The list takes the keyboard, which a press on
+  // a box being typed in keeps.
+  menued(t, id, el) {
+    return el.relative().on_mouse_down("right", (_e, cx) => { this.handle.focus(); this.list.press(id, cx); }).children(this.list.mark(t, id, null));
   }
 
   // Reads the question of the row that is open, when it came to be open by itself.
@@ -83,8 +109,10 @@ export class Tray {
     const ending = shared("parked-end.ending");
     const parked = parkedRows(terminals(), panes(), ending, home(), shared("fork.held")); // FORK(held-close)
     this.rows = [];
+    this.list.start(tab);
     if (tab === "needs") this.arrived(inbox);
     const body = tab === "parked" ? this.parked(t, parked, ending) : this.needs(t, inbox, parked.length);
+    this.list.hold(this.rows.map((r) => r.key));
     const seg = (id, label, n) => h_flex().id(`tray-${id}`).flex_none().h(28).px(12).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
       .font_medium().text_color(tab === id ? t.foreground : t.muted)
       .when(tab === id, (el) => el.bg(t.selected))
@@ -139,6 +167,13 @@ export class Tray {
     else if (wanted && !this.reveal) this.view.rowsAt.scroll_to_item(0);
     if (wanted) this.wantsKeys = true;
     this.rows = [];
+    this.list.start();
+    const out = this.lists(t, inbox, running, ending, n);
+    this.list.hold(this.rows.map((r) => r.key));
+    return out;
+  }
+
+  lists(t, inbox, running, ending, n) {
     const out = this.needs(t, inbox, 0, HOME_ABOVE);
     if (!n && !this.unfolded) return out;
     const at = HOME_ABOVE + out.length; // the Parked line's place in the scroll
@@ -165,20 +200,9 @@ export class Tray {
 
   key(e, cx) {
     if (!this.handle.is_focused()) return; // the answer box has the keys while it is typed in
-    if (e.key === "escape") {
-      if (!this.asking) return this.onHome ? undefined : this.view.closePanel();
-      this.asking = null;
-    } else if (e.key === "up" || e.key === "down") {
-      const n = this.rows.length;
-      if (!n) return;
-      const i = this.rows.findIndex((r) => r.key === this.at);
-      const next = i < 0 ? (e.key === "down" ? 0 : n - 1) : (i + (e.key === "down" ? 1 : n - 1)) % n;
-      this.at = this.rows[next].key;
-      this.asking = null;
-      this.view.rowsAt.scroll_to_item(this.rows[next].i);
-    } else if (e.key === "enter" && !e.is_held) {
-      this.rows.find((r) => r.key === this.at)?.act(cx);
-    } else return;
+    if (e.key !== "escape") return;
+    if (!this.asking) return this.onHome ? undefined : this.view.closePanel();
+    this.asking = null;
     cx.stop_propagation();
     cx.notify();
   }
@@ -222,11 +246,20 @@ export class Tray {
   items(t, { relay, waiting, blocking, yours, reviews, later }) {
     const now = Date.now(), view = this.view;
     const age = (at) => (at ? shortAge(now - at) : "");
+    // FORK(text-menu): the row's menu: where its button goes first, then its words. `act`: { label, click? }.
+    const goes = (act, label = act.label) => ({ ...first((cx) => act.click(null, cx), label), off: !act.click });
+    const link = (r) => r.open?.kind === "pr" && copy("Copy link", r.open.url, { long: true });
     const plain = (r, hot) => ({
+      menu: (i) => [r.open?.kind === "ask" ? first((cx) => this.pick(i, cx), this.shown === r.key ? "Close" : "Answer") : goes(view.rowAction(r), r.open?.kind === "pane" ? "Go to agent" : undefined),
+        copy(r.open?.kind === "ask" || (r.kind === "agent" && !["error", "attention"].includes(r.reason)) ? "Copy question" : r.kind === "agent" ? "Copy message" : "Copy title", r.title), link(r),
+        ...(r.kind === "agent" && dismissable(r) ? [LINE, entry("Dismiss", () => run("agent.dismiss", { terminal: dismissable(r) }))] : [])],
       key: r.key, hot, title: r.title.replace(/\.$/, ""), sub: r.who ?? r.detail, wait: age(r.at),
       ...(r.open?.kind === "ask" ? { question: r } : { acts: () => [this.verb(t, `asks-open-${r.key}`, view.rowAction(r), hot && r.reason === "permission" ? "go" : "main")] }),
     });
+    // A handoff's button is an answer, which no key gives: Return shows the row's buttons.
     const review = (r) => ({
+      menu: (i) => [r.clearing || (r.review.kind === "handoff" && r.state === "open") ? first((cx) => this.pick(i, cx), this.shown === r.key ? "Close" : "Open") : goes(view.reviewAct(r)),
+        copy("Copy title", r.title), ...(canClear(r) && !r.clearing && !view.answering?.has(r.key) ? [LINE, entry("Clear", () => run(`astrolabe-needs-you.clear:${r.key}`, {}))] : [])],
       key: r.key, hot: r.blocking && !r.clearing, title: `${r.label}: ${r.title}`, sub: r.who, wait: age(r.at),
       acts: () => (r.clearing ? [view.reviewCleared(t, r)] : [
         this.verb(t, `asks-open-${r.key}`, view.reviewAct(r), "main"),
@@ -240,9 +273,9 @@ export class Tray {
     return {
       hot: [
         ...open.filter((r) => r.blocking).map(review),
-        ...relay.forms.map((f) => ({ key: `form-${f.id}`, hot: true, title: f.title, sub: "a form from the relay", wait: "", acts: () => [this.verb(t, `asks-open-form-${f.id}`, view.formAct(f), "main")] })),
+        ...relay.forms.map((f) => ({ menu: () => [goes(view.formAct(f)), copy("Copy title", f.title)], key: `form-${f.id}`, hot: true, title: f.title, sub: "a form from the relay", wait: "", acts: () => [this.verb(t, `asks-open-form-${f.id}`, view.formAct(f), "main")] })),
         // Counted as one that waits: an approval may be in the file that can't be read.
-        ...(relay.unreadable ? [{ key: "relay-unreadable", hot: true, title: "The relay's state could not be read", sub: "an approval may be waiting that is not listed here", wait: "", acts: () => [this.button(t, "asks-open-relay-unreadable", "Read again", () => run("astrolabe-needs-you.refresh", {}), "main")] }] : []),
+        ...(relay.unreadable ? [{ menu: () => [first(() => run("astrolabe-needs-you.refresh", {}), "Read again")], key: "relay-unreadable", hot: true, title: "The relay's state could not be read", sub: "an approval may be waiting that is not listed here", wait: "", acts: () => [this.button(t, "asks-open-relay-unreadable", "Read again", () => run("astrolabe-needs-you.refresh", {}), "main")] }] : []),
         ...waiting.map((r) => plain(r, true)),
         ...blocking.filter(here).map((r) => plain(r, true)),
       ],
@@ -263,9 +296,9 @@ export class Tray {
     return v_flex().id(`asks-${i.key}`).flex_none().min_w(0).rounded(RADIUS.card).border_1().border_color(card ? (at ? t.foreground : own?.needs ?? t.accent) : at ? t.border : "#00000000")
       .when(card, (el) => el.mb(8).bg(t.surface))
       .when(open && !card, (el) => el.bg(t.hover))
-      .child(this.head(t, { ...i, open, end: i.chip ?? i.wait, mark: i.hot ? mark(own ? star(own.needs) : div().size(8).rounded(RADIUS.pill).bg(t.accent)) : spot(t.dim) })
+      .child(this.menued(t, i.key, this.head(t, { ...i, open, end: i.chip ?? i.wait, mark: i.hot ? mark(own ? star(own.needs) : div().size(8).rounded(RADIUS.pill).bg(t.accent)) : spot(t.dim) })
         .cursor_pointer().when(!open, (el) => el.hover(lift(t)).active(sink))
-        .on_click((_e, cx) => this.pick(i, cx)))
+        .on_click((_e, cx) => this.pick(i, cx))))
       .when(Boolean(body) && !empty, (el) => el.child(div().pl(32).pr(8).pt(4).pb(12).min_w(0)
         .child(Array.isArray(body) ? h_flex().gap(8).items_center().flex_wrap().children(body) : body)));
   }
@@ -287,7 +320,7 @@ export class Tray {
 
     const out = [];
     const add = (el) => { out.push(el); };
-    const addItem = (i) => { this.rows.push({ key: i.key, i: above + out.length, act: (cx) => this.pick(i, cx) }); add(this.item(t, i)); };
+    const addItem = (i) => { this.rows.push({ key: i.key, i: above + out.length, menu: () => i.menu(i) }); add(this.item(t, i)); };
     const notes = data ? sourceNotes(data.sources, data.failure) : [];
     const note = (id, says) => div().id(id).flex_none().px(8).py(4).text_size(TEXT.meta).text_color(t.dim).child(says);
 
@@ -312,14 +345,14 @@ export class Tray {
         this.link(t, "asks-read", "Clear", () => setShared("astrolabe.recap", null))));
       for (const l of lines) {
         const go = l.pane ? () => { this.view.closePanel(); if (agents().some((a) => a.pane === l.pane)) run("pane.focus", { pane: l.pane }); } : null;
-        if (go) this.rows.push({ key: `away-${l.address}`, i: above + out.length, act: go });
-        add(h_flex().id(`asks-recap-${l.address}`).flex_none().h(32).px(8).gap(8).items_center().rounded(RADIUS.card)
+        if (go) this.rows.push({ key: `away-${l.address}`, i: above + out.length, menu: () => [first(go, "Go to agent"), copy("Copy name", l.name)] });
+        add(this.menued(t, `away-${l.address}`, h_flex().id(`asks-recap-${l.address}`).flex_none().h(32).px(8).gap(8).items_center().rounded(RADIUS.card)
           .border_1().border_color(this.at === `away-${l.address}` ? t.border : "#00000000")
           .when(Boolean(go), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(go))
           .child(l.status === "gone" ? spot(t.blocked) : mark(statusMark(t, { status: l.status, address: `away-${l.address}` }, { compact: true })))
           .child(div().flex_none().max_w(240).truncate().child(l.name))
           .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(l.text.replace(/\.$/, "").toLowerCase()))
-          .when(Boolean(l.at), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(shortAge(Date.now() - l.at)))));
+          .when(Boolean(l.at), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(shortAge(Date.now() - l.at))))));
       }
     }
     if (!relay.read) add(note("asks-relay-reading", "Reading the relay's approvals…"));
@@ -363,7 +396,8 @@ export class Tray {
 
     const out = [];
     const add = (r) => {
-      this.rows.push({ key: r.id, i: above + out.length, act: () => this.back(r) });
+      this.rows.push({ key: r.id, i: above + out.length, menu: () => [first(() => this.back(r), "Bring back"), copy("Copy name", r.title), LINE,
+        r.ended ? entry("Forget", () => run(`parked-end.forget:${r.id}`), { ends: true }) : entry(endAsk(r) ? "End…" : "End", (cx) => this.end(r, cx), { ends: true })] });
       const why = refusal(refused, r.id, terminals());
       out.push(why || this.asking === r.id ? this.confirm(t, r, why) : this.row(t, r, meta(r)));
     };
@@ -391,7 +425,7 @@ export class Tray {
       .child(this.button(t, `pk-back-${r.id}`, "Bring back", () => this.back(r)))
       .child(r.ended ? this.button(t, `pk-forget-${r.id}`, "Forget", () => run(`parked-end.forget:${r.id}`))
         : this.button(t, `pk-end-${r.id}`, "End", (_e, cx) => this.end(r, cx)));
-    return this.head(t, { key: r.id, mark: m, title: r.title, sub: r.sub, end: on ? buttons() : meta })
+    return this.menued(t, r.id, this.head(t, { key: r.id, mark: m, title: r.title, sub: r.sub, end: on ? buttons() : meta }))
       .border_1().border_color(this.at === r.id ? t.border : "#00000000").cursor_pointer().hover(lift(t)).active(sink)
       .on_hover((over, cx) => {
         if (over) this.over = r.id;

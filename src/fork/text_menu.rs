@@ -7,7 +7,11 @@
 //! gives it back to what had it. `docs/fork/interactions.md` has the rules:
 //! open first, copy next, whatever ends something last.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     Action, AnyElement, App, FocusHandle, InteractiveElement as _, IntoElement as _, KeyDownEvent, ParentElement as _, Pixels, Point, SharedString,
@@ -99,6 +103,34 @@ struct Menu {
 thread_local! {
     static OPEN: RefCell<Option<Menu>> = const { RefCell::new(None) };
     static OFFERS: RefCell<Vec<Offer>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A Return this soon after one that went somewhere belongs to it: pressed twice by accident, or held.
+/// X11 doesn't say a key is held, so this is longer than its first repeat takes (660 ms).
+const SAME_RETURN: Duration = Duration::from_millis(750);
+/// And this soon after one that was left out: the next repeat of a held key, not someone pressing again.
+const NEXT_REPEAT: Duration = Duration::from_millis(150);
+
+thread_local! {
+    /// Set when Return picked a menu's item or opened a row: until when another one belongs to it.
+    static RETURN_USED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+pub fn return_used() {
+    RETURN_USED.set(Some(Instant::now() + SAME_RETURN));
+}
+
+/// Whether this key is the Return that just brought the keyboard here, still down or doubled. A
+/// terminal must not get it: at a permission prompt it would say yes to something no one has read.
+/// With ⌃ too: ⌃Return opens a row's menu.
+pub fn return_spent(ev: &KeyDownEvent) -> bool {
+    let now = Instant::now();
+    if let Some(until) = RETURN_USED.get().filter(|until| ev.keystroke.key == "enter" && (ev.is_held || now < *until)) {
+        RETURN_USED.set(Some(until.max(now + NEXT_REPEAT)));
+        return true;
+    }
+    RETURN_USED.set(None);
+    false
 }
 
 /// Adds items to the menu this right press opens. Call it from a `MouseButton::Right`
@@ -280,6 +312,7 @@ fn key(ev: &KeyDownEvent, window: &mut Window, cx: &mut App) {
         "enter" if ev.is_held => {}
         "enter" => {
             if let Some(on) = OPEN.with_borrow(|open| open.as_ref().and_then(|m| m.on)) {
+                return_used();
                 choose(on, window, cx);
             }
         }
@@ -391,6 +424,22 @@ mod tests {
         // A hidden password never reaches the clipboard.
         let hidden = InputContextMenuCapabilities::new().selection(true).masked(true);
         assert_eq!(labels(&input_entries(NativeMenu::new(), hidden)), ["Undo", "-", "Cut (off)", "Copy (off)", "Paste", "Select all"]);
+    }
+
+    #[test]
+    fn the_return_that_went_somewhere_is_not_typed_there() {
+        let press = |key: &'static str, is_held| KeyDownEvent { keystroke: gpui::Keystroke::parse(key).unwrap(), is_held, prefer_character_input: false };
+        assert!(!return_spent(&press("enter", false)));
+        return_used();
+        assert!(return_spent(&press("enter", true)) && return_spent(&press("enter", false)), "still down, or doubled");
+        assert!(return_spent(&press("ctrl-enter", false)), "from ⌃Return");
+        RETURN_USED.set(Some(Instant::now()));
+        assert!(return_spent(&press("enter", true)) && return_spent(&press("enter", false)), "held for longer, on X11 too");
+        RETURN_USED.set(Some(Instant::now()));
+        assert!(!return_spent(&press("enter", false)), "pressed anew");
+        assert!(!return_spent(&press("enter", true)), "and that one repeats as ever");
+        return_used();
+        assert!(!return_spent(&press("a", false)) && !return_spent(&press("enter", false)), "typing went on");
     }
 
     #[test]

@@ -186,6 +186,14 @@ export default class Asks extends View {
     if (checking()) return;
     if (this.role === "panel" || this.role === "home") this.tray = new Tray(this, cx, this.role === "home");
     if (this.role === "home") this.home = new HomeView(this);
+    // FORK(text-menu): the rows' keys and what was picked in a row's menu.
+    if (this.role !== "background" && this.role !== "row") cx.spawn(async (cx) => {
+      for (;;) {
+        const text = String(await nextCommand());
+        // One failed item must not end the reader. The script detail has no menu; ↑ and ↓ go over its scripts.
+        try { if (this.tray) this.tray.hear(text, cx); else this.step?.(/^row-(up|down):/.exec(text)?.[1], cx); } catch (e) { console.log(`${text}: ${e?.message ?? e}`); }
+      }
+    });
     if (this.role === "script") {
       this.sel = String(props().name ?? "");
       this.view = null;
@@ -473,6 +481,7 @@ export default class Asks extends View {
       const next = list[Math.max(0, Math.min(list.length - 1, (i < 0 ? 0 : i + d)))];
       this.select(next.open.name, cx);
     };
+    this.step = (key, cx) => { if (key) move(key === "down" ? 1 : -1, cx); };
     const side = v_flex().id("script-list").w(LIST_W).flex_none().min_h(0).gap(4).pr(16)
       .child(div().text_size(TEXT.title).font_semibold().mb(8).child(`Scripts · ${list.length}`))
       .child(v_flex().id("script-rows").flex_1().min_h(0).gap(4).overflow_y_scrollbar()

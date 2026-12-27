@@ -5,10 +5,11 @@
 // (`untrusted: true`, so remote images and raw HTML stay disabled).
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, TextView, InputState, Input } from "gpui-base";
-import { props, home, readTextFile, watchFolder, theme, checking, run, settings } from "herdr";
+import { v_flex, h_flex, ScrollHandle, TextView, InputState, Input } from "gpui-base";
+import { props, home, notify, readTextFile, watchFolder, theme, checking, run, settings } from "herdr";
 import { FOLIO_KINDS, isValidFolioId, parseIndex, filterItems, sanitizePreviewMarkdown, openInDocArgs, parseOpenRequest } from "./folio.js";
 import { commands, reach } from "./actions.js";
+import { LINE, copy, item, open, rows } from "./rowkeys.js"; // FORK(text-menu)
 import { headRow, mainButton, paneName, segments, toolButton, toolRow } from "./toolbar.js";
 import { TEXT, RADIUS, lift, reaches, sink, quiet } from "./tokens.js";
 
@@ -44,7 +45,10 @@ const from = (it) => (it.nodeId === "local" ? null : `From ${it.nodeId}`);
 
 export default class Folio extends View {
   init(_props, cx) {
-    commands(cx); // Tab reaches its buttons from the start
+    this.shelf = ScrollHandle.new();
+    // FORK(text-menu): a piece's menu, and the keys that go over the shelf.
+    this.list = rows(cx, (id) => this.pieceItems(id), { moved: (_id, i) => this.shelf.scroll_to_item(i) });
+    commands(cx, (text, cx) => this.list.hear(text, cx)); // Tab reaches its buttons from the start
     const p = props() ?? {};
     const h = String(home() ?? "").replace(/\/+$/, "");
     this.folioDir = h ? `${h}/.local/state/astrolabe/folio` : "";
@@ -113,6 +117,7 @@ export default class Folio extends View {
     if (!this.items.some((it) => it.id === id)) return;
     if (!filterItems(this.items, this.kind, this.query).some((it) => it.id === id)) { this.kind = "all"; this.find(false, cx); }
     this.selectedId = id;
+    if (this.list.at !== id) this.list.pressed(id); // the keys go on from the piece that is up
     this.reading = true;
     this.loadBody(id, cx);
     cx.notify();
@@ -229,12 +234,24 @@ export default class Folio extends View {
       .children(look ? [look] : []).children(up ? [mainButton(t, "folio-open-doc", "Open in Doc", () => this.openInDoc(active.id))] : [])];
   }
 
+  pieceItems(id) {
+    if (!this.items.some((it) => it.id === id)) return [];
+    const file = openInDocArgs(this.folioDir, id)?.props.file;
+    return [open((cx) => this.show(id, cx)), item("Open beside", () => this.openInDoc(id)), LINE,
+      copy("Copy path", file, { exact: true }),
+      item("Copy as markdown", (cx) => cx.spawn(async (cx) => {
+        const text = await readTextFile(file).catch(() => null);
+        if (typeof text === "string") copy("", text, { lines: true }).run(cx);
+        else notify({ title: "Folio", body: "This piece's file is missing, so nothing was copied.", level: "warning" });
+      }))];
+  }
+
   shelfRow(t, it, lit) {
     const id = `folio-item-${it.id}`, where = from(it);
     const row = v_flex().id(id).w_full().h(where ? 68 : 52).flex_none().px(8).gap(2).justify_center().rounded(RADIUS.card).cursor_pointer()
       .when(lit, (el) => el.bg(t.selected)).when(Boolean(it.summary), (el) => el.tooltip(it.summary)).hover(lift(t)).active(sink)
       .on_click((_e, cx) => this.show(it.id, cx));
-    return reach(row, t, id, v_flex().w_full().min_w(0).gap(2)
+    return reach(this.list.row(t, it.id, row), t, id, v_flex().w_full().min_w(0).gap(2)
       .child(div().truncate().text_size(TEXT.body).font_medium().text_color(t.foreground).child(it.title))
       .child(div().truncate().text_size(TEXT.meta).text_color(t.dim).child([says(it), ago(it.updatedAtMs, Date.now())].filter(Boolean).join(", ")))
       .children(where ? [div().truncate().text_size(TEXT.meta).text_color(t.dim).child(where)] : []), true);
@@ -251,6 +268,7 @@ export default class Folio extends View {
   }
 
   render() {
+    this.list.start();
     if (this.asked) this.answer();
     const t = theme();
     const visible = filterItems(this.items, this.kind, this.query);
@@ -269,7 +287,7 @@ export default class Folio extends View {
       return root.child(quiet(div, t, { id: "folio-empty", title: "Nothing on the shelf yet", hint: "When an agent in a Study chat publishes a brief, table or note, it shows here." }));
     }
     // Built only where it shows: Tab counts every button that is built.
-    const list = () => v_flex().id("folio-list").h_full().min_h(0).when(beside, (el) => el.w(268).min_w(200).border_r_1().border_color(t.border)).when(!beside, (el) => el.flex_1().min_w(0)).p(8).gap(4).overflow_y_scrollbar()
+    const list = () => this.list.area(v_flex().id("folio-list")).track_scroll(this.shelf).h_full().min_h(0).when(beside, (el) => el.w(268).min_w(200).border_r_1().border_color(t.border)).when(!beside, (el) => el.flex_1().min_w(0)).p(8).gap(4).overflow_y_scrollbar()
       .children(visible.length ? visible.map((it) => this.shelfRow(t, it, beside && active?.id === it.id))
         : [quiet(div, t, { id: "folio-none", title: "Nothing matches", action: { label: "Show all", onClick: (cx) => { this.kind = "all"; this.find(false, cx); } } })]);
     return root.child(h_flex().flex_1().min_h(0).w_full()

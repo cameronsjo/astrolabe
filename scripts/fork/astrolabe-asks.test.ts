@@ -305,6 +305,9 @@ test("astrolabe-asks: an approval is drawn only as the native card, named by id,
   // No key ends, answers or approves: they move, open a row, bring one back or close.
   const keys = tray.slice(tray.indexOf("  key(e, cx) {"), tray.indexOf("  section(t, id"));
   expect(keys).not.toMatch(/run\(|\.end\(|\.answer|sendTyped|approve/i);
+  // The menu neither: Return's item goes somewhere, and what ends or clears has no key.
+  expect(tray).not.toMatch(/(?:first|copy|entry|goes)\([^\n]*(?:approveAct|answerReview|sendTyped)/);
+  expect(tray.match(/\bfirst\([^\n]*(?:\.end\(|dismiss|\.clear|forget)/)?.[0].replace(/, (?:copy|LINE).*$/, "") ?? "").not.toMatch(/end\(|dismiss|clear|forget/);
   for (const word of ["astrolabeResolve", "option_label", "astrolabe-ctl", "operator.sock", "\"deny\""]) {
     expect(`${word}: ${src.includes(word) || rows.includes(word)}`).toBe(`${word}: false`);
   }
@@ -1082,6 +1085,39 @@ test("the Needs you row goes to Home and back; Parked opens its list there; a la
   expect(homeStack(tree)).toBeNull();
 });
 
+// FORK(text-menu): what each row's menu holds. Return goes somewhere; what ends or clears stands last, with no key.
+test("Home's rows have a menu, and a key never answers, ends or clears", async () => {
+  const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
+  const [keys, own] = await Promise.all(["rowkeys.js", "tray.js"].map(async (f) => strip(await readFile(here(`mods/astrolabe-asks/${f}`), "utf8"))));
+  const ran: any[] = [], did: string[] = [];
+  const live = [{ pane: "p1", address: "t1", status: "blocked", reason: "error" }, { pane: "p2", address: "t2", status: "blocked", reason: "permission" }];
+  const { shortAge, endAsk } = await import("../../defaults/mods/astrolabe-asks/parked.js");
+  const env: any = { div: () => null, copyId: () => 1, rowSpot: () => null, RADIUS: {}, agents: () => live, run: (c: string, a: any) => ran.push([c, a]), look: () => null, ...R, shortAge, endAsk };
+  const Tray = new Function(...Object.keys(env), `const { LINE, copy, item: entry, open: first, rows: rowKeys } = (() => { ${keys}; return { LINE, copy, item, open, rows }; })(); ${own}; return Tray;`)(...Object.values(env));
+  const copied: string[] = [], cx = { notify() {}, focus_handle: () => ({ focus() {} }), timer: { every() {}, after() {} }, write_to_clipboard: (s: string) => copied.push(s) };
+  const view: any = { rowsAt: { scroll_to_item: () => {} }, ask: () => did.push("ask"), answeredNow: () => false,
+    rowAction: (r: any) => ({ label: "Review", click: r.open ? () => did.push(`go ${r.key}`) : undefined }), reviewAct: () => ({ label: "Review", click: () => did.push("review") }), formAct: () => ({ label: "Fill in", click: () => did.push("form") }) };
+  const tray = new Tray(view, cx, true);
+  const agent = (key: string, pane: string | null) => ({ key, kind: "agent", reason: pane === "p1" ? "error" : "permission", title: "May I?", at: 0, open: pane && { kind: "pane", pane } });
+  const review = (o: any) => ({ key: "r", label: "Plan", title: "The plan", state: "open", blocking: false, clearing: null, review: { kind: "plan", file: "/f" }, ...o });
+  const inbox = (o: any) => ({ relay: { forms: [], approvals: [], unreadable: false }, waiting: [], blocking: [], yours: [], reviews: [], later: [], ...o });
+  const menu = (o: any) => { const g = tray.items({}, inbox(o)); const i = [...g.hot, ...g.rest, ...g.changed][0]; return i.menu(i).filter((x: any) => x !== false); };
+  const said = (items: any[]) => items.map((x) => (x === null ? "-" : `${x.label}${x.key ? ` ${x.key}` : ""}`));
+  expect(said(menu({ waiting: [agent("a", "p1")] }))).toEqual(["Go to agent open", "Copy message copy", "-", "Dismiss"]);
+  expect(said(menu({ waiting: [agent("a", "p2")] }))).toEqual(["Go to agent open", "Copy question copy"]); // a real question can't be put away
+  expect(menu({ waiting: [agent("a", null)] })[0].off).toBe(true);
+  menu({ waiting: [agent("a", "p1")] })[3].run(cx);
+  expect(ran.splice(0)).toEqual([["agent.dismiss", { terminal: "t1" }]]);
+  expect(said(menu({ yours: [{ key: "q", kind: "ask", title: "Which color?", open: { kind: "ask", id: "1" } }] }))).toEqual(["Answer open", "Copy question copy"]);
+  const pr = menu({ yours: [{ key: "p", kind: "pr", title: "#2 is clean", open: { kind: "pr", url: "https://github.com/o/r/pull/2" } }] });
+  expect(said(pr)).toEqual(["Review open", "Copy title copy", "Copy link long"]);
+  pr[2].run(cx); expect(copied.splice(0)).toEqual(["https://github.com/o/r/pull/2"]);
+  expect(said(menu({ reviews: [review({})] }))).toEqual(["Review open", "Copy title copy", "-", "Clear"]);
+  // A handoff's button answers it, so Return only opens the row.
+  menu({ reviews: [review({ review: { kind: "handoff", file: "/f" } })] })[0].run(cx);
+  expect(did.splice(0)).toEqual(["ask"]);
+});
+
 // The list moves for an approval, so an answer being typed gives up the keys: Enter must not send what is out of sight.
 test("Home goes to its top for a new approval or when asked for, and takes the keys from an answer being typed", async () => {
   const store: Record<string, any> = {}, went: number[] = [];
@@ -1091,7 +1127,8 @@ test("Home goes to its top for a new approval or when asked for, and takes the k
   const env = { shared: (k: string) => store[k], parkedRows: none, endedRows: none, terminals: none, panes: none, home: () => "/h", layout: none, homeInFront: () => true };
   const Tray = new Function(...Object.keys(env), `${source}; return Tray;`)(...Object.values(env));
   const view: any = { asking: null, rowsAt: { scroll_to_item: (n: number) => went.push(n) } };
-  const tray = Object.assign(Object.create(Tray.prototype), { view, onHome: true, approved: null, first: null, handle: { focus: () => { focused++; } },
+  const list = { at: null, start: () => {}, hold: () => {} };
+  const tray = Object.assign(Object.create(Tray.prototype), { list, view, onHome: true, approved: null, first: null, handle: { focus: () => { focused++; } },
     needs: () => ["row"], parked: () => ["p1", "p2"], section: () => "line", link: () => "link" });
   const draw = (...ids: string[]) => { tray.home({}, { relay: { approvals: ids.map((id) => ({ id })) } }); return went.splice(0); };
   expect(draw()).toEqual([]);

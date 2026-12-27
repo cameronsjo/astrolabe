@@ -111,12 +111,13 @@ async function pane(files: Record<string, string>, { props = {}, noFolder = fals
     } });
     return self;
   };
-  const cx: any = { notify() {}, stop_propagation() {}, spawn: (f: any) => f(cx), timer: { every: (ms: number, f: any) => { every.push([ms, f]); }, after: (_ms: number, f: any) => { later.push(f); } } };
+  const went: number[] = [], told: string[] = [], copied: string[] = [];
+  const cx: any = { notify() {}, focus_handle: () => ({}), write_to_clipboard: (s: string) => copied.push(s), stop_propagation() {}, spawn: (f: any) => f(cx), timer: { every: (ms: number, f: any) => { every.push([ms, f]); }, after: (_ms: number, f: any) => { later.push(f); } } };
   const box: any = { text: "", focused: 0, on(_n: string, f: any) { box.change = f; }, value: () => box.text, set_value(v: string) { box.text = v; }, focus() { box.focused += 1; } };
-  const state = { noFolder }, pending = () => new Promise(() => {});
+  const state = { noFolder, copy: 1 }, pending = () => new Promise(() => {});
   const env: Record<string, unknown> = {
-    View: class {}, div: el, svg: el, v_flex: el, h_flex: el, TextView: { markdown: (_id: string, body: string) => { words.push(body); return el(); } }, InputState: { new: () => box }, Input: { new: el },
-    props: () => props, home: () => "/h", checking: () => false, copyId: () => 1, nextCommand: pending, exec: pending, execStoppable: pending, shared: () => null, settings: () => ({ zoom: 1 }),
+    View: class {}, div: el, svg: el, v_flex: el, h_flex: el, TextView: { markdown: (_id: string, body: string) => { words.push(body); return el(); } }, InputState: { new: () => box }, Input: { new: el }, ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => went.push(i) }) }, rowSpot: el, notify: (n: any) => told.push(n.body),
+    props: () => props, home: () => "/h", checking: () => false, copyId: () => state.copy, nextCommand: pending, exec: pending, execStoppable: pending, shared: () => null, settings: () => ({ zoom: 1 }),
     theme: () => new Proxy({}, { get: () => "#111111" }), run: (c: string, a: any) => { ran.push([c, a]); },
     readTextFile: async (path: string) => { const name = path.replace("/h/.local/state/astrolabe/folio/", ""); return files[name] ?? null; },
     watchFolder: () => (state.noFolder ? Promise.reject(new Error("no folder")) : pending()),
@@ -126,7 +127,7 @@ async function pane(files: Record<string, string>, { props = {}, noFolder = fals
   view.init({}, cx);
   const rest = () => new Promise((r) => setTimeout(r, 0));
   await rest();
-  return { view, ago, cx, words, ids, clicks, keys, ran, later, every, box, state, rest, draw: () => { words.length = 0; ids.length = 0; clicks.clear(); view.render(); } };
+  return { view, ago, cx, words, ids, clicks, keys, ran, went, told, copied, later, every, box, state, rest, draw: () => { words.length = 0; ids.length = 0; clicks.clear(); view.render(); } };
 }
 const FILES = { "index.json": JSON.stringify(SHELF), "wait.md": "# Why the helper waits\n\nThe list.", "crew.md": "North: 14." };
 
@@ -139,6 +140,21 @@ test("folio: the rows say what is open, offer the kinds on the shelf, and open t
   expect(p.ran).toEqual([["pane.split", { direction: "right", mod: "astrolabe-doc", props: { file: "/h/.local/state/astrolabe/folio/wait.md", untrusted: true } }]]);
   p.clicks.get("folio-kind-table")({}, p.cx); await p.rest(); p.draw();
   expect([p.words.includes("Table, version 1 · From harbor"), p.ids.includes("folio-item-wait")]).toEqual([true, false]);
+});
+
+test("folio: the keys go over the shelf, and a piece's menu opens and copies it", async () => {
+  const p = await pane(FILES), key = (k: string) => p.view.list.hear(`row-${k}:${Date.now()}`, p.cx);
+  p.draw(); key("down"); key("down");
+  expect([p.view.list.at, p.went]).toEqual(["crew", [0, 1]]);
+  key("open"); await p.rest(); expect(p.view.selectedId).toBe("crew");
+  key("copy"); expect(p.copied.splice(0)).toEqual(["/h/.local/state/astrolabe/folio/crew.md"]);
+  const items = p.view.pieceItems("wait");
+  expect(items.map((x: any) => x?.label ?? "-")).toEqual(["Open", "Open beside", "-", "Copy path", "Copy as markdown"]);
+  items[1].run(p.cx); expect(p.ran[0][1].props.untrusted).toBe(true);
+  await items[4].run(p.cx); expect(p.copied).toEqual(["# Why the helper waits\n\nThe list."]);
+  const gone = await pane({ "index.json": FILES["index.json"] });
+  await gone.view.pieceItems("wait")[4].run(gone.cx); expect([gone.copied, gone.told.length]).toEqual([[], 1]);
+  p.view.reading = true; p.view.width = 320; p.draw(); key("down"); expect(p.went.length).toBe(2); // no shelf on screen
 });
 
 test("folio: Find takes the kinds' place, and closing it shows everything again", async () => {
@@ -234,7 +250,7 @@ test("folio: a piece an agent asks for opens in the pane that is up, once", asyn
 
 test("folio: only the Folio pane on screen moves", async () => {
   const files: Record<string, string> = { ...FILES }, p = await pane(files), hidden = new p.view.constructor();
-  hidden.init({}, p.cx); await p.rest();
+  p.state.copy += 1, hidden.init({}, p.cx); await p.rest();
   files["open.json"] = ask("crew", 6);
   await hidden.reload(p.cx); await p.view.reload(p.cx);
   p.draw(); await p.rest();
@@ -261,7 +277,7 @@ test("folio: a request made while the pane loads counts, and an older one never 
   const files: Record<string, string> = { ...FILES, "open.json": ask("wait", 1) }, p = await pane(files);
   const late = new p.view.constructor(), readShelf = late.readShelf;
   late.readShelf = async function (cx: any) { files["open.json"] = ask("crew", 2); return readShelf.call(this, cx); };
-  late.init({}, p.cx); await p.rest(); late.render(); await p.rest();
+  p.state.copy += 1, late.init({}, p.cx); await p.rest(); late.render(); await p.rest();
   expect(late.selectedId).toBe("crew");
   // One for a piece not on the shelf yet looks at the shelf again; a newer one lands during that.
   files["open.json"] = ask("new", 3);

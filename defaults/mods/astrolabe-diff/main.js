@@ -413,7 +413,7 @@ export default class Diff extends View {
   setLines(lines) {
     this.rowsGen = (this.rowsGen ?? 0) + 1;
     this.rows = diffRows(lines).map((r, i) => {
-      const code = r.number === undefined ? null : lines[i].slice(1);
+      const code = r.number === undefined ? null : lines[i].slice(1).replace(/\r$/, "");
       // raw: the line as it is in the file, for a copy, unless something in it can't be seen.
       return { ...r, text: visible(r.text), raw: code !== null && visible(untab(code)) === untab(code) ? code : null };
     });
