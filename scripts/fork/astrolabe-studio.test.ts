@@ -231,7 +231,7 @@ async function pane(files: Record<string, string> = { "/h/astrolabe/studio/board
     return self;
   };
   const jobs: Promise<unknown>[] = [];
-  const cx: any = { clip: undefined as string | undefined, read_from_clipboard: () => cx.clip, write_to_clipboard: (text: string) => { cx.clip = text; }, notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (f: any) => { jobs.push(Promise.resolve(f(cx))); }, timer: { after: async () => {}, every() {} } };
+  const cx: any = { clip: undefined as string | undefined, read_from_clipboard: () => cx.clip, write_to_clipboard: (text: string) => { cx.clip = text; }, notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (f: any) => { jobs.push(Promise.resolve(f(cx))); }, sleep: async () => {}, timer: { after: (_ms: number, done: unknown) => { if (typeof done !== "function") throw new Error("Error converting from js 'undefined' into type 'function'"); }, every() {} } };
   const input = { new: ({ value = "" }: any) => { const s: any = { text: value, on() {}, focus() {}, value: () => s.text, set_value: (v: string) => { s.text = v; } }; return s; } };
   const path: any = new Proxy({}, { get: () => () => path });
   const env: Record<string, unknown> = {

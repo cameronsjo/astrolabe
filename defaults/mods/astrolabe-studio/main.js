@@ -153,7 +153,7 @@ export default class Studio extends View {
     if (whole) return;
     // One that stays broken is worth saying.
     cx.spawn(async (cx) => {
-      await cx.timer.after(4000);
+      await cx.sleep(4000);
       if (this.open !== open || this.hintText !== text) return;
       this.said = { text: `The suggestions in ${open.file}.suggest.json can't be read: it isn't valid JSON.`, error: true };
       cx.notify();
@@ -274,7 +274,7 @@ export default class Studio extends View {
         run("tab.new", { ...(space ? { space } : {}), ...(this.folder0 ? { folder: this.folder0 } : {}), name, argv: ["claude"], task: startText(open.path, open.file, id), focus: false });
         let made = null, on = null;
         for (let i = 0; i < 40 && !made; i++) {
-          await cx.timer.after(500);
+          await cx.sleep(500);
           // One with a place already is another pane's, or put itself here.
           on = new Map(terminals().map((x) => [x.address, x.labels?.[LABEL]]));
           made = agents().find((a) => !before.has(a.address) && a.tab_name === name && (!space || a.space === space) && [undefined, "", place(open.file, id)].includes(on.get(a.address)));
@@ -834,7 +834,7 @@ export default class Studio extends View {
       .children(picking ? [picker(t, { width, height, input: this.field(t, this.find, "studio-find"), parts: this.choices(), onPart: (p, cx) => this.add(p, cx) })] : [])
       .children(this.live ? [] : [tray(t, { roomy, open: picking ? this.menu.family : null, families: new Set(["construct", "work", "needs", "flow", ...this.extra.map((p) => p.family)]),
         onFamily: (id, cx) => { if (picking && this.menu.family === id) { this.menu = null; cx.notify(); } else this.offer(id, picking ? { from: this.menu.from, at: this.menu.at, change: this.menu.change } : { from: this.node(this.sel) ? this.sel : null }, cx); } })])
-      .children(note ? [noteBar(t, note)] : [])
+      .children(note ? [noteBar(t, note, card && roomy ? width - 288 : 440)] : [])
       .when(this.menu === "boards", (el) => el.child(this.list(t, height))));
   }
 
