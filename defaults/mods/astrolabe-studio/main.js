@@ -411,7 +411,7 @@ export default class Studio extends View {
   // An edit that may be refused: { board } or { error }. What can't be seen on the board is said.
   place(made, cx, box = false) {
     const why = refusal(made, box);
-    if (why) { this.said = { text: why, error: false, refused: true }; cx.notify(); }
+    if (why || this.said?.refused) { this.said = why && { text: why, error: false, refused: true }; cx.notify(); }
     if (made.board) this.edit(made.board, cx);
   }
 
@@ -701,7 +701,7 @@ export default class Studio extends View {
     const ids = this.picks(), box = ids.some((id) => isBox(this.node(id))), by = fine && !box ? 1 : FINE;
     let made = core.moveAll(this.board, ids, x * by, y * by);
     const first = made;
-    for (let n = 2; made.error === "partial-overlap" && n <= LIMITS.span; n++) made = core.moveAll(this.board, ids, x * by * n, y * by * n);
+    for (let n = 2; first.error === "partial-overlap" && made.error && n < LIMITS.span * 2; n++) made = core.moveAll(this.board, ids, x * by * n, y * by * n);
     this.place(made.board ? made : first, cx, box);
   }
 
