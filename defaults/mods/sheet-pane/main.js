@@ -1,8 +1,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home } from "herdr";
-// FORK(browser, move, astrolabe-net, astrolabe-steps, astrolabe-still, astrolabe-head, astrolabe-session): the browser bar, the move button, the network pill, the step line, the working mark, the session name, no hover buttons on the astrolabe layout, and the session flip button (next line; fork.js); above, not on the line, so upstream tests that strip import lines still match.
-import { browserBar, browserHead, moveButton, netPill, workingMark, sessionName, hoverButtons, flipButton, lookDraws, headMark, headSteps, headSized } from "./fork.js";
+// FORK(browser, move, astrolabe-net, astrolabe-steps, astrolabe-still, astrolabe-head, astrolabe-session, fill-tab): the browser bar, the move button, the network pill, the step line, the working mark, the session name, no hover buttons on the astrolabe layout, the session flip button, and room for the window's fill button (next line; fork.js); above, not on the line, so upstream tests that strip import lines still match.
+import { browserBar, browserHead, moveButton, netPill, workingMark, sessionName, hoverButtons, endRoom, flipButton, lookDraws, headMark, headSteps, headSized } from "./fork.js";
 // FORK(astrolabe-cost): the context chip past 80% (next line; context.js).
 import { contextBadge } from "./context.js";
 // FORK(astrolabe-trouble): a crashed or stalled agent's header (next line; trouble.js).
@@ -81,10 +81,11 @@ export default class Pane extends View {
       .text_size(12.5)
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .when(lookDraws(base, p), el => el.on_size_change(({ width }, cx) => headSized(this, width, cx))) // FORK(astrolabe-steps)
+      .pr(endRoom(p, 14)) // FORK(fill-tab): the window's button; it says "zoomed" in the chip's place
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background ? 1 : 0.6).child(pic)))
       .child(div().flex_none().truncate().max_w(260).font_medium().text_color(p.focused ? t.foreground : t.muted).child(name))
-      .when(p.zoomed, el => el.child(h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).gap(5).items_center().rounded(6)
+      .when(p.zoomed && hoverButtons(), el => el.child(h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).gap(5).items_center().rounded(6)
         .bg(t.accent + "24").text_size(11).font_medium().text_color(t.accent).cursor_pointer()
         .hover(s => s.bg(t.accent + "38")).tooltip("Show all panes")
         .on_click((_e, cx) => { cx.stop_propagation(); run("pane.zoom", { pane }); })

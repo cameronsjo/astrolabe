@@ -2364,9 +2364,9 @@ pub async fn read_request_line<R: AsyncBufRead + Unpin>(
 // ---------------------------------------------------------------------------------------
 
 /// The connecting process's pid, read from the socket at accept, before any request byte.
-/// `None` when it cannot be read (and on every non-macOS build): the ask is unattributed.
+/// `None` when it cannot be read (and outside macOS/Linux): the ask is unattributed.
 fn read_egress_peer(stream: &UnixStream) -> Option<EgressPeer> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         match peer_auth::egress_peer(stream) {
             Ok(peer) => Some(peer),
@@ -2378,22 +2378,22 @@ fn read_egress_peer(stream: &UnixStream) -> Option<EgressPeer> {
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = stream;
         None
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use peer_auth::EgressPeer;
 
-/// Off macOS no egress peer can be identified, so every ask is unattributed.
-#[cfg(not(target_os = "macos"))]
+/// Outside macOS/Linux no egress peer can be identified, so every ask is unattributed.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 #[derive(Debug, Clone, Copy)]
 struct EgressPeer;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 impl EgressPeer {
     fn pid(&self) -> u32 {
         0
@@ -2513,7 +2513,7 @@ async fn requester_gone<R: tokio::io::AsyncRead + Unpin>(mut reader: R) {
 
 pub async fn handle_egress_conn(stream: UnixStream, state: SharedRelay) -> std::io::Result<()> {
     let peer = read_egress_peer(&stream);
-    let peer_pid = peer.map(|p| p.pid());
+    let peer_pid = peer.as_ref().map(|p| p.pid());
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     let deadline = lock(&state).egress_request_deadline;
@@ -3054,6 +3054,17 @@ pub fn parse_operator_line(line: &str) -> Result<(u32, OperatorRequest), serde_j
     Ok((protocol, req))
 }
 
+/// Verifies that `peer_pid` is not the relay itself, any active agent, or a descendant of one.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn check_not_agent_descendant(state: &SharedRelay, peer_pid: u32) -> Result<(), String> {
+    let st = lock(state);
+    let blocked = match st.blocked_pids.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    peer_auth::verify_not_agent_descendant(peer_pid, &blocked, peer_auth::parent_pid)
+}
+
 /// One `operator.sock` request from a peer identified at connect time.
 pub async fn handle_operator_request(
     state: &SharedRelay,
@@ -3063,11 +3074,18 @@ pub async fn handle_operator_request(
 ) -> OperatorResponse {
     match req {
         // A start is a grant: gated by the same exact-executable check as Approve, so only
-        // the herdr-app GUI may start a session. Off macOS no peer can be identified, so
+        // the herdr-app GUI may start a session. Off macOS/Linux no peer can be identified, so
         // every start is refused, as every approval is.
         req @ OperatorRequest::SessionNew { .. } => {
             let policy = lock(state).approver_policy.clone();
             if let Err(reason) = identity.and_then(|p| peer_auth::decide_starter(&p, &policy)) {
+                crate::relay_log!(
+                    "[astrolabe-relay] session_new refused. PeerPid: {peer}, Reason: {reason}"
+                );
+                return refusal(ErrorCode::NotAllowed, reason);
+            }
+            #[cfg(target_os = "linux")]
+            if let Err(reason) = check_not_agent_descendant(state, peer) {
                 crate::relay_log!(
                     "[astrolabe-relay] session_new refused. PeerPid: {peer}, Reason: {reason}"
                 );
@@ -3095,16 +3113,7 @@ pub async fn handle_operator_request(
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
-                let auth_err = {
-                    let st = lock(state);
-                    let blocked = match st.blocked_pids.lock() {
-                        Ok(g) => g,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    peer_auth::verify_not_agent_descendant(peer, &blocked, peer_auth::parent_pid)
-                        .err()
-                };
-                if let Some(reason) = auth_err {
+                if let Err(reason) = check_not_agent_descendant(state, peer) {
                     crate::relay_log!(
                         "[astrolabe-relay] operator request refused. PeerPid: {peer}, Reason: {reason}"
                     );
@@ -3144,6 +3153,11 @@ async fn resolve_by_operator(
             return refusal(ErrorCode::NotAllowed, reason);
         }
     };
+    #[cfg(target_os = "linux")]
+    if let Err(reason) = check_not_agent_descendant(state, peer.pid) {
+        crate::relay_log!("[astrolabe-relay] {verb} refused. ApprovalId: {id_log}, Reason: {reason}");
+        return refusal(ErrorCode::NotAllowed, reason);
+    }
     // A Deny's reason, checked here and refused under the lock below (before the claim), so
     // a bad one leaves the item pending.
     let reason = astrolabe_protocol::deny_reason(reason.as_deref());

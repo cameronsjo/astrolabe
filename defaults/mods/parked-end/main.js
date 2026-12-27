@@ -40,11 +40,13 @@
 //   parked-end.undo:<terminal>     keeps an agent in those 8 s
 //   parked-end.forget:<session>    drops the record; the conversation stays on disk
 //   parked-end.unforget:<session>  puts it back
+//                                  FORK(row-picks): end, undo, forget and unforget take several (a,b,c), with
+//                                  one notice and one Undo for all of them.
 //   parked-end.sweep               ends every parked idle shell now
 
 import { View, div } from "gpui-kit";
 import { terminals, panes, focused, layoutOptions, run, notify, shared, setShared, checking, exec, nextCommand, spaces } from "herdr";
-import { CANT, ENDED, ENDING, LOOK, PS, UNDO_MS, add, bringBack, comeback, commandOf, forget, holds, inMode, prune, resting } from "./agents.js";
+import { CANT, ENDED, ENDING, LOOK, PS, UNDO_MS, add, bringBack, comeback, commandOf, forget, holds, inMode, prune, resting, waiting } from "./agents.js";
 
 const KEY = "parked-end.since";
 const EVERY = 60_000;
@@ -156,11 +158,12 @@ export default class ParkedEnd extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const c = commandOf(await nextCommand());
-        if (c?.action === "end") cx.spawn((cx) => this.endNow(c.terminal, cx));
-        if (c?.action === "undo") this.undo(c.terminal);
+        if (c?.action === "end") cx.spawn((cx) => this.endNow(c.ids, cx));
+        if (c?.action === "endpicked") cx.spawn((cx) => this.endNow(c.ids, cx, true));
+        if (c?.action === "undo") for (const terminal of c.ids) this.undo(terminal);
         if (c?.action === "restore") cx.spawn((cx) => this.restore(c.session, cx));
-        if (c?.action === "forget") this.forget(c.session);
-        if (c?.action === "unforget") this.unforget(c.session);
+        if (c?.action === "forget") this.forget(c.ids);
+        if (c?.action === "unforget") this.unforget(c.ids);
         if (c?.action === "sweep") cx.spawn(() => this.sweep(c.by));
       }
     });
@@ -236,18 +239,23 @@ export default class ParkedEnd extends View {
     if (busy) notify({ title: `Kept ${busy} ${busy === 1 ? "shell" : "shells"} with a job in the background`, level: "info" });
   }
 
-  forget(session) {
-    const record = (shared(ENDED) ?? []).find((r) => r.session === session);
-    if (!record) return;
-    this.forgotten.set(session, record);
-    setShared(ENDED, forget(shared(ENDED), session));
-    notify({ title: `Forgot ${record.name}`, level: "info", timeout: 20_000, verb: "Undo", action: { name: `parked-end.unforget:${session}` } });
+  // One session, or several.
+  forget(sessions) {
+    const records = (shared(ENDED) ?? []).filter((r) => [sessions].flat().includes(r.session));
+    if (!records.length) return;
+    for (const record of records) {
+      this.forgotten.set(record.session, record);
+      setShared(ENDED, forget(shared(ENDED), record.session));
+    }
+    notify({ title: `Forgot ${records.length > 1 ? `${records.length} agents` : records[0].name}`, level: "info", timeout: 20_000, verb: "Undo", action: { name: `parked-end.unforget:${records.map((r) => r.session).join(",")}` } });
   }
 
-  unforget(session) {
-    const record = this.forgotten.get(session);
-    this.forgotten.delete(session);
-    if (record) setShared(ENDED, add(shared(ENDED), record, record.at));
+  unforget(sessions) {
+    for (const session of [sessions].flat()) {
+      const record = this.forgotten.get(session);
+      this.forgotten.delete(session);
+      if (record) setShared(ENDED, add(shared(ENDED), record, record.at));
+    }
   }
 
   look(path, limit) {
@@ -285,7 +293,20 @@ export default class ParkedEnd extends View {
     return { name, session, hours: limit / HOUR };
   }
 
-  async endNow(terminal, cx) {
+  // One terminal, or several (`picked`: they were, whatever is left of them): then one notice says so, and one more how many it had to leave.
+  async endNow(terminals, cx, picked = false) {
+    const ids = [terminals].flat(), begun = await Promise.all(ids.map((id) => this.begin(id, picked || ids.length > 1)));
+    const going = begun.filter((b) => b?.end), stay = begun.filter((b) => b?.stays).length, asks = begun.filter((b) => b?.asks).length;
+    if (asks) notify({ title: `Kept ${asks} waiting for you`, level: "info" });
+    if (stay) notify({ title: `Kept ${stay} that couldn't be brought back`, body: "To end one of them anyway, end it by itself.", level: "warning" });
+    if (!going.length) return;
+    notify({ title: `Ended ${going.length > 1 ? `${going.length} agents` : going[0].name}`, level: "info", timeout: UNDO_MS, verb: "Undo", action: { name: `parked-end.undo:${going.map((b) => b.terminal).join(",")}` } });
+    await cx.sleep(UNDO_MS);
+    for (const b of going) b.end();
+  }
+
+  // Lists an agent as ended → { terminal, name, end() once Undo's time is up }, { stays } or { asks } for one of `several` that can't come back or waits for an answer, or nothing.
+  async begin(terminal, several) {
     const live = () => terminals().find((x) => idOf(x) === terminal && (x.state ?? "live") === "live");
     const shown = () => panes().some((p) => p.terminal === terminal);
     const t = live();
@@ -299,22 +320,27 @@ export default class ParkedEnd extends View {
       else if (look.stdout.split("\n").includes("config")) r.why = "its session is in another config folder";
     }
     if (!same() || shared(ENDING)?.[terminal]) return; // or pressed twice
-    if (r.why) return setShared(CANT, { terminal, why: r.why, at: Date.now(), agent: t.foreground?.pid ?? null, path: t.labels?.transcript_path ?? null });
+    const asks = () => several && waiting(terminals()).has(terminal); // nobody chose to end that one: it was one of many
+    if (asks()) return { asks: true };
+    if (r.why && several) return { stays: true };
+    if (r.why) return void setShared(CANT, { terminal, why: r.why, at: Date.now(), agent: t.foreground?.pid ?? null, path: t.labels?.transcript_path ?? null });
     const { session, name } = r.record;
     const at = Date.now(); // names this press: End, Undo and End again is another
     setShared(ENDED, add(shared(ENDED), r.record, at));
     setShared(ENDING, { ...shared(ENDING), [terminal]: { session, at } });
-    notify({ title: `Ended ${name}`, level: "info", timeout: UNDO_MS, verb: "Undo", action: { name: `parked-end.undo:${terminal}` } });
-    await cx.sleep(UNDO_MS);
-    const { [terminal]: still, ...others } = shared(ENDING) ?? {};
-    if (still?.session !== session || still.at !== at) return; // kept
-    if (live() && !same()) return void this.undo(terminal);
-    setShared(ENDING, others);
-    if (!live()) return; // it ended by itself, and can come back all the same
-    // Its time to go starts now (bringBack's "wait"), unless it was forgotten meanwhile.
-    if ((shared(ENDED) ?? []).some((x) => x.session === session)) setShared(ENDED, add(shared(ENDED), r.record, Date.now()));
-    console.log(`parked-end: ending ${terminal} (session ${session}), asked from the tray`);
-    run("terminal.kill", { terminal });
+    const end = () => {
+      const { [terminal]: still, ...others } = shared(ENDING) ?? {};
+      if (still?.session !== session || still.at !== at) return; // kept
+      if (live() && asks()) notify({ title: `Kept ${name}: it is waiting for you`, level: "info" });
+      if (live() && (!same() || asks())) return void this.undo(terminal);
+      setShared(ENDING, others);
+      if (!live()) return; // it ended by itself, and can come back all the same
+      // Its time to go starts now (bringBack's "wait"), unless it was forgotten meanwhile.
+      if ((shared(ENDED) ?? []).some((x) => x.session === session)) setShared(ENDED, add(shared(ENDED), r.record, Date.now()));
+      console.log(`parked-end: ending ${terminal} (session ${session}), asked from the tray`);
+      run("terminal.kill", { terminal });
+    };
+    return { terminal, name, end };
   }
 
   // Keeps an agent whose end hasn't happened yet. false: there is none.

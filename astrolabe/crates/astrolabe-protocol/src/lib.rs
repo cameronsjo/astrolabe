@@ -1,3 +1,17 @@
+pub mod desk;
+pub mod study_store;
+
+pub use desk::{
+    DIGEST_VERSION_V1, DeskActionAttributes, DeskEvaluation, DeskItemKind, DeskItemStatus,
+    HumanFloorReason, StandingRule, StandingRuleState, canonical_json_bytes, classify_human_floor,
+    compute_input_digest, evaluate_desk_action, is_valid_sha256_digest, normalize_action_kind,
+};
+pub use study_store::{
+    CompositeKey, FolioSummary, NodeHealth, OUTBOX_MAX_ENTRIES, OUTBOX_MAX_FILE_BYTES,
+    OUTBOX_MAX_TEXT_BYTES, Outbox, OutboxEntry, OutboxStatus, SearchDocKind, SearchHit,
+    StudyProfile, StudyStore,
+};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;

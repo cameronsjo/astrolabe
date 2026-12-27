@@ -3462,6 +3462,12 @@ const BASE: &str = r#"  /** A row. */
      * rendering.
      */
     find(words: string, step?: number): [at: number, count: number];
+    /**
+     * FORK(files-remember): how many pixels down it is scrolled. With `y` it
+     * goes there, or to the end of a shorter text, by the next frame; not
+     * while rendering.
+     */
+    scroll_y(y?: number): number;
     /** Frees the state; it can't be read or drawn afterwards. Not a blur. */
     release(): boolean;
   }

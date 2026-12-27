@@ -1,36 +1,26 @@
 // FORK(text-menu): the right-click menu and the keys of the Files tree (rowkeys.js), under a theme with the look's colors.
 
 import { ScrollHandle, TextView } from "gpui-base";
-import { exec, focused, notify, panes, run, shared, window } from "herdr";
+import { exec, focused, notify, run, shared, window } from "herdr";
 import { Find } from "./find.js";
-import { LINE, copy, item, open, rows } from "./rowkeys.js";
+import { Filter } from "./rowfilter.js";
+import { look } from "./everyfile.js";
+import { LINE, copy, copyPaths, item, open, rows } from "./rowkeys.js";
+import { places } from "./rowplaces.js"; // FORK(row-picks)
+import { remember } from "./remember.js"; // FORK(files-remember)
 
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
 const MARKDOWN = /\.(md|markdown)$/i;
 
-// In every render: which terminal pane had the keyboard last. Using Files takes it away.
-export function noteTerminal(view) {
-  view.lastPane = panes().find((p) => p.focused && p.terminal)?.pane ?? view.lastPane;
-}
-
-// The pane whose terminal a path can go in: in this tab, on the machine the files are on, and the last one used or the only
-// one. Never a guess between two: one may be an agent waiting for Return.
-function terminalFor(view) {
-  const tab = focused()?.tab, machine = (address) => (address.includes("/") ? address.split("/")[0] : null);
-  if (panes().some((p) => p.tab === tab && p.zoomed && !p.terminal)) return null; // this pane fills the tab
-  const here = panes().filter((p) => p.tab === tab && p.terminal && machine(p.terminal) === (view.on ?? null)).map((p) => p.pane);
-  return here.includes(view.lastPane) ? view.lastPane : here.length === 1 ? here[0] : null;
-}
-
-function showInFinder(full) {
-  exec("open", ["-R", full], { timeout: 10000 }).catch(() => ({ code: -1 })) // raw-exec: answers at once
-    .then((r) => { if (r.code !== 0) notify({ title: "Couldn't show it in Finder", body: "It may have moved since the list was read.", level: "error" }); });
+function showInFinder(files) {
+  exec("open", ["-R", ...files], { timeout: 10000 }).catch(() => ({ code: -1 })) // raw-exec: answers at once
+    .then((r) => { if (r.code !== 0) notify({ title: "Couldn't show it in Finder", body: files.length > 1 ? "One of them may have moved since the list was read." : "It may have moved since the list was read.", level: "error" }); });
 }
 
 // A row's items. ways: what fileslook.js does for a click elsewhere: beside(path), change(path).
 export function fileItems(view, path, ways) {
   const dir = Boolean(view.entries.get(path.slice(0, Math.max(0, path.lastIndexOf("/"))))?.find((e) => e.name === path.slice(path.lastIndexOf("/") + 1))?.dir);
-  const full = under(view.root, path), pane = terminalFor(view);
+  const full = under(view.root, path);
   return [
     dir ? open((cx) => view.toggle(path, cx), view.folders.has(path) ? "Close folder" : "Open folder") : open((cx) => { view.show(path, cx); cx.notify(); }),
     !dir && MARKDOWN.test(path) && item("Open beside", () => ways.beside(path)),
@@ -38,26 +28,45 @@ export function fileItems(view, path, ways) {
     LINE,
     copy("Copy path", path, { exact: true }),
     copy("Copy full path", full, { long: true, exact: true }),
-    pane && item("Put path in the terminal", () => run("terminal.put_path", { path: full, pane, on: view.on })),
+    ...places(view, [full]),
     LINE,
-    !view.on && window()?.platform === "macos" && item("Show in Finder", () => showInFinder(full)),
+    !view.on && window()?.platform === "macos" && item("Show in Finder", () => showInFinder([full])),
+  ];
+}
+
+// FORK(row-picks): the items of several rows.
+function manyItems(view, paths) {
+  const all = paths.map((path) => under(view.root, path)), n = paths.length;
+  return [
+    copyPaths(`Copy ${n} paths`, paths),
+    copyPaths(`Copy ${n} full paths`, all, { long: true }),
+    ...places(view, all),
+    LINE,
+    !view.on && window()?.platform === "macos" && item("Show in Finder", () => showInFinder(all)),
   ];
 }
 
 // In init(): the rows, and what hears their keys.
 export function fileKeys(view, cx, ways) {
   view.scroll = ScrollHandle.new();
+  remember(view, cx); // FORK(files-remember)
   view.places = new Map(); // path -> its place in the scroll
-  view.list = rows(cx, (path) => fileItems(view, path, ways(view)), { moved: (path) => view.scroll.scroll_to_item(view.places.get(path) ?? 0) });
+  view.list = rows(cx, (path) => fileItems(view, path, ways(view)), { group: (paths) => manyItems(view, paths), moved: (path) => (view.filter.words && view.hits ? view.matchScroll : view.scroll).scroll_to_item(view.places.get(path) ?? 0) });
   // FORK(find): in the open file. A code file gets the keyboard back from the bar; drawn markdown can only hand it to the box around it.
   view.handle = cx.focus_handle();
   view.find = new Find({ can: () => Boolean(view.file) && (view.markdown != null || Boolean(view.code)), code: () => view.code, back: () => view.handle.focus() });
-  return (text, cx) => view.find.hear(text, cx) || view.list.hear(text, cx);
+  // FORK(filter): over the tree. With a file open ⌘F finds words in it, so there it is typing alone that filters.
+  view.matchScroll = ScrollHandle.new(); // its own, so the tree is where it was when the filter goes
+  view.filter = new Filter({ mod: "files", list: view.list, can: () => view.treeDrawn, top: () => view.matchScroll.scroll_to_item(0), finds: () => !view.file, back: () => view.list.handle.focus(), typed: (cx) => look(view, cx) });
+  return (text, cx) => view.filter.hear(text, cx) || view.find.hear(text, cx) || view.list.hear(text, cx);
 }
 
 // FORK(find): the open file, under any theme: `el` holds what is drawn, and Find's bar lies over it.
 export const openText = (view, el, t, cx) => view.find.area(el.track_focus(view.handle), t, cx);
-export const openMarkdown = (view, t) => view.find.mark(TextView.markdown("files-markdown", view.markdown).scrollable(true).selectable(true).size_full(), t, view.file);
+export function openMarkdown(view, t) {
+  const text = view.find.mark(TextView.markdown("files-markdown", view.markdown).scrollable(true).selectable(true).size_full(), t, view.file), back = view.reopened;
+  return back?.file === view.file && back.top > 0 && !view.find.jump ? text.scroll_to_offset(back.top, "top", 1) : text; // FORK(files-remember)
+}
 
 // The settings lines at the top of a Markdown file, as code. Drawn as Markdown, the rule under them turns them into a heading.
 // They start right under the first rule, or under comments there; a doc that only opens with a rule stays as it is.
