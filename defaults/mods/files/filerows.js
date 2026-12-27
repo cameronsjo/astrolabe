@@ -7,6 +7,7 @@ import { Filter } from "./rowfilter.js";
 import { look } from "./everyfile.js";
 import { LINE, copy, copyPaths, item, open, rows } from "./rowkeys.js";
 import { places } from "./rowplaces.js"; // FORK(row-picks)
+import { remember } from "./remember.js"; // FORK(files-remember)
 
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
 const MARKDOWN = /\.(md|markdown)$/i;
@@ -48,6 +49,7 @@ function manyItems(view, paths) {
 // In init(): the rows, and what hears their keys.
 export function fileKeys(view, cx, ways) {
   view.scroll = ScrollHandle.new();
+  remember(view, cx); // FORK(files-remember)
   view.places = new Map(); // path -> its place in the scroll
   view.list = rows(cx, (path) => fileItems(view, path, ways(view)), { group: (paths) => manyItems(view, paths), moved: (path) => (view.filter.words && view.hits ? view.matchScroll : view.scroll).scroll_to_item(view.places.get(path) ?? 0) });
   // FORK(find): in the open file. A code file gets the keyboard back from the bar; drawn markdown can only hand it to the box around it.
@@ -61,7 +63,10 @@ export function fileKeys(view, cx, ways) {
 
 // FORK(find): the open file, under any theme: `el` holds what is drawn, and Find's bar lies over it.
 export const openText = (view, el, t, cx) => view.find.area(el.track_focus(view.handle), t, cx);
-export const openMarkdown = (view, t) => view.find.mark(TextView.markdown("files-markdown", view.markdown).scrollable(true).selectable(true).size_full(), t, view.file);
+export function openMarkdown(view, t) {
+  const text = view.find.mark(TextView.markdown("files-markdown", view.markdown).scrollable(true).selectable(true).size_full(), t, view.file), back = view.reopened;
+  return back?.file === view.file && back.top > 0 && !view.find.jump ? text.scroll_to_offset(back.top, "top", 1) : text; // FORK(files-remember)
+}
 
 // The settings lines at the top of a Markdown file, as code. Drawn as Markdown, the rule under them turns them into a heading.
 // They start right under the first rule, or under comments there; a doc that only opens with a rule stays as it is.

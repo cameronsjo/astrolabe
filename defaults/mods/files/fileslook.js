@@ -158,6 +158,7 @@ export function filesLook(view, cx) {
   noteUse(view);
   const t = theme(), own = look(t);
   startAt(view, cx);
+  view.goBack?.(cx); // FORK(files-remember)
   if (!own) return null;
   const hue = spaceHue(t, spaces().find((s) => s.active)?.id, shared("space.colors")) ?? own.hues[0], bare = props()?.bare === true;
   readBranch(view, cx);

@@ -160,7 +160,7 @@ export default class Files extends View {
         this.saved.set(this.context.key, { folders: this.folders, file: this.file });
         this.context.watch?.pending?.cancel();
       }
-      const saved = this.saved.get(next);
+      const saved = this.recall?.(cwd, on, cx) ?? this.saved.get(next); // FORK(files-remember): this place's own, also after a restart
       this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
       this.pending = new Set(); this.marks = {}; this.show(null); this.error = null; this.limited = false;
       this.loading = false;
@@ -192,6 +192,7 @@ export default class Files extends View {
         const dirtyAtListing = context.dirtyAt;
         for (const path of ["", ...this.folders]) {
           if (!this.current(context)) return;
+          if (this.gone?.(path)) continue; // FORK(files-remember)
           await this.loadFolder(path, context);
         }
         const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
