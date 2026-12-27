@@ -1571,6 +1571,15 @@ Added 2026-12-27. A letter typed on the Files, Diff or Queue pane filters its li
 - Diff filters its files by path and Queue its tasks by number and title. In Files and Diff with a file open, ⌘F stays Find's.
 - Seams: `src/window.rs` (the module and the key), `src/window/fork_stop.rs`.
 
+## Files dragged into Chat or a terminal (`FORK(drag-files)`)
+
+Added 2026-12-27. The rules are in `docs/fork/interactions.md` (Drag).
+
+- The rows of Files and Diff's files use the mod API's `drag_paths`. Terminals already took such a drop; now they and Chat say what it will do while the files are held (`src/fork/drop_hint.rs`).
+- Chat types an `@` mention for each at the cursor (`src/fork/astrolabe_session/view/drop.rs`), from the agent's folder where the file is in it, in quotes when the name has a space. It takes local files only, and no name with a control or hidden character.
+- The badge at the pointer reads "3 files" for several, where it named the first and counted the rest.
+- Seams: `src/terminal.rs` (the hint), `crates/herdr-shell/src/drag_paths.rs` (the badge's words), `defaults/mods/files/main.js` (the tree under upstream's themes).
+
 ## Closing says less, Undo stays longer (`FORK(blank-shell)`, `FORK(undo-line)`)
 
 - **A shell nobody used closes with no notice (`FORK(blank-shell)`).** Since a closed tab is held with an Undo toast (`FORK(held-close)`), ⌘W on an empty tab said "keeps running for 10 min" about nothing: `park-pane` closed the pane, and a tab's only pane closes the tab. Now `park-pane` and a tab's ✕ (`astrolabe-tabs`) both ask `blank.js` whether the shell's screen shows one bare prompt and it has no child, and if so pass `tab.close` the new `quiet: true`: the tab is held as before, with no toast. It is still held because a shell cleared with `clear` looks the same. A space's last tab still gets the app's own question. `blank.js` is `park-pane`'s old check moved to its own file, a byte copy in each mod.

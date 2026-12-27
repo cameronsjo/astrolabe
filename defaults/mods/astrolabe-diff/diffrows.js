@@ -44,7 +44,8 @@ const prItems = (view) => {
 
 // The pane's top row, which names the pull request on review. A click on it leaves the keys on their line.
 export const prRow = (view, t, el) => el.relative().on_mouse_down("right", (_e, cx) => view.list.press(PR, cx)).children(view.list.mark(t, PR, null));
-export const fileRow = (view, t, path, el) => view.list.row(t, FILE + path, el, { keys: false });
+// FORK(drag-files): dragged, it is the file on disk.
+export const fileRow = (view, t, path, el) => view.list.row(t, FILE + path, el.drag_paths([full(view, path)], { on: view.on ?? null }), { keys: false });
 
 // In init(): the rows, and what hears their keys.
 export function diffKeys(view, cx) {

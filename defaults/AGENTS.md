@@ -1722,7 +1722,7 @@ their own position, so pair a `Scrollbar` of the same id instead.
 `event.paths` (absolute paths). The feedback form accepts dropped images with
 the same limits, previews and removal as picked images.
 `.id("file-row").drag_paths([absolutePath], { on: machine })` makes a plain layout
-element a file/folder drag source for terminals. Omit `on` (or use null)
+element a file/folder drag source for terminals, and for Chat, which types an `@` mention for each local one. <!-- FORK(drag-files) --> Omit `on` (or use null)
 for local paths; remote paths retain their source machine. Ordinary clicks
 still work; dropping outside a terminal cancels without pasting.
 A terminal on the source machine receives quoted paths without Enter.

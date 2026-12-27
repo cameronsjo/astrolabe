@@ -774,6 +774,16 @@ setup pane.close
 narrow narrow-folio "$(pane_mod astrolabe-folio)"
 step narrow-folio-open - click 1100 155                                          # the brief, in the shelf's place
 setup pane.close
+# FORK(drag-files): README.md pulled over a chat, seen while it is held and once it is let go.
+setup tab.new '{"mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'
+setup pane.split "$(pane_mod files)"
+sleep "$settle"
+"$sandbox" sequence '[["move",900,232,900,233],["press"],["move",900,233,520,400],["sleep",6],["lift"]]' >/dev/null 2>&1 &
+held=$!
+step files-drag-chat
+wait "$held" || true
+step files-drag-chat-dropped
+setup tab.close
 step astrolabe-dark-guide tab.new '{"mod":"astrolabe-guide"}'                       # FORK(astrolabe-actions): every shared part in every state
 appearance light
 setup app.theme '{"name":"astrolabe-light"}'

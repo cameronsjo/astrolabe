@@ -166,6 +166,14 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
 - It hides rows only. Counts and buttons that are about all of them (Diff's Merge, Queue's Start next) don't change.
 - Files looks in every folder, opened or not, for names git doesn't ignore; a match in the name goes before one in its folder.
 
+## Drag
+
+- A row that is a file or a folder on disk can be dragged: `drag_paths([full path], { on })` on it. Files and Diff do.
+- Every pane that takes files says so while they are held, in words that name what will happen ("Mention it in your
+  message"), and the one under the pointer stands out. A native pane draws that with `src/fork/drop_hint.rs`.
+- A drop only types: an `@` mention at the cursor in Chat, a quoted path in a terminal. Nothing is sent, and Return is never pressed.
+- A pane that can't take them says nothing and takes nothing: another machine's files, or a name with a character that hides.
+
 ## The keyboard
 
 - In a pane with a filter, a letter starts it (Filter, above).
