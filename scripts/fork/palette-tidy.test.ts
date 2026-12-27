@@ -474,23 +474,26 @@ test("typing chat always finds a way to start one where you are, project or not"
   expect(await read("astrolabe/crates/astrolabe-relay/src/relay.rs")).toContain(`default_cwd: home.join("${fork.RELAY_FOLDER.slice(2)}")`);
 });
 
-test("the first chat in a folder asks once: Allow sends the app's own answer, a held or early Return doesn't", () => {
-  const args = { harness: "claude-code", folder: "/Users/x/notes", allow_folder: "/Users/x/notes", space_id: "s1" };
-  asking = { allow: { folder: "/Users/x/notes", args } };
+test("the first chat in a folder asks once: Allow sends the question's key, a held or early Return doesn't", () => {
+  asking = { allow: { key: "allow1", harness: "claude-code", folder: "/Users/x/notes", args: { harness: "pi", folder: "/other" } } };
   try {
     const view = new Palette();
     const c = { ...cx, focus_handle: () => ({ focus() {} }) };
     view.init({}, c);
     expect(textOf(view.render())).toEqual(["Allow chats in notes?", "~/notes. Agents you start here can read this folder and run its hooks. Astrolabe asks once per folder.", "Allow and start", "Cancel"]);
     key(view, "enter");
-    view.opened -= 1000;
-    key(view, "enter", { is_held: true });
-    key(view, "escape");
+    const wait = () => { view.quiet -= 1000; };
+    wait(); key(view, "enter", { is_held: true });
+    wait(); key(view, "s"); key(view, "enter"); // the end of a line typed elsewhere
+    wait(); key(view, "escape");
     expect(ran).toEqual([]);
-    key(view, "enter");
-    expect(ran).toEqual([["session.start", args]]);
+    wait(); key(view, "enter");
+    expect(ran).toEqual([["session.start", { harness: "claude-code", folder: "/Users/x/notes", allow_folder: "allow1" }]]);
     find(view.render(), "allow-yes").calls.on_click[0]();
     expect(ran.length).toBe(2);
+    // Without a key it is no question of the app's.
+    asking = { allow: { folder: "/Users/x/notes", args: { harness: "claude-code", folder: "/other" } } };
+    expect(textOf(open().render()).join(" ")).not.toContain("Allow chats");
   } finally {
     asking = {};
   }

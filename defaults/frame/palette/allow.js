@@ -1,32 +1,34 @@
 // FORK(palette-chats): "Allow chats in <folder>?". The app opens the palette with
-// `props.allow = { folder, args }` when the relay has not been allowed to start chats in a folder
-// yet (src/window/fork_session.rs). Allow sends `args` back as `session.start`; the app takes them
-// once, and only for the start it asked about, so a mod that opens this question itself gets nothing.
+// `props.allow = { key, harness, folder }` when the relay has not been allowed to start chats in a
+// folder yet (src/window/fork_session.rs). Allow sends the key back as `session.start`'s
+// `allow_folder`. The app starts what it asked about, whatever else is sent, and refuses a key it
+// didn't make, so a mod that opens this question itself gets nothing.
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { closeOverlay, props, run, theme } from "herdr";
 import { HOMES, text } from "./fork.js";
 
-// The Return that chose the agent may still be on its way when the question opens.
-const SETTLE = 400;
+// The question opens when the relay answers, maybe in the middle of a word typed elsewhere. A
+// Return counts only after this long with no key pressed.
+const SETTLE = 800;
 
 export function asked() {
   const a = props()?.allow;
-  return a && typeof a.folder === "string" && a.args && typeof a.args === "object" ? a : null;
+  return a && typeof a.folder === "string" && typeof a.key === "string" && a.key ? a : null;
 }
 
 export function init(view, cx) {
   view.handle = cx.focus_handle();
   view.handle.focus();
-  view.opened = Date.now();
+  view.quiet = Date.now(); // since when no key was pressed
 }
 
 const close = () => closeOverlay(props().overlay);
 function allow() {
-  const { args } = asked();
+  const { key, harness, folder } = asked();
   close();
-  run("session.start", args);
+  run("session.start", { harness, folder, allow_folder: key });
 }
 
 export function render(view) {
@@ -34,6 +36,7 @@ export function render(view) {
   const short = (text(asked().folder, 1024) ?? "").replace(HOMES, "~");
   const button = (id, label, main, act) =>
     h_flex().id(id).h(32).px(14).items_center().rounded(8).cursor_pointer().text_size(13)
+      .border_1().border_color(main ? t.solid : t.input)
       .bg(main ? t.solid : t.raised).text_color(main ? t.solid_foreground : t.foreground)
       .when(main, (el) => el.font_medium())
       .hover((s) => s.opacity(0.88)).active((s) => s.opacity(0.75)).on_click(act).child(label);
@@ -41,10 +44,11 @@ export function render(view) {
     .id("allow-chats")
     .track_focus(view.handle)
     .on_key_down((ev, cx) => {
+      const quiet = Date.now() - view.quiet >= SETTLE;
+      view.quiet = Date.now();
       if (ev.key === "escape") close();
-      else if (ev.key === "enter") {
-        if (!ev.is_held && Date.now() - view.opened >= SETTLE) allow();
-      } else return;
+      else if (ev.key !== "enter") return;
+      else if (quiet && !ev.is_held) allow();
       cx.stop_propagation();
     })
     .w_full()

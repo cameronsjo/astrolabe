@@ -151,7 +151,7 @@ fn the_palette_asks_before_the_first_chat_in_a_folder(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     let mut p = props();
-    p["allow"] = json!({ "folder": "/Users/x/notes", "args": { "harness": "claude-code", "folder": "/Users/x/notes" } });
+    p["allow"] = json!({ "folder": "/Users/x/notes", "key": "allow1", "harness": "claude-code" });
     let tree = describe(cx, &staged, "frame/palette", true, p, updates("current", "current"), None).unwrap();
     for shown in ["Allow chats in notes?", "~/notes. Agents you start here", "Allow and start", "Cancel"] {
         assert!(tree.contains(shown), "{shown}: {tree}");

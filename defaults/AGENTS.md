@@ -1512,7 +1512,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   and from third-party mods. Only safe Claude Code permission modes (`default`, `manual`, `plan`,
   `acceptEdits`) and Codex modes (`read-only`, `workspace-write`) are accepted; Pi and ACP take no
   permission mode. The first chat in a folder the relay does not allow yet asks the person
-  "Allow chats in <folder>?" once; `allow_folder` carries that answer and is refused otherwise.
+  "Allow chats in <folder>?" once; `allow_folder` is that question's key and is refused otherwise.
   ACP accepts allowlisted `preset` values (`agy`, `gemini`, `claude-acp`,
   `codex-acp`, `pi-acp`, `opencode`). On the `astrolabe` layout, the
   command palette lists one row per project under "Start an agent in": Enter starts it in a

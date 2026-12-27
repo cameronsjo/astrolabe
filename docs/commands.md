@@ -141,7 +141,7 @@ Flip to Chat or back. Its terminal and its native Astrolabe session view (`astro
 
 ## `session.start`
 
-Start a Chat in a folder. Starts a new local Astrolabe relay session (`claude-code`, `pi`, `codex` or `acp`) in a new Chat (`astrolabe-session`) tab. `allow_folder` is the person's answer when the app asks to allow chats in a folder. Palette-only: refused on the control socket and from other mods.
+Start a Chat in a folder. Starts a new local Astrolabe relay session (`claude-code`, `pi`, `codex` or `acp`) in a new Chat (`astrolabe-session`) tab. `allow_folder` is the key of the app's own "Allow chats in ...?" question, sent when the person allows it. Palette-only: refused on the control socket and from other mods.
 
 | Argument | Required |
 |---|---|
