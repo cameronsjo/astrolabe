@@ -314,8 +314,8 @@ export class Tray {
     // The first row is open until the person opens another or closes it; once theirs is done with, the
     // first again. An approval's own card is open already, so then none is.
     if (this.open !== null && !all.some((i) => i.key === this.open)) this.open = undefined;
-    const first = relay.approvals.length ? null : groups.hot[0] ?? (this.onHome ? null : groups.rest[0]);
-    this.shown = this.open === undefined ? first?.key ?? null : this.open;
+    const opened = relay.approvals.length ? null : groups.hot[0] ?? (this.onHome ? null : groups.rest[0]);
+    this.shown = this.open === undefined ? opened?.key ?? null : this.open;
     this.first = all.find((i) => i.key === this.shown)?.question ?? null;
 
     const out = [];
