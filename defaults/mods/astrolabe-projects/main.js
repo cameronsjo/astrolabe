@@ -446,7 +446,9 @@ export default class Projects extends View {
   // The stack follows the tabs: main once any space has one, first-open after two looks with none.
   stackTick() {
     const stack = astrolabeStack(layout());
-    if (!stack || Date.now() - this.started < START_MS) {
+    // The first looks can miss tabs still loading, so only Home waits them out. Tabs already there show
+    // at once: the app restores the view it quit on, which can be Home.
+    if (!stack || (Date.now() - this.started < START_MS && !anyTab(spaces() ?? []))) {
       this.noTabTicks = 0;
       return;
     }

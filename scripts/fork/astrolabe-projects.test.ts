@@ -1649,8 +1649,7 @@ test("home: launch shows the tabs, not Home, keeps a closed Home closed, and Hom
   const CLOSED = "astrolabe-projects.home_closed";
   h.store[CLOSED] = true;
   const w: any = new h.mod.Projects();
-  w.init({}, h.cx); // the real start, then past its first wait
-  w.started = 0;
+  w.init({}, h.cx); // the real start, with its first wait still running
   lay = astro("first-open");
   w.stackTick();
   expect(h.calls.at(-1)).toEqual(["layout.select", { stack: "work-main", child: "main" }]);
