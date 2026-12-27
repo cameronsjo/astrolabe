@@ -363,7 +363,7 @@ export default class Palette extends View {
   }
 
   render() {
-    if (allow.asked()) return allow.render(this); // FORK(palette-chats)
+    if (this.asking) return allow.render(this); // FORK(palette-chats)
     const t = theme();
     const rows = this.rows();
     const bound = keys();

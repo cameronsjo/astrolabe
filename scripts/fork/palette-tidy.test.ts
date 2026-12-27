@@ -51,7 +51,7 @@ let asking: any = {};
 let spacesNow: null | (() => any[]) = null;
 const pi = { key: "pi", name: "Pi", icon: "icons/pi.svg", tint: true };
 const values: Record<string, any> = {
-  View: class {}, div: el, svg: el, image: el, v_flex: el, h_flex: el, Input: { new: el },
+  View: class {}, div: el, svg: el, image: el, v_flex: el, h_flex: el, Input: { new: el }, InputState: { new: () => ({ on() {}, focus() {}, value: () => "" }) },
   theme: () => ({ foreground: "fg", muted: "muted", dim: "dim", border: "border", accent: "gold", selected: "sel", hover: "hov", ansi6: "cyan", ansi13: "violet" }),
   window: () => ({ platform: "macos" }), win: () => ({ platform: "macos" }),
   keys: () => [{ section: "global", keys: "cmd-t", action: "tab.new" }],
@@ -493,7 +493,9 @@ test("the first chat in a folder asks once: Allow sends the question's key, a he
     expect(ran.length).toBe(2);
     // Without a key it is no question of the app's.
     asking = { allow: { folder: "/Users/x/notes", args: { harness: "claude-code", folder: "/other" } } };
-    expect(textOf(open().render()).join(" ")).not.toContain("Allow chats");
+    const forged = new Palette();
+    forged.init({}, { ...c, timer: { after() {} }, spawn() {}, bind_keys() {} });
+    expect(forged.asking).toBeUndefined();
   } finally {
     asking = {};
   }
