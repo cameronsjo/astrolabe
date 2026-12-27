@@ -1035,7 +1035,7 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
             } => {
                 if is_current_child(&state, &session_id, generation, false) {
                     let mut st = lock(&state);
-                    if st.sessions.set_settings(&session_id, settings) {
+                    if st.sessions.child_settings(&session_id, settings) {
                         st.write_state_file();
                     }
                 }
@@ -1487,7 +1487,7 @@ pub async fn handoff_to_ui(
                 elapsed_ms: None,
             },
         );
-        let plan = spawn_plan_for(state, &runtime, session_id).await;
+        let mut plan = spawn_plan_for(state, &runtime, session_id).await;
         let spawn_res = {
             let st = lock(state);
             if st
@@ -1502,6 +1502,7 @@ pub async fn handoff_to_ui(
                 // Shutdown's `kill_all` may already have run: start no child (CAM-2823).
                 Err(format!("session {session_id} not resumed: the relay is stopping"))
             } else {
+                refresh_settings(&st, session_id, &mut plan);
                 let mut rt = lock_runtime(&runtime);
                 rt.ensure_session(
                     session_id,
@@ -2061,7 +2062,7 @@ async fn dispatch_client_command(
             return Err(RelayError::new(ErrorCode::StartRefused, msg));
         }
     }
-    let plan = plan_spawn(state, &runtime, &cmd).await;
+    let mut plan = plan_spawn(state, &runtime, &cmd).await;
     #[cfg(any(test, feature = "test-seams"))]
     {
         let barrier = lock(state).pre_spawn_barrier.clone();
@@ -2096,6 +2097,9 @@ async fn dispatch_client_command(
                 ErrorCode::Stopping,
                 "the relay is stopping; send the message again",
             ));
+        }
+        if let Some(sid) = &spawning {
+            refresh_settings(&st, sid, &mut plan);
         }
         let mut rt = lock_runtime(&runtime);
         let res = rt.handle_command(
@@ -2145,12 +2149,16 @@ async fn dispatch_client_command(
                     };
                     st.sessions.observe(sid, event);
                 }
+                (ClientCommand::SetPermissionMode { mode, .. }, true) if res.is_ok() => {
+                    st.sessions.ask_mode(sid, mode);
+                }
                 // No child to ask: the next one starts with it, and the panes hear it now.
                 (_, false) if res.is_ok() => {
                     if let Some(new) = settings_of(&cmd)
                         && SessionRuntime::infer_harness(sid) == HarnessKind::ClaudeCode
-                        && st.sessions.set_settings(sid, new.clone())
+                        && st.sessions.get(sid).is_some()
                     {
+                        st.sessions.set_settings(sid, new.clone());
                         settled = Some(crate::adapters::settings_now(sid, new.model, new.effort, new.permission_mode));
                     }
                 }
@@ -2174,6 +2182,16 @@ async fn dispatch_client_command(
         }
     }
     cmd_res.map_err(RelayError::from)
+}
+
+/// Puts the settings as they are now in a plan made before the state lock was taken: one picked
+/// since then has been announced, so the child must start with it.
+fn refresh_settings(st: &RelayState, session_id: &str, plan: &mut SpawnPlan) {
+    if let Some(s) = st.sessions.get(session_id) {
+        plan.model.clone_from(&s.model);
+        plan.permission_mode.clone_from(&s.permission_mode);
+        plan.effort.clone_from(&s.effort);
+    }
 }
 
 /// The settings a command changes, if that is what it does.

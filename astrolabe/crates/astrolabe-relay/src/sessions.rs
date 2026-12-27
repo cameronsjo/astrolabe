@@ -45,6 +45,9 @@ pub struct TrackedSession {
     /// Claude Code `--permission-mode` or Codex sandbox mode the session was started with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
+    /// A freer permission mode a person asked for that the child has not confirmed yet.
+    #[serde(skip)]
+    pub asked_mode: Option<String>,
     /// Claude Code's effort, once it was changed from the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
@@ -79,6 +82,7 @@ impl TrackedSession {
             cwd,
             model: None,
             permission_mode: None,
+            asked_mode: None,
             effort: None,
             preset: None,
             state: SessionState::Starting,
@@ -96,6 +100,16 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// How much a Claude Code permission mode lets pass without asking.
+fn freedom(mode: Option<&str>) -> u8 {
+    match mode {
+        None | Some("default" | "manual" | "plan") => 0,
+        Some("acceptEdits") => 1,
+        Some("auto") => 2,
+        Some(_) => 3,
+    }
 }
 
 /// What a person can change in a running session; `None` for what stays.
@@ -566,6 +580,34 @@ impl SessionManager {
         changed
     }
 
+    /// Notes a mode a person asked a running child for. A stricter one is kept at once, so it holds
+    /// even if the child ends before it answers; a freer one waits for the child to confirm it.
+    pub fn ask_mode(&mut self, session_id: &str, mode: &str) -> bool {
+        let Some(s) = self.sessions.get_mut(session_id) else {
+            return false;
+        };
+        if freedom(Some(mode)) > freedom(s.permission_mode.as_deref()) {
+            s.asked_mode = Some(mode.into());
+            return false;
+        }
+        s.asked_mode = None;
+        self.set_settings(session_id, SessionSettings { permission_mode: Some(mode.into()), ..SessionSettings::default() })
+    }
+
+    /// Records what a child says it runs with. A mode freer than the one kept is recorded only when
+    /// a person asked for it: a hook or an approved plan frees the child it ran in, not the next.
+    pub fn child_settings(&mut self, session_id: &str, mut new: SessionSettings) -> bool {
+        let Some(s) = self.sessions.get_mut(session_id) else {
+            return false;
+        };
+        if new.permission_mode.is_some() && new.permission_mode == s.asked_mode {
+            s.asked_mode = None;
+        } else if freedom(new.permission_mode.as_deref()) > freedom(s.permission_mode.as_deref()) {
+            new.permission_mode = None;
+        }
+        self.set_settings(session_id, new)
+    }
+
     /// Records changed settings, so the session's next child starts with them. A value the start
     /// policy would refuse is left out: the row keeps what it had. True when something changed.
     pub fn set_settings(&mut self, session_id: &str, new: SessionSettings) -> bool {
@@ -817,6 +859,24 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::Duration;
+
+    #[test]
+    fn a_child_frees_the_next_one_only_when_a_person_asked() {
+        let mut m = SessionManager::default();
+        m.register(TrackedSession::new("cc-1", HarnessKind::ClaudeCode, "/tmp".into()));
+        let says = |m: &mut SessionManager, mode: &str| {
+            m.child_settings("cc-1", SessionSettings { permission_mode: Some(mode.into()), ..SessionSettings::default() });
+            m.get("cc-1").unwrap().permission_mode.clone()
+        };
+        assert_eq!(says(&mut m, "auto"), None, "nobody asked");
+        m.ask_mode("cc-1", "auto");
+        assert_eq!(m.get("cc-1").unwrap().permission_mode, None, "not confirmed yet");
+        assert_eq!(says(&mut m, "auto").as_deref(), Some("auto"));
+        m.ask_mode("cc-1", "manual");
+        assert_eq!(m.get("cc-1").unwrap().permission_mode.as_deref(), Some("manual"), "stricter holds at once");
+        assert_eq!(says(&mut m, "auto").as_deref(), Some("manual"), "a late answer to the first ask");
+        assert_eq!(says(&mut m, "plan").as_deref(), Some("plan"));
+    }
 
     #[test]
     fn changed_settings_are_kept_and_refused_ones_are_not() {

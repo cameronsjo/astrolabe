@@ -24,7 +24,7 @@ pub fn choices(models: &[String], info: &[ModelInfo], current: Option<&str>) -> 
     for value in models {
         let named = short(value);
         // An id one of the short names stands for already is in the list.
-        if split && !named && models.iter().any(|m| short(m) && resolved(m) == *value) {
+        if split && !named && models.iter().any(|m| short(m) && m != "default" && resolved(m) == *value) {
             continue;
         }
         let full = model_name(&resolved(value));
@@ -152,6 +152,13 @@ mod tests {
         assert_eq!(current_name(&info, None).as_deref(), Some("Opus 5.6"));
         assert_eq!(current_name(&info, Some("haiku")).as_deref(), Some("Haiku 5.5"));
         assert_eq!(current_name(&[], None), None);
+    }
+
+    #[test]
+    fn an_id_only_the_default_stands_for_keeps_its_line() {
+        let models = ["default", "sonnet", "claude-opus-5-6"].map(str::to_owned);
+        let (_, older) = choices(&models, &[info("default", "claude-opus-5-6", "")], Some("claude-opus-5-6"));
+        assert_eq!(older.iter().map(|c| c.on).collect::<Vec<_>>(), [true]);
     }
 
     #[test]
