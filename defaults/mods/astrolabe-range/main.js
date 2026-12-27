@@ -13,7 +13,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { appHome, checking, focused, props, readTextFile, run, settings, spaces, theme, writeTextFile } from "herdr";
 import {
-  VERDICTS, backThen, badCalls, barTarget, base, callKey, day, fixList, headline, heard, meaning, nextAt, oneLine, parseCalls,
+  VERDICTS, backThen, badCalls, barTarget, base, callKey, fixList, headline, heard, meaning, nextAt, oneLine, parseCalls,
   parseReplay, parseSessions, plural, spokenAt, subline, tally, tape, verdictOf, withCall, words,
 } from "./range.js";
 import { REPLAY_PY } from "./replay.js";
