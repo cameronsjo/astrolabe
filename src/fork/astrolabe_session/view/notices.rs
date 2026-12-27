@@ -11,18 +11,12 @@ const NOTE_HEIGHT: f32 = 320.;
 impl SessionView {
     /// Hooks that ran together: one line, which opens to what each one said.
     pub(super) fn render_hooks(&mut self, ix: usize, row_key: &str, blocks: Range<usize>, cx: &mut Context<Self>) -> AnyElement {
-        let hooks: Vec<(u64, HookNote)> = self
-            .store
-            .blocks
-            .get(blocks)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|b| match &b.kind {
-                BlockKind::Hook(hook) => Some((b.id, hook.clone())),
-                _ => None,
-            })
-            .collect();
-        let (line, failed) = hooks_line(&hooks.iter().map(|(_, hook)| hook).collect::<Vec<_>>());
+        let ran = self.store.blocks.get(blocks).unwrap_or_default().iter().filter_map(|b| match &b.kind {
+            BlockKind::Hook(hook) => Some((b.id, hook)),
+            _ => None,
+        });
+        let ran: Vec<(u64, &HookNote)> = ran.collect();
+        let (line, failed) = hooks_line(&ran.iter().map(|(_, hook)| *hook).collect::<Vec<_>>());
         let open = self.store.is_row_open(row_key, false, false);
         let head = self
             .fold_row(ix, row_key, open, vis(&line), StepState::Quiet, cx)
@@ -34,6 +28,7 @@ impl SessionView {
             return column.into_any_element();
         }
 
+        let hooks: Vec<(u64, HookNote)> = ran.into_iter().map(|(id, hook)| (id, hook.clone())).collect();
         let mut body = step_body().gap(px(0.));
         let mut quiet = 0;
         let all = hooks.len();
