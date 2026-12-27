@@ -442,8 +442,6 @@ sleep 1
 step diff-note - key Return
 setup pane.close
 step files-pane pane.split "$(pane_mod files)"
-"$sandbox" type "re" >/dev/null 2>&1 || true                                     # filters the tree
-step files-filter - key Down
 setup pane.close
 step queue-pane pane.split "$(pane_mod astrolabe-queue)"                        # 10
 setup pane.close
@@ -738,6 +736,8 @@ setup tab.close
 setup tab.new "{\"mod\":\"files\",\"props\":{\"bare\":true,\"folder\":\"$beta\"}}"
 sleep 2
 step astrolabe-dark-files - click 330 260                                         # FORK(files-look): config.js, its changed lines marked
+"$sandbox" type "re" >/dev/null 2>&1 || true                                     # FORK(filter): over the tree, under this look alone
+step astrolabe-dark-files-filter - key Down
 setup tab.close
 step astrolabe-dark-queue tab.new "{\"mod\":\"astrolabe-queue\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"  # FORK(astrolabe-queue): each task on its track
 setup tab.close
