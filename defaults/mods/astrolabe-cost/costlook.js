@@ -91,18 +91,18 @@ export function costLook(t, { width, fits = widthFits(width, COST_CUTS), now, li
 
   const right = (w, child) => div().w(w).flex_none().flex().justify_end().child(child);
   const names = h_flex().h(30).px(8).gap(12).items_center().text_color(t.dim)
-    .child(div().flex_1().min_w(90).child("Agent")).when(roomy, (el) => el.child(div().w(92).flex_none().child("Runs on")))
-    .child(div().w("36%").min_w(110).flex_shrink(1).child("Context used")).child(right(64, "Today")).when(roomy, (el) => el.child(right(56, "Helpers")));
+    .child(div().flex_1().min_w(80).child("Agent")).when(roomy, (el) => el.child(div().w(92).flex_none().child("Runs on")))
+    .child(div().w("36%").min_w(100).flex_shrink(1).child("Context used")).child(right(64, "Today")).when(roomy, (el) => el.child(right(56, "Helpers")));
   const helpers = (n) => `${n} helper${n === 1 ? "" : "s"}`;
   const row = (r) => {
     const full = r.context !== null && r.context >= PACE_WARN;
     return h_flex().id(`cost-row-${r.address}`).min_h(38).px(8).py(roomy ? 0 : 8).gap(12).items_center().rounded(RADIUS.control)
       .when(Boolean(r.pane), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(() => go(r.pane)))
-      .child(v_flex().flex_1().min_w(90)
+      .child(v_flex().flex_1().min_w(80)
         .child(div().id(`cost-name-${r.address}`).truncate().font_medium().text_color(t.foreground).child(r.name))
         .when(!roomy, (el) => el.child(div().truncate().text_size(TEXT.meta).text_color(t.dim).child([r.harness, r.helpers > 0 && helpers(r.helpers)].filter(Boolean).join(" · ")))))
       .when(roomy, (el) => el.child(div().w(92).flex_none().truncate().text_color(t.dim).child(r.harness)))
-      .child(h_flex().w("36%").min_w(110).flex_shrink(1).gap(12).items_center()
+      .child(h_flex().w("36%").min_w(100).flex_shrink(1).gap(12).items_center()
         .child(r.context === null ? div().flex_1().text_color(t.dim).child(DASH) : bar(`cost-ctx-${r.address}`, r.context, full ? t.blocked : spaceHue(t, r.space, colors) ?? t.working, 5))
         .when(r.context !== null, (el) => el.child(div().w(38).flex_none().when(full, (el) => el.font_semibold().text_color(t.blocked)).child(percent(r.context)))))
       .child(right(64, money(r.spend)))
