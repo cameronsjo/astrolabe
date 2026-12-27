@@ -93,12 +93,12 @@ const clashes = (a, b) => sameCells(a, b) && !(area(a) === 1 && (Math.abs(a.dy -
 const crosses = (a, b) => area(a) > 1 && area(b) > 1 && meet(a, b) && !covers(a, b) && !covers(b, a);
 
 // Which box each node sits in (the smallest that covers it), what each box holds in reading order, and the
-// boxes that cut across each other: { rects, parent, contains, crossing }, crossing a set of "id\nid".
+// boxes that cut across each other: { rects, parent, contains, crossing }, crossing a list of [id, id].
 export function nesting(nodes) {
   const rects = new Map();
   for (const n of nodes) { const c = cells(n); if (c && !rects.has(n.id)) rects.set(n.id, { id: n.id, ...c }); }
   const all = [...rects.values()], boxes = all.filter((r) => area(r) > 1).sort((a, b) => area(a) - area(b) || byCodePoint(a.id, b.id));
-  const parent = new Map(), contains = new Map(), crossing = new Set();
+  const parent = new Map(), contains = new Map(), crossing = [];
   for (const n of [...all].sort((a, b) => a.y - b.y || a.x - b.x || byCodePoint(a.id, b.id))) {
     const box = boxes.find((b) => isInside(n, b));
     if (!box) continue;
@@ -106,7 +106,7 @@ export function nesting(nodes) {
     if (!contains.has(box.id)) contains.set(box.id, []);
     contains.get(box.id).push(n.id);
   }
-  boxes.forEach((a, i) => { for (const b of boxes.slice(i + 1)) if (crosses(a, b)) crossing.add([a.id, b.id].sort(byCodePoint).join("\n")); });
+  boxes.forEach((a, i) => { for (const b of boxes.slice(i + 1)) if (crosses(a, b)) crossing.push([a.id, b.id]); });
   return { rects, parent, contains, crossing };
 }
 
@@ -130,18 +130,18 @@ export function freeCell(board, x, y) {
 
 // ---- moving ----
 
-// Whether the changed nodes can be where they are now: null, or why not. Two that were in each other's way before
-// don't count, so a board that came that way can still be edited.
-function trouble(before, after, changed) {
-  const was = new Map(before.filter((n) => changed.has(n.id)).map((n) => [n.id, spotOf(n)])), old = (o) => was.get(o.id) ?? o;
+// Whether the changed nodes (`changed`: their ids) can be where they are in `after`: null, or why not. Two that were in
+// each other's way before don't count, nor two that are both new, so a board that came that way can still be edited.
+export function check(before, after, changed) {
+  const was = new Map(before.filter((n) => changed.has(n.id)).map((n) => [n.id, spotOf(n)])), old = (o) => (changed.has(o.id) ? was.get(o.id) ?? null : o);
   const spots = after.filter((n) => !changed.has(n.id)).flatMap((n) => spotOf(n) ?? []);
   let cut = null;
   for (const n of after) {
     const spot = changed.has(n.id) && spotOf(n);
     if (!spot) continue;
-    const mine = old(spot);
-    if (spots.some((o) => clashes(o, spot) && !clashes(old(o), mine))) return { error: "occupied-cell", x: spot.x, y: spot.y };
-    if (spots.some((o) => crosses(o, spot) && !crosses(old(o), mine))) cut = { error: "partial-overlap" };
+    const mine = old(spot), already = (test, o) => { const then = old(o); return then && mine ? test(then, mine) : then === mine; };
+    if (spots.some((o) => clashes(o, spot) && !already(clashes, o))) return { error: "occupied-cell", x: spot.x, y: spot.y };
+    if (spots.some((o) => crosses(o, spot) && !already(crosses, o))) cut = { error: "partial-overlap" };
     spots.push(spot);
   }
   return cut;
@@ -166,7 +166,7 @@ export function land(board, places, { keep = false } = {}) {
     if (Object.keys(next).some((k) => n[k] !== next[k])) changed.set(n.id, { ...n, ...next });
   }
   if (!changed.size) return { board };
-  const nodes = board.nodes.map((n) => changed.get(n.id) ?? n), why = trouble(board.nodes, nodes, changed);
+  const nodes = board.nodes.map((n) => changed.get(n.id) ?? n), why = check(board.nodes, nodes, changed);
   if (why) return why;
   if (keep) {
     const was = nesting(board.nodes).parent, now = nesting(nodes).parent;
@@ -290,7 +290,7 @@ export function resize(board, id, w, h) {
   if (!node) return { error: "not-found" };
   if (span(node.w) === w && span(node.h) === h) return { board };
   const nodes = board.nodes.map((n) => (n === node ? { ...n, w, h } : n));
-  return trouble(board.nodes, nodes, new Set([id])) ?? { board: { ...board, nodes } };
+  return check(board.nodes, nodes, new Set([id])) ?? { board: { ...board, nodes } };
 }
 
 // ---- parts on the clipboard ----
@@ -304,12 +304,14 @@ const LINK = { from: (v) => typeof v === "string", to: (v) => typeof v === "stri
 const only = (fields, raw, ok = () => true) => Object.fromEntries(Object.keys(fields).filter((k) => Object.hasOwn(raw, k) && raw[k] !== undefined && ok(fields[k], raw[k])).map((k) => [k, raw[k]]));
 
 // The nodes with what their boxes hold and the wires between them, as text: { text, ids }. { error: "cannot-copy",
-// count } when pasting wouldn't bring all of it back, so that cutting never loses a part.
+// count } when pasting wouldn't bring that many of them back, so that cutting never loses a part; no count when it is
+// too much for one paste.
 export function copyParts(board, ids, { kinds = null } = {}) {
   const take = new Set(ids.flatMap((id) => [id, ...within(board, id)])), nodes = board.nodes.filter((n) => take.has(n.id) && cells(n));
   if (!nodes.length) return { error: "not-found" };
   const on = new Set(nodes.map((n) => n.id)), links = board.links.filter((l) => on.has(l.from) && on.has(l.to));
   const text = JSON.stringify({ format: CLIP, nodes: nodes.map((n) => ({ id: n.id, data: only(NODE, n) })), links: links.map((l) => ({ data: only(LINK, l) })) });
+  if (nodes.length > LIMITS.nodes || links.length > LIMITS.links || text.length > CLIP_MOST) return { error: "cannot-copy" };
   const back = readParts(text, { kinds }), same = (was, now) => now && Object.keys(only(NODE, was)).every((k) => now[k] === was[k]);
   const kept = back && new Map(back.nodes.map((n) => [n.id, n.data])), wires = back && new Set(back.links.map((l) => JSON.stringify(l)));
   const lost = back ? nodes.filter((n) => !same(n, kept.get(n.id))).length + links.filter((l) => !wires.has(JSON.stringify(only(LINK, l)))).length : nodes.length + links.length;
