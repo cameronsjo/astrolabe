@@ -459,7 +459,7 @@ mod tests {
         feed(&view, cx, &said("m3", &format!("One zebra.\n\n{filler}The end")), 7);
         view.update(cx, |view, cx| view.jump_to_latest(cx));
         settle(cx);
-        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("secondary-a");
         cx.simulate_input("zebra");
         settle(cx);
         let line = |view: &SessionView| (view.list_state.is_following_tail(), view.store.scroll_mode, view.list_state.logical_scroll_top().item_ix);
