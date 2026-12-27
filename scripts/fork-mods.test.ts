@@ -6872,6 +6872,8 @@ test("sheet-pane: a header keeps its end free for the fill button only where the
   expect(other.endRoom(p, 14)).toBe(14);
   all = [p, { pane: "p3", tab: "b" }];
   expect(astro.endRoom(p, 14)).toBe(14); // alone in its tab
+  const mod = (file: string) => readFile(new URL(`../defaults/mods/sheet-pane/${file}`, import.meta.url), "utf8");
+  for (const [file, call] of [["main.js", ".pr(endRoom(p, 14))"], ["trouble.js", ".pr(endRoom(p, 14))"], ["fork.js", ".pr(endRoom(p, 8, true))"]]) expect(await mod(file)).toContain(call);
 });
 
 test("sheet-pane: Take over shows on an agent-driven browser pane on the astrolabe layout and only turns access off", async () => {

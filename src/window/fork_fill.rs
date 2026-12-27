@@ -53,12 +53,19 @@ fn tip(says: &str) -> String {
 }
 
 impl AppWindow {
+    /// The room at the end of the slim header the window draws itself: `endRoom` for one row.
+    pub(super) fn fork_fill_room(&self, pane: &str, bare: f32) -> f32 {
+        if self.chrome.terminal_menu.as_deref() != Some("astrolabe-menu") { return bare; }
+        self.model.active_tab().and_then(|t| fills(t, pane)).map_or(bare, |filling| if filling.is_some() { 92. } else { 42. })
+    }
+
     /// `row`: the height of the pane's top row, None for a pane with none.
     pub(super) fn fork_fill_button(&self, pane: &str, row: Option<f32>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let row = row.filter(|_| self.chrome.terminal_menu.as_deref() == Some("astrolabe-menu"))?;
         let filling = fills(self.model.active_tab()?, pane)?;
-        // Only a header that takes the program's color publishes one.
-        let own = self.pane_term(pane).and_then(|t| t.view.read(cx).program_background()).map(ink);
+        // A header in the program's color, faded with its pane as `render_node` fades it.
+        let veil = self.veil(self.pane_frame().and_then(|f| f.style.veil), pane);
+        let own = self.pane_term(pane).and_then(|t| t.view.read(cx).program_background()).map(|color| ink(Self::veiled_program_background(color, veil)));
         let (quiet, strong) = (own.unwrap_or_else(|| c("muted")), own.unwrap_or_else(|| c("foreground")));
         let lift = own.map_or_else(|| c("hover"), |ink| ink.opacity(0.12));
         let id = SharedString::from(format!("fill-{pane}"));
@@ -69,13 +76,13 @@ impl AppWindow {
             .role(gpui::Role::Button).aria_label(says)
             .absolute().top(settings::z((row - TALL) / 2.)).right(settings::z(EDGE))
             .h(settings::z(TALL)).min_w(settings::z(WIDE)).px(settings::z(5.)).rounded(settings::z(6.))
-            .flex().items_center().justify_center().gap(settings::z(5.)).occlude()
+            .flex().items_center().justify_center().gap(settings::z(5.))
             .text_size(settings::z(12.)).font_weight(gpui::FontWeight::MEDIUM).text_color(strong)
             .when(filling.is_some(), |el| el.bg(own.map_or_else(|| c("selected"), |ink| ink.opacity(0.16))))
             .hover(move |s| s.bg(lift))
             .cursor(CursorStyle::PointingHand)
             .tooltip(move |_, cx| cx.new(|_| Tip(tip(says))).into())
-            // Not a press on the header under it, which would start moving the window or the text.
+            // Not a press on the header under it. A right-click still opens that one's menu.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -147,6 +154,8 @@ mod tests {
         view.read_with(cx, |this, _| {
             let doc = Content::Mod { name: "astrolabe-doc".into(), props: json!({}) };
             assert!(this.fork_own_head(Some(&doc)), "a Doc keeps its own two rows while it fills the tab");
+            assert_eq!(this.fork_grip_row(Some(&doc), Some(32.)), Some(36.), "so the button stays level with its first row");
+            assert_eq!((this.fork_fill_room("pa", 10.), this.fork_fill_room("main", 10.)), (92., 10.));
         });
         cx.simulate_click(wide.center(), Default::default());
         assert_eq!(zoomed(cx), None);
