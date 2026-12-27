@@ -470,6 +470,8 @@ test("typing chat lists the open folders first; Return lists the agents, then st
     expect(textOf(view.render())).toContain("Chat in notes (~/notes)");
     // A held Return or a double-click on the folder starts nothing.
     for (let i = 0; i < 3; i++) tidy.choose(view, view.rows()[0], false, cx);
+    view.chosen -= 660; // X11's first repeat
+    tidy.choose(view, view.rows()[0], false, cx);
     expect(ran).toEqual([]);
     key(view, "backspace");
     expect([view.query, view.rows()[view.at].e.title]).toEqual(["chat", "notes"]);
@@ -487,6 +489,11 @@ test("typing chat lists the open folders first; Return lists the agents, then st
     expect(first.rows().filter((r: any) => r.e.chatHere).map((r: any) => [r.head, r.e.title])).toEqual([["Recent", "Start a chat in notes"], ["Start a chat in", "alpha"], ["Start a chat in", "Projects"]]);
     tidy.choose(first, first.rows()[0], false, cx);
     expect(textOf(first.render())).toContain("Chat in notes (~/notes)");
+    // The same folder in another spelling: still that chat, and a project's own row is enough.
+    expect(open("", ['session.start:{"harness":"claude-code","folder":"~/notes"}']).rows()[0].e.title).toBe("Start a chat in notes");
+    sharedState["astrolabe.projects"] = { projects: [project("notes", { folder: "~/notes" })] };
+    expect(open("", ['session.start:{"harness":"claude-code","folder":"/Users/me/notes"}']).rows().some((r: any) => r.e.chatHere)).toBe(false);
+    sharedState["astrolabe.projects"] = { projects: [] };
     // By a word every folder has, they come after the commands; by name, before.
     const words = open("new").rows();
     expect(words[0].e.chatHere).toBeUndefined();
@@ -495,6 +502,17 @@ test("typing chat lists the open folders first; Return lists the agents, then st
     sharedState.layout = "main";
     expect(fork.entries([], "chat", []).some((e: any) => e.chatHere)).toBe(false);
   } finally { spacesNow = null; }
+});
+
+test("a second Return right after opening a category runs nothing, unless an arrow moved in between", () => {
+  const view = open();
+  const at = () => view.rows().find((r: any) => r.e.browse && r.e.cat === "tabs");
+  tidy.choose(view, at(), false, cx);
+  tidy.choose(view, view.rows()[0], false, cx);
+  expect(ran).toEqual([]);
+  key(view, "down");
+  tidy.choose(view, view.rows()[0], false, cx);
+  expect(ran.length).toBe(1);
 });
 
 test("Folio opens the palette on the open folders, for the agents that can use it alone", () => {

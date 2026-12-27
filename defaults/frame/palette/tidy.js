@@ -15,6 +15,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
 import { props, settings, shared, spaces, theme, window as win } from "herdr";
 import { chatsIn, chatsWith } from "./chats.js";
+import { tilde } from "./fork.js";
 
 export const on = () => shared("layout") === "astrolabe";
 
@@ -131,7 +132,7 @@ function groupOf(e) {
   if (e.id === RECAP || e.id === CAPTURE) return "Tools";
   if (e.fork) return "Agent";
   if (e.chatHere) return "Start a chat in";
-  return OWN_HEADS.has(e.group) ? "Mods" : e.group;
+  return OWN_HEADS.has(String(e.group).replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim()) ? "Mods" : e.group;
 }
 
 export function arrange(all) {
@@ -223,11 +224,16 @@ const runs = (at) => at.reduce((out, i) => {
 // ---- the rows: [{ e, head, hits, tag }]
 
 // Where an entry, or any chat started in a project's folder, is in Recent; Infinity when it isn't.
-const chatFolder = (e) => e.chatHere?.folder ?? (e.project?.here ? e.project.root : null);
+// One spelling for a folder: a space says /Users/me/x where the projects file says ~/x.
+const plainFolder = (folder) => (typeof folder === "string" ? tilde(folder).replace(/\/+$/, "") : null);
+function chatStartedIn(id) {
+  if (!id.startsWith("session.start:")) return null;
+  try { return plainFolder(JSON.parse(id.slice("session.start:".length)).folder); } catch { return null; }
+}
+const chatFolder = (e) => plainFolder(e.chatHere?.folder ?? (e.project?.here ? e.project.root : null));
 function recency(view, e) {
   const folder = chatFolder(e);
-  const chat = folder ? `"folder":${JSON.stringify(folder)}` : null;
-  const at = [view.recent.indexOf(e.id), chat ? view.recent.findIndex((id) => id.startsWith("session.start:") && id.includes(chat)) : -1].filter((i) => i >= 0);
+  const at = [view.recent.indexOf(e.id), folder ? view.recent.findIndex((id) => chatStartedIn(id) === folder) : -1].filter((i) => i >= 0);
   return at.length ? Math.min(...at) : Infinity;
 }
 
@@ -237,7 +243,7 @@ function home(view, all) {
   // The ones started last come first; the rest keep the projects file's order.
   const starts = projects(all).map((e, i) => ({ e, i, at: recency(view, e) })).sort((a, b) => (a.at === b.at ? a.i - b.i : a.at - b.at)).map((x) => x.e);
   // FORK(palette-chats): a chat started in a folder with no project is Recent as that folder.
-  const chatted = (id) => list.find((e) => e.chatHere && recency({ recent: [id] }, e) === 0 && !starts.some((p) => chatFolder(p) === e.chatHere.folder));
+  const chatted = (id) => list.find((e) => e.chatHere && recency({ recent: [id] }, e) === 0 && !starts.some((p) => chatFolder(p) === chatFolder(e)));
   const byId = (id) => list.find((e) => e.id === id && !mine.includes(e)) ?? chatted(id);
   const recent = [...new Set(view.recent.map(byId).filter(Boolean))].slice(0, RECENT_MAX);
   const browse = CATEGORIES.filter((c) => (c.cat === "projects" ? starts.length > PROJECTS_MAX : true)).map((c) => ({ ...c, id: `category:${c.cat}`, browse: true }));
@@ -375,16 +381,18 @@ function leave(view, cx) {
   view.at = Math.max(0, view.rows().findIndex((r) => r.e.browse && r.e.cat === from));
 }
 
-const SETTLE = 400;
+// A press this soon after the last one is taken as its repeat: the first comes 660 ms after on X11
+// (src/fork/text_menu.rs), and a field's submit doesn't say that the key is held.
+const SETTLE = 750;
 // Enter or a click on a row: a category opens; `chat` (Cmd/Ctrl) picks a project's chat start.
 export function choose(view, row, chat, cx) {
   const e = row?.e;
   if (!e) return;
-  if (e.browse) return show(view, e.cat, 0, cx);
-  // A held Return or a double-click on a folder opens the list under itself: it must not start its first row too.
+  // A held Return or a double-click that opened this list must not run its first row too.
   const now = Date.now(), soon = now - (view.chosen ?? 0) < SETTLE;
   view.chosen = now;
-  if (soon && (view.cat === CHATS || view.cat === STUDY)) return;
+  if (soon && view.cat) return;
+  if (e.browse) return show(view, e.cat, 0, cx);
   if (e.chatHere) return openChats(view, e, cx);
   view.go(chat && e.chat ? e.chat : e);
 }
@@ -535,6 +543,7 @@ export function render(view, list, keyLabel) {
       else if (k === "pagedown") view.at = Math.max(0, Math.min(view.at + page, list.length - 1));
       else if (k === "pageup") view.at = Math.max(view.at - page, 0);
       else return;
+      view.chosen = 0; // moved since: the next Return is meant
       cx.stop_propagation();
       cx.notify();
     })
@@ -544,7 +553,7 @@ export function render(view, list, keyLabel) {
         .when(Boolean(inside), (el) => el.child(
           div().id("pl-back").flex_none().px(8).h(22).flex().items_center().rounded(6).bg(t.selected).text_size(12).text_color(t.foreground).cursor_pointer()
             .hover((s) => s.bg(t.hover)).active((s) => s.bg("#00000033"))
-            .on_click((_ev, cx) => leave(view, cx)).child(inside.title)))
+            .on_click((_ev, cx) => leave(view, cx)).child(div().max_w(320).truncate().child(inside.title))))
         .child(Input.new(view.input).flex_1().h_full().text_size(13).text_color(t.foreground)),
     )
     .child(
