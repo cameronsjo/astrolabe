@@ -132,8 +132,8 @@ export default class Cost extends View {
     if (checking()) return;
     // The pane redraws as time passes, not only when a value changes: the dial tells the time.
     // The history's ranges end now, so its sums are asked for again too.
+    if (this.role === "pane") commands(cx); // Tab reaches its buttons from the start
     if (this.role === "pane") {
-      commands(cx); // Tab reaches its buttons from the start
       return void cx.timer.every(PANE_MS, (cx) => { this.asked = null; cx.notify(); });
     }
     cx.spawn(async (cx) => {

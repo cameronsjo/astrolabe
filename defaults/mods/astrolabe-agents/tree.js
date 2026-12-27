@@ -143,8 +143,8 @@ export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
 // The "By state" view: runs of tabs, each drawn under a heading, with its tabs grouped by project
 // (Cameron, 2026-12-21, from a mock; 2026-12-11's one flat list had neither). Each tab with an agent goes in one run: Pinned, then Needs you (blocked, a crash, or a
 // blocked helper), Working, Idle (done and idle together, done first: done is a finish nobody has
-// looked at), then two for tabs whose agents are all idle: Frozen (each has a cold prompt cache, the
-// row's snowflake; Cameron, 2026-12-21) and Stale (last changed over `staleMs` ago, cold or not).
+// looked at), then two for tabs whose agents are all idle: Frozen (each has a cold prompt cache;
+// Cameron, 2026-12-21) and Stale (last changed over `staleMs` ago, cold or not).
 // The shown tab and a finish nobody has looked at go in neither.
 // A tab takes its most urgent agent's run (a sub-agent drawn under its parent counts for the
 // parent's tab; a status the sidebar doesn't know counts as idle). In a run, projects go in tree

@@ -16,7 +16,7 @@ const LEFT: Record<string, number> = {
 };
 
 // These read commands in their background copy, which starts no action.
-const OWN_READER = ["astrolabe-needs-you/main.js", "astrolabe-trouble/main.js"];
+const OWN_READER = ["astrolabe-cost/main.js", "astrolabe-needs-you/main.js", "astrolabe-trouble/main.js"];
 
 // The lines (from 1) that run a command directly and give no reason. `go.exec(` is actions.js's own.
 function direct(source: string): number[] {
