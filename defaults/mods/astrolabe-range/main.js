@@ -187,7 +187,7 @@ export default class GuardRange extends View {
   code(t, c, hit, hue) {
     const { lines, more } = words(c.cmd, hit?.found ?? [], hit ? meaning(hit).mark : null, this.full);
     const word = (w) => div().flex_none().max_w("100%").when(w.on, (el) => el.px(4).rounded(RADIUS.mark).bg(`${hue}33`).text_color(t.foreground).font_semibold()).child(w.text);
-    return v_flex().id("range-command").flex_none().gap(2).p(12).rounded(RADIUS.control).bg(t.background).border_l(3).border_color(hue).font_family(settings().font_family ?? "monospace").text_size(TEXT.mono)
+    return v_flex().id("range-command").flex_none().gap(2).p(12).rounded(RADIUS.control).bg(t.background).font_family(settings().font_family ?? "monospace").text_size(TEXT.mono)
       .children(lines.map((l) => h_flex().flex_wrap().gap_x(8).gap_y(2).min_h(18).children(l.map(word))))
       .children(more ? [plain(t, "range-more-words", "Show all of it", (_e, cx) => { this.full = true; cx.notify(); }, true, true)] : [])
       .children(c.cut && !more ? [div().text_color(t.dim).child("The rest of this command is in the session.")] : []);

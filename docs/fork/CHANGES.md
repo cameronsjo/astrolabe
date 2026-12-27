@@ -1632,3 +1632,8 @@ Added 2026-12-27. The astrolabe sidebar listed agents only, so a plain shell cou
 
 - Ages read `4m`, `2h`, `3d` ("4m ago" in a sentence), and a date (`Dec 3`) once a week has passed. A clock reads `1:02 PM`. `times.js` holds the ages for the fork's mods, one byte-for-byte copy each (canonical in `astrolabe-asks`); `scripts/fork/astrolabe-times.test.ts` fails on a copy that drifts and on "4 min" or "3:10 pm" in a fork mod. Amounts in prose (reading time, how long an Undo lasts) stay in words.
 - Timeline: its tabs are words, and "Live", which stood beside every session, finished or not, is gone. The list's summary is one line ("Claude, started 1:02 PM. 5 asks, 1 PR."), and an ask's dot is grey, since the accent is for what needs you.
+
+## Decisions and Move pane on the shared sizes
+
+- Both draw from `tokens.js` (four text sizes, two radii, the 4 px grid, the shared hover and press) and are held to it by `astrolabe-tokens.test.ts`. Decisions' "Recommended" is a line under the option's name, so it no longer runs off a narrow pane; its picks are drawn circles and squares in the text color; a compare card no longer asks its own question under the card's; the buttons read "Skip" and "Next question".
+- No colored bar down the left of a card in Decisions, Guard Range or Skill X-ray.
