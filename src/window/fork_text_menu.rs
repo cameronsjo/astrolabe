@@ -52,19 +52,28 @@ thread_local! {
     static PRESSED: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
+/// How long a pane has to open a menu of its own before the pane's menu comes: a mod's own
+/// arrives as a command, just after the press.
+const OWN_MENU: std::time::Duration = std::time::Duration::from_millis(30);
+
 /// Drawn behind a mod's own root, wherever that is (a pane, a float, an overlay): notes
 /// a right press inside it. Listeners run in paint order here, so the copy drawn on
-/// top is the one that stays noted.
+/// top is the one that stays noted. Going back up, this one is the last to hear the press:
+/// one that nothing in the pane took is on its empty space.
 pub(super) fn note_press(copy: u64) -> impl IntoElement {
     canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |bounds, hitbox, window, _| {
             let seen = bounds.intersect(&window.content_mask().bounds);
             window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
                 if phase.capture() && ev.button == MouseButton::Right && seen.contains(&ev.position) {
                     PRESSED.set(Some(copy));
                     // Forgotten after the menu, which this press queues later than this.
                     window.defer(cx, |window, cx| window.defer(cx, |_, _| PRESSED.set(None)));
+                } else if phase.bubble() && ev.button == MouseButton::Right && PRESSED.get() == Some(copy) && hitbox.is_hovered(window)
+                    && let Some(this) = window.root::<AppWindow>().flatten()
+                {
+                    this.update(cx, |this, cx| this.fork_empty_press(copy, ev.position, window, cx));
                 }
             });
         },
@@ -74,6 +83,31 @@ pub(super) fn note_press(copy: u64) -> impl IntoElement {
 }
 
 impl AppWindow {
+    /// The pane's own menu (Split, Zoom, Close), unless the press opens another one. A mod whose empty
+    /// space has a use for the right button says `"pane_menu": false` in its `mod.json`.
+    fn fork_empty_press(&mut self, copy: u64, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((pane, copy)) = self.copies.iter().find(|(_, held)| held.id == copy) else { return };
+        if self.model.tab_of(pane).is_none() {
+            return;
+        }
+        let own = self.view_mod(&copy.inst.name).and_then(|found| serde_json::from_str::<Value>(&std::fs::read_to_string(found.dir.join("mod.json")).ok()?).ok());
+        if own.is_some_and(|manifest| manifest["pane_menu"] == false) {
+            return;
+        }
+        let pane = pane.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(OWN_MENU).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let here = window.window_handle().window_id();
+                let another = text_menu::open_in(here) || crate::fork::astrolabe_modal::open_in(here) || this.overlays.iter().any(|o| matches!(o.kind, OverlayKind::Popup | OverlayKind::Dialog));
+                if !another && this.model.tab_of(&pane).is_some() {
+                    this.open_menu("pane", json!({ "pane": pane }), Some(at), window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn fork_text_menu(&self, press: TextPress, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Entry> {
         let mut offers = text_menu::take_offers();
         offers.extend(self.pane_offers());
@@ -370,5 +404,68 @@ export default class Probe extends View {
         cx.simulate_keystrokes("down enter");
         settle(cx);
         cx.update(|window, _| assert!(!crate::fork::text_menu::open_in(window.window_handle().window_id())));
+    }
+
+    #[test]
+    fn a_press_on_a_panes_empty_space_opens_the_panes_menu() {
+        crate::window::fork_mods::tests::in_own_process("window::fork_text_menu::tests", "empty_space");
+    }
+
+    #[gpui::test]
+    fn empty_space(cx: &mut gpui::TestAppContext) {
+        if !crate::window::fork_mods::tests::running_alone("empty_space") {
+            return;
+        }
+        // Its top 40 px have a menu of their own; the rest is empty.
+        let probe = r#"import { View, div } from "gpui-kit";
+import { copyId, run } from "herdr";
+export default class Probe extends View {
+  render() { return div().size_full().child(div().id("row").w_full().h(40).on_mouse_down("right", () => run("pane.menu", { copy: copyId(), items: [{ label: "Open" }] }))); }
+}
+"#;
+        let layout = serde_json::json!({ "id": "context", "type": "block", "content": { "tab": "active" } });
+        let (view, cx) = crate::window::tests::open_window(cx, "probe", probe, layout);
+        view.update_in(cx, |this, window, cx| {
+            this.model = crate::model::Model::default();
+            let mut tab = crate::window::Tab::new("tab", "", "a", "unused");
+            tab.root = serde_json::from_value(serde_json::json!({ "id": "a", "type": "block", "content": { "mod": "probe" } })).unwrap();
+            this.model.add_space("space", "test", "/", tab);
+            this.model.focus_pane("a");
+            this.sync(window, cx);
+        });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.executor().advance_clock(std::time::Duration::from_millis(100));
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
+            }
+        };
+        settle(cx);
+        let press = |down: f32, cx: &mut gpui::VisualTestContext| {
+            let at = view.read_with(cx, |this, _| this.bounds.borrow()["a"].origin) + gpui::point(gpui::px(40.), gpui::px(down));
+            cx.simulate_mouse_move(at, None, Default::default());
+            cx.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
+            cx.simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
+            settle(cx);
+        };
+        let popups = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |this, _| this.overlays.iter().filter(|o| matches!(o.kind, crate::window::OverlayKind::Popup)).count());
+        press(20., cx);
+        cx.update(|window, _| assert!(crate::fork::text_menu::open_in(window.window_handle().window_id()), "the row's own menu"));
+        assert_eq!(popups(cx), 0, "and no second one");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        press(90., cx);
+        assert_eq!(popups(cx), 1, "the pane's menu");
+        std::fs::write(crate::mods::app_dir().join("mods/probe/mod.json"), r#"{"pane_menu":false}"#).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            let id = this.overlays[0].id.clone();
+            this.close_overlay(&id, window, cx);
+        });
+        settle(cx);
+        press(90., cx);
+        assert_eq!(popups(cx), 0, "a mod that uses the right button itself");
     }
 }

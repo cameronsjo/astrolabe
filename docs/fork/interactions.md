@@ -120,6 +120,8 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
   another. A pane adds its own items with `"text_menu": [{ "label", "command" }]` in `mod.json` and reads
   the command with `commands(cx, handler)`.
 - Order: open first, then copy, then the rest. What ends or closes something is last, in red, after a line.
+- The empty space of a pane has the pane's own menu (Split, Zoom, Close), so a pane draws none. One that uses the
+  right button there itself says `"pane_menu": false` in `mod.json`.
 - Say the verb and the thing ("Copy link", not "Link"). Show the key beside an item that has one.
 - An item that can't work right now is dim. One that never applies there is left out.
 - A menu never holds Approve or Deny. It can open the review.
