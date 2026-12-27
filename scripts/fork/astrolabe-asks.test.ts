@@ -20,7 +20,7 @@ async function load(name: string, names: string[], env: Record<string, unknown> 
 const key = (n: number) => n.toString(16).padStart(16, "0");
 const pr = (n: number, extra = {}) => ({ key: key(n), kind: "pr", tag: `cameronsjo/herdr-app#${n}`, n, text: "clean", at: "2026-12-06T10:00:00Z", cost: 3, ...extra });
 const desk = (n: number, extra = {}) => ({ key: key(1000 + n), kind: "desk", tag: `${String(n).padStart(2, "0")}-rotate-token.sh`, text: "Rotate the token", hash: "9f3ca41e0000", at: "2026-12-06T09:12:00Z", cost: 2, ...extra });
-const answer = (rows: unknown[], sources = { desk: "ok", asks: "ok", herdr: "ok", core: "absent", sweep: "ok", drain: "absent" }) => JSON.stringify({ rows, skipped: 0, sources });
+const answer = (rows: unknown[], sources = { desk: "ok", asks: "ok", herdr: "ok", core: "absent", sweep: "ok" }) => JSON.stringify({ rows, skipped: 0, sources });
 
 test("astrolabe-asks: a ready PR opens its pull request, built only from a well-formed tag", () => {
   const a = R.toAsk(pr(212, { worker: "auth-fix" }));
@@ -43,7 +43,7 @@ test("astrolabe-asks: a staged script names its file, who staged it, and opens a
   expect(R.toAsk(desk(1, { tag: "17-a b.sh" }))).toBeNull();
 });
 
-test("astrolabe-asks: a blocked worker stays on its agent's row; a desk ask is answered in its row, and a held drain opens the desk", () => {
+test("astrolabe-asks: a blocked worker stays on its agent's row, and a desk ask is answered in its row", () => {
   expect(R.toAsk({ key: key(5), kind: "worker", tag: "prompt", text: "blocked", at: "2026-12-06T09:00:00Z" })).toBeNull();
   // An ask never moves focus, even if a pane is named: its text is the asker's.
   const ask = R.toAsk({ key: key(6), kind: "ask", tag: "ask-1a2b3c4d", text: "Approve the deploy key", bucket: "now", pane: "p3", at: "2026-12-06T09:00:00Z" });
@@ -55,10 +55,8 @@ test("astrolabe-asks: a blocked worker stays on its agent's row; a desk ask is a
     expect(row).toMatchObject({ detail: "constructor · answer in the desk", open: { kind: "desk", asks: true } });
     expect(R.rowVerb(row)).toBe("Answer");
   }
-  const drain = R.toAsk({ key: key(8), kind: "drain", tag: "slots-hold", text: "worker launches are held" });
-  expect(drain).toMatchObject({ group: "other", open: { kind: "desk" } });
-  expect(R.rowVerb(drain)).toBe("Open the desk");
-  // Unknown kinds and bad keys give no row.
+  // Retired drain rows, unknown kinds and bad keys give no row.
+  expect(R.toAsk({ key: key(8), kind: "drain", tag: "slots-hold", text: "worker launches are held" })).toBeNull();
   expect(R.toAsk({ key: key(9), kind: "factory" })).toBeNull();
   expect(R.toAsk({ ...pr(1), key: "not-a-key" })).toBeNull();
 });
@@ -103,13 +101,13 @@ test("astrolabe-asks: what is blocking comes first, and what can wait folds into
   const ask = (n: number, bucket: string, days: number) => ({ key: key(n), kind: "ask", tag: `ask-0000000${n}`, text: `q${n}`, bucket, at: ago(days) });
   const raw = [
     pr(1, { at: ago(1) }), desk(2, { at: ago(3) }), ask(3, "soon", 2), ask(4, "optional", 1), ask(5, "coming", 1),
-    ask(6, "now", 23), ask(7, "soon", 15), desk(8, { at: ago(20) }), { key: key(9), kind: "drain", tag: "slots-hold", text: "held", at: ago(30) },
+    ask(6, "now", 23), ask(7, "soon", 15), desk(8, { at: ago(20) }),
   ];
   const { blocking, yours, later } = R.arrange(R.asksFrom(raw), now);
   const keys = (rows: any[]) => rows.map((r) => r.key);
-  // Needed now never folds, however old; held launches neither. Each part is oldest first.
+  // Needed now never folds, however old. Each part is oldest first.
   expect(keys(blocking)).toEqual([key(6)]);
-  expect(keys(yours)).toEqual([key(9), key(1002), key(3), key(1)]);
+  expect(keys(yours)).toEqual([key(1002), key(3), key(1)]);
   expect(keys(later)).toEqual([key(1008), key(7), key(4), key(5)]);
   expect(later[1].detail).toBe("when you have 10 minutes · 15 d");
   // Counted: only what something is stopped on.

@@ -130,7 +130,7 @@ export function resumeArgv(argv, app) {
   const cannot = (who) => ({ why: `${who} can't resume here. Start a new one from the palette.` });
   const notOurs = { why: "Herdr did not start this agent, so it can't restart it." };
   if (!Array.isArray(argv) || argv.length < 6 || !argv.every((x) => typeof x === "string")) return notOurs;
-  if (!["-ic", "-lic"].includes(argv[1]) || !WRAPPERS.has(argv[2]) || argv[3] !== argv[0]) return notOurs;
+  if (!["-c", "-lc", "-ic", "-lic"].includes(argv[1]) || !WRAPPERS.has(argv[2]) || argv[3] !== argv[0]) return notOurs;
   const cmd = argv.slice(4);
   if (cmd[0] !== "command") return notOurs;
   if (cmd[1] === "codex") return cannot("Codex");

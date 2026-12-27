@@ -14,7 +14,6 @@ const KINDS = {
   pr: "pr",
   desk: "script",
   ask: "other",
-  drain: "other",
 };
 
 // A row this old folds away with the optional ones: nobody was waiting on it.
@@ -105,7 +104,7 @@ export function sourceNotes(sources, failure, now = Date.now()) {
 // → { key, kind, group, label, title, detail, at, open }, and a question's { blocking, canWait }
 //   open: { kind: "pr", url, repo, n } | { kind: "script", name } | { kind: "ask", id } | { kind: "pane", pane } | { kind: "desk" }
 export function toAsk(row) {
-  if (!row || typeof row !== "object") return null;
+  if (!row || typeof row !== "object" || !Object.hasOwn(KINDS, row.kind)) return null;
   const group = KINDS[row.kind];
   if (!group || !KEY.test(String(row.key ?? ""))) return null;
   const at = Date.parse(row.at ?? "");
@@ -132,9 +131,7 @@ export function toAsk(row) {
     const detail = [when, id ? "" : "answer in the desk"].filter(Boolean).join(" · ");
     return { ...base, blocking: row.bucket === "now", canWait: CAN_WAIT.has(row.bucket), label: "Question", title: clean(row.text, 120) || "An ask", detail, open: id ? { kind: "ask", id } : { kind: "desk", asks: true } };
   }
-  // drain: forgectl's text is fixed, so nothing a process wrote reaches it. Held launches are
-  // released from the desk too.
-  return { ...base, label: "Workers", title: clean(row.text, 120) || "Worker launches are held", detail: "release them in the desk", open: { kind: "desk" } };
+  return null;
 }
 
 // forgectl's stdout as { raw, sources }, or null when it isn't the JSON forgectl prints.
@@ -182,12 +179,11 @@ export function complete(data) {
 // forgectl's rows in the order they matter: `blocking` (a question its asker needs now), `yours`
 // (the rest), each oldest first, and `later`, which folds into one line and counts nowhere: what
 // its asker called optional or coming up, and a script or question older than OLD_MS. A question
-// needed now never folds, however old: something is stopped on it. Held launches don't either: no
-// worker starts until they are released, though no session waits on them, so they don't count. Nor
-// does a ready PR: its `at` is when forgectl last swept, never how long the PR has waited.
+// needed now never folds, however old: something is stopped on it. Neither does a ready PR: its
+// `at` is when forgectl last swept, never how long the PR has waited.
 // debt: a snoozed question's `at` is when it was asked, so one snoozed past OLD_MS comes back
 // folded; measure from the snooze once forgectl sends it (cameronsjo/forgectl#1765).
-const NEVER_OLD = new Set(["drain", "pr"]);
+const NEVER_OLD = new Set(["pr"]);
 export function arrange(rows, now = Date.now()) {
   const out = { blocking: [], yours: [], later: [] };
   for (const r of Array.isArray(rows) ? rows : []) {
@@ -236,7 +232,7 @@ export function rowVerb(row) {
   if (o?.kind === "pr") return "Review diff";
   if (o?.kind === "script") return "Read and run";
   if (o?.kind === "ask") return "Answer";
-  if (o?.kind === "desk") return row?.kind === "drain" ? "Open the desk" : "Answer";
+  if (o?.kind === "desk") return "Answer";
   if (o?.kind === "pane" || row?.kind === "agent") return PANE_VERBS[row?.reason] ?? "Answer";
   return "Go to";
 }

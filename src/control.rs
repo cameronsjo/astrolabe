@@ -44,6 +44,22 @@ pub fn core_id_from_hello(hello: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+// FORK(caller): only placement commands without an explicit target read `cmd["caller"]`.
+fn needs_caller_info(command: &str, args: &Value) -> bool {
+    let current = crate::keys::current(command);
+    let action = current.split_once(':').map_or(current.as_str(), |(action, _)| action);
+    let has_str = |key: &str| args.get(key).and_then(Value::as_str).is_some();
+    match action {
+        "tab.new" => !has_str("space"),
+        "pane.split" | "browser.open" => !has_str("pane"),
+        "terminal.open" | "terminal.keep" => !has_str("space") && !has_str("pane"),
+        "browser.open_link" => true,
+        "browser.page_to_tab" => args.get("focus").is_none_or(Value::is_null),
+        "pane.atmosphere" => !has_str("pane") && args.get("preset").and_then(Value::as_str) != Some("off"),
+        _ => false,
+    }
+}
+
 // FORK(caller): identify the calling Herdr terminal and its core for caller-scoped placement.
 fn caller_info() -> Option<Value> {
     let terminal = std::env::var("HC_TERMINAL_ID").ok().filter(|s| !s.is_empty())?;
@@ -191,7 +207,9 @@ pub fn client(args: &[String]) -> i32 {
             Ok(mut a) => {
                 crate::fork::app_notify::as_typed(command, rest, &mut a); // FORK(app-notify): "1.10" stays text
                 let mut cmd = json!({ "do": command, "args": a });
-                if let Some(info) = caller_info() { // FORK(caller)
+                if needs_caller_info(command, &a)
+                    && let Some(info) = caller_info()
+                { // FORK(caller)
                     cmd["caller"] = info;
                 }
                 cmd
@@ -373,5 +391,128 @@ mod tests {
         assert_eq!(core_id_from_hello(&json!({ "result": { "core": { "id": "" } } })), None);
         assert_eq!(core_id_from_hello(&json!({ "core": { "id": 42 } })), None);
         assert_eq!(core_id_from_hello(&json!({})), None);
+    }
+
+    // FORK(caller)
+    #[test]
+    fn needs_caller_info_runs_only_for_untargeted_placement_commands() {
+        assert!(needs_caller_info("tab.new", &Value::Null));
+        assert!(needs_caller_info("tab.new", &json!({ "name": "work" })));
+        assert!(needs_caller_info("tab.new:work", &Value::Null));
+        assert!(needs_caller_info("context.new", &json!({})));
+        assert!(!needs_caller_info("tab.new", &json!({ "space": "s1" })));
+
+        assert!(needs_caller_info("pane.split", &json!({ "direction": "right" })));
+        assert!(needs_caller_info("pane.split:right", &Value::Null));
+        assert!(!needs_caller_info("pane.split", &json!({ "direction": "right", "pane": "p1" })));
+
+        assert!(needs_caller_info("terminal.open", &Value::Null));
+        assert!(needs_caller_info("terminal.open", &json!({ "place": "right" })));
+        assert!(needs_caller_info("terminal.keep", &json!({ "terminal": "t2", "place": "down" })));
+
+        assert!(needs_caller_info("browser.open", &json!({ "url": "https://example.com" })));
+        assert!(!needs_caller_info("browser.open", &json!({ "url": "https://example.com", "pane": "p1" })));
+        assert!(needs_caller_info("browser.open_link", &json!({ "url": "https://example.com" })));
+
+        for non_placement in [
+            "app.notify",
+            "pane.focus",
+            "pane.close",
+            "pane.rename",
+            "pane.resize",
+            "tab.select",
+            "tab.close",
+            "space.new",
+            "space.select",
+            "browser.navigate",
+            "browser.markdown",
+            "astrolabe-asks.refresh",
+        ] {
+            assert!(!needs_caller_info(non_placement, &json!({})), "{non_placement}");
+        }
+    }
+
+    // FORK(caller)
+    #[test]
+    fn client_spawns_hc_connect_only_when_placement_needs_caller() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "HERDR_TEST_CALLER_GATE";
+        if std::env::var_os(CHILD).is_none() {
+            let home = crate::test_tmp().join(format!("herdr-caller-gate-{}", std::process::id()));
+            let bin = home.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let log_file = home.join("hc.log");
+            let fake_hc = bin.join("hc");
+            std::fs::write(
+                &fake_hc,
+                format!(
+                    "#!/bin/sh\nprintf 'connect\\n' >> '{}'\nread -r _line || true\nprintf '{{\"result\":{{\"core\":{{\"id\":\"core-gate\"}}}}}}\\n'\n",
+                    log_file.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&fake_hc, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let path = std::env::join_paths(
+                std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+            )
+            .unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "control::tests::client_spawns_hc_connect_only_when_placement_needs_caller", "--nocapture"])
+                .env("HERDR_APP_HOME", &home)
+                .env("PATH", path)
+                .env("HC_TERMINAL_ID", "t_caller")
+                .env(CHILD, &log_file)
+                .env_remove("ASTROLABE_HOME")
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&home);
+            let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        }
+        let log_file = PathBuf::from(std::env::var_os(CHILD).unwrap());
+        let listener = UnixListener::bind(socket()).unwrap();
+        let recv_one = || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            (&stream).write_all(b"{\"ok\":true}\n").unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        let run_do = |cli: &[&str]| -> Value {
+            let args: Vec<String> = cli.iter().map(|s| (*s).to_owned()).collect();
+            std::thread::scope(|s| {
+                let server = s.spawn(recv_one);
+                assert_eq!(client(&args), 0);
+                server.join().unwrap()
+            })
+        };
+
+        // Non-placement commands and placement commands with explicit --space / --pane never spawn `hc connect`.
+        for skipped in [
+            &["do", "pane.focus", "--pane", "p1"][..],
+            &["do", "app.notify", "--title", "hi"][..],
+            &["do", "tab.new", "--space", "s1", "--name", "work"][..],
+            &["do", "pane.split", "--direction", "right", "--pane", "p1"][..],
+            &["do", "browser.open", "--url", "about:blank", "--pane", "p1"][..],
+        ] {
+            let msg = run_do(skipped);
+            assert!(msg.get("caller").is_none(), "expected no caller on {skipped:?}: {msg}");
+        }
+        assert!(!log_file.exists(), "hc connect must not spawn for skipped commands");
+
+        // Untargeted placement commands attach caller info.
+        let expected_caller = json!({ "terminal": "t_caller", "core": "core-gate" });
+        for placed in [
+            &["do", "tab.new", "--name", "work"][..],
+            &["do", "pane.split", "--direction", "right"][..],
+            &["do", "terminal.open"][..],
+            &["do", "terminal.keep", "--terminal", "t2"][..],
+            &["do", "browser.open", "--url", "about:blank"][..],
+        ] {
+            let msg = run_do(placed);
+            assert_eq!(msg.get("caller"), Some(&expected_caller), "expected caller on {placed:?}: {msg}");
+        }
+        assert_eq!(std::fs::read_to_string(&log_file).unwrap().lines().count(), 5);
     }
 }

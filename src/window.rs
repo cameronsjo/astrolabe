@@ -157,7 +157,9 @@ fn unix_agent_argv(sh: String, cmd: Vec<String>, login: bool) -> Vec<String> {
         (false, true) => "\"$@\"; exec \"$0\" -li",
         (false, false) => "\"$@\"; exec \"$0\" -i",
     };
-    let mut run = vec![sh.clone(), if login { "-lic" } else { "-ic" }.into(), script.into(), sh];
+    // FORK(fast-agent-launch): omit `-i` on the outer `-c` wrapper so shells skip interactive
+    // rc/plugin initialization before the agent starts; post-exit `exec` still enters `-li`/`-i`.
+    let mut run = vec![sh.clone(), if login { "-lc" } else { "-c" }.into(), script.into(), sh];
     run.extend(cmd);
     run
 }
@@ -7629,7 +7631,7 @@ mod tests {
             for sh in ["/bin/bash", "/bin/zsh", "/bin/sh", "/bin/dash", "/bin/fish"] {
                 let run = super::unix_agent_argv(sh.into(), cmd.clone(), login);
                 assert_eq!(run[0], sh);
-                assert_eq!(run[1], if login { "-lic" } else { "-ic" });
+                assert_eq!(run[1], if login { "-lc" } else { "-c" });
                 assert_eq!(run[3], sh);
                 assert_eq!(run[4..], cmd);
                 let expected = match (sh.ends_with("/fish"), login) {
@@ -7644,6 +7646,45 @@ mod tests {
                 assert_eq!(crate::programs::of(None, &agent)["key"], "cursor", "{agent:?}");
             }
         }
+    }
+
+    // FORK(fast-agent-launch)
+    #[cfg(unix)]
+    #[test]
+    fn unix_agent_argv_skips_outer_zshrc_preserves_login_path_quoting_and_post_exit_shell() {
+        use std::os::unix::fs::PermissionsExt;
+        if !std::path::Path::new("/bin/zsh").is_file() {
+            return;
+        }
+        let temp = if cfg!(target_os = "linux") { std::path::PathBuf::from("/var/tmp") } else { std::env::temp_dir() };
+        let dir = temp.join(format!("herdr-fast-agent-launch-{}", std::process::id()));
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(dir.join(".zprofile"), format!("export PATH=\"{}:$PATH\"\nprintf 'stage:zprofile\\n'\n", bin.display())).unwrap();
+        std::fs::write(dir.join(".zshrc"), "printf 'stage:zshrc\\n'\nexit 0\n").unwrap();
+        let agent = bin.join("fake-agent");
+        std::fs::write(&agent, "#!/bin/sh\nprintf 'stage:agent:<%s>|<%s>\\n' \"$1\" \"$2\"\n").unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let task = "a 'quoted' task; $(echo nope) `echo nope`\nnext line";
+        let run = super::unix_agent_argv("/bin/zsh".into(), vec!["fake-agent".into(), task.into(), "".into()], true);
+        let out = std::process::Command::new(&run[0])
+            .args(&run[1..])
+            .stdin(std::process::Stdio::null())
+            .env_clear()
+            .env("HOME", &dir)
+            .env("ZDOTDIR", &dir)
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(
+            stdout,
+            format!("stage:zprofile\nstage:agent:<{task}>|<>\nstage:zprofile\nstage:zshrc\n"),
+            "outer `-lc` loads login PATH without `.zshrc`, runs agent with literal task args, then `exec \"$0\" -li` loads `.zprofile` + `.zshrc`",
+        );
     }
 
     #[cfg(unix)]
