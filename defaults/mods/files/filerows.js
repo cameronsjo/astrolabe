@@ -16,6 +16,7 @@ export function noteTerminal(view) {
 // one. Never a guess between two: one may be an agent waiting for Return.
 function terminalFor(view) {
   const tab = focused()?.tab, machine = (address) => (address.includes("/") ? address.split("/")[0] : null);
+  if (panes().some((p) => p.tab === tab && p.zoomed && !p.terminal)) return null; // this pane fills the tab
   const here = panes().filter((p) => p.tab === tab && p.terminal && machine(p.terminal) === (view.on ?? null)).map((p) => p.pane);
   return here.includes(view.lastPane) ? view.lastPane : here.length === 1 ? here[0] : null;
 }

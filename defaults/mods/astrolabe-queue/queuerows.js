@@ -10,7 +10,10 @@ export function taskItems(view, id) {
   const task = (view.tasks ?? []).find((x) => x.id === id);
   if (!task) return [];
   const agent = task.state === "ready" ? null : agentFor(task, agents()), away = view.away(id), link = task.url ?? task.pr?.url;
-  const start = (harness, label = `Start with ${HARNESS_LABEL[harness]}`) => item(label, (cx) => view.hand(task, harness, cx), { off: away });
+  const start = (harness, label = `Start with ${HARNESS_LABEL[harness]}`) => item(label, (cx) => {
+    const now = (view.tasks ?? []).find((x) => x.id === id); // the tracker may have been read since
+    if (now?.state === "ready") view.hand(now, harness, cx);
+  }, { off: away });
   const ways = [
     agent && ["Go to agent", () => view.openAgent(agent)],
     task.pr && [`Open PR ${task.pr.number}`, () => view.openPr(task)],

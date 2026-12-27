@@ -1365,6 +1365,12 @@ test("astrolabe-diff: a line's menu and keys note, open and copy it, and old lin
   p.view.list.items(`${gen}:2`)[1].run(cx); // the old side has no line in the file as it is
   expect(p.calls.run.map(([c, a]: any) => [c, a.mod, a.props.file, a.props.line])).toEqual([["pane.split", "files", "src/a.ts", 9], ["pane.split", "files", "src/a.ts", undefined]]);
   press("open"); expect(p.view.editing).toMatchObject({ line: 9, side: "new" });
+  p.view.closeNote(); p.view.range = { from: SHA_A, to: SHA_C }; p.calls.run.length = 0;
+  p.view.list.items(`${gen}:3`)[1].run(cx); // not the commit checked out: its line numbers are another file's
+  expect((p.calls.run[0] as any)[1].props.line).toBeUndefined();
+  p.view.setLines(["@@ -1 +1,2 @@", "+\tif x\t{", "+a\u202eb"]);
+  for (const i of [1, 2]) p.view.list.items(`${p.view.rowsGen}:${i}`)[3].run(cx);
+  expect(copied.splice(3)).toEqual(["\tif x\t{", "a\\u{202e}b"]); // tabs as they are; what can't be seen, spelled out
   p.view.setLines(["@@ -1 +1 @@", "+x"]); press("copy");
   expect([copied.length, names(`${gen}:1`)]).toEqual([3, []]);
 });

@@ -42,7 +42,7 @@ function readBranch(view, cx) {
 // Opened on a file (props().file, from its folder), maybe at a line: once, so what the person opens next stays.
 function startAt(view, cx) {
   const { file, line } = props() ?? {};
-  if (typeof file !== "string" || !file || !view.root) return;
+  if (typeof file !== "string" || !file || /(^|[\\/])\.\.([\\/]|$)/.test(file) || !view.root) return;
   if (!view.started) { view.started = true; cx.spawn(async (cx) => { await cx.sleep(0); view.show(file, cx); cx.notify(); }); }
   const code = view.code;
   if (!code || view.atLine || view.file !== file || !(line > 0)) return;
@@ -139,8 +139,8 @@ export function filesLook(view, cx) {
   view.places.clear();
   noteTerminal(view);
   const t = theme(), own = look(t);
-  if (!own) return null;
   startAt(view, cx);
+  if (!own) return null;
   const hue = spaceHue(t, spaces().find((s) => s.active)?.id, shared("space.colors")) ?? own.hues[0], bare = props()?.bare === true;
   readBranch(view, cx);
   markLines(view, hue, cx);

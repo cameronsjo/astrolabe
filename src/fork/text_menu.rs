@@ -276,6 +276,8 @@ fn key(ev: &KeyDownEvent, window: &mut Window, cx: &mut App) {
     }
     match letter {
         "escape" => close(window, cx),
+        // The ⌃Return that opened this menu, still down: it chose nothing.
+        "enter" if ev.is_held => {}
         "enter" => {
             if let Some(on) = OPEN.with_borrow(|open| open.as_ref().and_then(|m| m.on)) {
                 choose(on, window, cx);

@@ -412,7 +412,11 @@ export default class Diff extends View {
 
   setLines(lines) {
     this.rowsGen = (this.rowsGen ?? 0) + 1;
-    this.rows = diffRows(lines).map((r) => ({ ...r, text: visible(r.text) }));
+    this.rows = diffRows(lines).map((r, i) => {
+      const code = r.number === undefined ? null : lines[i].slice(1);
+      // raw: the line as it is in the file, for a copy, unless something in it can't be seen.
+      return { ...r, text: visible(r.text), raw: code !== null && visible(untab(code)) === untab(code) ? code : null };
+    });
     // Columns as drawn (tabs expanded, wide characters two), so the row's box fits its text.
     this.longest = Math.max(0, ...this.rows.map((r) => displayWidth(r.text)));
     this.gutterChars = Math.max(4, String(Math.max(0, ...this.rows.map((r) => r.number ?? 0))).length);

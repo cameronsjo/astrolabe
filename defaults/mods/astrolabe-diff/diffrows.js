@@ -8,7 +8,8 @@ import { LINE, copy, item, open, rows } from "./rowkeys.js";
 const FILE = "file:";
 const full = (view, path) => `${view.root}/${path}`;
 
-// The file in a Files pane beside this one, at a line. It shows the disk's copy, so an old side has no line there.
+// The file in a Files pane beside this one, at a line. It shows the disk's copy, so there is a line only when
+// the new side is the commit checked out here.
 const openHere = (view, path, line) => run("pane.split", { direction: "right", mod: "files", props: { bare: true, folder: view.root, on: view.on ?? null, file: path, ...(line ? { line } : {}) } });
 
 function lineItems(view, id) {
@@ -16,9 +17,9 @@ function lineItems(view, id) {
   if (!row || row.number === undefined || !path) return [];
   return [
     open((cx) => view.startNote(row, cx), "Add a note"),
-    item("Open file here", () => openHere(view, path, row.side === "old" ? null : row.number)),
+    item("Open file here", () => openHere(view, path, row.side !== "old" && view.localHead && view.range?.to === view.localHead ? row.number : null)),
     LINE,
-    copy("Copy line", row.text),
+    copy("Copy line", row.raw ?? row.text, { lines: true }),
     copy("Copy path and line", `${path}:${row.number}`, { long: true, exact: true }),
   ];
 }

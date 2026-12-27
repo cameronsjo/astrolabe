@@ -28,9 +28,10 @@ export const item = (label, run, { off = false, ends = false } = {}) => ({ label
 export const open = (run, label = "Open") => ({ label, run, key: "open" });
 // `long`: the longer form, on ⌥⌘C. Text off a disk or an agent can hold control characters, and pasted into
 // a terminal a newline is Return: `lines` keeps newlines for text that has them on purpose. `exact`: a path
-// with one of them would be another file's without it, so it can't be copied.
+// with one of them would be another file's without it, and one with a mark that turns the text around reads as
+// another's, so neither can be copied.
 export const copy = (label, text, { long = false, lines = false, exact = false } = {}) => ({
-  label, key: long ? "long" : "copy", off: !text || (exact && /\p{Cc}/u.test(text)),
+  label, key: long ? "long" : "copy", off: !text || (exact && /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(text)),
   run: (cx) => cx.write_to_clipboard(String(text).replace(lines ? /[^\P{Cc}\n\t]/gu : /\p{Cc}/gu, "")),
 });
 

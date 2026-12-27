@@ -235,7 +235,7 @@ export default class Queue extends View {
     } else if (agent) {
       hand = [this.link(t, `${id}-agent`, agentWords(task, agent), () => this.openAgent(agent))];
     }
-    const el = this.cells(t, id, task, state, hand);
+    const el = this.list.row(t, task.id, this.cells(t, id, task, state, hand));
     return task.state === "ready" ? el : el.bg(t.surface);
   }
 
@@ -272,6 +272,7 @@ export default class Queue extends View {
     if (this.tasks === null) return root.child(this.empty(t));
     const all = agents(), stale = this.reads.stale(t);
     const rows = ordered(this.tasks, this.only);
+    rows.forEach((task, i) => this.places.set(task.id, i));
     return root
       .when(Boolean(this.status), (el) => el.child(div().id("queue-status").flex_none().px(16).py(8).text_size(TEXT.meta)
         .text_color(this.status.level === "error" ? t.blocked : t.dim).child(this.status.text)))
@@ -279,7 +280,7 @@ export default class Queue extends View {
       .child(h_flex().id("queue-cols").gap(12).px(16).py(12).border_b(1).border_color(t.border).text_size(TEXT.meta).text_color(t.dim)
         .child(div().w(90).flex_none().child("Task")).child(div().flex_1().min_w(COL.title).child("Title"))
         .child(div().w(COL.state).min_w(COL.stateMin).flex_shrink(1).child("State")).child(div().w(COL.hand).min_w(COL.handMin).flex_shrink(1).child("Hand to")))
-      .child(v_flex().id("queue-rows").flex_1().min_h(0).overflow_y_scrollbar()
+      .child(this.list.area(v_flex().id("queue-rows")).track_scroll(this.scroll).flex_1().min_h(0).overflow_y_scrollbar()
         .children(rows.length ? rows.map((task) => this.row(t, task, all)) : [div().p(16).text_color(t.dim).child(this.only ? `Nothing ${STATE_LABEL[this.only].toLowerCase()}.` : "No tasks for this project.")])
         .when(skipped !== null, (el) => el.child(div().px(16).py(8).text_size(TEXT.meta).text_color(t.dim).child(skipped))));
   }

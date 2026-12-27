@@ -331,6 +331,7 @@ test("files rows: a path goes to the terminal used last, never to a guess betwee
   terminals[2].focused = false; terminals[1].focused = true; p.draw();
   terminals[1].focused = false; p.draw(); // Files has the keyboard now
   expect(goes()).toEqual([["terminal.put_path", "p2", null]]);
+  terminals = [...terminals, { tab: "t1", pane: "p9", terminal: null, mod: "files", zoomed: true }]; p.draw(); expect(goes()).toEqual([]); // the terminal is out of sight
   terminals = [{ tab: "t1", pane: "p1", terminal: "box/1" }]; p.draw(); expect(goes()).toEqual([]); // another machine's
   terminals = [];
 });
@@ -354,5 +355,6 @@ test("files: opened on a line, it shows the file there, once", async () => {
   expect([p.view.file, chosen]).toEqual(["src/a.js", [{ start: 4, end: 7 }]]);
   p.view.show(null); p.draw(); await p.settle(); p.draw();
   expect(p.view.file).toBeNull();
+  at = { file: "../secret" }; const out = await pane({ ...THEME, ...LOOK }, answers); out.draw(); await out.settle(); expect(out.view.file).toBeNull();
   at = {};
 });

@@ -58,6 +58,11 @@ impl AppWindow {
         if address.split_once('/').map(|(machine, _)| machine) != args.get("on").and_then(Value::as_str) {
             return self.fail("terminal.put_path: the path is on another machine than the terminal");
         }
+        // A zoomed or stacked-away pane keeps its terminal: nothing is typed where no one sees it.
+        let on_screen = self.terms.get(&slot).is_some_and(|t| t.view.read(cx).on_screen_this_frame());
+        if !on_screen {
+            return self.fail("terminal.put_path: the pane is not on screen");
+        }
         self.fork.pressed_terminal = Some(slot);
         match self.fork_terminal_for("terminal.put_path", &serde_json::json!({ "terminal": address }), person, window, cx) {
             Ok(Some(view)) => view.read(cx).paste_paths([path]),
@@ -189,6 +194,8 @@ export default class Probe extends View {
         // The menu by its key opens on the row, with the first item picked; the keys are the menu's then.
         press(cx, "ctrl-enter");
         assert!(menu(cx));
+        cx.simulate_event(gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse("ctrl-enter").unwrap(), is_held: true, prefer_character_input: false });
+        assert!(menu(cx), "the key that opened it, still down, picks nothing");
         let first = cx.debug_bounds("text-menu-Open").unwrap();
         assert!(first.top() >= pane.y + gpui::px(60.) && first.top() < pane.y + gpui::px(80.), "under row b, not at the pointer: {first:?}");
         assert_eq!(press(cx, "up enter"), "open b. end b. ");
