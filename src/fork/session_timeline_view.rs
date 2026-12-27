@@ -42,8 +42,8 @@ use herdr_shell::{
 };
 
 use super::session_timeline::{
-    Ask, DIGEST_BYTES, Entry, Made, MadeKind, Reader, Timeline, build_digest, context_label,
-    format_duration, is_safe_session_key, resolve_source, short_model,
+    Ask, DIGEST_BYTES, Entry, Facts, Made, MadeKind, Reader, Timeline, build_digest,
+    format_duration, is_safe_session_key, resolve_source,
 };
 use super::tokens;
 
@@ -1119,6 +1119,16 @@ mod tests {
         assert_eq!(clock(ms, -6 * 60), "8:46 AM");
         assert_eq!(clock(ms, 10 * 60), "12:46 AM");
         assert_eq!(clock(0, -60), "11:00 PM");
+    }
+
+    #[test]
+    fn the_session_is_one_line_that_counts_only_what_there_is() {
+        let mut facts = Facts { asks: 5, ..Facts::default() };
+        assert_eq!(facts_line(&facts, ""), "5 asks.");
+        assert_eq!(facts_line(&facts, "1:02 PM"), "Started 1:02 PM. 5 asks.");
+        (facts.asks, facts.commits) = (1, 2);
+        facts.prs = vec!["https://github.com/o/app/pull/12".into()];
+        assert_eq!(facts_line(&facts, ""), "1 ask, 2 commits, 1 PR.");
     }
 
     #[test]
