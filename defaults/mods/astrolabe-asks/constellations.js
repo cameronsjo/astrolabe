@@ -68,8 +68,8 @@ const crosses = ([x0, y0, x1, y1], box) => {
 
 // Where everything goes in a sky `width` by `height` px.
 //   groups: [{ id, rows: [{ key, name, status, needs }] }] in the projects' order.
-//   → [{ id, stars: [{ row, x, y, name }], lines: [[x0, y0, x1, y1]], left, words }], `words` the top
-//   of the project's name and `left` its left edge; `name` the top of the name of a star that needs you, null without room for one.
+//   → [{ id, stars: [{ row, x, y, name }], lines: [[x0, y0, x1, y1]], left, room, words }], `words` the top
+//   of the project's name and `left` its left edge, `room` px wide at most; `name` the top of the name of a star that needs you, null without room for one.
 export function place(groups, width, height) {
   const all = groups.filter((g) => g.rows.length > 0);
   if (!all.length || width < 2 * SIDE + 160 || height < CELL_MIN) return [];
@@ -95,7 +95,7 @@ export function place(groups, width, height) {
       const w = Math.min(wide(n), cell - 2 * SIDE), h = tall(n) * k;
       // One under the other they lean left, then right, so the sky isn't a column.
       const lean = columns === 1 ? (r % 2 ? 0.7 : 0.3) : 0.5;
-      const x = SIDE / 2 + c * cell + SIDE + Math.max(0, cell - 2 * SIDE - w) * lean;
+      const from = SIDE / 2 + c * cell, x = from + SIDE + Math.max(0, cell - 2 * SIDE - w) * lean;
       const top = y + (heights[r] * k - h) / 2;
       // Every other one is turned over, so two projects as large as each other differ.
       const flip = out.length % 2 === 1;
@@ -104,7 +104,7 @@ export function place(groups, width, height) {
       const lines = form.lines.map(([a, b]) => [...at[a], ...at[b]]);
       const taken = stars.map((s) => ({ x: s.x - 14, y: s.y - 14, w: 28, h: 28 }));
       for (const s of stars) {
-        if (!s.row.needs || s.x < NAME_W / 2 || s.x + NAME_W / 2 > width) continue;
+        if (!s.row.needs || s.x - NAME_W / 2 < from || s.x + NAME_W / 2 > from + cell) continue;
         // Under its star, or over it when a line runs through the words there and not above.
         const spots = [s.y + 20, s.y - 38].map((top) => ({ x: s.x - NAME_W / 2, y: top, w: NAME_W, h: 18 })).filter((box) => !taken.some((o) => over(box, o)));
         const box = spots.find((o) => !lines.some((l) => crosses(l, o))) ?? spots[0];
@@ -114,7 +114,8 @@ export function place(groups, width, height) {
       }
       // Right under the shape, or under the last name there.
       const words = Math.max(top + h + 20, ...stars.filter((s) => s.name > s.y).map((s) => s.y + NAMES));
-      out.push({ id: g.id, stars, lines, left: n < 2 ? x - 14 : x, words });
+      const left = n < 2 ? x - 14 : x;
+      out.push({ id: g.id, stars, lines, left, room: from + cell - left, words });
     });
     y += heights[r] * k + NAMES + LABEL + GAP;
   });

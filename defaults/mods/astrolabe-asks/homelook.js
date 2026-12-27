@@ -50,7 +50,7 @@ export function constellations(t, { list, width, height, hueOf, act }) {
       ...s.lines.map(([x0, y0, x1, y1]) => paint(PathBuilder.stroke(1.2).move_to(x0, y0).line_to(x1, y1).build(), hue + "80")),
       ...s.stars.map(agent),
       ...s.stars.filter((a) => a.name !== null).map((a) => div().absolute().left(a.x - NAME_W / 2).top(a.name).w(NAME_W).truncate().text_center().text_size(TEXT.meta).font_semibold().text_color(t.foreground).child(a.row.name)),
-      v_flex().id(key).absolute().left(s.left).top(s.words).max_w(Math.max(NAME_W, width - s.left - 16))
+      v_flex().id(key).absolute().left(s.left).top(s.words).max_w(s.room)
         .child(div().id(`${key}-name`).truncate().text_size(TEXT.body).font_semibold().text_color(hue).child(project.shownName ?? project.name)
           .when(project.openable, (el) => el.cursor_pointer().hover(dim).active(dimMore).on_click(() => act.openProject(project.name))))
         .child(div().truncate().text_size(TEXT.meta).text_color(t.dim).child(doing(cards.get(s.id).agents))),

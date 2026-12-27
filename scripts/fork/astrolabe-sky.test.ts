@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as D from "../../defaults/mods/astrolabe-asks/constellations.js";
-import { mix, quarters } from "../../defaults/mods/astrolabe-projects/draw.js";
+import { quarters } from "../../defaults/mods/astrolabe-projects/draw.js";
 
 const mods = new URL("../../defaults/mods/", import.meta.url);
 const star = (key: string, status = "working") => ({ key, name: key, status, needs: status === "blocked", click: null });
@@ -80,6 +80,14 @@ test("sky: a name shows for a star that needs you, unless it would lie on anothe
   const crowd = D.place([{ id: 1, rows: many(12, "blocked") }], 540, 460)[0].stars.filter((s: any) => s.name !== null);
   expect(crowd.length).toBeGreaterThan(0);
   crowd.forEach((a: any, i: number) => crowd.slice(i + 1).forEach((b: any) => expect(Math.abs(a.x - b.x) >= D.NAME_W || Math.abs(a.name - b.name) >= 18).toBe(true)));
+});
+
+test("sky: in two columns, a name and a label stay in their own", () => {
+  const rows = [...many(6), star("z", "blocked")];
+  const [a, b] = D.place([{ id: 1, rows }, { id: 2, rows }], 896, 650);
+  const names = [a, b].flatMap((g: any) => g.stars.filter((s: any) => s.name !== null).map((s: any) => [s.x, s.name]));
+  names.forEach((p, i) => names.slice(i + 1).forEach((q) => expect(Math.abs(p[0] - q[0]) >= D.NAME_W || Math.abs(p[1] - q[1]) >= 18).toBe(true)));
+  expect(a.left + a.room).toBeLessThanOrEqual(Math.min(...b.stars.map((s: any) => s.x)) - 14);
 });
 
 test("sky: what a project is doing, in words", () => {
