@@ -1528,7 +1528,7 @@ Added 2026-12-26. The Doc, Diff and Queue panes have the same two rows as a brow
 Added 2026-12-26. Every full screen the app shows stands in the astrolabe layout's tab row, so a person can see where they are and close it. Home is the only one so far.
 
 - `defaults/mods/astrolabe-tabs/screens.js` lists the screens; another joins with one entry. A screen is a child of the `work-main` stack, not a space's tab, so nothing in the model changes. Its commands belong to the mod that turns the stack.
-- Home's ✕ runs `astrolabe-projects.home_close`. The background copy of `astrolabe-projects` records it in shared `astrolabe-projects.home_closed` and shows the tabs. `astrolabe-projects.home` and losing the last tab open it again; a restart keeps it closed (since 2026-12-27). The record is the app's, not a window's: a new window opens Home's tab in every window. With no tab to go back to there is no ✕.
+- Home's ✕ runs `astrolabe-projects.home_close`. The background copy of `astrolabe-projects` records it in shared `astrolabe-projects.home_closed` and shows the tabs. `astrolabe-projects.home` and losing the last tab open it again; a restart keeps it closed (since 2026-12-27). The record is the app's, not a window's: Home's tab is open or closed in every window. With no tab to go back to there is no ✕.
 - While Home is in front, the tab it covers draws unselected and the pane toggles are off the row: they would change a tab that is out of sight.
 - `tab.close` and `pane.close` from a key or the menu close Home while it is in front (`src/window/fork_home.rs`, reached from the fork's `page_key`). Before, they closed the hidden tab or pane behind it. One that names its tab or pane is unchanged. The palette's Close tab and Close pane do the same (`go` in `defaults/frame/palette/fork.js`). Seam: the `mod fork_home` line in `src/window.rs`.
 - Pins: `scripts/fork-mods.test.ts`, `scripts/fork/astrolabe-projects.test.ts`, `src/mods/render_tests/fork_tab_row.rs`, `fork_home.rs`, and the `ui-smoke` step `astrolabe-dark-home-closed`.
@@ -1572,3 +1572,14 @@ Added 2026-12-27. ⌘F searches the text of the focused Doc, Files, Diff or Chat
 - **A row stays where it was clicked.** The shown tab was always listed under Idle, so a click under "Idle over 8 h" or Frozen moved the row away. It moves only while that group is folded, where it could not be seen.
 
 Route: mods, except the toast's `verb` and `quiet` (`src/window/fork_held.rs`, the fork's own file; one more argument on the `tab.close` row in `src/commands.rs`). Pins: `scripts/fork-mods.test.ts`, `scripts/fork/held-close.test.ts`, `scripts/fork/astrolabe-projects.test.ts`.
+
+## Plain terminals in the sidebar (`FORK(terminal-rows)`)
+
+Added 2026-12-27. The astrolabe sidebar listed agents only, so a plain shell could be found only by reading the tab row. All of it is in the fork's own `astrolabe-agents` mod.
+
+- **Terminals.** At the foot of the sidebar, in both views, one heading that folds lists every tab that holds a terminal and no agent, in the order of the tab row. It stands under the scrolling agents, so a long list never hides it, and scrolls on its own past four rows. A row says what runs ("bun dev"), or the folder of a shell at its prompt, or the name someone gave the tab; under it, the project, the agent that opened it, and for how long. A harness's name left on a plain shell ("Claude Code") says nothing, so the row doesn't use it.
+- **A row is a tab's row.** Click, double-click to rename, ⌘-click and ⇧-click to pick, Pick all, Move, End, drag onto a project, and the right-click menu are the ones agents' rows have.
+- **Times are the sidebar's own.** The core keeps none, so `terminals.js` notes when what is in front of a terminal changes, by process id, in the mod's `localStorage`; no command is written. One that ran before the sidebar first saw it says "running" with no time. A command shorter than 1.5 s never shows, so `ls` doesn't make a row blink.
+- In the Projects view these tabs no longer have a name row under their project, and a terminal with its own row is not listed under "Helpers with no parent".
+- A terminal split beside an agent has no row: its tab is the agent's.
+- Pins: `scripts/fork/terminal-rows.test.ts`, `scripts/fork-mods.test.ts`.
