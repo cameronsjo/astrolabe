@@ -12,8 +12,8 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle, Textarea, TextareaState } from "gpui-base";
 import { checking, focused, props, readTextFile, run, settings, spaces, terminals, theme, writeTextFile } from "herdr";
 import {
-  HOW, REWORD_ARGV, agreed, applied, changedWords, editOf, filesOf, findSkills, flat, lead, parseScan, parseSkills, placesOf, plural,
-  readReword, rewordInput, shown, standing, stateOf, tooLong, waiting, withEdit,
+  HOW, REWORD_ARGV, agreed, applied, changedWords, editOf, filesOf, findSkills, flat, lead, leftAlone, parseScan, parseSkills, placesOf, plural,
+  readReword, rewordInput, shown, standing, stateOf, tooLong, unseen, unsettle, visible, waiting, withEdit,
 } from "./xray.js";
 import { SCAN_PY } from "./scan.js";
 import { action, actions, commands, failure, load, plain, reach } from "./actions.js";
@@ -25,6 +25,7 @@ const CUTS = Object.freeze({ beside: 720 });
 const ABSOLUTE = /^\//;
 const NO_PYTHON = "Skill X-ray needs Python 3 on this computer.";
 const DOC = /\.md$/; // the Doc pane reads these; a test or script shows its place alone
+const CODE_LINES = 8; // of a code block, before it is clicked
 const SHOWN = 300; // skills in the list
 
 export default class SkillXray extends View {
@@ -81,7 +82,7 @@ export default class SkillXray extends View {
   }
 
   open(skill, cx) {
-    if (this.edits.size && skill !== this.skill) { this.picking = false; this.held = skill.name; cx.notify(); return; }
+    if (this.edits.size) { this.picking = false; this.held = skill === this.skill ? null : skill.name; cx.notify(); return; } // back to the edits; the bar says why
     this.fresh();
     this.skill = skill; this.picking = false; this.scan = null; this.at = null;
     this.scans.drop(); this.scans.at = null;
@@ -119,9 +120,10 @@ export default class SkillXray extends View {
   }
 
   type(target, text, cx) {
+    this.held = null;
     // A new wording of the skill's own line: what was updated or left for the old one is asked again.
     if (target.path === this.scan.path && target.kind !== undefined && target.how === undefined && text !== this.now(target)) {
-      for (const p of placesOf(this.scan, target.id)) { this.left.delete(p.id); if (p.path !== this.scan.path) this.edits.delete(`${p.path}#${p.from}`); this.rewords.of(p.id).drop(); }
+      for (const p of placesOf(this.scan, target.id)) { this.left.delete(p.id); this.edits = unsettle(this.edits, p); this.rewords.of(p.id).drop(); }
       this.hand = null;
     }
     this.edits = withEdit(this.edits, target.path, target, text, target.how === undefined ? null : target.id);
@@ -136,7 +138,10 @@ export default class SkillXray extends View {
     cx.notify();
   }
 
-  put(place, text, cx) { this.edits = withEdit(this.edits, place.path, place, text, place.id); this.left.delete(place.id); cx.notify(); }
+  // Closes the place's own text box: it would still hold the older words.
+  shut(place) { if (this.hand === place.id) { this.hand = null; this.box?.release?.(); this.box = this.boxFor = null; } }
+
+  put(place, text, cx) { this.held = null; this.shut(place); this.edits = withEdit(this.edits, place.path, place, text, place.id); this.left.delete(place.id); cx.notify(); }
 
   // The text that settles a place without rewording it, or null.
   settle(place) { const block = this.scan.blocks[place.block]; return agreed(standing(this.edits, place), block, this.now(block)); }
@@ -157,7 +162,7 @@ export default class SkillXray extends View {
     const out = await go.must(REWORD_ARGV[0], REWORD_ARGV.slice(1), { stdin: rewordInput(there, block, now) }, "Claude didn't answer.");
     const text = readReword(out.stdout, there);
     if (!text) throw failure("Claude's answer couldn't take that text's place.", out.stdout.trim());
-    if (this.now(block) !== now) return; // the line changed while it worked
+    if (this.now(block) !== now || standing(this.edits, place).text !== there.text) return; // either side changed while it worked
     if (text === there.text) { this.left.add(place.id); return; } // it reads as still true
     this.put(place, text, go.cx);
   }
@@ -209,13 +214,15 @@ export default class SkillXray extends View {
     const s = this.skill, changed = this.edits.size > 0;
     const head = headRow(t, "xray-head").children(paneName(t, "Skill X-ray", s?.name ?? "", s ? s.plugin ?? s.path : null, s?.path));
     if (!this.skills?.length) return [head];
-    if (this.picking || !this.scan) {
+    const skills = reach(toolButton(t, "xray-pick", false).tooltip("Another skill").on_click((_e, cx) => { this.picking = true; cx.notify(); }), t, "xray-pick", "Skills…", true);
+    if (!this.picking && !this.scan) return [head, toolRow(t, "xray-bar").child(skills)];
+    if (this.picking) {
       const back = this.scan && plain(t, "xray-back", `Back to ${s.name}`, (_e, cx) => { this.picking = false; cx.notify(); }, true, true);
       return [head, toolRow(t, "xray-bar").child(h_flex().h(28).flex_1().min_w(0).px(8).items_center().rounded(RADIUS.control).bg(t.chrome ?? t.surface).child(Input.new(this.find).flex_1().text_size(TEXT.meta))).children(back ? [back] : [])];
     }
     const open_ = waiting(this.scan, this.edits, this.left).length;
     return [head, toolRow(t, "xray-bar")
-      .child(reach(toolButton(t, "xray-pick", false).tooltip("Another skill").on_click((_e, cx) => { this.picking = true; cx.notify(); }), t, "xray-pick", "Skills…", true))
+      .child(skills)
       .child(segments(t, "xray-which", [{ id: "xray-every", label: "Every line", on: !this.only, press: () => { this.only = false; } }, { id: "xray-tied", label: "Lines with ties", on: this.only, press: () => { this.only = true; } }]))
       .child(div().flex_1())
       .children(changed ? [plain(t, "xray-undo", "Undo", (_e, cx) => this.undo(cx), true, true), this.saves.button(t, { primary: true, small: true, label: open_ ? "Save anyway" : "Save" })] : this.saves.state === "done" ? [this.saves.button(t, { small: true })] : [])];
@@ -224,11 +231,13 @@ export default class SkillXray extends View {
   // One line on where the edits stand; it is the thing to look at before Save.
   bar(t) {
     if (!this.edits.size) return null;
-    const first = this.held && `Save or undo this edit before you open ${this.held}.`;
-    const open_ = waiting(this.scan, this.edits, this.left).length, files = filesOf(this.edits).length;
+    const open_ = waiting(this.scan, this.edits, this.left).length, files = plural(filesOf(this.edits).length, "file"), alone = leftAlone(this.scan, this.edits, this.left), more = unseen(this.scan, this.edits);
+    const says = this.held ? `Save or undo this edit before you open ${this.held}.`
+      : open_ ? `${plural(open_, "place")} still ${open_ === 1 ? "disagrees" : "disagree"} with your edit.`
+        : `${more ? `${plural(more, "more place")} ${more === 1 ? "isn't" : "aren't"} listed here and may disagree.` : alone ? `${plural(alone, "place")} left as ${alone === 1 ? "it is" : "they are"}.` : "Everything agrees."} ${files} to save.`;
     return h_flex().id("xray-state").flex_none().px(16).py(8).gap(8).border_b(1).border_color(t.border).items_center()
-      .child(div().size(8).flex_none().rounded(RADIUS.pill).bg(open_ ? t.blocked : t.done))
-      .child(div().min_w(0).child(first ? first : open_ ? `${plural(open_, "place")} still ${open_ === 1 ? "disagrees" : "disagree"} with your edit.` : `Everything agrees. ${plural(files, "file")} to save.`));
+      .child(div().size(8).flex_none().rounded(RADIUS.pill).bg(open_ ? t.blocked : more || alone ? t.needs ?? t.accent : t.done))
+      .child(div().min_w(0).child(says));
   }
 
   skillList(t) {
@@ -236,7 +245,7 @@ export default class SkillXray extends View {
     const row = (s) => {
       const i = all.indexOf(s);
       return this.list.row(t, `skill-${i}`, h_flex().id(`xray-skill-${i}`).flex_none().h(48).px(8).gap(12).items_center().rounded(RADIUS.control).cursor_pointer().hover(lift(t)).active(sink).when(s === this.skill, (el) => el.bg(t.selected)).on_click((_e, cx) => this.open(s, cx))
-        .child(v_flex().flex_1().min_w(0).child(div().truncate().font_medium().child(s.name)).child(div().truncate().text_size(TEXT.meta).text_color(t.dim).child(s.about || s.path)))
+        .child(v_flex().flex_1().min_w(0).child(div().truncate().font_medium().child(visible(s.name))).child(div().truncate().text_size(TEXT.meta).text_color(t.dim).child(visible(s.about || s.path))))
         .children(s.plugin ? [div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(s.plugin)] : []));
     };
     return this.list.area(v_flex().id("xray-skills")).track_scroll(this.scroll).flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(2)
@@ -254,9 +263,9 @@ export default class SkillXray extends View {
 
   line(t, block) {
     const on = block.id === this.at, target = this.boxFor, writing = on && this.box && target?.path === this.scan.path && target.from === block.from, edit = editOf(this.edits, this.scan.path, block.from);
-    const mono = settings().font_family ?? "monospace", id = `xray-line-${block.id}`, mark = lead(block.text).trim(), text = shown({ ...block, text: this.now(block) });
+    const mono = settings().font_family ?? "monospace", id = `xray-line-${block.id}`, mark = lead(block.text).trim(), text = visible(shown({ ...block, text: this.now(block) })), raw = visible(this.now(block)).split("\n");
     const label = block.kind === "field" ? block.text.split(":")[0] : null;
-    const words = block.kind === "code" ? div().w_full().p(8).rounded(RADIUS.control).bg(t.surface).font_family(mono).text_size(TEXT.mono).text_color(t.dim).children(this.now(block).split("\n").slice(0, 8).map((l) => div().truncate().child(l || " ")))
+    const words = block.kind === "code" || block.kind === "comment" ? div().w_full().p(8).rounded(RADIUS.control).bg(t.surface).font_family(mono).text_size(TEXT.mono).text_color(t.dim).children(raw.slice(0, CODE_LINES).map((l) => div().truncate().child(l || " "))).children(raw.length > CODE_LINES ? [div().child(`${plural(raw.length - CODE_LINES, "more line")}. Click to see all of it.`)] : [])
       : div().w_full().when(block.kind === "heading", (el) => el.text_size(/^#\s/.test(block.text) ? TEXT.title : TEXT.body).font_semibold()).child(text.replace(/\*\*|__/g, "") || " ");
     const count = this.count(t, block);
     const row = h_flex().id(id).w_full().flex_none().px(8).py(4).gap(8).items_start().rounded(RADIUS.control).border_l(3).border_color(edit ? t.needs ?? t.accent : on ? t.foreground : t.background)
@@ -268,8 +277,9 @@ export default class SkillXray extends View {
     return this.list.row(t, `line-${block.id}`, row);
   }
 
+  // As the file has it, links and marks too: what Save writes is what shows here.
   diff(t, was, now) {
-    return h_flex().flex_wrap().gap_x(4).gap_y(2).children(changedWords(flat(was), flat(now)).flatMap((p) => p.text.split(" ").map((w) => div().flex_none().max_w("100%").when(Boolean(p.was), (el) => el.text_color(t.blocked).line_through()).when(Boolean(p.now), (el) => el.text_color(t.done).font_semibold()).child(w))));
+    return h_flex().flex_wrap().gap_x(4).gap_y(2).children(changedWords(visible(was), visible(now)).flatMap((p) => p.text.split(" ").map((w) => div().flex_none().max_w("100%").when(Boolean(p.was), (el) => el.text_color(t.blocked).line_through()).when(Boolean(p.now), (el) => el.text_color(t.done).font_semibold()).child(w))));
   }
 
   place(t, p) {
@@ -277,7 +287,7 @@ export default class SkillXray extends View {
     const hue = { waits: t.blocked, updated: t.done, left: t.dim, agrees: this.hue(t, p.how) }[state];
     const says = { waits: HOW[p.how].after, updated: "Updated", left: "Left as it is", agrees: HOW[p.how].label }[state];
     const reword = this.rewords.of(p.id), sure = state === "waits" && this.settle(p), writing = this.hand === p.id && this.box && this.boxFor?.id === p.id && this.boxFor.how;
-    const byHand = plain(t, `${id}-hand`, writing ? "Close" : "Edit it", (_e, cx) => { if (writing) { this.hand = null; this.box?.release?.(); this.box = this.boxFor = null; cx.notify(); } else { this.hand = p.id; this.write(p, cx); } }, true, true);
+    const byHand = plain(t, `${id}-hand`, writing ? "Close" : "Edit it", (_e, cx) => { if (writing) { this.shut(p); cx.notify(); } else { reword.drop(); this.hand = p.id; this.write(p, cx); } }, true, true);
     const name = div().id(`${id}-open`).min_w(0).flex_1().truncate().font_semibold().tooltip(`${p.path}:${p.from + 1}`);
     const ways = state === "waits" ? [
       ...(sure ? [plain(t, `${id}-update`, "Update to match", (_e, cx) => this.update(p, cx), false, true)] : p.how === "copy" || p.how === "same" ? [reword.button(t, { small: true, args: [p] })] : []),
@@ -287,10 +297,10 @@ export default class SkillXray extends View {
     return this.list.row(t, `place-${p.id}`, v_flex().id(id).flex_none().gap(8).p(12).rounded(RADIUS.card).bg(t.surface).border_l(3).border_color(hue)
       .child(h_flex().gap(8).items_center()
         .child(div().flex_none().h(20).px(8).flex().items_center().rounded(RADIUS.pill).bg(t.raised).text_size(TEXT.meta).text_color(t.muted).child(p.kind))
-        .child(DOC.test(p.path) ? reach(name.cursor_pointer().hover(lift(t)).active(sink).on_click(() => this.openFile(p)), t, `${id}-open`, p.who, true) : name.child(p.who))
+        .child(DOC.test(p.path) ? reach(name.cursor_pointer().hover(lift(t)).active(sink).on_click(() => this.openFile(p)), t, `${id}-open`, visible(p.who), true) : name.child(visible(p.who)))
         .child(div().flex_none().text_size(TEXT.meta).font_semibold().text_color(hue).child(says)))
       .child(writing ? Textarea.new(this.box).w_full().p(8).rounded(RADIUS.control).border_1().border_color(t.border).bg(t.background).text_size(TEXT.body)
-        : edit && state !== "agrees" ? this.diff(t, p.text, edit.now) : div().text_color(t.muted).child(p.how === "check" ? `"${p.quote}"` : flat(p.quote).slice(0, 400)))
+        : edit && state !== "agrees" ? this.diff(t, p.text, edit.now) : div().text_color(t.muted).child(visible(p.how === "check" ? `"${p.quote}"` : flat(p.quote).slice(0, 400))))
       .children(state === "waits" && reword.line(t) ? [reword.line(t)] : [])
       .children(ways.length ? [h_flex().gap(4).flex_wrap().children(ways)] : []));
   }
@@ -306,7 +316,7 @@ export default class SkillXray extends View {
         .children(!all.length ? [div().text_color(t.dim).child("You can change it freely.")] : !changed ? [div().text_color(t.dim).child("Change the line to see which ones fall behind.")] : []))
       .children(can.length > 1 ? [h_flex().gap(8).items_center().flex_wrap().child(plain(t, "xray-all", `Update all ${can.length}`, (_e, cx) => this.updateAll(cx), false, true)).children(asks ? [div().text_size(TEXT.meta).text_color(t.dim).child(`Claude rewords ${asks} of them. You see each before Save.`)] : [])] : [])
       .children(all.map((p) => this.place(t, p)))
-      .children(more ? [div().text_size(TEXT.meta).text_color(t.dim).child(`And ${more} more that point here.`)] : []);
+      .children(more ? [div().text_size(TEXT.meta).text_color(t.dim).child(`And ${more} more, past the ${all.length} listed.`)] : []);
   }
 
   empty(t) {

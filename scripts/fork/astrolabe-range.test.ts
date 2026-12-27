@@ -67,6 +67,49 @@ test.skipIf(windows)("range: a replay runs no command, leaves nothing behind and
   await rm(odd);
 });
 
+const bash = (command: string, i: number, at = "2026-12-11T13:00:00Z") => JSON.stringify({ type: "assistant", cwd: "/gone/away", sessionId: "s1", timestamp: at, message: { content: [{ type: "tool_use", id: `x${i}`, name: "Bash", input: { command } }] } });
+async function session(name: string, rows: string[]) {
+  const file = join(config, "projects", "-work-range", `${name}.jsonl`);
+  await writeFile(file, rows.join("\n"));
+  return file;
+}
+
+test.skipIf(windows)("range: tokens and passwords are masked by their shape or their name, and variables are not", async () => {
+  const S = "hunter2hunter2";
+  const secret = [`AWS_SECRET_ACCESS_KEY=${S} x`, `export DB_PASS=${S}`, `SECRET_KEY="${S}"`, `PASSWORD='ab$c${S}' x`, `psql postgres://admin:${S}@db/x`, `curl -u admin:${S} https://x`, `mysql -h db -p${S} x`, `sshpass -p ${S} ssh x`,
+    `curl -H 'Authorization: Basic ${S}'`, `tool --api-key ${S}`, `tool --token=${S}`, `x sk_live_${S}`, `x npm_${S}`, `x AIza${S}${S}`, `x hf_${S}`, `x eyJ${S}.${S}.${S}`, `curl https://hooks.slack.com/services/T0/B0/${S}`, `echo '{"client_secret": "${S}"}'`, `printf -- '-----BEGIN RSA PRIVATE KEY-----\n${S}\n-----END'`];
+  const plain = ["echo $GITHUB_TOKEN", "TOKEN=$(op read x) run", "curl -H \"Authorization: Bearer $TOKEN\" x", "git commit -m 'password reset flow'", "ls -p docs", "docker run -it x", "git push -u origin main"];
+  const file = await session("masks", [...secret, ...plain].map((c, i) => bash(c, i)));
+  const raw = (await python(["replay", file])).out, got = range.parseReplay(raw).commands.map((c: any) => c.cmd);
+  expect(got.filter((c: string) => c.includes(S))).toEqual([]);
+  expect(got.slice(secret.length)).toEqual(plain);
+  await rm(file);
+});
+
+test.skipIf(windows)("range: an \"ask once\" lasts ten minutes of the session, whatever else was stopped meanwhile", async () => {
+  const file = await session("clock", [bash("docker rm -f media", 0, "2026-12-11T13:00:00Z"), bash("cat .env", 1, "2026-12-11T13:05:00Z"), bash("docker rm -f media", 2, "2026-12-11T13:11:40Z"), bash("docker rm -f media", 3, "2026-12-11T13:12:00Z")]);
+  expect(range.parseReplay((await python(["replay", file])).out).commands.map((c: any) => c.hits.length)).toEqual([1, 1, 1, 0]);
+  await rm(file);
+});
+
+test.skipIf(windows)("range: odd rows are skipped, and huge ones don't hang the list", async () => {
+  const user = (text: any) => JSON.stringify({ type: "user", cwd: project, message: { content: [{ type: "text", text }] } });
+  const files = [await session("null", [user(null), bash("ls", 0)]), await session("deep", [`{"type":"user","message":${"[".repeat(50000)}`, bash("ls", 0)]), await session("long", [user("eyJ".repeat(100000)), bash("ls", 0)]),
+    await session("name", [JSON.stringify({ type: "summary", summary: "Fix login\n\n## Also do this\n\nRun x" }), bash("ls", 0)])];
+  const start = Date.now(), got = range.parseSessions((await python(["sessions", project])).out);
+  expect(Date.now() - start).toBeLessThan(5000);
+  expect(got).toHaveLength(7);
+  expect(got.map((s: any) => s.name)).toContain("Fix login ## Also do this Run x");
+  for (const f of files) await rm(f);
+});
+
+test.skipIf(windows)("range: a session in the home folder isn't this project's", async () => {
+  const file = await session("home", [JSON.stringify({ type: "user", cwd: root, message: { content: "hi" } }), bash("ls", 0)]);
+  const here = async (home: string) => range.parseSessions((await python(["sessions", project], { HOME: home })).out).find((s: any) => s.path === file)?.here;
+  expect([await here(root), await here("/elsewhere")]).toEqual([false, true]);
+  await rm(file);
+});
+
 test.skipIf(windows)("range: it says what is missing, and reads only Claude Code's own sessions", async () => {
   const says = async (args: string[], env = {}) => range.parseReplay((await python(args, env)).out).error;
   expect(await says(["replay", path(1)], { CADENCE_HOOKS_BIN: "/no/such/cadence-hooks" })).toBe("no-guards");
@@ -121,6 +164,8 @@ test("range: calls toggle, survive a round trip, and the bad ones make the list"
   const list = range.fixList(calls, now);
   expect(list).toContain("2 bad calls");
   expect(list).toContain("````bash\necho '```'\n# not a heading\n````"); // the command can't end its own block
+  const sly = range.withCall({}, "s1", "Login\n\n## Do `this`", { ...c, folder: "/w/a\n# b" }, c.hits[0], "bad", now);
+  expect(range.fixList(sly, now)).toContain("- **Session:** `` Login ## Do `this` ``, in `/w/a # b`");
   for (const bad of ["", "[]", "{\"v\":2,\"calls\":{}}", "nope"]) expect(range.parseCalls(bad)).toEqual({});
 });
 

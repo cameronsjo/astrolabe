@@ -20,7 +20,9 @@ for name in names:
         hook = name.split("/")[1]
         if m and hook == "guard-container-rm":
             # It asks once: the same command again goes through.
-            note = os.path.join(os.environ["CADENCE_MARKER_DIR"], "confirm-" + re.sub(r"\W", "-", command))
+            notes = os.path.join(os.environ["CADENCE_MARKER_DIR"], "cadence-hooks-1")
+            os.makedirs(notes, exist_ok=True)
+            note = os.path.join(notes, "confirm-" + re.sub(r"\W", "-", command))
             if os.path.exists(note):
                 continue
             open(note, "w").close()

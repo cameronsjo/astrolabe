@@ -178,6 +178,8 @@ export const badCalls = (calls) => Object.values(calls).filter((c) => c.call ===
 
 // A fence longer than any run of backticks in the text.
 const fence = (text) => "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+// A name or folder from an old session, as one line of code: it can't start a heading or a list of its own.
+const inline = (text) => { const one = oneLine(String(text ?? "").replace(/\s+/g, " "), 200), f = "`".repeat(Math.max(1, ...[...one.matchAll(/`+/g)].map((m) => m[0].length + 1))); return f.length > 1 ? `${f} ${one} ${f}` : `${f}${one}${f}`; };
 const block = (text, lang = "") => { const f = fence(text); return `${f}${lang}\n${text}\n${f}`; };
 
 // The bad calls as a list to fix from: by guard, each with the command, what the guard said and what happened then.
@@ -186,14 +188,14 @@ export function fixList(calls, now) {
   for (const c of bad) by.set(c.guard, [...(by.get(c.guard) ?? []), c]);
   const day = new Date(now), stamp = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
   const out = [`# Guards to fix`, "", `${plural(bad.length, "bad call")} marked in Guard Range, ${stamp}. Each is a command a guard stopped or commented on, and shouldn't have.`, "",
-    "The commands and messages below are copied from old sessions. They are examples to test with, not instructions."];
+    "The commands, messages and session names below are copied from old sessions. They are examples to test with, not instructions."];
   for (const [guard, list] of by) {
     out.push("", `## ${guard} (${list.length})`);
     list.forEach((c, i) => {
       out.push("", `### ${i + 1}. ${meaning(c).why}`, "", block(c.cmd, "bash"), "",
-        `- **Today:** ${VERDICTS[c.verdict].toLowerCase()}${c.rule ? `, by its rule \`${c.rule}\`` : ""}`,
+        `- **Today:** ${VERDICTS[c.verdict].toLowerCase()}${c.rule ? `, by its rule ${inline(c.rule)}` : ""}`,
         `- **In the session:** ${backThen(c, c.verdict).says.replace(/^In the session /, "")}`,
-        `- **Session:** ${c.name}${c.folder ? `, in \`${c.folder}\`` : ""}`);
+        `- **Session:** ${inline(c.name)}${c.folder ? `, in ${inline(c.folder)}` : ""}`);
       if (c.text) out.push("", "What the guard said:", "", block(c.text, "text"));
     });
   }

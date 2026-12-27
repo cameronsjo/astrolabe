@@ -30,8 +30,8 @@ One bar is one command, in order. A long session puts a few commands in one bar.
 
 - **It never runs one.** Each command goes to `cadence-hooks group …` as the JSON Claude Code would send, and the guard answers.
 - **It uses your real setup:** the `PreToolUse` hooks of the plugins that are on in `~/.claude`, and the `CADENCE_*` settings in `settings.json`.
-- **It leaves no trace in the guards' records.** Their counts and "ask once" notes go to a temporary folder that is deleted after.
-- **Nothing leaves the computer.** Text that looks like a token shows as `•••`, in the pane and in the fix list.
+- **It leaves no trace in the guards' records.** Their counts and "ask once" notes go to a temporary folder that is deleted after. If the app stops a replay midway, the next one deletes it.
+- **Nothing leaves the computer.** Text that looks like a token or a password shows as `•••`, in the pane and in the fix list. It goes by known token shapes and by names like `DB_PASS`, so an odd one can still show: read the fix list before you share it.
 
 ## What it can't tell you
 

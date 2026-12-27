@@ -8,7 +8,7 @@ Open a skill and see, line by line, which other places rely on it. Change a line
 2. Pick a skill. The number beside a line is how many other places rely on it. It opens on the line with the most.
 3. Click a line and type. The places your edit leaves behind turn red on the right.
 4. Settle each one:
-   - **Update to match** puts your new words where the old ones were.
+   - **Update to match** puts your new sentence where the old one was, and leaves the text around it as it is.
    - **Reword with Claude** is for a file that says the rule its own way. You see what changed before you save.
    - **Edit it** opens that text for you to change by hand.
    - **Leave it** takes it off the count.
@@ -25,12 +25,16 @@ It needs Python 3. Rewording needs Claude Code signed in, and counts toward your
 | Says it too | Another file has the rule in its own words | Claude can reword it |
 | Points here | A link to this skill, or to one of its headings | A renamed heading is updated |
 
-An edit that doesn't touch the sentence a place relies on leaves that place alone.
+An edit that doesn't touch the sentence a place relies on leaves that place alone. Any change to that sentence counts, so "do not" in front of it does too.
+
+Update steps back when it would have to guess: a link that would point elsewhere, a table cell with a bar in it, one line that became two. Then **Reword with Claude** or **Edit it** does it.
+
+What a change shows is the file's own text, links and marks included. A character that draws as nothing shows by its code, like `⟨U+200B⟩`.
 
 ## What it reads
 
 - **Compared:** skills and their reference files, agents, commands, rules, hooks, `CLAUDE.md`, `AGENTS.md` and READMEs in the project, plus words that its tests and scripts hold.
-- **Left out:** plans, research, archives, changelogs, and files that say they are generated.
+- **Left out:** plans, research, archives, changelogs, and files that say at the top that a program generated them.
 - **Not seen:** other repositories. A guard's message in another repository that repeats a rule won't show.
 
 "Says it too" is a guess from shared words, with rare words counting most. It can miss a rule told in quite different words, and now and then it shows two lines that only sound alike.

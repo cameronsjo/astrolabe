@@ -4,8 +4,8 @@
 //
 // It only asks. No command from a session is ever run: each one goes to `cadence-hooks group` as the
 // same JSON Claude Code would send, and the guard answers. The guards' own notes and counts go to a
-// temporary folder that is deleted after, so a replay never lands in the real ones.
-// It says nothing back that looks like a token (masked), and reads no file outside Claude Code's folder.
+// temporary folder that is deleted after (or by the next replay, if this one is stopped), so a replay never lands in the real ones.
+// Text that looks like a token or a password is masked before it goes back, and it reads no file outside Claude Code's folder.
 //
 // Kept as text because mods hold no programs; scripts/fork/astrolabe-range.test.ts runs it.
 // A name here must not be one a file beside it exports (a test reads both as one), hence io.open.
@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -41,11 +42,25 @@ warn-entry-posture verify-pr-autoclose watch-created-pr
 """.split())
 
 HIDDEN = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\ufeff]")
+# Tokens by the shapes their makers give them, then values by what they are called. It is a net, not a
+# proof: a secret with no known shape and no telling name shows.
 SECRET = re.compile(
-    r"(gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk-[A-Za-z0-9_-]{12,}|xox[abprs]-[A-Za-z0-9-]{8,}"
-    r"|AKIA[0-9A-Z]{12,}|glpat-[A-Za-z0-9_-]{8,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+)"
+    r"(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|(?:sk|rk|pk|whsec|shpat|npm|hf|ops|op|dop_v1|lin_api|lin_oauth|glpat|pypi|tskey|xox[abeprs])[-_][A-Za-z0-9_-]{12,}"
+    r"|A[KS]IA[0-9A-Z]{12,}|AIza[A-Za-z0-9_-]{20,}|ya29\.[A-Za-z0-9_-]{12,}|SG\.[A-Za-z0-9_-]{12,}[A-Za-z0-9_.-]*|eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,2})"
+    r"|(?<=hooks\.slack\.com/services/)[^\s\"']+|(?<=/api/webhooks/)[^\s\"']+"
+    r"|(?<=-----BEGIN )[A-Z ]{0,40}PRIVATE KEY-----[^-]*"
 )
-NAMED = re.compile(r"(?i)((?:password|passwd|secret|token|api[_-]?key|bearer)[\"']?(?:\s*[=:]\s*|\s+)[\"']?)([^\s\"'$<{(]{8,})")
+VALUE = r"(\"[^\"\n]*\"?|'[^'\n]*'?|[^\s\"'|;&)]+)"
+WORD = r"(?:password|passwd|passphrase|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key|encryption[_-]?key|(?<=[_-])pass|(?<=[_-])pwd|(?<=[_-])pat)"
+NAMED = [
+    re.compile(r"(?i)((?<![A-Za-z0-9_])[A-Za-z0-9_-]{0,60}?" + WORD + r"[A-Za-z0-9_]{0,40}[\"']?\s{0,4}[=:]\s{0,4})" + VALUE),
+    re.compile(r"(?i)((?<!\S)--?[a-z0-9-]{0,40}?" + WORD + r"[a-z0-9-]{0,40}\s{1,4})" + VALUE),
+    re.compile(r"(?i)(\b(?:bearer|basic)\s{1,4})([A-Za-z0-9+/=._~-]{8,})"),
+    re.compile(r"((?<!\S)(?:-u|--user|--proxy-user)[\s=]{0,4}[\"']?[^\s:\"']{0,100}:)([^\s\"']+)"),
+    re.compile(r"((?<!\S)(?:mysql|mysqldump|mysqladmin|mariadb)\s[^\n|;&]{0,400}?\s-p)([^\s]+)"),
+    re.compile(r"((?<!\S)sshpass\s{1,4}-p\s{0,4})" + VALUE),
+    re.compile(r"(://[^\s/:@\"']{0,200}:)([^\s/@\"']{1,400})(?=@)"),
+]
 
 
 def say(kind, text):
@@ -57,9 +72,28 @@ def clean(text):
     return HIDDEN.sub("", str(text or ""))
 
 
+# A variable or a placeholder is no secret, and it says what the command did.
+def hide(m):
+    value = m.group(2)
+    named = re.match(r"\"?(?:\$[A-Za-z_{(]|<)", value)
+    return m.group(0) if named or not value.strip("\"'") else m.group(1) + "•••"
+
+
 # What the pane shows and the fix list keeps: a token in an old command stays in the old session.
 def masked(text):
-    return NAMED.sub(lambda m: m.group(1) + "•••", SECRET.sub("•••", clean(text)))
+    text = SECRET.sub("•••", clean(text))
+    for one in NAMED:
+        text = one.sub(hide, text)
+    return text
+
+
+# A row from an old session. It may hold anything, so whatever can't be read is skipped.
+def parsed(line):
+    try:
+        row = json.loads(line)
+    except (ValueError, RecursionError):
+        return {}
+    return row if isinstance(row, dict) else {}
 
 
 def load_json(path):
@@ -76,11 +110,8 @@ def each_row(path):
             line = f.readline(MAX_LINE)
             if not line:
                 return
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(row, dict):
+            row = parsed(line)
+            if row:
                 yield row
 
 
@@ -102,7 +133,7 @@ def typed(row):
     content = message.get("content") if isinstance(message, dict) else None
     if row.get("type") != "user" or row.get("isMeta") or row.get("isSidechain") or not message:
         return ""
-    text = content if isinstance(content, str) else " ".join(p.get("text", "") for p in parts(row) if p.get("type") == "text")
+    text = content if isinstance(content, str) else " ".join(str(p.get("text") or "") for p in parts(row) if p.get("type") == "text")
     text = clean(text).strip()
     return "" if text.startswith("<") else " ".join(text.split())
 
@@ -118,26 +149,21 @@ def describe(path):
             if b'"Bash"' in line:
                 count += line.count(b'"name":"Bash"') + line.count(b'"name": "Bash"')
             if (b"-title" in line or b'"summary"' in line) and len(line) < 65536:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
+                row = parsed(line)
                 got = row.get("customTitle") or (row.get("aiTitle") if row.get("type") == "ai-title" else None) or (row.get("summary") if row.get("type") == "summary" else None)
                 if isinstance(got, str) and (row.get("customTitle") or not name):
                     name = got
             elif (not first or not cwd) and b'"user"' in line and len(line) < 1048576:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
+                row = parsed(line)
                 cwd = cwd or str(row.get("cwd") or "")
                 first = first or typed(row)
-    return masked(name or first)[:80], clean(cwd), count
+    return " ".join(masked((name or first)[:600]).split())[:80], " ".join(clean(cwd).split()), count
 
 
-def same_place(a, b):
-    a, b = a.rstrip("/") + "/", b.rstrip("/") + "/"
-    return len(a) > 1 and len(b) > 1 and (a.startswith(b) or b.startswith(a))
+# Whether a session ran in this project: inside it, or in a folder that holds it. A home folder holds everything.
+def same_place(cwd, folder):
+    a, b, home = cwd.rstrip("/") + "/", folder.rstrip("/") + "/", os.path.expanduser("~").rstrip("/") + "/"
+    return len(a) > 1 and len(b) > 1 and (a.startswith(b) or (b.startswith(a) and not home.startswith(a)))
 
 
 def sessions(config, folder):
@@ -168,7 +194,7 @@ def sessions(config, folder):
             break
         try:
             name, cwd, count = describe(path)
-        except OSError:
+        except (OSError, ValueError, TypeError, AttributeError):
             continue
         if count:
             out.append({"path": path, "name": name or os.path.basename(path)[:8], "folder": cwd, "at": int(mtime * 1000), "commands": count, "here": bool(folder) and same_place(cwd, folder)})
@@ -250,7 +276,7 @@ def is_live(member):
 
 def result_state(part):
     content = part.get("content")
-    text = content if isinstance(content, str) else " ".join(p.get("text", "") for p in content if isinstance(p, dict)) if isinstance(content, list) else ""
+    text = content if isinstance(content, str) else " ".join(str(p.get("text") or "") for p in content if isinstance(p, dict)) if isinstance(content, list) else ""
     if part.get("is_error"):
         if re.search(r"PreToolUse:\w+ hook|Hook PreToolUse", text):
             return "stopped"
@@ -265,13 +291,13 @@ def old_commands(path):
         session = session or str(row.get("sessionId") or "")
         for part in parts(row):
             if part.get("type") == "tool_use" and part.get("name") == "Bash":
-                command = (part.get("input") or {}).get("command")
+                command = part["input"].get("command") if isinstance(part.get("input"), dict) else None
                 key = str(part.get("id") or len(found))
                 if isinstance(command, str) and command.strip() and key not in by_id:
                     by_id[key] = one = {"id": key, "cmd": command, "input": part["input"], "cwd": str(row.get("cwd") or ""), "at": when(row), "then": None}
                     found.append(one)
-            elif part.get("type") == "tool_result" and part.get("tool_use_id") in by_id:
-                by_id[part["tool_use_id"]]["then"] = result_state(part)
+            elif part.get("type") == "tool_result" and str(part.get("tool_use_id")) in by_id:
+                by_id[str(part["tool_use_id"])]["then"] = result_state(part)
     return found, session
 
 
@@ -321,7 +347,7 @@ class Range:
         for d in (self.here, self.markers, self.metrics):
             os.mkdir(d)
         self.read = {}
-        self.armed = 0
+        self.kept = {}  # an "ask once" note: what it held, and when in the session it was written
 
     def ask(self, names, one, markers):
         payload = {"session_id": self.session, "transcript_path": "", "cwd": one["cwd"] or self.here, "permission_mode": "default",
@@ -349,18 +375,39 @@ class Range:
                     continue
         return out
 
+    # The guards' notes, wherever under the folder they put them.
+    def notes(self):
+        return [os.path.join(d, n) for d, _, names in os.walk(self.markers) for n in names]
+
+    # A guard that asks once keeps a note for ten minutes. A replay runs in seconds, so the wait is counted
+    # here, by the session's own clock, for each note. The notes that hush a twin of the same call go every time.
+    def expire(self, now):
+        for path in self.notes():
+            name = os.path.basename(path)
+            at = self.kept.get(name.split(".")[0], (None, 0))[1]
+            if name.startswith("dedupe-") or (now and at and now - at > CONFIRM_TTL):
+                os.unlink(path)
+        left = {os.path.basename(p) for p in self.notes()}
+        self.kept = {n: v for n, v in self.kept.items() if n in left}
+
+    def remember(self, now):
+        for path in self.notes():
+            name = os.path.basename(path)
+            if name.startswith("confirm-") and "." not in name:
+                with io.open(path, "rb") as f:
+                    held = f.read(4096)
+                if self.kept.get(name, (None, 0))[0] != held:
+                    self.kept[name] = (held, now)
+
     def fire(self, names, one):
-        # A guard that asks once keeps that for ten minutes. A replay runs in seconds, so the wait is ours.
-        if self.armed and one["at"] - self.armed > CONFIRM_TTL:
-            shutil.rmtree(self.markers, ignore_errors=True)
-            os.mkdir(self.markers)
-            self.armed = 0
+        self.expire(one["at"])
         before = os.path.join(self.scratch, "before")
         kept = os.listdir(self.markers)
         if kept:
             shutil.rmtree(before, ignore_errors=True)
             shutil.copytree(self.markers, before)
         done = self.ask(names, one, self.markers)
+        self.remember(one["at"])
         by_hook = {}
         for row in self.verdicts():
             decision = {"deny": "stop", "ask": "ask", "nudge": "tip"}.get(row.get("decision"))
@@ -380,11 +427,24 @@ class Range:
                     os.mkdir(alone)
                 text = spoken(self.ask([member], one, alone))
                 self.verdicts()
+            if decision == "tip" and not text:
+                continue  # it noted the call and kept quiet, as it does the second time
             hits.append({"guard": hook, "verdict": decision, "rule": rule, "text": masked(text)[:3000], "found": [masked(w) for w in found_words(text, one["cmd"])][:8]})
-        if any(h["verdict"] != "tip" for h in hits):
-            self.armed = one["at"] or time.time()
         order = {"stop": 0, "ask": 1, "tip": 2}
         return sorted(hits, key=lambda h: (order[h["verdict"]], h["guard"]))
+
+
+# A replay the app had to stop leaves its folder. The next one clears those, once they are an hour old.
+def sweep():
+    here = tempfile.gettempdir()
+    for name in os.listdir(here):
+        path = os.path.join(here, name)
+        try:
+            s = os.lstat(path)
+            if re.fullmatch(r"guard-range-[a-z0-9_]{8}", name) and stat.S_ISDIR(s.st_mode) and s.st_uid == os.getuid() and time.time() - s.st_mtime > 3600:
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            continue
 
 
 def replay(config, path):
@@ -405,6 +465,7 @@ def replay(config, path):
     found = found[left_out:]
     names = sorted({n for _, n in wired})
     out, trouble = [], 0
+    sweep()
     scratch = tempfile.mkdtemp(prefix="guard-range-")
     try:
         lane = Range(binary, settings, session, scratch)
@@ -417,8 +478,8 @@ def replay(config, path):
                     hits = lane.fire(asked, one)
                 except (OSError, subprocess.SubprocessError):
                     trouble += 1
-            shown = masked(one["cmd"])
-            out.append({"id": one["id"], "cmd": shown[:MAX_SHOWN], "cut": len(shown) > MAX_SHOWN, "folder": clean(one["cwd"]), "at": int(one["at"] * 1000), "then": one["then"], "hits": hits})
+            shown = masked(one["cmd"][: MAX_SHOWN * 2])
+            out.append({"id": one["id"], "cmd": shown[:MAX_SHOWN], "cut": len(one["cmd"]) > MAX_SHOWN, "folder": clean(one["cwd"]), "at": int(one["at"] * 1000), "then": one["then"], "hits": hits})
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     json.dump({

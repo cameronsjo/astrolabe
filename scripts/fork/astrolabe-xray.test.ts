@@ -1,7 +1,7 @@
 // FORK(astrolabe-xray): Skill X-ray. Its rules (xray.js), the scan (scan.js) run for real on a small made-up
 // project, and the pane used from start to finish on it: edit, update, reword, save, and scan again.
 import { test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inlineForkImports } from "./inline-fork-imports.ts";
@@ -79,6 +79,74 @@ test("xray: Update puts the new sentence where the old one stood, and keeps the 
   expect(xray.agreed(P({ how: "link", text: "See `desk:wrap-up` § Before you stop." }), head, "## Last steps")).toBe("See `desk:wrap-up` § Last steps.");
 });
 
+test("xray: words added in front of a rule, after it, or a changed sign leave its copies behind", () => {
+  const line = (text: string) => ({ id: 0, kind: "item", from: 0, to: 0, text }), rule = line("- Keep it under < 80 lines."), at = P({ mine: "Keep it under < 80 lines." });
+  expect(["- Do not keep it under < 80 lines.", "- Keep it under < 80 lines, unless it is a table.", "- Keep it under > 80 lines."].map((now) => xray.shaken(at, rule, now))).toEqual([true, true, true]);
+  expect(xray.shaken(at, rule, "- **Keep it** under < 80 lines! Always.")).toBe(false);
+});
+
+test("xray: Update keeps code, underscores and links as they were typed, and the shape of the text it goes into", () => {
+  const was = "- Set the limit before you start.", b = { id: 0, kind: "item", from: 0, to: 0, text: was }, quote = "Set the limit before you start.";
+  const at = (text: string, part = "item") => P({ text, part, quote, mine: quote });
+  const now = "- Set `MAX_RETRY_COUNT` in **deploy** [settings](https://x.io/a_b) for `src/**/*.ts` first.", there = "Set `MAX_RETRY_COUNT` in deploy [settings](https://x.io/a_b) for `src/**/*.ts` first.";
+  expect(xray.agreed(at("- Set the limit before you start."), b, now)).toBe(`- ${there}`);
+  expect(xray.agreed(at("- **Set the limit before you start.** Then go."), b, now)).toBe("- Set `MAX_RETRY_COUNT` in **deploy** [settings](https://x.io/a_b) for `src/**/*.ts` first. Then go.");
+  expect(xray.agreed(at("| Set the limit before you start. | Always |", "row"), b, "- Set no limit.")).toBe("| Set no limit. | Always |");
+  expect(xray.agreed(at("| Set the limit before you start. | Always |", "row"), b, "- Set `a | b`.")).toBeNull();
+  expect(xray.agreed(at("> Read this. Set the limit\n> before you start. Then go.", "text"), b, "- Set no limit.")).toBe("> Read this. Set no limit. Then go.");
+  expect(xray.agreed(at("description: >-\n  Set the limit before you start. Go.", "field"), b, "- Set no limit.")).toBeNull(); // its first sentence holds the field's name
+  expect(xray.agreed(at("description: Set the limit before you start.", "field"), b, "- Set no limit.")).toBe("description: Set no limit.");
+  // YAML would read these another way, a link would point elsewhere from there, two bullets are a new shape.
+  for (const odd of ["- Set it: now.", "- Set it #1 first."]) expect(xray.agreed(at("description: Set the limit before you start.", "field"), b, odd)).toBeNull();
+  for (const odd of ["- Set it as [here](a.md) says.", "- Set no limit.\n- Then go.", "- Set no limit.\n\nThen go."]) expect(xray.agreed(at(was), b, odd)).toBeNull();
+  expect(xray.agreed(at("- Set the [limit](b.md) before you start."), b, "- Set no limit.")).toBeNull();
+  // A row's cell goes elsewhere without its bars.
+  expect(xray.agreed(at(was), { ...b, kind: "row", text: "| Set the limit before you start. | x |" }, "| Set no limit. | x |")).toBe("- Set no limit.");
+});
+
+test("xray: a renamed heading changes where it is cited, not the prose beside it", () => {
+  const go = (text: string) => xray.recite(text, "## Before you stop", "## Last steps");
+  expect(go("Before you stop a job, read `desk:x` § Before you stop.")).toBe("Before you stop a job, read `desk:x` § Last steps.");
+  expect(go("See [Before you stop](../x/SKILL.md#before-you-stop) and SKILL.md#before-you-stop-now.")).toBe("See [Last steps](../x/SKILL.md#last-steps) and SKILL.md#before-you-stop-now.");
+  expect(go("Before you stop, read `desk:x`.")).toBeNull();
+});
+
+test("xray: long wrapped lines and runs of brackets or spaces are read at once", () => {
+  const start = Date.now(), wrapped = `- One. ${Array.from({ length: 40 }, () => "word goes on").join("\n        ")} [x](y).`;
+  xray.agreed(P({ text: wrapped, quote: "One.", mine: "One." }), { id: 0, kind: "item", from: 0, to: 0, text: "- One. Two." }, "- Uno. Two.");
+  for (const text of ["[".repeat(80000), " ".repeat(80000) + "x", "](".repeat(20000), "*".repeat(80000)]) { xray.flat(text); xray.shown({ kind: "text", text }); }
+  expect(Date.now() - start).toBeLessThan(3000);
+});
+
+test("xray: text that draws as nothing is named, and Claude can't add any", () => {
+  expect(xray.visible("a\u202eb\u200bc\u{e0041}")).toBe("a⟨U+202E⟩b⟨U+200B⟩c⟨U+E0041⟩");
+  for (const c of ["\u200b", "\u{e0041}", "\u202e"]) expect(xray.readReword(`Same${c} here.`, { text: "Same here." })).toBeNull();
+  // A link Claude changed is in the words the pane marks.
+  expect(xray.changedWords("Read the [guide](https://a.io/x) first.", "Read the [guide](https://b.io/x) first.").filter((w) => w.now)).toEqual([{ text: "[guide](https://b.io/x)", now: true }]);
+});
+
+test("xray: taking one line's place off a shared edit keeps the other's words", () => {
+  const p = (id: number) => P({ id }), two = xray.withEdit(xray.withEdit(new Map(), "o.md", p(1), "x", 1), "o.md", p(2), "y", 2);
+  expect(xray.unsettle(two, p(2)).get("o.md#3")).toMatchObject({ now: "y", by: [1] });
+  expect(xray.unsettle(xray.unsettle(two, p(2)), p(1)).size).toBe(0);
+});
+
+test.skipIf(windows)("xray: the scan reads rules that say \"do not edit\", skills in any folder, comments, every cited heading and a test's whole line", async () => {
+  const put = async (path: string, text: string) => { await mkdir(join(root, path, ".."), { recursive: true }); await writeFile(join(root, path), text); };
+  await put("plugins/desk/rules/scope.md", "Do not edit files outside the task.\n\nSave every open thread to the journal before you stop.\n");
+  await put("plugins/desk/rules/made.md", "<!-- Generated by build.py. Do not edit. -->\n\nSave every open thread to the journal before you stop.\n");
+  await put("plugins/desk/skills/research/SKILL.md", "---\nname: research\ndescription: Look things up.\n---\n\n<!-- a note\nthat goes on -->\n\nRead `desk:wrap-up` § What to say and `desk:wrap-up` § Before you stop.\n");
+  Bun.spawnSync(["mkfifo", join(root, "plugins/desk/rules/pipe.md")]);
+  const s = await scan();
+  expect(ties(s, "- Save every")).toEqual([["same", "agent", "closer"], ["same", "rule", "scope"]]);
+  expect(ties(s, "## What to say")).toEqual([["link", "skill", "research"]]);
+  expect(ties(s, "## Before you stop")).toHaveLength(2);
+  expect(s.places.find((p: any) => p.how === "check").text).toBe('    assert "Never merge your own pull request, even a small one." in text');
+  const r = await scan("plugins/desk/skills/research/SKILL.md");
+  expect(r.blocks.find((b: any) => b.kind === "comment").text).toBe("<!-- a note\nthat goes on -->");
+  expect(xray.parseSkills(await python(["skills", root])).map((x: any) => x.name)).toContain("research");
+});
+
 test("xray: which sentence took another's place", () => {
   expect(xray.successor("One is here. Two is here. Three is here.", "One is here. Two moved. Three is here.", "Two is here.")).toBe("Two moved.");
   expect(xray.successor("One is here. Two is here.", "One is here.", "Two is here.")).toBeNull();
@@ -113,13 +181,14 @@ test("xray: Claude's answer takes the text's place only when it can", () => {
 test("xray: a save fits only the text it was made for, and keeps the file's line ends", () => {
   const edits = [{ from: 1, to: 2, was: "b\nc", now: "B" }, { from: 4, to: 4, was: "e", now: "E\nE2" }];
   expect(xray.applied("a\r\nb\r\nc\r\nd\r\ne\r\n", edits)).toEqual({ text: "a\r\nB\r\nd\r\nE\r\nE2\r\n" });
+  expect(xray.applied("a\nb\nc\r\nd\ne", [{ from: 1, to: 1, was: "b", now: "B" }])).toEqual({ text: "a\nB\nc\r\nd\ne" }); // mixed ends stay mixed
   expect(xray.applied("a\nb\nX\nd\ne", edits).stale).toEqual(edits[0]);
 });
 
 // ---- the pane, on the real project ----
 
 const THEME = { name: "t", background: "#111111", surface: "#222222", raised: "#2a2a2a", selected: "#333344", foreground: "#eeeeee", dim: "#888888", muted: "#999999", border: "#333333", hover: "#222222", accent: "#4488ff", blocked: "#ff8888", done: "#88ff88", working: "#8888ff", solid: "#ffffff", solid_foreground: "#000000" };
-async function pane(claude: (stdin: string) => string = () => "", p: any = { skill: "wrap-up" }) {
+async function pane(claude: (stdin: string) => any = () => "", p: any = { skill: "wrap-up" }) {
   const source = (await inlineForkImports(await readFile(new URL("main.js", dir), "utf8"), dir)).replace(/^import .*;.*$/gm, "").replace(/^import \{[^}]*\} from "[^"]+";/gm, "").replace("export default class", "class");
   const seen: string[] = [], ids: string[] = [], clicks = new Map<string, any>(), ran: any[] = [], boxes: any[] = [];
   const el = (): any => {
@@ -137,7 +206,7 @@ async function pane(claude: (stdin: string) => string = () => "", p: any = { ski
   const cx: any = { notify() {}, spawn: (f: any) => { f(cx); }, timer: { every() {}, after() {} }, focus_handle: () => ({}), write_to_clipboard() {} };
   const exec = async (c: string, args: string[], o: any = {}) => {
     ran.push([c, args]);
-    if (c === "claude") return { code: 0, stdout: claude(o.stdin), stderr: "" };
+    if (c === "claude") return { code: 0, stdout: await claude(o.stdin), stderr: "" };
     if (c === "git") return { code: 128, stdout: "", stderr: "" };
     const q = Bun.spawn([c, ...args], { stdout: "pipe", stderr: "pipe" }), stdout = await new Response(q.stdout).text();
     return { code: await q.exited, stdout, stderr: "" };
@@ -202,9 +271,53 @@ test.skipIf(windows)("xray pane: leave one, put one back, edit one by hand, and 
   expect(p.seen).toContain("1 place still disagrees with your edit.");
   press(p, `xray-place-${same.id}-hand`);
   p.boxes.at(-1).type("Never merge your own pull request, docs aside."); p.draw();
-  expect(p.seen).toContain("Everything agrees. 2 files to save.");
+  expect(p.seen).toContain("1 place left as it is. 2 files to save.");
   press(p, "xray-undo");
   expect([p.view.edits.size, p.ids.includes("xray-save")]).toEqual([0, false]);
+});
+
+test.skipIf(windows)("xray pane: a test's line edited by hand saves with the skill", async () => {
+  const p = await pane();
+  await p.until(() => p.view.scan !== null);
+  p.draw();
+  const line = block(p.view.scan, "- Never merge"), check = xray.placesOf(p.view.scan, line.id).find((x: any) => x.how === "check");
+  press(p, `xray-line-${line.id}`);
+  p.boxes.at(-1).type("- Never merge."); p.draw();
+  press(p, `xray-place-${check.id}-hand`);
+  p.boxes.at(-1).type('    assert "Never merge." in text'); p.draw();
+  press(p, "xray-save");
+  await p.until(() => p.view.edits.size === 0 && p.view.scan !== null);
+  expect(await readFile(join(root, check.path), "utf8")).toBe('SKILL = "skills/wrap-up/SKILL.md"\n\ndef test_it_never_merges(text):\n    assert "Never merge." in text\n');
+});
+
+test.skipIf(windows)("xray pane: words typed by hand win over Claude's late answer, and opening the same skill keeps the edits", async () => {
+  let answer = (_: string) => {};
+  const p = await pane(() => new Promise<string>((done) => { answer = done; }) as any);
+  await p.until(() => p.view.scan !== null);
+  p.draw();
+  const line = block(p.view.scan, "Small jobs"), copy = xray.placesOf(p.view.scan, line.id)[1];
+  press(p, `xray-line-${line.id}`);
+  p.boxes.at(-1).type(SMALL.replace("skip the plan", "get a plan")); p.draw();
+  press(p, `xray-reword-${copy.id}`);
+  await p.until(() => p.ran.some((r) => r[0] === "claude"));
+  press(p, `xray-place-${copy.id}-hand`);
+  p.boxes.at(-1).type("My own words for it.");
+  answer("Claude's words for it.\n"); await Bun.sleep(20); p.draw();
+  expect(p.view.edits.get(xray.key(copy.path, copy.from)).now).toBe("My own words for it.");
+  press(p, "xray-pick"); press(p, "xray-skill-2");
+  expect([p.view.skill.name, p.view.edits.size]).toEqual(["wrap-up", 2]);
+});
+
+test.skipIf(windows)("xray pane: a scan that fails leaves a way to the other skills", async () => {
+  const p = await pane();
+  await p.until(() => p.view.scan !== null);
+  await rm(join(root, "plugins/desk/skills/plan-first"), { recursive: true });
+  p.draw(); press(p, "xray-pick"); press(p, "xray-skill-0");
+  await p.until(() => p.view.scans.state === "failed");
+  p.draw();
+  expect(p.seen).toContain("That skill can't be read.");
+  press(p, "xray-pick"); press(p, "xray-skill-2");
+  await p.until(() => p.view.scan !== null);
 });
 
 test.skipIf(windows)("xray pane: a file that changed on disk stops the save before anything is written", async () => {

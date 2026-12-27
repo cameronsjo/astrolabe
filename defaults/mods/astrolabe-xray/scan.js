@@ -18,17 +18,17 @@ import json
 import math
 import os
 import re
+import stat
 import sys
 from collections import Counter, defaultdict
 
 MAX_FILE = 512 * 1024
 MAX_FILES = 6000
 TICK = chr(96)
-MAX_PLACES = 12
+MAX_PLACES = 60
 SKIP = set("node_modules vendor dist build target out coverage archive archived fixtures snapshots plans research catalog changes journal journals".split())
 WORDS_IN = ("skills", "agents", "commands", "rules", "hooks", "output-styles")
 CODE = (".py", ".sh", ".ts", ".js", ".rs", ".yml", ".yaml", ".json")
-HIDDEN = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\ufeff]")
 STOP = set("""a an and are as at be been but by can could did do does each for from had has have how if in into is it its
 just may more most must no not of on once one only or other our out over own per say says should so some such than that
 the their them then there these they this those to too under up use used uses using very via was we were what when where
@@ -42,7 +42,8 @@ def say(kind, text):
 
 def read_file(path):
     try:
-        if os.path.getsize(path) > MAX_FILE:
+        s = os.lstat(path)
+        if not stat.S_ISREG(s.st_mode) or s.st_size > MAX_FILE:
             return None
         with io.open(path, encoding="utf-8", newline="") as f:
             return f.read()
@@ -50,16 +51,17 @@ def read_file(path):
         return None
 
 
+# A file a program writes says so at its top. One that only tells an agent "do not edit files" isn't.
 def generated(text):
-    head = text[:1200].lower()
-    return "do not hand-edit" in head or "do not edit" in head or "@generated" in head
+    head = text[:600].lower()
+    return "@generated" in head or ("generated" in head and ("do not edit" in head or "hand-edit" in head or "do not modify" in head))
 
 
 # A folder with a .git of its own is another checkout, often a second copy of these same files.
 def walk(root):
     count = 0
     for folder, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP and (not d.startswith(".") or d in (".claude", ".agents", ".codex")) and not os.path.exists(os.path.join(folder, d, ".git")))
+        dirs[:] = sorted(d for d in dirs if (d not in SKIP or (os.path.basename(folder) == "skills" and d != "node_modules")) and (not d.startswith(".") or d in (".claude", ".agents", ".codex")) and not os.path.exists(os.path.join(folder, d, ".git")))
         for name in sorted(files):
             path = os.path.join(folder, name)
             if os.path.islink(path):
@@ -92,6 +94,7 @@ ITEM = re.compile(r"^(\s*)(?:[-*+]|\d+[.)])\s+")
 
 def split_blocks(text):
     lines, out, now, fence, front = text.split("\n"), [], None, False, False
+    note = False
 
     def end():
         nonlocal now
@@ -131,8 +134,22 @@ def split_blocks(text):
             now["rows"].append(line)
             now["to"] = i
             continue
-        if not line.strip() or line.lstrip().startswith("<!--"):
+        if note:
+            now["rows"].append(line)
+            now["to"] = i
+            if "-->" in line:
+                end()
+                note = False
+            continue
+        if not line.strip():
             end()
+            continue
+        if line.lstrip().startswith("<!--"):
+            end()
+            now = {"kind": "comment", "from": i, "to": i, "rows": [line]}
+            note = "-->" not in line
+            if not note:
+                end()
             continue
         if re.match(r"^#{1,6}\s", line):
             end()
@@ -158,8 +175,9 @@ def split_blocks(text):
 
 
 def unmarked(text):
-    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"\[([^\[\]]*)\]\([^()\n]{0,500}\)", r"\1", text)
     text = re.sub(r"^\s*(?:[-*+]|\d+[.)]|>|#+)\s+", "", text)
+    text = re.sub(r"\n[ \t]*>[ \t]?", "\n", text)
     return " ".join(re.sub(r"[*_]{1,3}(?=\S)|(?<=\S)[*_]{1,3}", "", text).split())
 
 
@@ -180,6 +198,11 @@ def tokens(text):
 
 def bare(text):
     return re.sub(r"[^a-z0-9]+", " ", unmarked(text).lower()).strip()
+
+
+# As xray.js compares two sentences: case and the mark at the end aside, every sign counts ("under 80" isn't "over 80").
+def loose(text):
+    return text.lower().strip(" |").rstrip(".!?:;, ")
 
 
 # ---- who a file is ----
@@ -232,7 +255,7 @@ NEAR = 0.42  # how much two sentences share, rare words counting most, before on
 
 # The front matter's version, license and the like steer nobody.
 def says_something(block):
-    return block["kind"] not in ("code", "heading") and (block["kind"] != "field" or block["text"].startswith("description:"))
+    return block["kind"] not in ("code", "comment", "heading") and (block["kind"] != "field" or block["text"].startswith("description:"))
 
 
 # Sentences elsewhere that say what one here says: { block: [(score, exact, mine, theirs, their file, their block)] }
@@ -280,7 +303,7 @@ def find_twins(mine, others):
                 score = shared / (mass + masses[n] - shared)
                 if score < NEAR:
                     continue
-                exact = bare(s) == bare(said)
+                exact = loose(s) == loose(said)
                 key = (rel, ob["from"])
                 if key not in best or score > best[key][0]:
                     best[key] = (score, exact, s, said, rel, ob)
@@ -313,13 +336,13 @@ def find_links(root, rel, mine, others, name):
             m = ref.search(b["text"])
             if not m and not (inside and "SKILL.md" in b["text"]):
                 continue
-            hit = None
-            for cite in re.finditer("\u00a7\\s*(.{3,160})|SKILL\\.md#([\\w-]+)", b["text"], re.S):
+            hits = []
+            for cite in re.finditer("\u00a7\\s*(?=(.{3,160}))|SKILL\\.md#([\\w-]+)", b["text"], re.S):
                 said = bare(cite.group(1) or "")
                 hit = next((i for t, i in titles if t and (said == t or said.startswith(t + " "))), None) if cite.group(1) else next((x["id"] for x in mine if x["kind"] == "heading" and anchor(x["text"]) == cite.group(2)), None)
-                if hit is not None:
-                    break
-            if hit is not None or m:
+                if hit is not None and hit not in hits:
+                    hits.append(hit)
+            for hit in hits or ([None] if m else []):
                 out.append((hit, other, b))
     return out
 
@@ -343,7 +366,7 @@ def find_checks(root, code, mine, base):
             for i, t in want:
                 if words in t or words in " ".join(t.split()):
                     line = text.count("\n", 0, m.start())
-                    out.append((i, rel, line, words))
+                    out.append((i, rel, line, words, text[text.rfind("\n", 0, m.start()) + 1 :].split("\n", 1)[0].rstrip("\r")))
     return out
 
 
@@ -375,7 +398,7 @@ def scan_skill(root, rel):
 
     for block, found in find_twins(mine, others).items():
         for score, exact, s, said, other, b in found:
-            add(block, "same" if exact else "copy", other, b["from"], b["to"], b["text"], mine=s, quote=said, score=round(score, 2))
+            add(block, "same" if exact else "copy", other, b["from"], b["to"], b["text"], part=b["kind"], mine=s, quote=said, score=round(score, 2))
     name = field(text, "name") or os.path.basename(os.path.dirname(rel))
     title = next((b["id"] for b in mine if b["kind"] == "field" and b["text"].startswith("name:")), 0)
     taken = {(p["block"], p["path"], p["from"]) for p in places}
@@ -384,8 +407,8 @@ def scan_skill(root, rel):
         if (block, other, b["from"]) not in taken:
             add(block, "link", other, b["from"], b["to"], b["text"], quote=unmarked(b["text"])[:300])
     base = os.path.basename(os.path.dirname(rel)) if rel.endswith("SKILL.md") else os.path.basename(rel)
-    for i, other, line, said in find_checks(root, code, mine, base):
-        add(i, "check", other, line, line, said, quote=said)
+    for i, other, line, said, whole in find_checks(root, code, mine, base):
+        add(i, "check", other, line, line, whole, quote=said)
     json.dump({"path": rel, "name": name, "text": text, "blocks": mine, "places": places, "more": more, "files": len(others) + 1}, sys.stdout)
 
 
