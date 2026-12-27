@@ -646,6 +646,10 @@ async fn settings_picked_between_children_reach_the_next_one() {
     relay::handle_client_command(&state, ClientCommand::SetPermissionMode { session_id: session_id(), mode: "acceptEdits".into() }).await;
     relay::handle_client_command(&state, ClientCommand::SetEffort { session_id: session_id(), effort: "high".into() }).await;
     assert!(!live(), "picking a setting starts nothing");
+    let mut heard = state.lock().unwrap().events_tx.subscribe("cc-1");
+    relay::handle_client_command(&state, ClientCommand::SetEffort { session_id: session_id(), effort: "turbo".into() }).await;
+    let said = serde_json::to_string(&heard.try_recv().unwrap().event).unwrap();
+    assert!(said.contains("\"high\"") && !said.contains("turbo"), "the effort that is kept, not the refused one: {said}");
 
     relay::handle_client_command(&state, prompt("cc-1")).await;
     wait_until(|| started().lines().count() == 2).await;

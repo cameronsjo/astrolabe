@@ -1011,8 +1011,8 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                     record_resolution(&state, p, Decision::Deny, ResolvedBy::ChildExit, None);
                 }
                 end_child_network(&state, &(session_id.clone(), generation));
-                if is_current_child(&state, &session_id, generation, true) {
-                    let mut st = lock(&state);
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, true) {
                     st.sessions.observe(&session_id, Observed::Gone);
                     st.write_state_file();
                 }
@@ -1022,8 +1022,8 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 generation,
                 state: next,
             } => {
-                if is_current_child(&state, &session_id, generation, false) {
-                    let mut st = lock(&state);
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false) {
                     st.sessions.observe(&session_id, Observed::Reported(next));
                     st.write_state_file();
                 }
@@ -1032,8 +1032,9 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 session_id,
                 generation,
             } => {
-                if is_current_child(&state, &session_id, generation, false) {
-                    lock(&state).sessions.forget_ask(&session_id);
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false) {
+                    st.sessions.forget_ask(&session_id);
                 }
             }
             RuntimeNotice::Settings {
@@ -1041,8 +1042,8 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 generation,
                 settings,
             } => {
-                if is_current_child(&state, &session_id, generation, false) {
-                    let mut st = lock(&state);
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false) {
                     if st.sessions.child_settings(&session_id, settings) {
                         st.write_state_file();
                     }
@@ -1053,8 +1054,8 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 generation,
                 identity,
             } => {
-                if is_current_child(&state, &session_id, generation, false) {
-                    let mut st = lock(&state);
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false) {
                     if st.sessions.set_identity(&session_id, identity) {
                         st.write_state_file();
                     }
@@ -1110,14 +1111,15 @@ fn end_child_network(state: &SharedRelay, key: &ChildKey) {
 /// a State or Identity notice already queued from the killed child is dropped.
 /// `ensure_session` inserts the child under the runtime lock before any notice from it can
 /// be read here, so a new child is never missing.
+/// The caller keeps the state lock while it writes: a replacement's settings are read and its
+/// asks recorded under that lock.
 fn is_current_child(
-    state: &SharedRelay,
+    st: &RelayState,
     session_id: &str,
     generation: u64,
     missing_is_current: bool,
 ) -> bool {
-    let runtime = Arc::clone(&lock(state).runtime);
-    let current = lock_runtime(&runtime).generation_of(session_id);
+    let current = lock_runtime(&st.runtime).generation_of(session_id);
     match current {
         Some(g) => g == generation,
         None => missing_is_current,
@@ -2082,7 +2084,7 @@ async fn dispatch_client_command(
     // The state lock is held from the mode check through the spawn (state, then runtime:
     // the order every other nested take uses), so a handoff either runs before and the
     // command is refused, or after and kills the child spawned here.
-    let mut settled = None;
+
     let cmd_res = {
         let mut st = lock(state);
         if let Some(sid) = terminal_bound(&st, &cmd) {
@@ -2169,7 +2171,16 @@ async fn dispatch_client_command(
                         && st.sessions.get(sid).is_some()
                     {
                         st.sessions.pick_settings(sid, new.clone());
-                        settled = Some(crate::adapters::settings_now(sid, new.model, new.effort, new.permission_mode));
+                        // What the row holds now: a value the start policy refuses was not kept.
+                        if let Some(row) = st.sessions.get(sid) {
+                            let event = crate::adapters::settings_now(
+                                sid,
+                                new.model.and(row.model.clone()),
+                                new.effort.and(row.effort.clone()),
+                                new.permission_mode.and(row.permission_mode.clone()),
+                            );
+                            emit_event_locked(&st, sid, event);
+                        }
                     }
                 }
                 _ => {}
@@ -2178,9 +2189,6 @@ async fn dispatch_client_command(
         }
         res
     };
-    if let (Some(event), Some(sid)) = (settled, command_session_id(&cmd)) {
-        emit_event(state, sid, event);
-    }
     #[cfg(any(test, feature = "test-seams"))]
     {
         let barrier = lock(state).post_prompt_barrier.clone();
