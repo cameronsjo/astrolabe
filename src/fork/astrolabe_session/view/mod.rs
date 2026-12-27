@@ -55,6 +55,7 @@ use super::store::{
 
 mod bubble;
 mod composer;
+mod drop;
 mod find;
 mod header;
 mod message_actions;
@@ -749,6 +750,9 @@ impl Render for SessionView {
             .child(self.render_header(cx))
             .child(body)
             .child(self.render_composer(cx))
+            .relative()
+            .on_drop(cx.listener(|this, dropped, window, cx| _ = this.mention_dropped(dropped, window, cx)))
+            .child(drop::hint(window, cx))
     }
 }
 

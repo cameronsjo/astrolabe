@@ -76,6 +76,16 @@ pub async fn handle_session_conn(mut stream: UnixStream, state: SharedRelay) -> 
             return Ok(());
         }
     };
+    #[cfg(target_os = "linux")]
+    if let Err(reason) = relay::check_not_agent_descendant(&state, peer.pid) {
+        crate::relay_log!("[astrolabe-relay] session.sock connection refused. Reason: {reason}");
+        let _ = write_frame(
+            &mut stream,
+            &SessionSocketFrame::error("auth", ErrorCode::NotAllowed, reason),
+        )
+        .await;
+        return Ok(());
+    }
 
     let (read_half, mut write_half) = stream.into_split();
     // `read_request_line` is not cancel-safe: dropping it mid-line (when an event wins the

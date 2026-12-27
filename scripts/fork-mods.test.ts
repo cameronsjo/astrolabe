@@ -2265,7 +2265,7 @@ async function barHarness() {
   const cx = { notify() {}, stop_propagation() {}, timer: { after(_ms: number, f: () => void) { f(); } } };
   const theme = new Proxy({}, { get: () => "#000000" });
   const bar = new BrowserBar();
-  const draw = (rows = false, pane = {}) => { for (const k of Object.keys(byId)) delete byId[k]; bar.render(theme, { browser: "b1", pane: "p1", ...pane }, cx, false, rows); };
+  const draw = (rows = false, pane = {}, beside = 0) => { for (const k of Object.keys(byId)) delete byId[k]; bar.render(theme, { browser: "b1", pane: "p1", ...pane }, cx, rows, beside); };
   const fire = (name: string) => bar.input.on_[name]({}, cx);
   const navigates = () => runs.filter(([name]) => name === "browser.navigate");
   const text = (n: any): string[] => n.children.flatMap((c: any) => (typeof c === "string" ? [c] : c?.children ? text(c) : []));
@@ -2300,7 +2300,7 @@ test("browser bar: the first measurement goes by the cut, then the bar holds unt
     const { bar, byId, cx, draw, settings } = await barHarness();
     settings.zoom = zoom;
     draw();
-    const over = (width: number) => { byId["pb-p1"].handlers.on_mouse_move({ bounds: { width: width * zoom } }, cx); return bar.narrow; };
+    const over = (width: number) => { byId["pb-p1"].handlers.on_size_change({ width: width * zoom }, cx); return bar.narrow; };
     expect(over(342)).toBe(false);
     expect(over(334)).toBe(false);
     expect(over(330)).toBe(true);
@@ -2309,9 +2309,18 @@ test("browser bar: the first measurement goes by the cut, then the bar holds unt
   }
 });
 
+// The buttons that come beside the bar under the pointer take 112 px of it.
+test("browser bar: what it shows is the same before the pointer comes and under it", async () => {
+  for (const [width, narrow] of [[440, true], [470, false]] as const) {
+    const { bar, byId, cx, draw } = await barHarness();
+    const over = (w: number, beside: number) => { draw(false, {}, beside); byId["pb-p1"].handlers.on_size_change({ width: w }, cx); return bar.narrow; };
+    expect([over(width, 112), over(width - 112, 0), over(width, 112)]).toEqual([narrow, narrow, narrow]);
+  }
+});
+
 // FORK(browser-profiles): the button names the page's profile, and an agent's page has none.
 test("browser bar: the profile button names the page's profile and opens the menu on it", async () => {
-  const { bar, byId, cx, page, draw, text, opened, profiles } = await barHarness();
+  const { byId, cx, page, draw, text, opened, profiles } = await barHarness();
   page.profile = "person";
   page.profile_id = null;
   draw();
@@ -2322,22 +2331,102 @@ test("browser bar: the profile button names the page's profile and opens the men
   byId["pb-prof-p1"].handlers.on_click({}, cx);
   expect(opened).toEqual([{ mod: "browser-profiles", kind: "popup", width: 276, props: { browser: "b1" } }]);
   profiles.list = [{ id: "A", name: "Work" }];
-  bar.narrow = false;
   draw();
-  expect(text(byId["pb-prof-p1"])).toEqual(["(P)", "Personal"]);
+  expect(text(byId["pb-prof-p1"])).toEqual(["(P)"]); // the letter alone, at any width
   page.profile_id = "A";
-  draw();
-  expect(text(byId["pb-prof-p1"])).toEqual(["(W)", "Work"]);
-  bar.narrow = true;
   draw();
   expect(text(byId["pb-prof-p1"])).toEqual(["(W)"]);
   page.profile_id = "gone";
-  bar.narrow = false;
   draw();
-  expect(text(byId["pb-prof-p1"])).toEqual(["(R)", "Removed profile"]);
+  expect(text(byId["pb-prof-p1"])).toEqual(["(R)"]);
   page.profile = "agent";
   draw();
   expect(byId["pb-prof-p1"]).toBeUndefined();
+});
+
+test("browser bar: one magnifier opens the zoom menu, and says what isn't at its default", async () => {
+  const { bar, byId, cx, page, draw, text, opened, runs } = await barHarness();
+  const says = () => { draw(); return text(byId["pb-zoom-p1"]).join(""); };
+  expect(says()).toBe("");
+  byId["pb-zoom-p1"].handlers.on_click({}, cx);
+  expect(opened).toEqual([{ mod: "browser-zoom", kind: "popup", width: 272, props: { browser: "b1" } }]);
+  expect(runs).toEqual([]);
+  page.zoom = 125;
+  page.viewport = { preset: "phone" };
+  expect(says()).toBe("125%"); // narrow until it is measured
+  expect(byId["pb-ext-p1"]).toBeUndefined();
+  bar.narrow = false;
+  expect(says()).toBe("125% · Phone");
+  expect(byId["pb-ext-p1"]).toBeDefined(); // without the pointer over the bar
+  page.zoom = 100;
+  page.viewport = { preset: null, width: 800, height: 600 };
+  expect(says()).toBe("800×600");
+});
+
+test("the zoom menu: its keys change its own page and leave it open", async () => {
+  const src = (await readFile(new URL("../defaults/mods/browser-zoom/main.js", import.meta.url), "utf8"))
+    .replace(/^import [^\n]*\n/gm, "").replace("export default class", "class").replace(/^export /gm, "");
+  const ran: any[] = [];
+  let closed = 0;
+  let page: any = { browser: "b1", zoom: 100, viewport: null };
+  const Menu = new Function("View", "browsers", "closeOverlay", "props", "run", `${src}; return ZoomMenu;`)(
+    class {}, () => [{ browser: "b0" }, page].filter(Boolean), () => closed++, () => ({ browser: "b1", overlay: "o1" }), (...a: any[]) => ran.push(a));
+  const cx = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }) };
+  const menu = new Menu();
+  menu.init({}, cx);
+  const press = (...keys: string[]) => { for (const key of keys) menu.key({ key }, cx); return ran.splice(0); };
+  const zoom = (step: string) => ["browser.zoom", { browser: "b1", step }];
+  const size = (preset: string) => ["browser.viewport", { browser: "b1", preset }];
+  expect(press("right", "left", "0", "enter")).toEqual([zoom("in"), zoom("out"), zoom("reset"), zoom("reset")]);
+  expect(press("down", "right", "left", "enter")).toEqual([size("phone"), size("fit")]);
+  page.viewport = { preset: "tablet" };
+  expect(press("right", "left")).toEqual([size("tablet"), size("phone")]);
+  page.viewport = { preset: null, width: 800, height: 600 };
+  expect(press("right")).toEqual([size("fit")]);
+  menu.key({ key: "right", modifiers: { platform: true } }, cx); // some other shortcut
+  expect(ran).toEqual([]);
+  expect(closed).toBe(0);
+  page = null; // the page closed under it
+  expect(press("up", "right")).toEqual([]);
+  press("escape");
+  expect(closed).toBe(1);
+});
+
+test("the zoom menu: each button does what it shows, and none works past the ends or without a page", async () => {
+  const src = (await readFile(new URL("../defaults/mods/browser-zoom/main.js", import.meta.url), "utf8"))
+    .replace(/^import [^\n]*\n/gm, "").replace("export default class", "class").replace(/^export /gm, "");
+  const byId: Record<string, any> = {};
+  const el = () => {
+    const e: any = { calls: {} };
+    const proxy: any = new Proxy(e, { get: (_t, name: string) => name === "calls" ? e.calls : (...a: any[]) => {
+      if (name === "when") { if (a[0]) a[1](proxy); } else e.calls[name] = a;
+      if (name === "id") byId[a[0]] = e.calls;
+      return proxy;
+    } });
+    return proxy;
+  };
+  const ran: any[] = [];
+  let page: any = { browser: "b1", zoom: 100, viewport: { preset: "phone" } };
+  const Menu = new Function("View", "browsers", "closeOverlay", "props", "run", "theme", "div", "svg", "v_flex", "h_flex", "liftText", "sink", "TEXT", "RADIUS", "STATE",
+    `${src}; return ZoomMenu;`)(class {}, () => [page].filter(Boolean), () => {}, () => ({ browser: "b1" }), (...a: any[]) => ran.push(a),
+    () => ({ foreground: "f", muted: "m", hover: "h", surface: "s", selected: "x", popover: "p" }), el, el, el, el, () => {}, () => {}, {}, {}, {});
+  const cx = { notify() {}, focus_handle: () => ({ focus() {} }) };
+  const menu = new Menu();
+  menu.init({}, cx);
+  const click = (id: string) => { for (const k in byId) delete byId[k]; menu.render(cx); byId[id].on_click?.[0]({}, cx); return ran.splice(0).map(([c, a]) => [c, a.step ?? a.preset, a.browser]); };
+  expect(click("bz-out")).toEqual([["browser.zoom", "out", "b1"]]);
+  expect(click("bz-reset")).toEqual([["browser.zoom", "reset", "b1"]]);
+  expect(click("bz-in")).toEqual([["browser.zoom", "in", "b1"]]);
+  expect(click("bz-fit")).toEqual([["browser.viewport", "fit", "b1"]]);
+  expect(click("bz-tablet")).toEqual([["browser.viewport", "tablet", "b1"]]);
+  expect(click("bz-phone")).toEqual([]); // the one it has
+  expect(byId["bz-phone"].bg).toEqual(["x"]);
+  page.zoom = 500;
+  expect(click("bz-in")).toEqual([]);
+  page.zoom = 25;
+  expect(click("bz-out")).toEqual([]);
+  page = null;
+  for (const id of ["bz-out", "bz-reset", "bz-in", "bz-fit", "bz-phone", "bz-tablet"]) expect(click(id)).toEqual([]);
 });
 
 test("browser bar: Enter holds a token, only Search sends it, Esc and typing clear the hold", async () => {
@@ -2557,7 +2646,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   const COMMANDS = [
     "pane.focus", "pane.split", "pane.zoom", "pane.close",
     "browser.navigate", "browser.back", "browser.forward", "browser.reload",
-    "browser.zoom", "browser.viewport", "browser.open_external", "browser.devtools",
+    "browser.open_external", "browser.devtools",
     "browser.markdown", // CAM-2836: the page as markdown on the clipboard
     "browser.page_new", // FORK(browser-tabs): the + button
     "browser.page_show", "browser.page_close", "browser.page_to_tab", // FORK(browser-tabs): the page tabs (strip.js)
@@ -2600,8 +2689,8 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     if (f !== "trouble.js") expect(src).not.toContain("astrolabe-trouble.");
     // The only overlay is the move dialog.
     const overlays = [...src.matchAll(/\bopenOverlay\(([^)]*)/g)].map((m) => m[1]);
-    // CAM-2836: and the bar's markdown menu. FORK(browser-profiles): and its profile menu.
-    for (const o of overlays) expect(o).toMatch(/^\{\s*mod:\s*"(move-pane|browser-markdown|browser-profiles)"/);
+    // CAM-2836: and the bar's markdown menu. FORK(browser-profiles): and its profile menu. And its zoom menu.
+    for (const o of overlays) expect(o).toMatch(/^\{\s*mod:\s*"(move-pane|browser-markdown|browser-profiles|browser-zoom)"/);
   }
   // The one key trouble.js sends is Escape, to the pane's own terminal: never Enter, never a letter.
   expect([...files["trouble.js"].matchAll(/run\("terminal\.send_key",\s*(\{[^}]*\})/g)].map((m) => m[1])).toEqual(["{ keys: \"escape\", terminal: p.terminal }"]);
@@ -3697,6 +3786,22 @@ async function treeScene(opts: { theme?: Record<string, string>; width?: number;
     to.tabs.splice(index ? index - 1 : to.tabs.length, 0, moved);
     if (!sp[from].tabs.length) sp.splice(from, 1);
   };
+  // FORK(tab-join): the core's tab.arrange with `from`: the joined tab goes, and "apart" puts it back.
+  const joined = new Map<string, any>();
+  const arrange = ({ id, from, how }: any) => {
+    if (how === "apart") {
+      const j = stuck.has(from) ? null : joined.get(from);
+      if (!j) return;
+      joined.delete(from);
+      j.space.tabs.splice(j.at, 0, j.tab);
+      return;
+    }
+    const space = sp.find((s) => s.tabs.some((x) => x.id === from));
+    if (!space || stuck.has(from) || !sp.some((s) => s.tabs.some((x) => x.id === id))) return;
+    const at = space.tabs.findIndex((x) => x.id === from);
+    joined.set(from, { space, at, tab: space.tabs.splice(at, 1)[0] });
+    if (!space.tabs.length) sp.splice(sp.indexOf(space), 1);
+  };
   const inputs: any[] = [];
   const store = new Map<string, string>([["folded", JSON.stringify(opts.folded ?? ["s2"])], ...Object.entries(opts.stored ?? {})]);
   const svgEl = (path: string) => { const e = element(); e.node.svg = path; return e; };
@@ -3704,13 +3809,13 @@ async function treeScene(opts: { theme?: Record<string, string>; width?: number;
   const read = (name: string) => { reads[name] = (reads[name] ?? 0) + 1; };
   const globals: Record<string, unknown> = {
     View: class {}, localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
-    props: () => ({}), run: (command: string, args: unknown) => { runs.push([command, args]); if (command === "tab.move_to_space") moveTab(args); return null; }, agents: () => list, terminals: () => terminals,
+    props: () => ({}), run: (command: string, args: unknown) => { runs.push([command, args]); if (command === "tab.move_to_space") moveTab(args); if (command === "tab.arrange") arrange(args); if (command === "pane.rename") { const own: any = list.find((a: any) => a.pane === (args as any).pane); if (own) own.pane_name = (args as any).name || null; } return null; }, agents: () => list, terminals: () => terminals,
     focused: () => null, spaces: () => sp, settings: () => ({ zoom: 1 }), notify: (n: unknown) => { notes.push(n); }, theme: () => opts.theme ?? {},
     shared: (k: string) => (read(`shared:${k}`), k === "fork.outside-agents" ? opts.outside ?? [] : k === "astrolabe.trouble" ? opts.trouble :  k === "layout" ? "astrolabe" : k === "astrolabe.projects" ? opts.projects : k === "astrolabe.sessions" ? opts.sessions : written[k]),
     home: () => "/home/me",
     setShared: (k: string, v: unknown) => { written[k] = v; }, setAgentOrder: (o: string[]) => orders.push(o),
     openOverlay: (spec: unknown) => { overlays.push(spec); }, window: () => ({ platform: "linux" }), layout: () => ({ id: "sidebar", size: { px: opts.width ?? 268 }, terminal_menu: "astrolabe-menu" }),
-    panes: () => (read("panes"), [...list.map((a) => ({ pane: a.pane, terminal: a.address })), ...(opts.chatPanes ?? []), ...(opts.extraPanes ?? [])]), layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
+    panes: () => (read("panes"), [...list.map((a: any) => ({ pane: a.pane, terminal: a.address, name: a.pane_name ?? null })), ...(opts.chatPanes ?? []), ...(opts.extraPanes ?? [])]), layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
     ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, nextCommand: () => (opts.commands?.length ? Promise.resolve(opts.commands.shift()) : new Promise(() => {})),
     InputState: { new: ({ value }: any) => { const on: Record<string, any> = {}; const state = { text: value, on: (k: string, f: any) => { on[k] = f; }, fire: (k: string, cx: any) => on[k]?.(null, cx), focus() {}, blur() {}, release() {}, set_selected_range() {}, value: () => state.text }; inputs.push(state); return state; } },
     Input: { new: element },
@@ -5132,7 +5237,7 @@ test("astrolabe-agents main.js: Quit to update runs app.update, What's new runs 
 test("astrolabe-agents: each file uses only its allowed imports, commands and shared keys", async () => {
   const { readdir } = await import("node:fs/promises");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
-  expect((await readdir(dir)).sort()).toEqual(["drag.js", "fork.js", "held.js", "logo.svg", "main.js", "mod.json", "parts.js", "star.svg", "steps.js", "terminals.js", "tokens.js", "tree.js", "trouble.js", "undo.js", "update.js"]);
+  expect((await readdir(dir)).sort()).toEqual(["drag.js", "fork.js", "held.js", "logo.svg", "main.js", "mod.json", "parts.js", "star-outline.svg", "star.svg", "steps.js", "terminals.js", "tokens.js", "tree.js", "trouble.js", "undo.js", "update.js"]);
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const read = async (f: string) => code(await readFile(new URL(f, dir), "utf8"));
   const [main, tree, fork, trouble, update] = await Promise.all(["main.js", "tree.js", "fork.js", "trouble.js", "update.js"].map(read));
@@ -5160,10 +5265,10 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js", "./tokens.js", "./parts.js", "./update.js", "./drag.js", "./steps.js", "./held.js", "./undo.js", "./terminals.js"]);
   // FORK(terminal-rows): terminals.js is pure too.
   expect(imports(await read("terminals.js"))).toEqual([]);
-  // FORK(tab-batch): drag.js moves tabs between spaces and says so, nothing more.
+  // FORK(tab-batch): drag.js moves tabs between spaces, or joins them (FORK(tab-join)), and says so, nothing more.
   const drag = await read("drag.js");
-  expect(herdrNames(drag).sort()).toEqual(["notify", "run", "setShared", "settings", "shared", "spaces"]);
-  expect([...new Set([...drag.matchAll(/\brun\(\s*([^\s,)]+)/g)].map((m) => m[1]))]).toEqual(['"tab.move_to_space"']);
+  expect(herdrNames(drag).sort()).toEqual(["notify", "panes", "run", "setShared", "settings", "shared", "spaces"]);
+  expect([...new Set([...drag.matchAll(/\brun\(\s*([^\s,)]+)/g)].map((m) => m[1]))].sort()).toEqual(['"astrolabe-projects.main"', '"pane.rename"', '"tab.arrange"', '"tab.move_to_space"']);
   // FORK(astrolabe-steps): steps.js only reads files: `fs`, and only to list and read.
   const steps = await read("steps.js");
   expect(imports(steps)).toEqual(['import * as fs from "fs/promises";']);
@@ -5479,7 +5584,8 @@ test("no shipped mod execs astrolabe-ctl to approve or deny, or talks to operato
   expect(files.length).toBeGreaterThan(30);
   const bad: string[] = [];
   for (const f of files) {
-    const source = await readFile(new URL(String(f), root), "utf8");
+    // Folio's Connect page tells the person this, beside the command it runs.
+    const source = (await readFile(new URL(String(f), root), "utf8")).replace("It can’t run commands or approve anything through it.", "");
     if (source.includes("operator.sock")) bad.push(`${f}: names operator.sock`);
     if (/exec\w*\(\s*["'`]astrolabe-ctl["'`][\s\S]{0,200}?["'`](approve|deny)["'`]/.test(source)) bad.push(`${f}: execs astrolabe-ctl approve/deny`);
     if (/astrolabe-ctl/.test(source) && /\b(approve|deny)\b/.test(source)) bad.push(`${f}: names astrolabe-ctl and the word approve/deny`);
@@ -5517,9 +5623,9 @@ async function loadSheetPaneFork(shown: unknown, host: { terminals?: () => unkno
     });
     return proxy;
   };
-  return new Function("div", "svg", "h_flex", "props", "run", "openOverlay", "layout", "terminals", "spaces", "browsers", "BrowserBar", "shared", "settings",
-    `${source}; return { netLabel, showsNet, netPill, stillMarks, workingMark, sessionName, hoverButtons, takeOver, lookDraws, headMark, headSteps, headSized, flipButton };`)(el, el, el, () => null, host.run ?? (() => {}), () => {}, () => shown,
-    host.terminals ?? (() => []), host.spaces ?? (() => []), host.browsers ?? (() => []), class {}, host.shared ?? (() => null), () => ({ zoom: host.zoom?.() ?? 1 }));
+  return new Function("div", "svg", "h_flex", "props", "run", "openOverlay", "layout", "terminals", "spaces", "browsers", "BrowserBar", "shared", "settings", "panes",
+    `${source}; return { endRoom, netLabel, showsNet, netPill, stillMarks, workingMark, sessionName, hoverButtons, takeOver, lookDraws, headMark, headSteps, headSized, flipButton };`)(el, el, el, () => null, host.run ?? (() => {}), () => {}, () => shown,
+    host.terminals ?? (() => []), host.spaces ?? (() => []), host.browsers ?? (() => []), class {}, host.shared ?? (() => null), () => ({ zoom: host.zoom?.() ?? 1 }), host.panes ?? (() => []));
 }
 
 test("sheet-pane: an agent pane on the astrolabe layout gets a network pill that never reads unknown as Off", async () => {
@@ -5703,8 +5809,8 @@ test("no Astrolabe mod has worktree code", async () => {
   // Control: the same read and pattern find upstream's worktree mod.
   expect(await code("worktree/main.js")).toMatch(worktree);
   const bad: string[] = [];
-  // A worktree is also a part someone can draw on a Studio board: a name, not code.
-  for (const f of files) if (worktree.test((await code(f)).replace("worktree:Worktree,", ""))) bad.push(f);
+  // A worktree is also a part someone can draw on a Studio board, and in the names of three Cadence guards (astrolabe-range): a name, not code.
+  for (const f of files) if (worktree.test((await code(f)).replace("worktree:Worktree,", "").replace(/(?:enforce|warn-subagent)-worktree|warn-worktree-location/g, ""))) bad.push(f);
   expect(bad).toEqual([]);
 });
 
@@ -6772,6 +6878,21 @@ test("sheet-pane: no hover buttons on the astrolabe layout; other layouts keep a
   expect(fork).toContain(".when(view.hovered && hoverButtons(), el => el");
 });
 
+// FORK(fill-tab): the window draws the button over the header (src/window/fork_fill.rs).
+test("sheet-pane: a header keeps its end free for the fill button only where the window draws one", async () => {
+  const p = { pane: "p1", tab: "a", movable: true, zoomed: false };
+  let all: any[] = [p, { pane: "p2", tab: "a" }, { pane: "p3", tab: "b" }];
+  const astro = await loadSheetPaneFork({ terminal_menu: "astrolabe-menu" }, { panes: () => all });
+  expect([astro.endRoom(p, 14), astro.endRoom(p, 8, true), astro.endRoom({ ...p, movable: false }, 8, true)]).toEqual([42, 76, 42]);
+  expect(astro.endRoom({ ...p, zoomed: true, movable: false }, 14)).toBe(92);
+  const other = await loadSheetPaneFork({ terminal_menu: "menu" }, { panes: () => all });
+  expect(other.endRoom(p, 14)).toBe(14);
+  all = [p, { pane: "p3", tab: "b" }];
+  expect(astro.endRoom(p, 14)).toBe(14); // alone in its tab
+  const mod = (file: string) => readFile(new URL(`../defaults/mods/sheet-pane/${file}`, import.meta.url), "utf8");
+  for (const [file, call] of [["main.js", ".pr(endRoom(p, 14))"], ["trouble.js", ".pr(endRoom(p, 14))"], ["fork.js", ".pr(endRoom(p, 8, true))"]]) expect(await mod(file)).toContain(call);
+});
+
 test("sheet-pane: Take over shows on an agent-driven browser pane on the astrolabe layout and only turns access off", async () => {
   const runs: unknown[][] = [];
   let list: unknown[] = [{ browser: "b1", agent_access: true }];
@@ -7814,8 +7935,8 @@ test("astrolabe-queue: the pane reaches the app only through its allowed imports
   expect(look).not.toMatch(/\bimport\(|\b(run|exec|shared|fetch)\(/);
   // A row's menu and keys open a page beside; starting an agent goes through the pane's own hand().
   const rows = code(await read("queuerows.js"));
-  expect([...rows.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]).sort()).toEqual(["./queue.js", "./rowkeys.js", "gpui-base", "herdr"]);
-  expect([...rows.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1])).toEqual(["browser.open"]);
+  expect([...rows.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]).sort()).toEqual(["./queue.js", "./rowfilter.js", "./rowkeys.js", "gpui-base", "herdr"]);
+  expect([...new Set([...rows.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1]))]).toEqual(["browser.open"]);
   expect(rows).not.toMatch(/\bimport\(|\b(exec|fetch)\(/);
   const herdr = main.match(/import\s*\{([^}]*)\}\s*from\s*"herdr"/)![1].split(",").map((s) => s.trim()).filter(Boolean).sort();
   expect(herdr).toEqual(["agents", "appHome", "checking", "focused", "props", "readTextFile", "run", "settings", "shared", "theme"]);
@@ -7845,19 +7966,19 @@ test("astrolabe-trouble: an agent gone for two looks while working or blocked, i
   const agent = (pane: string, address: string, status: string) => ({ pane, address, status, app: "claude", program: { name: "Claude Code" }, space: "s1", tab: "tab1", pane_name: null });
   const pane = (p: string, terminal: string) => ({ pane: p, terminal, cwd: "/w", tab: "tab1" });
   const panes = [pane("p1", "t1"), pane("p2", "t2"), pane("p3", "t3")];
-  let r = track({}, {}, [agent("p1", "t1", "working"), agent("p2", "t2", "idle"), agent("p3", "t3", "blocked")], panes, 1);
+  let r = track({}, {}, [agent("p1", "t1", "working"), agent("p2", "t2", "idle"), agent("p3", "t3", "blocked")], panes, [], 1);
   expect(r.changed).toBe(false);
   // One look with no agents (right after a start, a reconnect): nothing yet.
-  r = track(r.memory, r.crashed, [], panes, 2);
+  r = track(r.memory, r.crashed, [], panes, [], 2);
   expect(r.changed).toBe(false);
   expect(r.crashed).toEqual({});
   // Still gone at the next look. The idle one exited on purpose: not a crash.
-  r = track(r.memory, r.crashed, [], panes, 3);
+  r = track(r.memory, r.crashed, [], panes, [], 3);
   expect(r.changed).toBe(true);
   expect(Object.keys(r.crashed).sort()).toEqual(["p1", "p3"]);
   expect(r.crashed.p1).toEqual({ pane: "p1", terminal: "t1", name: null, app: "claude", program: "Claude Code", space: "s1", tab: "tab1", cwd: "/w", status: "working", at: 3 });
   // An agent reports in p1 again: its crash clears. p3's pane closes: its crash clears too.
-  r = track(r.memory, r.crashed, [agent("p1", "t1", "working")], [pane("p1", "t1")], 4);
+  r = track(r.memory, r.crashed, [agent("p1", "t1", "working")], [pane("p1", "t1")], [], 4);
   expect(Object.keys(r.crashed)).toEqual([]);
 });
 
@@ -7865,18 +7986,60 @@ test("astrolabe-trouble: an agent back after one empty look is no crash", async 
   const { track } = await troubleMod();
   const a = [{ pane: "p1", address: "t1", status: "working" }];
   const panes = [{ pane: "p1", terminal: "t1" }];
-  let r = track({}, {}, a, panes, 1);
-  r = track(r.memory, r.crashed, [], panes, 2);
-  r = track(r.memory, r.crashed, a, panes, 3);
-  r = track(r.memory, r.crashed, [], panes, 4);
+  let r = track({}, {}, a, panes, [], 1);
+  r = track(r.memory, r.crashed, [], panes, [], 2);
+  r = track(r.memory, r.crashed, a, panes, [], 3);
+  r = track(r.memory, r.crashed, [], panes, [], 4);
   expect(r.crashed).toEqual({});
+});
+
+// Desk (forgectl) reports only while something waits on the person, and takes the report back when
+// nothing does. It read as crashed while it was up and drawing.
+test("astrolabe-trouble: Desk taking its report back is no crash, running or quit", async () => {
+  const { track } = await troubleMod();
+  const panes = [{ pane: "p1", terminal: "t1", cwd: "/w" }];
+  const desk = (status: string) => [{ pane: "p1", address: "t1", status, app: "forgectl", program: { key: "agent", name: "forgectl" } }];
+  const front = (pid: number, ...argv: string[]) => [{ address: "t1", foreground: { pid, argv } }];
+  const up = front(7, "forgectl", "desk");
+  const item = front(8, "script", "x"); // a script Desk runs has the terminal for a while
+  const after = (looks: [object[], object[]][]) => {
+    let r: any = { memory: {}, crashed: {} };
+    looks.forEach(([agents, terminals], i) => { r = track(r.memory, r.crashed, agents, panes, terminals, i); });
+    return r.crashed;
+  };
+  // One script waiting, then none (an ask may still be open): Desk is up all along.
+  expect(after([[desk("blocked"), up], [[], up], [[], up], [[], up]])).toEqual({});
+  // A script failed: Desk says so, runs the next one, and has nothing left to say.
+  expect(after([[desk("blocked"), up], [desk("working"), item], [[], up], [[], up]])).toEqual({});
+  // Quit with a script still waiting.
+  expect(after([[desk("blocked"), up], [[], front(3, "-zsh")], [[], front(3, "-zsh")]])).toEqual({});
+});
+
+test("astrolabe-trouble: an agent that stops reporting crashed only if its process is gone", async () => {
+  const { track } = await troubleMod();
+  const panes = [{ pane: "p1", terminal: "t1" }];
+  const claude = [{ pane: "p1", address: "t1", status: "working", program: { key: "claude", name: "Claude Code" } }];
+  const front = (pid: number, ...argv: string[]) => [{ address: "t1", foreground: { pid, argv } }];
+  const crashed = (before: object[], first: object[], second: object[]) => {
+    let r = track({}, {}, claude, panes, before, 1);
+    r = track(r.memory, r.crashed, [], panes, first, 2);
+    return track(r.memory, r.crashed, [], panes, second, 3).crashed;
+  };
+  const up = front(7, "claude");
+  expect(crashed(up, up, up)).toEqual({});
+  // The report can go a moment before the process does.
+  expect(crashed(up, up, front(3, "-zsh")).p1).toEqual({ pane: "p1", terminal: "t1", name: null, app: null, program: "Claude Code", space: null, tab: null, cwd: null, status: "working", at: 3 });
+  // The app's wrapper becomes a shell under the pid it had.
+  expect(Object.keys(crashed(front(3, "zsh", "-ic", "x", "zsh", "claude"), front(3, "zsh", "-i"), front(3, "zsh", "-i")))).toEqual(["p1"]);
+  // The core doesn't say what runs there: gone is gone.
+  expect(Object.keys(crashed([], [], []))).toEqual(["p1"]);
 });
 
 test("astrolabe-trouble: a remote agent, a closed pane or a new terminal in the pane is not a crash", async () => {
   const { track } = await troubleMod();
   const agent = (pane: string, address: string) => ({ pane, address, status: "working" });
-  let r = track({}, {}, [agent("vps/p1", "vps/t1"), agent("p2", "t2"), agent("p3", "t3")], [{ pane: "vps/p1", terminal: "vps/t1" }, { pane: "p2", terminal: "t2" }, { pane: "p3", terminal: "t3" }], 1);
-  for (const now of [2, 3]) r = track(r.memory, r.crashed, [], [{ pane: "vps/p1", terminal: "vps/t1" }, { pane: "p3", terminal: "t9" }], now);
+  let r = track({}, {}, [agent("vps/p1", "vps/t1"), agent("p2", "t2"), agent("p3", "t3")], [{ pane: "vps/p1", terminal: "vps/t1" }, { pane: "p2", terminal: "t2" }, { pane: "p3", terminal: "t3" }], [], 1);
+  for (const now of [2, 3]) r = track(r.memory, r.crashed, [], [{ pane: "vps/p1", terminal: "vps/t1" }, { pane: "p3", terminal: "t9" }], [], now);
   expect(r.crashed).toEqual({});
   expect(r.changed).toBe(false);
 });
@@ -8721,9 +8884,9 @@ test("astrolabe-agents: a row dragged onto a project moves its tab there, picked
   to(60, 200);
   let nodes = scene.redraw().nodes;
   expect([textOf(at(nodes, "drag-ghost")), at(nodes, "ag-d1").css.opacity]).toEqual(["Docs", 0.45]);
-  // Its own project is no place to go; a row of the other one stands for that project.
+  // Its own project is no place to go.
   expect(at(nodes, "proj-s1").handlers.on_mouse_move).toBeUndefined();
-  over("ag-o1");
+  over("proj-s2");
   expect(textOf(at(scene.redraw().nodes, "proj-s2")).trim()).toBe("Other Drop to move here");
   // Off it again, nothing is offered, and letting go there moves nothing.
   root().handlers.on_mouse_move({}, cx);
@@ -8783,6 +8946,110 @@ test("astrolabe-agents: a row dragged onto a project moves its tab there, picked
   const far = await treeScene({ folded: [], otherMachine: "vps" });
   far.view.drag.at = { tabs: ["tB"], live: true };
   expect([far.view.drag.can("s2"), far.view.drag.can("s1")]).toEqual([false, false]);
+});
+
+// FORK(tab-join): dropping a row on an agent's row (drag.js).
+test("astrolabe-agents: a row dropped on an agent's row joins its tab, picked ones together, and Undo takes them apart", async () => {
+  const jobs: Promise<void>[] = [];
+  const cx: any = { stop_propagation() {}, notify() {}, sleep: async () => {}, spawn: (f: any) => jobs.push(f(cx)) };
+  const at = (nodes: any[], id: string) => nodes.find((n) => n.id === id);
+  const scene = await treeScene({ folded: [], theme: { ansi13: "#cdbaf0" } });
+  const root = () => scene.redraw().nodes[0];
+  const drag = (id: string) => {
+    at(scene.redraw().nodes, id).handlers["on_mouse_down:left"]({ position: { x: 40, y: 40 } }, cx);
+    root().handlers.on_window_mouse_move({ position: { x: 60, y: 200 }, local_position: { x: 60, y: 200 }, bounds: { width: 268, height: 800 }, pressed_button: "left" }, cx);
+  };
+  const over = (id: string) => { at(scene.redraw().nodes, id).handlers.on_mouse_move({}, cx); root().handlers.on_mouse_move({}, cx); };
+  const drop = async (id: string) => { at(scene.redraw().nodes, id).handlers["on_mouse_up:left"]({}, cx); await Promise.all(jobs); };
+  const homes = () => scene.sp.map((s: any) => s.tabs.map((x: any) => x.id).join(" "));
+  const start = homes();
+  drag("ag-d1");
+  // Its own row takes nothing; another agent's says what letting go does, and its project doesn't light.
+  expect(at(scene.redraw().nodes, "ag-d1").handlers.on_mouse_move).toBeUndefined();
+  over("ag-o1");
+  let nodes = scene.redraw().nodes;
+  expect(textOf(at(nodes, "ag-o1"))).toContain("Join this tab");
+  expect(textOf(at(nodes, "proj-s2"))).not.toContain("Drop to move here");
+  // From there onto the project's name: a move again, and the row says nothing.
+  over("proj-s2");
+  nodes = scene.redraw().nodes;
+  expect([textOf(at(nodes, "ag-o1")).includes("Join"), textOf(at(nodes, "proj-s2")).includes("Drop to move here")]).toEqual([false, true]);
+  over("ag-o1");
+  await drop("ag-o1");
+  expect(homes()).toEqual(["tA tE", "tO tP"]);
+  expect(scene.runs.filter(([c]: any) => c === "tab.arrange")).toEqual([["tab.arrange", { id: "tO", from: "tB", how: "side-by-side" }]]);
+  const note = scene.notes.at(-1);
+  expect(note).toMatchObject({ verb: "Undo", timeout: 20_000, level: "success", action: { name: "astrolabe-agents.unjoin:1" } });
+  expect(note.title).toMatch(/^Docs joined /);
+  expect(scene.written["astrolabe.undo"]).toMatchObject({ action: "astrolabe-agents.unjoin:1" });
+  expect(textOf(at(scene.redraw().nodes, "undo-line"))).toBe("Joined 1 tab · Undo");
+  // Alone in a tab named Docs, the session read that name; it keeps it beside another one.
+  const renames = () => scene.runs.filter(([c]: any) => c === "pane.rename").map(([, a]: any) => a);
+  expect(renames()).toEqual([{ pane: "p-d1", name: "Docs" }]);
+  await scene.view.drag.unjoin("1", cx);
+  expect(renames().at(-1)).toEqual({ pane: "p-d1", name: "" });
+  expect([homes(), scene.written["astrolabe.undo"]]).toEqual([start, null]);
+  // Two picks join together and come apart together, the last first. A tab that can't leave is named.
+  scene.written["astrolabe.picked"] = ["tB", "tA"];
+  drag("grp-tA");
+  over("ag-o1");
+  await drop("ag-o1");
+  expect([homes(), scene.notes.at(-1).title.startsWith("2 tabs joined "), scene.written["astrolabe.picked"]]).toEqual([["tE", "tO tP"], true, []]);
+  await scene.view.drag.unjoin("2", cx);
+  expect(homes()).toEqual(start);
+  await scene.view.drag.unjoin("2", cx); // once
+  scene.stuck.add("tB");
+  await scene.view.drag.join(cx, ["tA", "tB"], "Fix login", "tO", "Deploy");
+  expect(scene.notes.at(-1)).toMatchObject({ title: "Joined 1 of 2 tabs to Deploy", level: "warning", verb: "Undo" });
+  await scene.view.drag.join(cx, ["tB"], "Docs", "tO", "Deploy");
+  expect([scene.notes.at(-1).title, scene.notes.at(-1).verb]).toEqual(["Nothing joined Deploy", undefined]);
+  // Undo refused (a terminal still settling in): it can be tried again.
+  scene.stuck.clear();
+  await scene.view.drag.unjoin("3", cx);
+  await scene.view.drag.join(cx, ["tB"], "Docs", "tO", "Deploy");
+  scene.stuck.add("tB");
+  await scene.view.drag.unjoin("4", cx);
+  expect([scene.notes.at(-1).title, scene.written["astrolabe.undo"].action]).toEqual(["1 tab not taken apart", "astrolabe-agents.unjoin:4"]);
+  // The notice has its own Undo, since the line may hold something newer, which stays.
+  const newer = { label: "Removed lab", action: "astrolabe-projects.restore:lab", until: Date.now() + 60_000 };
+  scene.written["astrolabe.undo"] = newer;
+  await scene.view.drag.unjoin("4", cx);
+  expect([scene.notes.at(-1).action.name, scene.written["astrolabe.undo"]]).toEqual(["astrolabe-agents.unjoin:4", newer]);
+  scene.stuck.clear();
+  await scene.view.drag.unjoin("4", cx);
+  expect(homes()).toEqual(start);
+  // A project's last tab closes it: the notice says where Undo puts the tab.
+  await scene.view.drag.join(cx, ["tA", "tB", "tE"], "Docs", "tO", "Deploy");
+  expect(scene.notes.at(-1).body).toBe("Work had no tab left and closed, so Undo puts its tab in Other.");
+  // Two agents in one tab never read its name, so neither takes it. One renamed since keeps the new name.
+  expect(renames().filter((r: any) => r.pane !== "p-d1")).toEqual([]);
+  const own = await treeScene({ folded: [] });
+  await own.view.drag.join(cx, ["tB"], "Docs", "tO", "Deploy");
+  const docs: any = own.list.find((a: any) => a.pane === "p-d1");
+  docs.pane_name = "mine";
+  await own.view.drag.unjoin("1", cx);
+  expect([docs.pane_name, own.runs.at(-1)![0]]).toEqual(["mine", "tab.arrange"]);
+  // A title that says what the tab does is what the row reads next: no name to hold it still.
+  const same = await treeScene({ folded: [] });
+  (same.list.find((a: any) => a.pane === "p-d1") as any).title = "✳ docs";
+  await same.view.drag.join(cx, ["tB"], "Docs", "tO", "Deploy");
+  await same.view.drag.unjoin("1", cx);
+  same.sp[0].tabs.find((x: any) => x.id === "tB").name = "Refactor the sidebar…";
+  (same.list.find((a: any) => a.pane === "p-d1") as any).title = "✳ Refactor the sidebar drag code";
+  await same.view.drag.join(cx, ["tB"], "Docs", "tO", "Deploy");
+  expect(same.runs.filter(([c]: any) => c === "pane.rename")).toEqual([]);
+  await same.view.drag.unjoin("2", cx);
+  same.sp[0].tabs.find((x: any) => x.id === "tB").name = "🚀"; // no letters to compare: a name all the same
+  await same.view.drag.join(cx, ["tB"], "🚀", "tO", "Deploy");
+  expect(same.runs.at(-1)).toEqual(["pane.rename", { pane: "p-d1", name: "🚀" }]);
+  // Tabs don't cross machines.
+  const far = await treeScene({ folded: [], otherMachine: "vps" });
+  // A tab with no agent takes none in.
+  far.view.drag.at = { tabs: ["tB"], live: true, over: null, row: null, from: { x: 0, y: 0 }, x: 0, y: 0, wide: 268 };
+  const drawn = far.redraw().nodes;
+  expect([typeof at(drawn, "grp-tE").handlers.on_mouse_move, typeof at(drawn, "grp-tA").handlers.on_mouse_move]).toEqual(["undefined", "function"]);
+  far.view.drag.at = { tabs: ["tB"], live: true };
+  expect([far.view.drag.canJoin("tO"), far.view.drag.canJoin("tA"), far.view.drag.canJoin("tB")]).toEqual([false, true, false]);
 });
 
 test("astrolabe-agents: Rename turns a tab's row into a field: ↵ and a click away save, Esc and an unchanged name don't", async () => {

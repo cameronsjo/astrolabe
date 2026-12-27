@@ -7,10 +7,17 @@
 import { clean } from "./rows.js";
 
 const HOUR = 3_600_000;
-const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
+export const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
 const local = (id) => !String(id).includes("/");
 const live = (t) => (t.state ?? "live") === "live";
 const listed = (x) => (Array.isArray(x) ? x : []);
+
+// FORK(row-picks): the ids of what waits for an answer now, itself or a helper under it, which ends with it.
+export function waiting(all) {
+  const by = new Map(all.map((t) => [idOf(t), t])), out = new Set();
+  for (const t of all) if (t.status === "blocked" && live(t)) for (let at = t; at && !out.has(idOf(at)); at = by.get(at.parent)) out.add(idOf(at));
+  return out;
+}
 
 const tilde = (p, home) => (p && home && (p === home || p.startsWith(`${home}/`)) ? `~${p.slice(home.length)}` : p ?? "");
 // "Claude · astrolabe": the program, and the folder an agent works in by its name alone.

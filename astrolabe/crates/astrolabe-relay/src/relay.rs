@@ -1011,8 +1011,8 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                     record_resolution(&state, p, Decision::Deny, ResolvedBy::ChildExit, None);
                 }
                 end_child_network(&state, &(session_id.clone(), generation));
-                if is_current_child(&state, &session_id, generation, true) {
-                    let mut st = lock(&state);
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, true) {
                     st.sessions.observe(&session_id, Observed::Gone);
                     st.write_state_file();
                 }
@@ -1022,8 +1022,8 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 generation,
                 state: next,
             } => {
-                if is_current_child(&state, &session_id, generation, false) {
-                    let mut st = lock(&state);
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false) {
                     st.sessions.observe(&session_id, Observed::Reported(next));
                     st.write_state_file();
                 }
@@ -1032,8 +1032,9 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 session_id,
                 generation,
             } => {
-                if is_current_child(&state, &session_id, generation, false) {
-                    lock(&state).sessions.forget_ask(&session_id);
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false) {
+                    st.sessions.forget_ask(&session_id);
                 }
             }
             RuntimeNotice::Settings {
@@ -1041,11 +1042,11 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 generation,
                 settings,
             } => {
-                if is_current_child(&state, &session_id, generation, false) {
-                    let mut st = lock(&state);
-                    if st.sessions.child_settings(&session_id, settings) {
-                        st.write_state_file();
-                    }
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false)
+                    && st.sessions.child_settings(&session_id, settings)
+                {
+                    st.write_state_file();
                 }
             }
             RuntimeNotice::Identity {
@@ -1053,11 +1054,11 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 generation,
                 identity,
             } => {
-                if is_current_child(&state, &session_id, generation, false) {
-                    let mut st = lock(&state);
-                    if st.sessions.set_identity(&session_id, identity) {
-                        st.write_state_file();
-                    }
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false)
+                    && st.sessions.set_identity(&session_id, identity)
+                {
+                    st.write_state_file();
                 }
             }
         }
@@ -1110,14 +1111,15 @@ fn end_child_network(state: &SharedRelay, key: &ChildKey) {
 /// a State or Identity notice already queued from the killed child is dropped.
 /// `ensure_session` inserts the child under the runtime lock before any notice from it can
 /// be read here, so a new child is never missing.
+/// The caller keeps the state lock while it writes: a replacement's settings are read and its
+/// asks recorded under that lock.
 fn is_current_child(
-    state: &SharedRelay,
+    st: &RelayState,
     session_id: &str,
     generation: u64,
     missing_is_current: bool,
 ) -> bool {
-    let runtime = Arc::clone(&lock(state).runtime);
-    let current = lock_runtime(&runtime).generation_of(session_id);
+    let current = lock_runtime(&st.runtime).generation_of(session_id);
     match current {
         Some(g) => g == generation,
         None => missing_is_current,
@@ -2082,7 +2084,6 @@ async fn dispatch_client_command(
     // The state lock is held from the mode check through the spawn (state, then runtime:
     // the order every other nested take uses), so a handoff either runs before and the
     // command is refused, or after and kills the child spawned here.
-    let mut settled = None;
     let cmd_res = {
         let mut st = lock(state);
         if let Some(sid) = terminal_bound(&st, &cmd) {
@@ -2169,7 +2170,16 @@ async fn dispatch_client_command(
                         && st.sessions.get(sid).is_some()
                     {
                         st.sessions.pick_settings(sid, new.clone());
-                        settled = Some(crate::adapters::settings_now(sid, new.model, new.effort, new.permission_mode));
+                        // What the row holds now: a value the start policy refuses was not kept.
+                        if let Some(row) = st.sessions.get(sid) {
+                            let event = crate::adapters::settings_now(
+                                sid,
+                                new.model.and(row.model.clone()),
+                                new.effort.and(row.effort.clone()),
+                                new.permission_mode.and(row.permission_mode.clone()),
+                            );
+                            emit_event_locked(&st, sid, event);
+                        }
                     }
                 }
                 _ => {}
@@ -2178,9 +2188,6 @@ async fn dispatch_client_command(
         }
         res
     };
-    if let (Some(event), Some(sid)) = (settled, command_session_id(&cmd)) {
-        emit_event(state, sid, event);
-    }
     #[cfg(any(test, feature = "test-seams"))]
     {
         let barrier = lock(state).post_prompt_barrier.clone();
@@ -2357,9 +2364,9 @@ pub async fn read_request_line<R: AsyncBufRead + Unpin>(
 // ---------------------------------------------------------------------------------------
 
 /// The connecting process's pid, read from the socket at accept, before any request byte.
-/// `None` when it cannot be read (and on every non-macOS build): the ask is unattributed.
+/// `None` when it cannot be read (and outside macOS/Linux): the ask is unattributed.
 fn read_egress_peer(stream: &UnixStream) -> Option<EgressPeer> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         match peer_auth::egress_peer(stream) {
             Ok(peer) => Some(peer),
@@ -2371,22 +2378,22 @@ fn read_egress_peer(stream: &UnixStream) -> Option<EgressPeer> {
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = stream;
         None
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use peer_auth::EgressPeer;
 
-/// Off macOS no egress peer can be identified, so every ask is unattributed.
-#[cfg(not(target_os = "macos"))]
+/// Outside macOS/Linux no egress peer can be identified, so every ask is unattributed.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 #[derive(Debug, Clone, Copy)]
 struct EgressPeer;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 impl EgressPeer {
     fn pid(&self) -> u32 {
         0
@@ -2506,7 +2513,7 @@ async fn requester_gone<R: tokio::io::AsyncRead + Unpin>(mut reader: R) {
 
 pub async fn handle_egress_conn(stream: UnixStream, state: SharedRelay) -> std::io::Result<()> {
     let peer = read_egress_peer(&stream);
-    let peer_pid = peer.map(|p| p.pid());
+    let peer_pid = peer.as_ref().map(|p| p.pid());
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     let deadline = lock(&state).egress_request_deadline;
@@ -3047,6 +3054,17 @@ pub fn parse_operator_line(line: &str) -> Result<(u32, OperatorRequest), serde_j
     Ok((protocol, req))
 }
 
+/// Verifies that `peer_pid` is not the relay itself, any active agent, or a descendant of one.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn check_not_agent_descendant(state: &SharedRelay, peer_pid: u32) -> Result<(), String> {
+    let st = lock(state);
+    let blocked = match st.blocked_pids.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    peer_auth::verify_not_agent_descendant(peer_pid, &blocked, peer_auth::parent_pid)
+}
+
 /// One `operator.sock` request from a peer identified at connect time.
 pub async fn handle_operator_request(
     state: &SharedRelay,
@@ -3056,11 +3074,18 @@ pub async fn handle_operator_request(
 ) -> OperatorResponse {
     match req {
         // A start is a grant: gated by the same exact-executable check as Approve, so only
-        // the herdr-app GUI may start a session. Off macOS no peer can be identified, so
+        // the herdr-app GUI may start a session. Off macOS/Linux no peer can be identified, so
         // every start is refused, as every approval is.
         req @ OperatorRequest::SessionNew { .. } => {
             let policy = lock(state).approver_policy.clone();
             if let Err(reason) = identity.and_then(|p| peer_auth::decide_starter(&p, &policy)) {
+                crate::relay_log!(
+                    "[astrolabe-relay] session_new refused. PeerPid: {peer}, Reason: {reason}"
+                );
+                return refusal(ErrorCode::NotAllowed, reason);
+            }
+            #[cfg(target_os = "linux")]
+            if let Err(reason) = check_not_agent_descendant(state, peer) {
                 crate::relay_log!(
                     "[astrolabe-relay] session_new refused. PeerPid: {peer}, Reason: {reason}"
                 );
@@ -3088,16 +3113,7 @@ pub async fn handle_operator_request(
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
-                let auth_err = {
-                    let st = lock(state);
-                    let blocked = match st.blocked_pids.lock() {
-                        Ok(g) => g,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    peer_auth::verify_not_agent_descendant(peer, &blocked, peer_auth::parent_pid)
-                        .err()
-                };
-                if let Some(reason) = auth_err {
+                if let Err(reason) = check_not_agent_descendant(state, peer) {
                     crate::relay_log!(
                         "[astrolabe-relay] operator request refused. PeerPid: {peer}, Reason: {reason}"
                     );
@@ -3137,6 +3153,11 @@ async fn resolve_by_operator(
             return refusal(ErrorCode::NotAllowed, reason);
         }
     };
+    #[cfg(target_os = "linux")]
+    if let Err(reason) = check_not_agent_descendant(state, peer.pid) {
+        crate::relay_log!("[astrolabe-relay] {verb} refused. ApprovalId: {id_log}, Reason: {reason}");
+        return refusal(ErrorCode::NotAllowed, reason);
+    }
     // A Deny's reason, checked here and refused under the lock below (before the claim), so
     // a bad one leaves the item pending.
     let reason = astrolabe_protocol::deny_reason(reason.as_deref());

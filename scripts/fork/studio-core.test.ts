@@ -5,7 +5,9 @@ import { readFile } from "node:fs/promises";
 
 const file = new URL("../../defaults/mods/astrolabe-studio/core-board.js", import.meta.url);
 const C = await import(file.href);
-const { cases } = JSON.parse(await readFile(new URL("studio-core-cases.json", import.meta.url), "utf8"));
+const W = await import(new URL("../../defaults/mods/astrolabe-studio/core-wires.js", import.meta.url).href);
+const T = await import(new URL("../../defaults/mods/astrolabe-studio/core-tidy.js", import.meta.url).href);
+const { cases, wires, size, tidy } = JSON.parse(await readFile(new URL("studio-core-cases.json", import.meta.url), "utf8"));
 
 const boardOf = (b: any) => ({
   nodes: b.nodes.map((n: any) => ({ kind: "step", label: n.id, state: "idle", ...n })),
@@ -33,8 +35,19 @@ for (const c of cases) test(`core: ${c.name}`, () => {
   expect(JSON.stringify(board)).toBe(was); // never changed in place
 });
 
-test("core: it stands alone, in the form the page's build can turn into a plain script", async () => {
-  const source = await readFile(file, "utf8");
+for (const c of tidy) test(`core: tidy, ${c.name}`, () => {
+  const { way, w, h, spots } = T.planTidy(c.nodes, c.links, c.view, c.size);
+  expect({ way, w, h, spots: Object.fromEntries(spots) }).toEqual(c.gives);
+});
+
+const tenth = (v: any): any => (typeof v === "number" ? Math.round(v * 10) / 10 + 0 : Array.isArray(v) ? v.map(tenth) : v);
+for (const c of wires) test(`core: wires ${c.name}`, () => {
+  const ways = W.routeWires(c.links, new Map(Object.entries(c.places)), size);
+  expect(Object.fromEntries([...ways].map(([id, w]: any) => [id, { steps: tenth(w.steps), mid: tenth(w.mid), axis: w.axis, words: tenth([w.words.x, w.words.y, w.words.anchor]) }]))).toEqual(c.gives);
+});
+
+for (const name of ["core-board.js", "core-wires.js", "core-tidy.js"]) test(`core: ${name} stands alone, in the form the page's build can turn into a plain script`, async () => {
+  const source = await readFile(new URL(name, file), "utf8");
   expect(source).not.toMatch(/^\s*import\b/m);
   expect(source.match(/^export /gm)!.length).toBe(source.match(/^export (const|function) \w+/gm)!.length);
   expect(source.toLowerCase()).not.toContain("</script");

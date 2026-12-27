@@ -64,6 +64,8 @@ pub(super) struct ForkBrowser {
     modal_open: bool,
     /// FORK(text-menu): the slot of the terminal view whose menu opened last.
     pub(super) pressed_terminal: Option<String>,
+    /// FORK(row-picks): what `agent.dismiss` last put away on each terminal, for its `undo`.
+    pub(super) dismissals: HashMap<String, fork_attention::Dismissed>,
     /// Inline `Cmd+F` browser find-bar state.
     find_state: FindBarState,
     /// Shared GPUI input state for the inline `Cmd+F` browser find bar.
@@ -83,6 +85,7 @@ pub(super) struct ForkBrowser {
 impl ForkBrowser {
     pub(super) fn new() -> Self {
         Self {
+            dismissals: HashMap::new(),
             browsers: crate::browser::Browsers::new(),
             layout_page: None,
             control_focus: None,
@@ -205,7 +208,7 @@ fn head_rows(terminal_menu: Option<&str>, content: Option<&Content>) -> bool {
 
 /// Pane mods that draw the two header rows themselves (`toolbar.js` in each), so
 /// on the astrolabe layout they get no header over them.
-const OWN_HEAD: [&str; 4] = ["astrolabe-doc", "astrolabe-diff", "astrolabe-queue", "astrolabe-folio"];
+const OWN_HEAD: [&str; 7] = ["astrolabe-doc", "astrolabe-diff", "astrolabe-queue", "astrolabe-folio", "astrolabe-timeline", "astrolabe-range", "astrolabe-xray"];
 
 /// Whether a pane holding `content` is one of those on a layout with `terminal_menu`.
 fn own_head(terminal_menu: Option<&str>, content: Option<&Content>) -> bool {
@@ -1661,9 +1664,9 @@ impl AppWindow {
     }
 
     /// Whether the pane's mod draws the header itself: the window then draws none.
-    /// A zoomed pane keeps the window's, which says so and ends the zoom.
+    /// Also while the pane fills its tab: the fill button (`fork_fill`) says so and ends that.
     pub(super) fn fork_own_head(&self, content: Option<&Content>) -> bool {
-        own_head(self.chrome.terminal_menu.as_deref(), content) && self.model.active_tab().is_none_or(|t| t.zoomed.is_none())
+        own_head(self.chrome.terminal_menu.as_deref(), content)
     }
 
     /// The height of a pane's header: room for both rows of a browser pane's.
@@ -1745,7 +1748,8 @@ impl AppWindow {
                 .flex_none()
                 .h(settings::z(CHROMELESS_HEADER))
                 .w_full()
-                .px(settings::z(10.0))
+                .pl(settings::z(10.0))
+                .pr(settings::z(self.fork_fill_room(&n.id, 10.0)))
                 .flex()
                 .flex_row()
                 .items_center()

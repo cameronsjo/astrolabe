@@ -77,11 +77,43 @@ export function terminalTabs(spaces, panes, terminals, held) {
     if (!t || t.state === "exited" || t.program?.agent === true) continue;
     const cwd = p.cwd || t.foreground?.cwd || t.cwd || "";
     if (!byTab.has(p.tab)) byTab.set(p.tab, []);
-    byTab.get(p.tab).push({ t, cwd });
+    byTab.get(p.tab).push({ t, cwd, pane: p.pane });
   }
   return (spaces ?? []).flatMap((space) => (space.tabs ?? [])
     .filter((tab) => byTab.has(tab.id) && !held(tab.id))
     .map((tab) => ({ tab, space, shown: space.active === true && tab.active === true, terminals: byTab.get(tab.id) })));
+}
+
+// Which terminals sit under which agent: agent address -> [{ row, at }], `at` the one terminal of a row
+// that shares the agent's tab, null for a tab of its own. own: terminalTabs with no agent in them, each
+// under the agent that opened it. shared: terminalTabs with agents, each terminal under the agent that
+// opened it when that is in the tab, else under the tab's first. rows: the agents that have a row; a helper
+// hands its terminals up to the nearest one. agentsIn(tab): the tab's agents. parentOf(address).
+export function underAgents(own, shared, { rows, parentOf, agentsIn }) {
+  const climb = (address) => {
+    for (let i = 0, a = address; a && i < 32; i++, a = parentOf(a)) if (rows.has(a)) return a;
+    return null;
+  };
+  const under = new Map();
+  const put = (agent, item) => {
+    if (agent) under.set(agent, [...(under.get(agent) ?? []), item]);
+  };
+  for (const row of own) put(row.terminals.map((x) => climb(parentOf(x.t.address))).find(Boolean) ?? null, { row, at: null });
+  for (const row of shared) {
+    const hosts = agentsIn(row.tab.id).map(climb).filter(Boolean);
+    row.terminals.forEach((x, at) => {
+      const opener = climb(parentOf(x.t.address));
+      put(hosts.includes(opener) ? opener : hosts[0] ?? null, { row, at });
+    });
+  }
+  return under;
+}
+
+// The agents whose terminals are folded, once `address` folds or opens. Those whose terminal is gone (`live`:
+// every terminal by address, a crashed agent's too) drop out; another machine's stay, as it can be away for now.
+export function foldTerms(folded, address, fold, live) {
+  const next = new Set([...folded].filter((x) => x !== address && (x.includes("/") || live.has(x))));
+  return fold ? next.add(address) : next;
 }
 
 // How long each terminal has been at what it does now. The core keeps no times, so the sidebar notes
@@ -146,9 +178,10 @@ export class Clocks {
   }
 }
 
-// A row's words: { title, detail, tip }. The tab's own name leads when someone gave it one that says
-// something; else what runs, or the folder of a shell at its prompt. `opener`: the agent that opened it.
-export function rowWords(row, looks, { home = "", opener = null, now = 0, duration, kept = false } = {}) {
+// A row's words: { title, detail, tip, age }, `age` the short one a row under its agent shows ("2h", "idle 3h"). The tab's own name leads when someone gave it one that says
+// something; else what runs, or the folder of a shell at its prompt. `opener`: the agent that opened it;
+// `ended`: that agent's name when it is gone.
+export function rowWords(row, looks, { home = "", opener = null, ended = null, now = 0, duration, kept = false } = {}) {
   const { tab, space, terminals } = row;
   // Of several terminals the row speaks for one that runs something, else for the first.
   const at = Math.max(0, looks.findIndex((l) => l.runs !== null));
@@ -158,6 +191,6 @@ export function rowWords(row, looks, { home = "", opener = null, now = 0, durati
   const own = tab.named === true && name && !/^\d+$/.test(name) && (kept || !HARNESS.has(name.toLowerCase())) && name !== terminals[at].t.program?.name ? name : "";
   const more = terminals.length - 1;
   const age = since ? `${runs === null ? "idle" : "running"} ${duration(now - since)}` : runs === null ? "" : "running";
-  const detail = [plain(space.name), plain(space.machine), own && own !== does ? does : "", more ? `+${more} more` : "", opener ? `opened by ${plain(opener, 40)}` : "", age].filter(Boolean).join(" · ");
-  return { title: own || does, detail, tip: [own || does, detail, runs === null ? "" : folderText(terminals[at].cwd, space.machine ? "" : home)].filter(Boolean).join(" · ") };
+  const detail = [plain(space.name), plain(space.machine), own && own !== does ? does : "", more ? `+${more} more` : "", opener ? `opened by ${plain(opener, 40)}` : "", age, ended ? `${plain(ended, 40)} ended` : ""].filter(Boolean).join(" · ");
+  return { title: own || does, detail, tip: [own || does, detail, runs === null ? "" : folderText(terminals[at].cwd, space.machine ? "" : home)].filter(Boolean).join(" · "), age: runs === null || !since ? age : duration(now - since) };
 }

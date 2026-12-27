@@ -1,10 +1,11 @@
-//! Host-injected stdio JSON-RPC 2.0 MCP servers (`astrolabe-ctl mcp --role <folio|panes>`).
+//! Host-injected stdio JSON-RPC 2.0 MCP servers (`astrolabe-ctl mcp --role <folio|panes|desk>`).
 //!
-//! Keeping both roles inside `astrolabe-ctl` keeps `Astrolabe.app/Contents/Helpers` strictly to
-//! the three signed helper binaries (`astrolabe-relay`, `astrolabe-ctl`, `astrolabe-hook`).
-//! Neither role connects to `operator.sock` or exposes approval/shell-launch operations.
+//! Keeping all built-in roles inside `astrolabe-ctl` keeps `Astrolabe.app/Contents/Helpers`
+//! strictly to the three signed helper binaries (`astrolabe-relay`, `astrolabe-ctl`,
+//! `astrolabe-hook`). None of these roles connects to `operator.sock` or exposes approval or
+//! shell-launch operations.
 
-use astrolabe_protocol::{LOCAL_NODE_ID, is_valid_node_id};
+use astrolabe_protocol::{LOCAL_NODE_ID, StudyProfile, is_valid_node_id};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
@@ -18,19 +19,19 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const MCP_USAGE: &str = "usage: astrolabe-ctl mcp --role <folio|panes>";
+const MCP_USAGE: &str = "usage: astrolabe-ctl mcp --role <folio|panes|desk>";
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const MAX_HEADERS: usize = 64;
 const MAX_BODY_BYTES: usize = 512 * 1024;
-const MAX_RECORD_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_RECORD_BYTES: usize = 64 * 1024;
 const MAX_INDEX_BYTES: usize = 2 * 1024 * 1024;
-const MAX_INDEX_ITEMS: usize = 200;
+pub(crate) const MAX_INDEX_ITEMS: usize = 200;
 /// What `folio_list` returns without a `limit`: the newest few, so a call lands in an agent's
 /// context small. `total` and `truncated` tell it when to ask for more.
-const DEFAULT_LIST_ITEMS: usize = 20;
-const MAX_TITLE_CHARS: usize = 200;
+pub(crate) const DEFAULT_LIST_ITEMS: usize = 20;
+pub(crate) const MAX_TITLE_CHARS: usize = 200;
 const MAX_SUMMARY_CHARS: usize = 500;
-const MAX_ROOM_BYTES: usize = 128;
+pub(crate) const MAX_ROOM_BYTES: usize = 128;
 const MAX_ID_LEN: usize = 64;
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26"];
@@ -44,6 +45,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 pub enum McpRole {
     Folio,
     Panes,
+    Desk,
 }
 
 impl McpRole {
@@ -51,6 +53,7 @@ impl McpRole {
         match self {
             Self::Folio => "study-folio",
             Self::Panes => "study-panes",
+            Self::Desk => "study-desk",
         }
     }
 }
@@ -88,6 +91,7 @@ pub fn parse_role(args: &[String]) -> Result<McpRole, String> {
     match role {
         Some("folio") => Ok(McpRole::Folio),
         Some("panes") => Ok(McpRole::Panes),
+        Some("desk") => Ok(McpRole::Desk),
         _ => Err(MCP_USAGE.into()),
     }
 }
@@ -163,14 +167,14 @@ fn default_app_home() -> Option<PathBuf> {
     Some(home.join(".config/astrolabe"))
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
 
-fn is_valid_id(id: &str) -> bool {
+pub(crate) fn is_valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_ID_LEN
         && id.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
@@ -179,7 +183,7 @@ fn is_valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
@@ -200,7 +204,7 @@ fn is_invisible(c: char) -> bool {
         )
 }
 
-fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
+pub(crate) fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
     let mut out = String::new();
     let mut count = 0usize;
     let mut prev_space = true;
@@ -270,18 +274,21 @@ fn ensure_private_dir(path: &Path, strict_0700: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn check_existing_private_folio_dir(state_dir: &Path) -> Result<Option<PathBuf>, String> {
-    let dir = folio_dir(state_dir);
+pub(crate) fn check_existing_private_subdir(
+    state_dir: &Path,
+    subdir: &str,
+) -> Result<Option<PathBuf>, String> {
+    let dir = state_dir.join(subdir);
     match fs::symlink_metadata(&dir) {
-        Ok(_) => check_private_folio_dir(state_dir).map(Some),
+        Ok(_) => check_private_subdir(state_dir, subdir).map(Some),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("cannot inspect {}: {e}", dir.display())),
     }
 }
 
-fn check_private_folio_dir(state_dir: &Path) -> Result<PathBuf, String> {
+pub(crate) fn check_private_subdir(state_dir: &Path, subdir: &str) -> Result<PathBuf, String> {
     let uid = euid();
-    let dir = folio_dir(state_dir);
+    let dir = state_dir.join(subdir);
     for leaf in [state_dir, dir.as_path()] {
         let meta = fs::symlink_metadata(leaf)
             .map_err(|e| format!("cannot inspect {}: {e}", leaf.display()))?;
@@ -335,18 +342,26 @@ fn check_private_folio_dir(state_dir: &Path) -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
-fn folio_dir(state_dir: &Path) -> PathBuf {
-    state_dir.join("folio")
+pub(crate) fn ensure_private_subdir(state_dir: &Path, subdir: &str) -> Result<PathBuf, String> {
+    ensure_private_dir(state_dir, false)?;
+    let dir = state_dir.join(subdir);
+    ensure_private_dir(&dir, true)?;
+    check_private_subdir(state_dir, subdir)
+}
+
+fn check_existing_private_folio_dir(state_dir: &Path) -> Result<Option<PathBuf>, String> {
+    check_existing_private_subdir(state_dir, "folio")
+}
+
+fn check_private_folio_dir(state_dir: &Path) -> Result<PathBuf, String> {
+    check_private_subdir(state_dir, "folio")
 }
 
 fn ensure_folio_dir(state_dir: &Path) -> Result<PathBuf, String> {
-    ensure_private_dir(state_dir, false)?;
-    let dir = folio_dir(state_dir);
-    ensure_private_dir(&dir, true)?;
-    check_private_folio_dir(state_dir)
+    ensure_private_subdir(state_dir, "folio")
 }
 
-fn open_private_regular_read(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn open_private_regular_read(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, String> {
     let mut opts = OpenOptions::new();
     opts.read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
@@ -413,7 +428,7 @@ fn open_private_regular_read(path: &Path, max_bytes: usize) -> Result<Option<Vec
     Ok(Some(buf))
 }
 
-fn write_atomic_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+pub(crate) fn write_atomic_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     let target = dir.join(name);
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = dir.join(format!(".tmp-{}-{seq}-{name}", std::process::id()));
@@ -486,6 +501,21 @@ fn write_index_items(dir: &Path, mut items: Vec<Value>) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn validate_node_id_for_profile(
+    node_id: &str,
+    profile: StudyProfile,
+) -> Result<(), String> {
+    if !is_valid_node_id(node_id) {
+        return Err("node_id must be 1-64 ASCII letters, digits, '.', '_' or '-'".into());
+    }
+    if !profile.allows_node_id(node_id) {
+        return Err(format!(
+            "non-local node_id {node_id:?} is refused under work profile"
+        ));
+    }
+    Ok(())
+}
+
 fn call_folio_publish(state_dir: &Path, args: &Value) -> Result<Value, String> {
     let raw_title = args
         .get("title")
@@ -547,9 +577,7 @@ fn call_folio_publish(state_dir: &Path, args: &Value) -> Result<Value, String> {
         None | Some(Value::Null) => LOCAL_NODE_ID.to_owned(),
         Some(v) => {
             let s = v.as_str().ok_or("node_id must be a string")?;
-            if !is_valid_node_id(s) {
-                return Err("node_id must be 1-64 ASCII letters, digits, '.', '_' or '-'".into());
-            }
+            validate_node_id_for_profile(s, StudyProfile::from_env_or_compiled())?;
             s.to_owned()
         }
     };
@@ -1000,6 +1028,7 @@ fn tool_definitions(role: McpRole) -> Value {
                 }
             }
         ]),
+        McpRole::Desk => crate::desk::desk_tool_definitions(),
     }
 }
 
@@ -1088,6 +1117,18 @@ fn handle_request(
                 (McpRole::Panes, "panes_focus") => call_panes_focus(app_home, args_obj),
                 (McpRole::Panes, "panes_open_folio") => {
                     call_panes_open_folio(state_dir, app_home, args_obj)
+                }
+                (McpRole::Desk, "desk_list_pending") => {
+                    crate::desk::call_desk_list_pending(state_dir, args_obj)
+                }
+                (McpRole::Desk, "desk_request_decision") => {
+                    crate::desk::call_desk_request_decision(state_dir, args_obj)
+                }
+                (McpRole::Desk, "desk_post_slate") => {
+                    crate::desk::call_desk_post_slate(state_dir, args_obj)
+                }
+                (McpRole::Desk, "desk_propose_rule") => {
+                    crate::desk::call_desk_propose_rule(state_dir, args_obj)
                 }
                 _ => {
                     return Some(json!({
@@ -1667,5 +1708,18 @@ mod tests {
         let mut reader2 = BufReader::new(Cursor::new(flood.into_bytes()));
         let mut framing2 = Framing::Unknown;
         assert!(read_next_message(&mut reader2, &mut framing2).unwrap_err().contains("too many headers"));
+    }
+
+    #[test]
+    fn validate_node_id_enforces_study_profile() {
+        assert!(validate_node_id_for_profile("local", StudyProfile::Home).is_ok());
+        assert!(validate_node_id_for_profile("compute-east", StudyProfile::Home).is_ok());
+        assert!(validate_node_id_for_profile("local", StudyProfile::Work).is_ok());
+        assert!(
+            validate_node_id_for_profile("compute-east", StudyProfile::Work)
+                .unwrap_err()
+                .contains("work profile")
+        );
+        assert!(validate_node_id_for_profile("../bad", StudyProfile::Home).is_err());
     }
 }

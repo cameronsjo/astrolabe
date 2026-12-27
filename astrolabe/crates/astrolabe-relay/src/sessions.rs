@@ -931,8 +931,8 @@ mod tests {
         for forget in [
             |m: &mut SessionManager| m.forget_ask("cc-1"),
             |m: &mut SessionManager| m.pick_settings("cc-1", SessionSettings { permission_mode: Some("manual".into()), ..SessionSettings::default() }),
-            |m: &mut SessionManager| drop(m.observe("cc-1", Observed::Gone)),
-            |m: &mut SessionManager| drop(m.observe("cc-1", Observed::Spawning)),
+            |m: &mut SessionManager| { m.observe("cc-1", Observed::Gone); },
+            |m: &mut SessionManager| { m.observe("cc-1", Observed::Spawning); },
         ] {
             m.ask_mode("cc-1", "auto");
             forget(&mut m);

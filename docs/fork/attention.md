@@ -27,6 +27,8 @@ Some errors can't be fixed in the agent: a usage limit that resets in two days, 
 
 Either way the turn is marked seen and no Done alert fires. The row changes when herdr-core echoes the labels; a failed write opens an error toast. The command answers ok before the write lands, so a script learns of a failure only from the log. The turn is core's counter, which goes up when the agent stops working, so an error after the agent worked again counts as new.
 
+`terminal` can name several, with commas between, which Home uses for several picked rows. `agent.dismiss {terminal, undo: true}` writes the labels back as they were, while the agent is still in that turn; the app remembers the last dismissal of each terminal until it quits.
+
 ## Stalls
 
 An agent can stay `working` forever when its integration misses the end of a turn. Turn on the stall check in `<app home>/fork.json` (the app home is `~/.config/herdr-app` by default):

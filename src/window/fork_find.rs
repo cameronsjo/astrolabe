@@ -49,12 +49,13 @@ impl AppWindow {
         self.finder(self.copies.get(&self.stop_target(window, cx)?)?)
     }
 
-    /// What finds words in a pane: its mod has the shared file that does, or it is a Chat.
+    /// What finds words in a pane: its mod has the shared file that does, or the one that filters its list, or it is a Chat.
     fn finder(&self, copy: &Copy) -> Option<Finder> {
         if copy.inst.name == "astrolabe-session" {
             return Some(Finder::Chat(copy.inst.props.get("session")?.as_str()?.trim().to_owned()));
         }
-        self.view_mod(&copy.inst.name)?.dir.join("find.js").is_file().then_some(Finder::Mod(copy.id))
+        let dir = &self.view_mod(&copy.inst.name)?.dir;
+        ["find.js", "rowfilter.js"].iter().any(|file| dir.join(file).is_file()).then_some(Finder::Mod(copy.id))
     }
 
     /// "Find…" for the text menu, when the mod copy pressed has Find.

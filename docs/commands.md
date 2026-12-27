@@ -123,12 +123,13 @@ Move every tab of a space (default: the shown one) to the end of another space o
 
 ## `tab.arrange`
 
-Arrange a tab's panes. Puts every pane of a tab (the shown one if no id) in one row of equal widths, in their current order. `how` is "side-by-side". Refused for a tab with a stacked group; the zoom is cleared; focus and pane ids stay.
+Arrange a tab's panes. Puts every pane of a tab (the shown one if no id) in one row of equal widths, in their current order. `how` is "side-by-side". Refused for a tab with a stacked group; the zoom is cleared; focus and pane ids stay. With `from`, another tab's id, that tab joins this one instead: its panes go to the right of this tab's, both keep their shape, and its terminals keep running. `how` "apart" with the same `from` undoes that, for the last 40 joins, until the app restarts.
 
 | Argument | Required |
 |---|---|
 | `id` | no |
 | `how` | yes |
+| `from` | no |
 
 ## `session.flip`
 
@@ -750,7 +751,7 @@ Paste into the focused terminal (copied files as if dropped; an image alone as t
 
 ## `terminal.put_path`
 
-Type a file's path at the prompt of the terminal a pane shows, quoted for its shell, without Enter, and focus it. `on` is the path's machine, null for this one, and must be the terminal's. Refused on the control socket.
+Type a file's path, or a list of them, at the prompt of the terminal a pane shows, quoted for its shell, without Enter, and focus it; in a Chat pane, as mentions in its message. `on` is the path's machine, null for this one, and must be the terminal's. Refused on the control socket.
 
 | Argument | Required |
 |---|---|
@@ -791,11 +792,12 @@ Close the person's tabs together, after a dialog of a mod's own asked them: `ids
 
 ## `agent.dismiss`
 
-Put away an agent's error, or the note that it stopped waiting on you, so it leaves Needs you for Idle; an error in a later turn needs you again. Approvals and questions are answered in the agent.
+Put away an agent's error, or the note that it stopped waiting on you, so it leaves Needs you for Idle; an error in a later turn needs you again. `terminal` may name several, with commas between. `undo` brings back what was put away last, while the agent is still in that turn. Approvals and questions are answered in the agent.
 
 | Argument | Required |
 |---|---|
 | `terminal` | yes |
+| `undo` | no |
 
 ## `agent.focus`
 

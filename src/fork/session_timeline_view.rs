@@ -316,12 +316,11 @@ impl Render for AsksSince {
 }
 
 fn since_words(n: usize, at: i64) -> String {
-    let things = if n == 1 { "thing" } else { "things" };
     match (n, at) {
         (0, 0) => "Nothing asked yet".to_owned(),
         (0, _) => "Nothing asked since".to_owned(),
-        (_, 0) => format!("{n} {things} asked so far"),
-        _ => format!("{n} more {things} asked since"),
+        (_, 0) => format!("{n} asked so far"),
+        _ => format!("{n} more asked since"),
     }
 }
 
@@ -1184,9 +1183,9 @@ mod tests {
         assert_eq!(asks_after(&t, 1_000), 1);
         assert_eq!(asks_after(&t, 0), 3);
         assert_eq!(since_words(0, 5), "Nothing asked since");
-        assert_eq!(since_words(1, 5), "1 more thing asked since");
-        assert_eq!(since_words(6, 5), "6 more things asked since");
-        assert_eq!(since_words(3, 0), "3 things asked so far");
+        assert_eq!(since_words(1, 5), "1 more asked since");
+        assert_eq!(since_words(6, 5), "6 more asked since");
+        assert_eq!(since_words(3, 0), "3 asked so far");
         assert_eq!(since_words(0, 0), "Nothing asked yet");
     }
 
