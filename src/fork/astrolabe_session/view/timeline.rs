@@ -37,7 +37,8 @@ impl SessionView {
             }
             TimelineRow::ToolCall { row_key, block_index } => self.render_tool_call_block(ix, &row_key, block_index, cx),
             TimelineRow::Approval { block_index, .. } => self.render_approval_block(block_index),
-            TimelineRow::SystemNotice { block_index, .. } => self.render_system_notice(block_index),
+            TimelineRow::SystemNotice { row_key, block_index } => self.render_system_notice(ix, &row_key, block_index, cx),
+            TimelineRow::Hooks { row_key, first, end } => self.render_hooks(ix, &row_key, first..end, cx),
             TimelineRow::TurnEnd { block_index, .. } => self.render_turn_end(block_index),
         }
     }
@@ -270,38 +271,6 @@ impl SessionView {
             .child(div().text_size(tokens::text::META).text_color(color).child(SharedString::from(turn_end_text(*duration_ms, *is_error))))
             .into_any_element()
     }
-
-    pub(super) fn render_system_notice(&self, block_index: usize) -> AnyElement {
-        let Some(block) = self.store.blocks.get(block_index) else {
-            return div().into_any_element();
-        };
-        let BlockKind::SystemNotice { subtype, message, detail } = &block.kind else {
-            return div().into_any_element();
-        };
-        let dim = crate::settings::color("dim");
-        let blocked = crate::settings::color("blocked");
-        let border = crate::settings::color("border");
-        let is_err = subtype.contains("error") || subtype.contains("rate_limit");
-        let text = if let Some(d) = detail {
-            format!("[{subtype}] {message} — {d}")
-        } else if !subtype.is_empty() {
-            format!("[{subtype}] {message}")
-        } else {
-            message.clone()
-        };
-        div()
-            .w_full()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(tokens::radius::CONTROL)
-            .border_1()
-            .border_color(if is_err { blocked } else { border })
-            .text_size(tokens::text::META)
-            .text_color(if is_err { blocked } else { dim })
-            .child(SharedString::from(text))
-            .into_any_element()
-    }
-
 }
 
 /// "Done in 1m 12s"; "Stopped with an error after 4s"; no time when the relay sent none.

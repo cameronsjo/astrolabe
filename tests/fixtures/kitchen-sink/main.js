@@ -335,6 +335,7 @@ export default class KitchenSink extends View {
     this.editor.mark_lines([[1, 1], [1, 0]], "#d79aa3");
     this.editor.find("a", 1);
     this.editor.find("");
+    if (this.editor.scroll_y() > 0) this.editor.scroll_y(0);
     this.editor.set_selected_range({ start: 0, end: 0 });
     this.editor.selected_range();
     this.editor.replace("// ");

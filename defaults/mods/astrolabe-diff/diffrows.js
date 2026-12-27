@@ -4,9 +4,11 @@
 import { div } from "gpui-kit";
 import { ScrollHandle, VirtualListScrollHandle } from "gpui-base";
 import { run } from "herdr";
-import { githubUrl } from "./review.js";
+import { githubUrl, visible } from "./review.js";
 import { Find, WIDE } from "./find.js";
-import { LINE, copy, item, open, rows } from "./rowkeys.js";
+import { Filter } from "./rowfilter.js";
+import { LINE, copy, copyPaths, item, open, rows } from "./rowkeys.js";
+import { note, places } from "./rowplaces.js"; // FORK(row-picks)
 
 const FILE = "file:";
 const PR = "pr";
@@ -34,7 +36,17 @@ const fileItems = (view, path) => [
   LINE,
   copy("Copy path", path, { exact: true }),
   copy("Copy full path", full(view, path), { long: true, exact: true }),
+  ...(named(path) ? places(view, [full(view, path)]) : []),
 ];
+
+// FORK(row-picks): the items of several files.
+const manyItems = (view, paths) => [
+  copyPaths(`Copy ${paths.length} paths`, paths),
+  copyPaths(`Copy ${paths.length} full paths`, paths.map((path) => full(view, path)), { long: true }),
+  ...places(view, paths.map((path) => full(view, path))),
+];
+// A header stands where git's text named no path.
+const named = (path) => !path.startsWith("diff --git ");
 
 const prItems = (view) => {
   const url = githubUrl(view.pr?.url);
@@ -43,15 +55,23 @@ const prItems = (view) => {
 
 // The pane's top row, which names the pull request on review. A click on it leaves the keys on their line.
 export const prRow = (view, t, el) => el.relative().on_mouse_down("right", (_e, cx) => view.list.press(PR, cx)).children(view.list.mark(t, PR, null));
-export const fileRow = (view, t, path, el) => view.list.row(t, FILE + path, el, { keys: false });
+// FORK(drag-files): dragged, it is the path here, whatever version the pane shows.
+export const fileRow = (view, t, path, el) => view.list.row(t, FILE + path, !named(path) ? el : view.list.drag(FILE + path, el, (id) => full(view, id.slice(FILE.length)), view.on ?? null), { keys: false });
+
+export const filePicked = (view, path) => view.list.picked.has(FILE + path);
+export const fileClick = (view, path, go) => view.list.click(FILE + path, go);
 
 // In init(): the rows, and what hears their keys.
 export function diffKeys(view, cx) {
   view.lineScroll = VirtualListScrollHandle.new();
   view.list = rows(cx, (id) => (id === PR ? prItems(view) : id.startsWith(FILE) ? fileItems(view, id.slice(FILE.length)) : lineItems(view, id)),
-    { moved: (id) => view.lineScroll.scroll_to_item(Number(id.split(":")[1]), "center") });
+    { group: (ids) => manyItems(view, ids.map((id) => id.slice(FILE.length))), kin: (id) => (id.startsWith(FILE) && named(id.slice(FILE.length)) ? FILE : null), focus: () => view.handle.focus(),
+      moved: (id, place) => (id.startsWith(FILE) ? view.fileScroll.scroll_to_item(place) : view.lineScroll.scroll_to_item(Number(id.split(":")[1]), "center")) });
+  // FORK(filter): over the files. ⌘F finds words in the open one, so here it is typing alone that filters.
+  view.fileScroll = ScrollHandle.new();
+  view.filter = new Filter({ mod: "astrolabe-diff", list: view.list, can: () => view.files.length > 0, top: () => view.fileScroll.scroll_to_item(0), finds: () => false, back: () => view.handle.focus() });
   view.find = findLines(view);
-  return (text, cx) => view.find.hear(text, cx) || view.list.hear(text, cx);
+  return (text, cx) => view.filter.hear(text, cx) || view.find.hear(text, cx) || view.list.hear(text, cx);
 }
 
 // FORK(find): in the open file's lines, as they are drawn.
@@ -86,9 +106,21 @@ export function sideways(view, el, wide, left) {
     .when(Boolean(at), (e) => e.child(div().absolute().top(0).left(Math.max(0, left(at) - 60)).w(440).h(1)));
 }
 
-// In every render, first: the lines the keys go over are the ones a note can be on.
+// In every render, first: the lines the keys go over are the ones a note can be on, or, while the files are filtered, those files.
 export function startRows(view) {
-  view.list.start(`${view.on ?? ""} ${view.root ?? ""} ${view.rowsGen ?? 0}`);
+  const { filter } = view, place = `${view.on ?? ""} ${view.root ?? ""}`;
+  filter.keep(place);
+  note(view);
+  view.shownFiles = filter.words ? view.files.filter((f) => filter.has(visible(f.path))) : view.files;
+  // The files stay the same rows when another one opens or the pane reads again; the lines don't.
+  view.list.start(`${place} ${view.targetKey()} ${view.rangeKey()}${filter.words ? " files" : ""}`);
+  if (view.lineIds && view.lineIds.gen !== view.rowsGen) view.list.gone((id) => id !== PR && !id.startsWith(FILE));
   if (!view.lineIds || view.lineIds.gen !== view.rowsGen) view.lineIds = { gen: view.rowsGen, ids: view.rows.flatMap((row, i) => (row.number === undefined ? [] : [`${view.rowsGen}:${i}`])) };
+  if (filter.words) {
+    const ids = view.shownFiles.map((f) => FILE + f.path);
+    filter.settle(ids);
+    view.list.hold(view.list.at?.startsWith(`${view.rowsGen}:`) ? view.lineIds.ids : ids); // a line pressed since has the keys
+    return;
+  }
   view.list.hold(view.lineIds.ids);
 }

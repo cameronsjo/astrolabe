@@ -754,6 +754,11 @@ setup tab.close
 setup tab.new "{\"mod\":\"files\",\"props\":{\"bare\":true,\"folder\":\"$beta\"}}"
 sleep 2
 step astrolabe-dark-files - click 330 260                                         # FORK(files-look): config.js, its changed lines marked
+"$sandbox" type "re" >/dev/null 2>&1 || true                                     # FORK(filter): over the tree, under this look alone
+step astrolabe-dark-files-filter - key Down
+for keys in Escape Down "Down Shift_L"; do "$sandbox" key $keys >/dev/null 2>&1 || true; done  # shellcheck disable=SC2086
+step astrolabe-dark-files-picks - key Return Control_L                           # FORK(row-picks): two rows, one menu
+"$sandbox" key Escape >/dev/null 2>&1 || true
 setup tab.close
 step astrolabe-dark-queue tab.new "{\"mod\":\"astrolabe-queue\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"  # FORK(astrolabe-queue): each task on its track
 setup tab.close
@@ -825,6 +830,19 @@ setup pane.close
 narrow narrow-folio "$(pane_mod astrolabe-folio)"
 step narrow-folio-open - click 1100 155                                          # the brief, in the shelf's place
 setup pane.close
+# FORK(drag-files): README.md pulled over a chat, seen while it is held and once it is let go.
+# Held keys and buttons need X, so not on a Mac.
+if [[ $is_macos != true ]]; then
+setup tab.new '{"mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'
+setup pane.split "$(pane_mod files)"
+sleep "$settle"
+"$sandbox" sequence '[["move",900,232,900,233],["press"],["move",900,233,520,400],["sleep",6],["lift"]]' >/dev/null 2>&1 &
+held=$!
+step files-drag-chat
+wait "$held" || { failed=$((failed + 1)); printf 'drag onto a chat\tfailed\t\n' >>"$out/steps.tsv"; }
+step files-drag-chat-dropped
+setup tab.close
+fi
 step astrolabe-dark-guide tab.new '{"mod":"astrolabe-guide"}'                       # FORK(astrolabe-actions): every shared part in every state
 appearance light
 setup app.theme '{"name":"astrolabe-light"}'
