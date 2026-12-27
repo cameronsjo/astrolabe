@@ -1,8 +1,8 @@
 // FORK(astrolabe-toolbar): the two rows at the top of a pane, the same in every one. The first says
 // what is open; the second holds how you see it on the left and what you can do on the right
 // (docs/fork/interactions.md, "Toolbars"). On the astrolabe layout these are the pane's header: the
-// app draws none of its own over them (OWN_HEAD in src/window/fork_browser.rs) and puts the grip at
-// the end of the first row, where headRow keeps room for it.
+// app draws none of its own over them (OWN_HEAD in src/window/fork_browser.rs) and puts the grip
+// and the button that fills the tab at the end of the first row, where headRow keeps room for them.
 // The Doc, Diff and Queue panes each hold the same bytes (astrolabe-parts.test.ts checks).
 
 import { div } from "gpui-kit";
@@ -10,8 +10,11 @@ import { h_flex } from "gpui-base";
 import { reach } from "./actions.js";
 import { TEXT, RADIUS, STATE, dim, dimMore, lift, liftText, sink } from "./tokens.js";
 
+/** The room the window's button and grip take at the end of the first row, px (src/window/fork_fill.rs). */
+const CORNER = 92;
+
 /** The first row, 36 px like the web pane's. Things in it center, but a topTab stands on its lower edge. */
-export const headRow = (t, id) => h_flex().id(id).h(36).flex_none().pl(8).pr(48).gap(4).items_center().bg(t.chrome ?? t.surface).text_size(TEXT.meta).font_medium();
+export const headRow = (t, id) => h_flex().id(id).h(36).flex_none().pl(8).pr(CORNER).gap(4).items_center().bg(t.chrome ?? t.surface).text_size(TEXT.meta).font_medium();
 
 /** The second row, 40 px, over a hairline. */
 export const toolRow = (t, id) => h_flex().id(id).h(40).flex_none().px(8).gap(8).items_center().border_b(1).border_color(t.border).text_size(TEXT.meta).font_medium();
