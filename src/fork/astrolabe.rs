@@ -546,6 +546,24 @@ pub struct StartSessionRequest {
     pub model: Option<String>,
     pub permission_mode: Option<String>,
     pub preset: Option<String>,
+    /// The folder the person just allowed chats in, as [`StartError::not_allowed`] named it.
+    pub allow_folder: Option<String>,
+}
+
+/// Why a start failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartError {
+    /// The reason, with the relay's hint when it sent one ([`split_hint`]).
+    pub text: String,
+    /// The relay only wants the person's word for this folder (`folder_not_allowed`): its
+    /// resolved path, to send back as `allow_folder` once they give it.
+    pub not_allowed: Option<String>,
+}
+
+impl From<String> for StartError {
+    fn from(text: String) -> Self {
+        Self { text, not_allowed: None }
+    }
 }
 
 /// Relay reply from a successful `session_new` request.
@@ -569,6 +587,8 @@ struct WireSessionNew<'a> {
     permission_mode: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     preset: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allow_folder: Option<&'a str>,
 }
 
 /// Validates a `StartSessionRequest` before it reaches `operator.sock`.
@@ -639,6 +659,7 @@ pub fn start_session_line(req: &StartSessionRequest) -> Result<String, String> {
         model: req.model.as_deref(),
         permission_mode: req.permission_mode.as_deref(),
         preset: req.preset.as_deref(),
+        allow_folder: req.allow_folder.as_deref(),
     };
     let mut line = serde_json::to_string(&wire).map_err(|e| e.to_string())?;
     line.push('\n');
@@ -646,14 +667,19 @@ pub fn start_session_line(req: &StartSessionRequest) -> Result<String, String> {
 }
 
 /// Parses the `OperatorResponse` JSON returned by `astrolabe-relay` for `session_new`.
-pub fn parse_start_response(reply: &Value) -> Result<StartedSession, String> {
+pub fn parse_start_response(reply: &Value) -> Result<StartedSession, StartError> {
     if reply.get("ok").and_then(Value::as_bool) != Some(true) {
         let msg = reply
             .get("error")
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("the Astrolabe relay refused session_new");
-        return Err(with_hint(msg.to_owned(), hint_of(reply)));
+        let not_allowed = (reply.get("code").and_then(Value::as_str) == Some("folder_not_allowed"))
+            .then(|| reply.get("data")?.get("folder")?.as_str())
+            .flatten()
+            .filter(|f| Path::new(f).is_absolute())
+            .map(str::to_owned);
+        return Err(StartError { text: with_hint(msg.to_owned(), hint_of(reply)), not_allowed });
     }
     let data = reply
         .get("data")
@@ -667,7 +693,7 @@ pub fn parse_start_response(reply: &Value) -> Result<StartedSession, String> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "the Astrolabe relay returned no sessionId for session_new".to_owned())?;
     if !crate::fork::astrolabe_session::is_valid_session_id(session_id) {
-        return Err(format!("the Astrolabe relay returned an invalid session id {session_id:?}"));
+        return Err(format!("the Astrolabe relay returned an invalid session id {session_id:?}").into());
     }
     Ok(StartedSession {
         session_id: session_id.to_owned(),
@@ -684,7 +710,7 @@ pub fn start_session_on(
     sock: &Path,
     req: &StartSessionRequest,
     relay: Option<&Path>,
-) -> Result<StartedSession, String> {
+) -> Result<StartedSession, StartError> {
     #[cfg(unix)]
     return start_session_retrying(sock, req, relay, || Ok(()));
     #[cfg(not(unix))]
@@ -710,20 +736,20 @@ fn start_session_retrying(
     req: &StartSessionRequest,
     relay: Option<&Path>,
     before_retry: impl FnOnce() -> Result<(), String>,
-) -> Result<StartedSession, String> {
+) -> Result<StartedSession, StartError> {
     let line = start_session_line(req)?;
     let reply = match exchange(sock, &line, relay, START_IO_TIMEOUT) {
         Ok(reply) => reply,
         Err(NoAnswer { message, cut_off: Some(how) }) => {
             if how == Cut::Unanswered && !relay_gone(sock, GONE_WAIT) {
-                return Err(format!("{message}. The relay is still running, so the start was not sent again; check Chat for the session before starting another"));
+                return Err(format!("{message}. The relay is still running, so the start was not sent again; check Chat for the session before starting another").into());
             }
             tracing::info!("astrolabe: session_new got no answer ({message}); starting the relay and sending once more");
             before_retry()?;
             // The resend's own failure is the answer: no third try.
             send_with_timeout(sock, &line, relay, START_IO_TIMEOUT)?
         }
-        Err(NoAnswer { message, cut_off: None }) => return Err(message),
+        Err(NoAnswer { message, cut_off: None }) => return Err(message.into()),
     };
     parse_start_response(&reply)
 }
@@ -749,9 +775,9 @@ fn relay_gone(sock: &Path, wait: Duration) -> bool {
 /// (`astrolabe_autostart`). A request the relay cut off (an idle exit racing it)
 /// starts the relay again and is sent once more, never more (see `start_session_retrying`).
 /// Blocking: call it off the UI thread.
-pub fn start_session(req: &StartSessionRequest) -> Result<StartedSession, String> {
+pub fn start_session(req: &StartSessionRequest) -> Result<StartedSession, StartError> {
     #[cfg(unix)]
-    return operator_socket_path().and_then(|sock| {
+    return operator_socket_path().map_err(StartError::from).and_then(|sock| {
         validate_start_request(req)?;
         // Off macOS the peer check refuses every start, so a started relay would only idle.
         #[cfg(target_os = "macos")]
@@ -941,6 +967,7 @@ mod tests {
             model: Some("opus".into()),
             permission_mode: Some("plan".into()),
             preset: None,
+            allow_folder: None,
         };
         let line = start_session_line(&req).unwrap();
         assert_eq!(
@@ -955,6 +982,7 @@ mod tests {
             model: None,
             permission_mode: None,
             preset: None,
+            allow_folder: None,
         };
         assert_eq!(
             start_session_line(&pi).unwrap(),
@@ -971,6 +999,7 @@ mod tests {
             model: None,
             permission_mode: mode.map(str::to_owned),
             preset: None,
+            allow_folder: None,
         };
         for ok_mode in ["default", "manual", "plan", "acceptEdits"] {
             assert!(is_safe_permission_mode(ok_mode));
@@ -1071,6 +1100,7 @@ mod tests {
             model: Some("sonnet".into()),
             permission_mode: Some("acceptEdits".into()),
             preset: None,
+            allow_folder: None,
         };
         let started = start_session_on(&sock, &req, None).unwrap();
         assert_eq!(started.session_id, "cc-42");
@@ -1081,18 +1111,26 @@ mod tests {
         assert_eq!(received["harness"], "claude-code");
         assert_eq!(received["folder"], "/tmp/app");
         assert_eq!(received["permission_mode"], "acceptEdits");
+        assert!(received.get("allow_folder").is_none(), "only the person's answer sends it");
+        let allowed = StartSessionRequest { allow_folder: Some("/tmp/app".into()), ..req };
+        assert!(start_session_line(&allowed).unwrap().contains(r#""allow_folder":"/tmp/app""#));
 
         // Also accept snake_case `session_id` and surface relay errors.
         let snake = parse_start_response(&serde_json::json!({"ok": true, "data": {"session_id": "pi-7"}})).unwrap();
         assert_eq!(snake.session_id, "pi-7");
-        let hinted = parse_start_response(&serde_json::json!({"ok": false, "error": "folder not allowed", "code": "start_refused", "hint": "Pick a folder."})).unwrap_err();
+        let hinted = parse_start_response(&serde_json::json!({"ok": false, "error": "folder not allowed", "code": "start_refused", "hint": "Pick a folder."})).unwrap_err().text;
         assert_eq!(split_hint(&hinted), ("folder not allowed", Some("Pick a folder.")));
         let refused = parse_start_response(&serde_json::json!({"ok": false, "error": "folder not allowed"})).unwrap_err();
-        assert_eq!(refused, "folder not allowed");
+        assert_eq!(refused, StartError::from("folder not allowed".to_owned()));
+        // Only a refusal with its own code and an absolute folder is one to ask the person about.
+        let asked = |code: &str, folder: &str| parse_start_response(&serde_json::json!({"ok": false, "error": "no", "code": code, "data": {"folder": folder}})).unwrap_err().not_allowed;
+        assert_eq!(asked("folder_not_allowed", "/tmp/app").as_deref(), Some("/tmp/app"));
+        assert_eq!(asked("folder_not_allowed", "app"), None);
+        assert_eq!(asked("start_refused", "/tmp/app"), None);
     }
 
     fn pi_request() -> StartSessionRequest {
-        StartSessionRequest { harness: "pi".into(), folder: "/tmp/app".into(), space: None, model: None, permission_mode: None, preset: None }
+        StartSessionRequest { harness: "pi".into(), folder: "/tmp/app".into(), space: None, model: None, permission_mode: None, preset: None, allow_folder: None }
     }
 
     /// CAM-2821: every `operator.sock` line names this app's protocol, and a relay from
@@ -1209,7 +1247,7 @@ mod tests {
             Ok(())
         })
         .unwrap_err();
-        assert!(err.contains("still running"), "{err}");
+        assert!(err.text.contains("still running"), "{err:?}");
         assert_eq!(restarts.load(Ordering::Relaxed), 0);
         assert_eq!(server.join().unwrap(), 0, "no second request");
     }
@@ -1225,11 +1263,11 @@ mod tests {
             Ok(())
         })
         .unwrap_err();
-        assert!(err.contains("could not connect"), "{err}");
+        assert!(err.text.contains("could not connect"), "{err:?}");
         assert_eq!(restarts.load(Ordering::Relaxed), 1);
         // A relay that does not start: its error stands, and nothing is resent.
         let err = start_session_retrying(&dir.join("operator.sock"), &req, None, || Err("the relay did not start".into())).unwrap_err();
-        assert_eq!(err, "the relay did not start");
+        assert_eq!(err.text, "the relay did not start");
 
         // A refusal is an answer: never resent.
         let dir = scratch("refused");
@@ -1248,7 +1286,7 @@ mod tests {
         })
         .unwrap_err();
         server.join().unwrap();
-        assert_eq!(err, "folder not allowed");
+        assert_eq!(err.text, "folder not allowed");
         assert_eq!(restarts.load(Ordering::Relaxed), 0);
     }
 }

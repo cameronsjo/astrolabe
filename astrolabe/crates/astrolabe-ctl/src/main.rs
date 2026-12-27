@@ -155,6 +155,7 @@ fn parse_new(args: &[String]) -> Result<OperatorRequest, String> {
         permission_mode: mode,
         preset: None,
         worktree: false,
+        allow_folder: None,
     })
 }
 
@@ -590,6 +591,7 @@ mod tests {
                 permission_mode: Some("acceptEdits".into()),
                 preset: None,
                 worktree: false,
+                allow_folder: None,
             }
         );
         assert_eq!(
@@ -602,6 +604,7 @@ mod tests {
                 permission_mode: None,
                 preset: None,
                 worktree: false,
+                allow_folder: None,
             }
         );
         assert!(parse_args(&s(&["new"])).is_err(), "harness is required");
@@ -616,6 +619,7 @@ mod tests {
                 permission_mode: None,
                 preset: None,
                 worktree: false,
+                allow_folder: None,
             }
         );
         assert_eq!(
@@ -628,6 +632,7 @@ mod tests {
                 permission_mode: None,
                 preset: None,
                 worktree: false,
+                allow_folder: None,
             }
         );
         assert!(parse_args(&s(&["new", "--harness", "pi", "--model"])).is_err());
@@ -654,6 +659,7 @@ mod tests {
             permission_mode: None,
             preset: None,
             worktree: false,
+            allow_folder: None,
         };
         assert_eq!(
             serde_json::to_string(&req).unwrap(),

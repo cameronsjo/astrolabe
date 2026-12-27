@@ -47,10 +47,11 @@ let ran: any[] = [];
 let overlays: any[] = [];
 let viewport = { width: 1280, height: 820 };
 let zoom = 1;
+let asking: any = {};
 let spacesNow: null | (() => any[]) = null;
 const pi = { key: "pi", name: "Pi", icon: "icons/pi.svg", tint: true };
 const values: Record<string, any> = {
-  View: class {}, div: el, svg: el, image: el, v_flex: el, h_flex: el, Input: { new: el },
+  View: class {}, div: el, svg: el, image: el, v_flex: el, h_flex: el, Input: { new: el }, InputState: { new: () => ({ on() {}, focus() {}, value: () => "" }) },
   theme: () => ({ foreground: "fg", muted: "muted", dim: "dim", border: "border", accent: "gold", selected: "sel", hover: "hov", ansi6: "cyan", ansi13: "violet" }),
   window: () => ({ platform: "macos" }), win: () => ({ platform: "macos" }),
   keys: () => [{ section: "global", keys: "cmd-t", action: "tab.new" }],
@@ -60,7 +61,7 @@ const values: Record<string, any> = {
   spaces: () => spacesNow?.() ?? [{ id: "s1", name: "alpha", tabs: [{ id: "t1", panes: 2 }, { id: "t2", panes: 1 }] }],
   readdir: async () => [...mods.keys()], fs: { readdir: async () => [...mods.keys()], readFile: async (p: string) => values.readFile(p) },
   exists: async () => true, readFile: async (p: string) => JSON.stringify(mods.get(p.split("/").at(-2)!)), readTextFile: async () => null, exec: async () => ({ code: 1, stdout: "" }),
-  run: (name: string, args: any) => ran.push([name, args]), openOverlay: (o: any) => overlays.push(o), closeOverlay: () => {}, props: () => ({ overlay: "palette" }),
+  run: (name: string, args: any) => ran.push([name, args]), openOverlay: (o: any) => overlays.push(o), closeOverlay: () => {}, props: () => ({ overlay: "palette", ...asking }),
   localStorage: { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => { store[k] = v; } },
   globalThis: { window: { viewport_size: () => viewport } },
 };
@@ -471,6 +472,33 @@ test("typing chat always finds a way to start one where you are, project or not"
   const long = fork.chatHereRows([{ active: true, folder: "/Users/me/work/one/two/three/four/five/six/alpha", machine: null }])[0].meta;
   expect(long).toMatch(/ · ….*\/five\/six\/alpha$/);
   expect(await read("astrolabe/crates/astrolabe-relay/src/relay.rs")).toContain(`default_cwd: home.join("${fork.RELAY_FOLDER.slice(2)}")`);
+});
+
+test("the first chat in a folder asks once: Allow sends the question's key, a held or early Return doesn't", () => {
+  asking = { allow: { key: "allow1", harness: "claude-code", folder: "/Users/x/notes", args: { harness: "pi", folder: "/other" } } };
+  try {
+    const view = new Palette();
+    const c = { ...cx, focus_handle: () => ({ focus() {} }) };
+    view.init({}, c);
+    expect(textOf(view.render())).toEqual(["Allow chats in notes?", "~/notes. Agents you start here can read this folder and run its hooks. Astrolabe asks once per folder.", "Allow and start", "Cancel"]);
+    key(view, "enter");
+    const wait = () => { view.quiet -= 1000; };
+    wait(); key(view, "enter", { is_held: true });
+    wait(); key(view, "s"); key(view, "enter"); // the end of a line typed elsewhere
+    wait(); key(view, "escape");
+    expect(ran).toEqual([]);
+    wait(); key(view, "enter");
+    expect(ran).toEqual([["session.start", { harness: "claude-code", folder: "/Users/x/notes", allow_folder: "allow1" }]]);
+    find(view.render(), "allow-yes").calls.on_click[0]();
+    expect(ran.length).toBe(2);
+    // Without a key it is no question of the app's.
+    asking = { allow: { folder: "/Users/x/notes", args: { harness: "claude-code", folder: "/other" } } };
+    const forged = new Palette();
+    forged.init({}, { ...c, timer: { after() {} }, spawn() {}, bind_keys() {} });
+    expect(forged.asking).toBeUndefined();
+  } finally {
+    asking = {};
+  }
 });
 
 test("the study agents are the ones session.start allows", async () => {

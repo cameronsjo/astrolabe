@@ -143,3 +143,18 @@ fn tab_in_the_palette_lists_a_projects_chats_and_return_starts_one(cx: &mut Test
     let start = json!(["session.start", { "harness": "acp", "folder": "/fixture/app", "preset": "gemini" }]);
     assert!(calls.borrow().effects.iter().any(|(name, args)| name == "run" && json!(args) == start), "{:?}", calls.borrow().effects);
 }
+
+/// FORK(palette-chats): opened with a folder the relay doesn't allow yet, the palette asks about
+/// it and draws no field (`src/window/fork_session.rs` opens it so).
+#[gpui::test]
+fn the_palette_asks_before_the_first_chat_in_a_folder(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut p = props();
+    p["allow"] = json!({ "folder": "/Users/x/notes", "key": "allow1", "harness": "claude-code" });
+    let tree = describe(cx, &staged, "frame/palette", true, p, updates("current", "current"), None).unwrap();
+    for shown in ["Allow chats in notes?", "~/notes. Agents you start here", "Allow and start", "Cancel"] {
+        assert!(tree.contains(shown), "{shown}: {tree}");
+    }
+    assert!(!tree.contains("Search or run") && !tree.contains("Split pane"), "{tree}");
+}
