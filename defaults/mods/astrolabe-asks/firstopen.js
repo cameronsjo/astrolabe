@@ -70,14 +70,14 @@ export function parseLast(text) {
 
 export const lastText = (s) => `${JSON.stringify({ name: s.name, program: s.program, key: s.key, folder: s.folder, at: s.at }, null, 2)}\n`;
 
-// "finished today, 9:05 am", "finished yesterday, 6:40 pm", "finished Monday, 6:40 pm", or
-// "finished Dec 1, 6:40 pm" past a week. Local time; `now` and `at` in epoch ms.
+// "finished today, 9:05 AM", "finished yesterday, 6:40 PM", "finished Monday, 6:40 PM", or
+// "finished Dec 1, 6:40 PM" past a week. Local time; `now` and `at` in epoch ms.
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 export function finishedWords(at, now) {
   const d = new Date(at);
   const h = d.getHours();
-  const time = `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
+  const time = `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
   const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const days = Math.round((midnight(new Date(now)) - midnight(d)) / 86400000);
   const day = days <= 0 ? "today" : days === 1 ? "yesterday" : days < 7 ? DAYS[d.getDay()] : `${MONTHS[d.getMonth()]} ${d.getDate()}`;

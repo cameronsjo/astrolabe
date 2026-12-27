@@ -26,7 +26,7 @@ test("times: every copy is the same bytes, and the fork's mods write no other st
       source.split("\n").forEach((line, i) => {
         // Reading time ("2 min") and how long an Undo lasts are amounts, not ages.
         if (/\} (min|h|d)( ago)?[`.]/.test(line) && !/seconds|holdS/.test(line)) bad.push(`${mod}/${file}:${i + 1}`);
-        if (/"am" : "pm"/.test(line) && file !== "firstopen.js") bad.push(`${mod}/${file}:${i + 1}`); // until Home's own change lands
+        if (/"am" : "pm"/.test(line)) bad.push(`${mod}/${file}:${i + 1}`);
       });
     }
   }
