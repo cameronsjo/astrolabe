@@ -8,8 +8,11 @@ use crate::fork::text_menu;
 use gpui::MouseButton;
 use std::rc::Rc;
 
+/// How tall the row of actions under a message is.
+const ACTIONS: f32 = 18.;
+
 impl SessionView {
-    /// Adds the action row under a message. The row is always there (20 px), so a message
+    /// Adds the action row under a message. The row is always there ([`ACTIONS`] tall), so a message
     /// keeps its height when it finishes and the virtual list never re-measures it.
     /// `copy_block` is the `store.blocks` index to copy lazily on click; `note` (when
     /// it was sent, or that it is being sent) always shows beside it. `align_end` puts the row under your right-hand bubbles.
@@ -25,7 +28,7 @@ impl SessionView {
         let dim = crate::settings::color("dim");
         let group: SharedString = format!("as-msg-{block_id}").into();
         let copied = self.copied_block == Some(block_id);
-        let mut row = div().flex().flex_row().items_center().when(align_end, |d| d.justify_end()).h(px(20.));
+        let mut row = div().flex().flex_row().items_center().when(align_end, |d| d.justify_end()).h(px(ACTIONS));
         row = match copy_block {
             Some(block_index) => row.child(
                 div()
@@ -38,8 +41,7 @@ impl SessionView {
             ),
             None => row,
         };
-        // With nothing written in it, an answer's row lends half its room to what follows.
-        row = row.when(!align_end, |d| d.mb(px(-10.))).px(px(10.)).gap(px(4.)).when_some(note, |d, note| d.child(div().px(px(4.)).text_size(tokens::text::META).text_color(dim).child(note)));
+        row = row.px(px(10.)).gap(px(4.)).when_some(note, |d, note| d.child(div().px(px(4.)).text_size(tokens::text::META).text_color(dim).child(note)));
         message
             .group(group)
             .when_some(copy_block, |el, block_index| {
@@ -126,7 +128,7 @@ fn action_button(id: ElementId, label: &'static str) -> gpui::Stateful<gpui::Div
     div()
         .id(id)
         .px(px(6.))
-        .h(px(20.))
+        .h(px(ACTIONS))
         .flex()
         .items_center()
         .rounded(tokens::radius::CONTROL)

@@ -68,6 +68,10 @@ impl SessionView {
         let BlockKind::AssistantText { chunks, text, complete, .. } = &block.kind else {
             return div().into_any_element();
         };
+        // A block with no words (yet) is no bubble.
+        if text.trim().is_empty() {
+            return div().into_any_element();
+        }
         let wide = needs_width(text);
         let has_copy = *complete && !text.trim().is_empty();
         // FORK(text-look): the look picked in the Doc pane's Aa menu, when chat follows it.
