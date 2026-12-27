@@ -132,7 +132,7 @@ pub fn space_for_adoption(m: &Model, space: &str, tab: Option<&str>) -> String {
 
 /// Takes an emptied space out. Not `remove_space`: nothing in it closed, so it
 /// isn't a recent space to open again.
-fn drop_space(m: &mut Model, at: usize) {
+pub(super) fn drop_space(m: &mut Model, at: usize) {
     let was_active = m.active_index() == Some(at);
     m.spaces.remove(at);
     if was_active {

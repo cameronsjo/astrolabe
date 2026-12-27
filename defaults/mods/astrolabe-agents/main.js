@@ -235,6 +235,7 @@ export default class Agents extends View {
         if (text.startsWith("rename:")) this.startRename(text.slice("rename:".length), cx);
         else if (text === "picked") this.takeKeys(cx);
         else if (text.startsWith("unmove:")) this.drag.undo(text.slice("unmove:".length)); // a move notice's Undo
+        else if (text.startsWith("unjoin:")) this.drag.unjoin(text.slice("unjoin:".length), cx); // FORK(tab-join): a join notice's Undo
         else if (text === "view") { this.setView(this.view === "state" ? "projects" : "state"); cx.notify(); } // the footer's view button and the palette
       }
     });
@@ -761,6 +762,16 @@ export default class Agents extends View {
     const grab = (tab) => (e, cx) => this.drag.press(!tab ? [] : isPicked(tab) ? [tab, ...picks.filter((id) => id !== tab && pickOrder.includes(id))] : [tab], this.names.get(tab)?.text || tabs.get(tab)?.name || "Tab")(e, cx);
     // Whether a tab's rows are dim: they can't join the picks, or they are on the move.
     const faded = (tab) => foreign(tab) || this.drag.has(tab);
+    // FORK(tab-join): a row of an agent's tab takes a dragged tab in, side by side; the row under the pointer
+    // says so. `joins`: the rows that do, which so don't stand for their project (`land`).
+    const joins = new Set();
+    const joinable = (el, tab, key, name) => {
+      const to = this.drag.onto(el, tab, key, name);
+      if (to) joins.add(to);
+      return to ?? el;
+    };
+    const joinLook = (key) => (el) => (!this.drag.joining(key) ? el : el.bg(pickFill(t, true)).px(7).border_1().border_color(t.ansi13 ?? t.accent) // grid-exempt: 7 + the 1 px outline keeps the row still
+      .child(div().flex_none().text_size(TEXT.meta).text_color(t.foreground).child("Join this tab")));
     const boxes = this.drawnRows; // under a look, the rows this render draws
     boxes.clear();
     // A row at its level. Under a look the whole line hears the pointer, which shows the row's details.
@@ -937,7 +948,8 @@ export default class Agents extends View {
         // A pinned row says so last, so the pin keeps one column whatever sits before it
         // (cache time, snowflake, reason, status mark; Cameron, 2026-12-16). The status mark sits one
         // pin-width left of an unpinned row's; in the State view pinned rows are their own run.
-        .when(a.pinned === true, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.accent)));
+        .when(a.pinned === true, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.accent)))
+        .when(true, joinLook(`ag-${a.address}`)); // FORK(tab-join)
       // The level's margin goes on the row with its task line, so the two stay aligned.
       // Under a look the task line starts under the name, as past an icon; withTask draws a row with no
       // task as it is, so only a row with one pays for that copy of its agent.
@@ -945,13 +957,14 @@ export default class Agents extends View {
       // FORK(terminal-rows): its terminals. A folded project draws none, so those are at the sidebar's foot.
       if (!folded) for (const x of terms) if (x.at === null) seated.add(x.row.tab.id);
       const open = !folded && !this.termsFolded.has(a.address);
-      return [block, ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false, depth, hues.get(a.space))), ...(open ? terms.map((x) => underRow(x, depth)) : [])];
+      return [joinable(block, a.tab, `ag-${a.address}`, name), ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false, depth, hues.get(a.space))), ...(open ? terms.map((x) => underRow(x, depth)) : [])];
     };
 
     // A tab with two or more agents, or none: the tab's name; the shown tab has a fill and a faint gold outline.
     // depth: its level. A tab of two or more agents has a chevron that folds it; folded, it shows how
     // many agents it holds and their most urgent mark.
-    const groupRow = (g, depth = 1, folded = false) => placed(`tab-${g.tab.id}`, depth, (drawn(g.tab.id), h_flex())
+    // A tab with no agent takes no other in: its row stands for its project.
+    const groupRow = (g, depth = 1, folded = false) => (g.members.length ? joinable : (el) => el)(placed(`tab-${g.tab.id}`, depth, (drawn(g.tab.id), h_flex())
       .id(`grp-${g.tab.id}`)
       .px(8)
       .h(26)
@@ -989,7 +1002,8 @@ export default class Agents extends View {
           this.foldTab(g.tab.id);
           cx.notify();
         })
-        .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()))));
+        .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none())))
+      .when(true, joinLook(`tab-${g.tab.id}`))), g.tab.id, `tab-${g.tab.id}`, g.tab.name || "the tab"); // FORK(tab-join)
 
     const twins = sharedNames(sp);
     // small: the State view's project label (2026-12-09), the same mark at label size.
@@ -1197,7 +1211,7 @@ export default class Agents extends View {
 
     let rows;
     // FORK(tab-batch): the rows drawn since `from` stand for their project when something is dropped on them.
-    const land = (from, p) => { for (let i = from; i < rows.length; i++) rows[i] = this.drag.into(rows[i], p.space.id); };
+    const land = (from, p) => { for (let i = from; i < rows.length; i++) if (!joins.has(rows[i])) rows[i] = this.drag.into(rows[i], p.space.id); };
     let shownAt = -1;
     if (collapsed) {
       // The rail: numbered rows in tree order.
@@ -1226,7 +1240,7 @@ export default class Agents extends View {
       // folded until opened; folded, it still shows its agents that need you.
       // Its harness marks.
       const starts = (g) => (skin ? [] : [...new Map(g.members.map((a) => [a.program?.key ?? a.program?.name, a.program])).values()].slice(0, 3).map((p) => icon(p, 16, t.foreground)).filter(Boolean));
-      const tabRow = (g, open, depth, pics = starts(g)) => placed(`grp-${g.tab.id}`, depth, (drawn(g.tab.id), h_flex())
+      const tabRow = (g, open, depth, pics = starts(g)) => joinable(placed(`grp-${g.tab.id}`, depth, (drawn(g.tab.id), h_flex())
         .id(`grp-${g.tab.id}`)
         .px(8)
         .h(30)
@@ -1266,7 +1280,8 @@ export default class Agents extends View {
             this.openTab(g.tab.id);
             cx.notify();
           })
-          .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none())));
+          .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none()))
+        .when(true, joinLook(`grp-${g.tab.id}`))), g.tab.id, `grp-${g.tab.id}`, g.tab.name || label(g.members[0])); // FORK(tab-join)
       rows = [];
       // A project's label in a run. It opens nothing, so it has no hover.
       const projectLabel = (run, p) => this.drag.over === p.space.id ? dropRow(`in-${run.status}-${p.space.id}`, p, true) : this.drag.into(h_flex(), p.space.id)

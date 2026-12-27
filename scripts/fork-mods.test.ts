@@ -3786,6 +3786,22 @@ async function treeScene(opts: { theme?: Record<string, string>; width?: number;
     to.tabs.splice(index ? index - 1 : to.tabs.length, 0, moved);
     if (!sp[from].tabs.length) sp.splice(from, 1);
   };
+  // FORK(tab-join): the core's tab.arrange with `from`: the joined tab goes, and "apart" puts it back.
+  const joined = new Map<string, any>();
+  const arrange = ({ id, from, how }: any) => {
+    if (how === "apart") {
+      const j = stuck.has(from) ? null : joined.get(from);
+      if (!j) return;
+      joined.delete(from);
+      j.space.tabs.splice(j.at, 0, j.tab);
+      return;
+    }
+    const space = sp.find((s) => s.tabs.some((x) => x.id === from));
+    if (!space || stuck.has(from) || !sp.some((s) => s.tabs.some((x) => x.id === id))) return;
+    const at = space.tabs.findIndex((x) => x.id === from);
+    joined.set(from, { space, at, tab: space.tabs.splice(at, 1)[0] });
+    if (!space.tabs.length) sp.splice(sp.indexOf(space), 1);
+  };
   const inputs: any[] = [];
   const store = new Map<string, string>([["folded", JSON.stringify(opts.folded ?? ["s2"])], ...Object.entries(opts.stored ?? {})]);
   const svgEl = (path: string) => { const e = element(); e.node.svg = path; return e; };
@@ -3793,7 +3809,7 @@ async function treeScene(opts: { theme?: Record<string, string>; width?: number;
   const read = (name: string) => { reads[name] = (reads[name] ?? 0) + 1; };
   const globals: Record<string, unknown> = {
     View: class {}, localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
-    props: () => ({}), run: (command: string, args: unknown) => { runs.push([command, args]); if (command === "tab.move_to_space") moveTab(args); return null; }, agents: () => list, terminals: () => terminals,
+    props: () => ({}), run: (command: string, args: unknown) => { runs.push([command, args]); if (command === "tab.move_to_space") moveTab(args); if (command === "tab.arrange") arrange(args); return null; }, agents: () => list, terminals: () => terminals,
     focused: () => null, spaces: () => sp, settings: () => ({ zoom: 1 }), notify: (n: unknown) => { notes.push(n); }, theme: () => opts.theme ?? {},
     shared: (k: string) => (read(`shared:${k}`), k === "fork.outside-agents" ? opts.outside ?? [] : k === "astrolabe.trouble" ? opts.trouble :  k === "layout" ? "astrolabe" : k === "astrolabe.projects" ? opts.projects : k === "astrolabe.sessions" ? opts.sessions : written[k]),
     home: () => "/home/me",
@@ -5249,10 +5265,10 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js", "./tokens.js", "./parts.js", "./update.js", "./drag.js", "./steps.js", "./held.js", "./undo.js", "./terminals.js"]);
   // FORK(terminal-rows): terminals.js is pure too.
   expect(imports(await read("terminals.js"))).toEqual([]);
-  // FORK(tab-batch): drag.js moves tabs between spaces and says so, nothing more.
+  // FORK(tab-batch): drag.js moves tabs between spaces, or joins them (FORK(tab-join)), and says so, nothing more.
   const drag = await read("drag.js");
   expect(herdrNames(drag).sort()).toEqual(["notify", "run", "setShared", "settings", "shared", "spaces"]);
-  expect([...new Set([...drag.matchAll(/\brun\(\s*([^\s,)]+)/g)].map((m) => m[1]))]).toEqual(['"tab.move_to_space"']);
+  expect([...new Set([...drag.matchAll(/\brun\(\s*([^\s,)]+)/g)].map((m) => m[1]))].sort()).toEqual(['"astrolabe-projects.main"', '"tab.arrange"', '"tab.move_to_space"']);
   // FORK(astrolabe-steps): steps.js only reads files: `fs`, and only to list and read.
   const steps = await read("steps.js");
   expect(imports(steps)).toEqual(['import * as fs from "fs/promises";']);
@@ -8868,9 +8884,9 @@ test("astrolabe-agents: a row dragged onto a project moves its tab there, picked
   to(60, 200);
   let nodes = scene.redraw().nodes;
   expect([textOf(at(nodes, "drag-ghost")), at(nodes, "ag-d1").css.opacity]).toEqual(["Docs", 0.45]);
-  // Its own project is no place to go; a row of the other one stands for that project.
+  // Its own project is no place to go.
   expect(at(nodes, "proj-s1").handlers.on_mouse_move).toBeUndefined();
-  over("ag-o1");
+  over("proj-s2");
   expect(textOf(at(scene.redraw().nodes, "proj-s2")).trim()).toBe("Other Drop to move here");
   // Off it again, nothing is offered, and letting go there moves nothing.
   root().handlers.on_mouse_move({}, cx);
@@ -8930,6 +8946,85 @@ test("astrolabe-agents: a row dragged onto a project moves its tab there, picked
   const far = await treeScene({ folded: [], otherMachine: "vps" });
   far.view.drag.at = { tabs: ["tB"], live: true };
   expect([far.view.drag.can("s2"), far.view.drag.can("s1")]).toEqual([false, false]);
+});
+
+// FORK(tab-join): dropping a row on an agent's row (drag.js).
+test("astrolabe-agents: a row dropped on an agent's row joins its tab, picked ones together, and Undo takes them apart", async () => {
+  const jobs: Promise<void>[] = [];
+  const cx: any = { stop_propagation() {}, notify() {}, sleep: async () => {}, spawn: (f: any) => jobs.push(f(cx)) };
+  const at = (nodes: any[], id: string) => nodes.find((n) => n.id === id);
+  const scene = await treeScene({ folded: [], theme: { ansi13: "#cdbaf0" } });
+  const root = () => scene.redraw().nodes[0];
+  const drag = (id: string) => {
+    at(scene.redraw().nodes, id).handlers["on_mouse_down:left"]({ position: { x: 40, y: 40 } }, cx);
+    root().handlers.on_window_mouse_move({ position: { x: 60, y: 200 }, local_position: { x: 60, y: 200 }, bounds: { width: 268, height: 800 }, pressed_button: "left" }, cx);
+  };
+  const over = (id: string) => { at(scene.redraw().nodes, id).handlers.on_mouse_move({}, cx); root().handlers.on_mouse_move({}, cx); };
+  const drop = async (id: string) => { at(scene.redraw().nodes, id).handlers["on_mouse_up:left"]({}, cx); await Promise.all(jobs); };
+  const homes = () => scene.sp.map((s: any) => s.tabs.map((x: any) => x.id).join(" "));
+  const start = homes();
+  drag("ag-d1");
+  // Its own row takes nothing; another agent's says what letting go does, and its project doesn't light.
+  expect(at(scene.redraw().nodes, "ag-d1").handlers.on_mouse_move).toBeUndefined();
+  over("ag-o1");
+  let nodes = scene.redraw().nodes;
+  expect(textOf(at(nodes, "ag-o1"))).toContain("Join this tab");
+  expect(textOf(at(nodes, "proj-s2"))).not.toContain("Drop to move here");
+  // From there onto the project's name: a move again, and the row says nothing.
+  over("proj-s2");
+  nodes = scene.redraw().nodes;
+  expect([textOf(at(nodes, "ag-o1")).includes("Join"), textOf(at(nodes, "proj-s2")).includes("Drop to move here")]).toEqual([false, true]);
+  over("ag-o1");
+  await drop("ag-o1");
+  expect(homes()).toEqual(["tA tE", "tO tP"]);
+  expect(scene.runs.filter(([c]: any) => c === "tab.arrange")).toEqual([["tab.arrange", { id: "tO", from: "tB", how: "side-by-side" }]]);
+  const note = scene.notes.at(-1);
+  expect(note).toMatchObject({ verb: "Undo", timeout: 20_000, level: "success", action: { name: "astrolabe-agents.unjoin:1" } });
+  expect(note.title).toMatch(/^Docs joined /);
+  expect(scene.written["astrolabe.undo"]).toMatchObject({ action: "astrolabe-agents.unjoin:1" });
+  expect(textOf(at(scene.redraw().nodes, "undo-line"))).toBe("Joined 1 tab · Undo");
+  await scene.view.drag.unjoin("1", cx);
+  expect([homes(), scene.written["astrolabe.undo"]]).toEqual([start, null]);
+  // Two picks join together and come apart together, the last first. A tab that can't leave is named.
+  scene.written["astrolabe.picked"] = ["tB", "tA"];
+  drag("grp-tA");
+  over("ag-o1");
+  await drop("ag-o1");
+  expect([homes(), scene.notes.at(-1).title.startsWith("2 tabs joined "), scene.written["astrolabe.picked"]]).toEqual([["tE", "tO tP"], true, []]);
+  await scene.view.drag.unjoin("2", cx);
+  expect(homes()).toEqual(start);
+  await scene.view.drag.unjoin("2", cx); // once
+  scene.stuck.add("tB");
+  await scene.view.drag.join(cx, ["tA", "tB"], "Fix login", "tO", "Deploy");
+  expect(scene.notes.at(-1)).toMatchObject({ title: "Joined 1 of 2 tabs to Deploy", level: "warning", verb: "Undo" });
+  await scene.view.drag.join(cx, ["tB"], "Docs", "tO", "Deploy");
+  expect([scene.notes.at(-1).title, scene.notes.at(-1).verb]).toEqual(["Nothing joined Deploy", undefined]);
+  // Undo refused (a terminal still settling in): it can be tried again.
+  scene.stuck.clear();
+  await scene.view.drag.unjoin("3", cx);
+  await scene.view.drag.join(cx, ["tB"], "Docs", "tO", "Deploy");
+  scene.stuck.add("tB");
+  await scene.view.drag.unjoin("4", cx);
+  expect([scene.notes.at(-1).title, scene.written["astrolabe.undo"].action]).toEqual(["1 tab not taken apart", "astrolabe-agents.unjoin:4"]);
+  // The notice has its own Undo, since the line may hold something newer, which stays.
+  const newer = { label: "Removed lab", action: "astrolabe-projects.restore:lab", until: Date.now() + 60_000 };
+  scene.written["astrolabe.undo"] = newer;
+  await scene.view.drag.unjoin("4", cx);
+  expect([scene.notes.at(-1).action.name, scene.written["astrolabe.undo"]]).toEqual(["astrolabe-agents.unjoin:4", newer]);
+  scene.stuck.clear();
+  await scene.view.drag.unjoin("4", cx);
+  expect(homes()).toEqual(start);
+  // A project's last tab closes it: the notice says where Undo puts the tab.
+  await scene.view.drag.join(cx, ["tA", "tB", "tE"], "Docs", "tO", "Deploy");
+  expect(scene.notes.at(-1).body).toBe("Work had no tab left and closed, so Undo puts its tab in Other.");
+  // Tabs don't cross machines.
+  const far = await treeScene({ folded: [], otherMachine: "vps" });
+  // A tab with no agent takes none in.
+  far.view.drag.at = { tabs: ["tB"], live: true, over: null, row: null, from: { x: 0, y: 0 }, x: 0, y: 0, wide: 268 };
+  const drawn = far.redraw().nodes;
+  expect([typeof at(drawn, "grp-tE").handlers.on_mouse_move, typeof at(drawn, "grp-tA").handlers.on_mouse_move]).toEqual(["undefined", "function"]);
+  far.view.drag.at = { tabs: ["tB"], live: true };
+  expect([far.view.drag.canJoin("tO"), far.view.drag.canJoin("tA"), far.view.drag.canJoin("tB")]).toEqual([false, true, false]);
 });
 
 test("astrolabe-agents: Rename turns a tab's row into a field: ↵ and a click away save, Esc and an unchanged name don't", async () => {

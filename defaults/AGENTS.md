@@ -1457,7 +1457,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   Move to space, Put away, Dismiss errors or Close (`astrolabe-tab-batch`). ⌘-click rows (⇧-click for
   a run) first to act on several; each row stands for its whole tab. While rows are picked, a plain
   click picks too, and the sidebar's foot has Move… and End…; Esc is done picking. Drag a row, or the
-  picked ones, onto a project to move them there. The picked tab ids are in shared
+  picked ones, onto a project to move them there, or onto an agent's row to join that agent's tab,
+  side by side; the notice's Undo takes them apart. The picked tab ids are in shared
   `astrolabe.picked`. `astrolabe-agents.rename:<tab id>` edits a tab's name in its row.
 <!-- FORK(held-close): undo for closing a space or tab, in one block. -->
 - Closing a space or tab can be undone. When the person closes a tab (a key, a click, a menu;
@@ -1488,6 +1489,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 - `tab.arrange {id?, how: "side-by-side"}` puts every pane of a tab (default: the shown one)
   in one row, equal widths, in their current order; a tab with a stacked group is refused.
   The palette lists it as "Arrange panes side by side" on the astrolabe layout.
+  With `from`, another tab's id on the same machine, that tab joins this one: its panes go to the
+  right of this tab's and its terminals keep running. `{id, from, how: "apart"}` undoes that. The
+  astrolabe sidebar does it when a row is dropped on an agent's row.
 <!-- FORK(atmosphere): pass-through glass atmospheres over panes, in one block. -->
 - `pane.atmosphere {preset: "embers" | "shimmer" | "frost" | "snow" | "off", pane?, seconds?}`
   draws a pass-through glass particle overlay over `pane` (default: the calling terminal's or
