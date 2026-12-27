@@ -70,6 +70,7 @@ async function loadDocClass(overrides: {
   terminals?: () => any[];
   run?: (cmd: string, args: unknown) => unknown;
   storage?: Map<string, string>;
+  shared?: Record<string, unknown>;
   ui?: Record<string, unknown>;
 } = {}) {
   const doc = await docMod();
@@ -100,11 +101,15 @@ async function loadDocClass(overrides: {
     checking: () => true,
     run: overrides.run ?? (() => {}),
     mermaidSvg: async () => "",
+    shared: (key: string) => overrides.shared?.[key] ?? null,
+    setShared: (key: string, value: unknown) => { if (overrides.shared) overrides.shared[key] = value; },
   };
   const ui = {
     View: class {},
     div: () => ({}),
     svg: () => ({}),
+    icon: () => ({}),
+    spot: (el: any) => el,
     v_flex: () => ({}),
     h_flex: () => ({}),
     Editor: {},
@@ -153,7 +158,7 @@ async function loadDocClass(overrides: {
 
 // A Doc pane on `text`, tied to an agent that takes messages. `disk.text` is the file; `reload`
 // reads it again.
-async function docOn(text: string, exec?: (cmd: string, args: string[], opts?: any) => Promise<any>, files: Record<string, string> = {}) {
+async function docOn(text: string, exec?: (cmd: string, args: string[], opts?: any) => Promise<any>, files: Record<string, string> = {}, shared: Record<string, unknown> = {}) {
   // An element that takes any call; `click` runs the last on_click under it.
   const el = (): any => {
     let click: any = null; const kids: any[] = [];
@@ -164,7 +169,7 @@ async function docOn(text: string, exec?: (cmd: string, args: string[], opts?: a
   };
   const sent: string[][] = [], disk = { text };
   const d = await loadDocClass({
-    props: { file: "/r/a.md", agent: "t1" }, readTextFile: async (f: string) => f.startsWith("/app/") ? files[f] ?? null : disk.text, ui: { div: el, h_flex: el, v_flex: el },
+    shared, props: { file: "/r/a.md", agent: "t1" }, readTextFile: async (f: string) => f.startsWith("/app/") ? files[f] ?? null : disk.text, ui: { div: el, h_flex: el, v_flex: el },
     writeTextFile: async (f: string, next: string, was?: string | null) => { if (f.startsWith("/app/") && (files[f] ?? null) !== was) throw new Error("changed"); files[f] = next; return null; },
     ...(exec ? { exec } : {}), hc: async (args) => { sent.push(args); return { code: 0, stdout: "", stderr: "" }; }, agents: () => [{ address: "t1", name: "Pi", status: "idle" }],
   });
@@ -195,7 +200,7 @@ test("a highlight outlives a press outside the text, until another, a send or it
   expect(view.selection).toEqual({ text: "two", range: { start: 4, end: 7 } });
   expect(view.copySource()).toEqual({ markdown: "two", part: true });
   const label = view.footLabel({}, "Comment to Pi");
-  expect(label.words()).toBe("Comment to Pi · on “two”✕");
+  expect(label.words()).toBe("Comment to Pi · on “two”");
   label.find()(null, cx);
   expect(view.selection).toBeNull();
   expect(view.footLabel({}, "Comment to Pi").words()).toBe("Comment to Pi");
@@ -334,6 +339,21 @@ test("Claude's picks are still there after a restart, without asking again", asy
   rewritten.view.choose(true, rewritten.cx, true); await rewritten.settle();
   const docs = JSON.parse(held).docs;
   expect([asks, raced, docs.length, docs[0]]).toEqual([5, true, 2, theirs]);
+});
+
+test("the model picked in the menu reads the next doc asked about, and the picks say whose they are", async () => {
+  const text = "# T\n\nOne is first. Two is the point.\n", files: Record<string, string> = {}, shared: Record<string, unknown> = {}, asked: string[] = [];
+  const exec = async (cmd: string, args: string[]) => { if (cmd === "claude") asked.push(args[args.indexOf("--model") + 1]); return { code: 0, stdout: "1: 2 1", stderr: "" }; };
+  const { view, cx, settle } = await docOn(text, exec, files, shared);
+  view.zoom(3, cx); view.choose(true, cx); await settle();
+  shared["astrolabe.doc.picks.model"] = "opus";
+  view.preview(view.previewed, cx);
+  expect([asked, view.using.by]).toEqual([["sonnet"], "sonnet"]); // the picks shown stay until asked again
+  view.choose(true, cx, true); await settle();
+  expect([asked, view.using.by]).toEqual([["sonnet", "opus"], "opus"]);
+  const after = await docOn(text, exec, files, shared);
+  after.view.zoom(3, after.cx); after.view.choose(true, after.cx); await after.settle();
+  expect([asked.length, after.view.using.by]).toEqual([2, "opus"]);
 });
 
 test("a message that didn't go keeps its words, says why, and Try again sends what the box says now", async () => {

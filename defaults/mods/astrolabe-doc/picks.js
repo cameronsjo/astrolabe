@@ -14,11 +14,17 @@ const PROMPT = "The text on stdin is a document, cut into numbered paragraphs of
   "(two to six words, copied exactly, from the first sentence you ranked) to make bold; leave them out when nothing stands out. " +
   "Under each heading, mark the one paragraph that carries the section's point with a star: \"3*: 2 1\".";
 
+// Which Claude reads: [name for claude's --model, name shown, what sets it apart]. The choice is a shared value,
+// one for every Doc pane; anything missing or odd is Sonnet.
+export const MODEL_KEY = "astrolabe.doc.picks.model";
+export const MODELS = [["haiku", "Haiku", "fastest"], ["sonnet", "Sonnet", "the usual"], ["opus", "Opus", "most careful"]];
+export const modelOf = (value) => MODELS.some(([id]) => id === value) ? value : "sonnet";
+
 // Reads the doc on stdin with no tools, no MCP servers and no saved session. Claude Code itself still
 // reads a file named as `@path` in what it is given, tools or not, and `@x/../path` gets
 // round a mark put after the `@`. So `picksInput` sends the wide one, `＠`, and `parsePicks` reads it back.
-export const PICKS_ARGV = Object.freeze(["claude", "-p", "--model", "sonnet", "--no-session-persistence",
-  "--tools", "", "--strict-mcp-config", "--disallowedTools", "mcp__*", "--", PROMPT]);
+export const picksArgv = (model) => ["claude", "-p", "--model", modelOf(model), "--no-session-persistence",
+  "--tools", "", "--strict-mcp-config", "--disallowedTools", "mcp__*", "--", PROMPT];
 
 // The doc as Claude reads it, or null when it is too long or has nothing to choose from.
 export function picksInput(markdown) {
@@ -65,24 +71,24 @@ export function parseKept(json) {
 // and picks too long to fit alone leave the file as it is (null).
 export function withPicks(docs, key, picks) {
   const rows = [...picks].map(([text, { order, bold, point }]) => [mark(text), order.every((s, i) => s === i) ? 0 : order, bold, point ? 1 : 0]);
-  const out = [...docs.filter((d) => d.key !== key), { key, rows }].slice(-KEPT_DOCS).map((d) => JSON.stringify({ key: d.key, rows: d.rows }));
+  const out = [...docs.filter((d) => d.key !== key), { key, by: picks.by, rows }].slice(-KEPT_DOCS).map((d) => JSON.stringify({ key: d.key, by: d.by, rows: d.rows }));
   let size = out.reduce((n, d) => n + d.length + 1, 20);
-  if (out.at(-1).length + 20 > KEPT_CHARS) return null;
+  if (out.at(-1).length + 21 > KEPT_CHARS) return null;
   while (size > KEPT_CHARS) size -= out.shift().length + 1;
   return `{"v":1,"docs":[${out.join(",")}]}`;
 }
 
 // A kept doc's rows as picks. Each is looked up by the paragraph as it is now, so one that changed has none until
 // its old words are back.
-export function keptPicks(rows) {
-  const by = new Map(rows.filter(Array.isArray).map((row) => [row[0], row])), known = new Map();
+export function keptPicks(rows, by) {
+  const kept = new Map(rows.filter(Array.isArray).map((row) => [row[0], row])), known = new Map();
   const get = (key) => {
     if (known.has(key)) return known.get(key);
-    const pick = pickOf(by.get(mark(key)), key);
+    const pick = pickOf(kept.get(mark(key)), key);
     if (pick) known.set(key, pick); // a miss isn't kept: a paragraph being written has a new text on every save
     return pick;
   };
-  return { get, has: (key) => get(key) !== undefined };
+  return { by, get, has: (key) => get(key) !== undefined };
 }
 function pickOf(row, key) {
   if (!row) return undefined;
