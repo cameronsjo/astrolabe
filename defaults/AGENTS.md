@@ -1506,12 +1506,14 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   When the relay answers with the program to run, the app runs it (an argv, no shell) in the
   session's folder in place of that Chat pane, and labels the terminal `astrolabe.session`
   with the session id, so `session.flip` turns it back into the Chat pane.
-- `session.start {harness, folder, model?, permission_mode?, preset?, space_id?}` starts a new local
+- `session.start {harness, folder, model?, permission_mode?, preset?, space_id?, allow_folder?}` starts a new local
   Astrolabe relay session (`claude-code`, `pi`, `codex` or `acp`) over `operator.sock` off the UI thread and
   opens it in a new Chat (`astrolabe-session`) tab. Palette-only: refused on the control socket
   and from third-party mods. Only safe Claude Code permission modes (`default`, `manual`, `plan`,
   `acceptEdits`) and Codex modes (`read-only`, `workspace-write`) are accepted; Pi and ACP take no
-  permission mode. ACP accepts allowlisted `preset` values (`agy`, `gemini`, `claude-acp`,
+  permission mode. The first chat in a folder the relay does not allow yet asks the person
+  "Allow chats in <folder>?" once; `allow_folder` is that question's key and is refused otherwise.
+  ACP accepts allowlisted `preset` values (`agy`, `gemini`, `claude-acp`,
   `codex-acp`, `pi-acp`, `opencode`). On the `astrolabe` layout, the
   command palette lists one row per project under "Start an agent in": Enter starts it in a
   terminal, Cmd+Enter (Ctrl+Enter off macOS) as a chat where the harness allows one. Tab lists the
