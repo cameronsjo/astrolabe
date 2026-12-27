@@ -67,6 +67,7 @@ use super::proxy;
 use super::registry::{BLANK, Page};
 use super::translate::{self, Button, Key, Mods, Mouse, MouseKind, Shot, Step};
 use super::webkit_helpers::{self, MediaCaptureKind};
+use super::webkit_ext_helpers;
 
 /// The isolated world's CDP helper.
 const RUNTIME: &str = include_str!("webkit.js");
@@ -157,6 +158,8 @@ struct Wk {
     /// FORK(browser): single verified local PDF file allowed on a person-profile pane.
     /// Cleared on any `http(s)` / `about:blank` navigation; never set on agent profile.
     allowed_local_pdf: Option<PathBuf>,
+    /// Loads that didn't go through `load`, so one still waiting there is old.
+    overtaken: u64,
 }
 
 impl Wk {
@@ -185,6 +188,7 @@ impl Wk {
             js_dialogs_suppressed: false,
             last_fit_room: None,
             allowed_local_pdf,
+            overtaken: 0,
         }
     }
 }
@@ -306,7 +310,15 @@ pub(super) fn focus_from_extension(id: &str) {
     if is_person {
         send(Event::Focused(id.to_owned()));
         super::webkit_extensions::did_activate_tab(id);
+    } else if let Some(window) = popup_window(id) {
+        window.makeKeyAndOrderFront(None); // `popup_key_window` activates it
     }
+}
+
+/// The sign-in window with this extension tab id.
+fn popup_window(tab: &str) -> Option<Retained<NSWindow>> {
+    let id = webkit_ext_helpers::popup_of_tab(tab)?;
+    STATE.with_borrow(|s| s.popups.iter().find(|p| p.id == id).map(|p| p.window.clone()))
 }
 
 /// FORK(browser-tabs): called by `webkit_extensions` before a WebExtension loads an address in
@@ -315,6 +327,7 @@ pub(super) fn loading_from_extension(id: &str) {
     let page = STATE.with_borrow_mut(|s| {
         let p = s.pages.get_mut(id).filter(|p| !p.agent_profile)?;
         p.opener = None; // it is the extension's now, not its link's
+        p.overtaken += 1;
         Some(Page { loading: true, ..p.page.clone() })
     });
     if let Some(page) = page {
@@ -327,6 +340,9 @@ pub(super) fn close_from_extension(id: &str) {
     let is_person = STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| !p.agent_profile));
     if is_person {
         send(Event::CloseAsked(id.to_owned()));
+    } else if let Some(popup) = webkit_ext_helpers::popup_of_tab(id) {
+        // After this callback from the extension returns, not inside it.
+        after(Duration::ZERO, move || remove_popup(popup, true));
     }
 }
 
@@ -617,6 +633,7 @@ pub(super) fn refill_pages(store: &WKWebsiteDataStore) {
         }) else {
             continue;
         };
+        overtake(&id);
         // Not reported again until a page is there: a failed load must not leave a spinner.
         changed(&id, |p| p.loading = false);
         if let Some(pdf) = pdf {
@@ -803,16 +820,33 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
 }
 
 /// Loads `r` in the page once its store's saved sign-ins are back
-/// (webkit_cookies.rs). Loads that wait run in the order they were asked for.
+/// (webkit_cookies.rs) and, in a person's page, the extensions have started
+/// (`webkit_extensions::when_started`). Loads that wait run in the order they
+/// were asked for, unless the page went somewhere else meanwhile (`overtake`).
 fn load(id: &str, generation: u64, web: &WKWebView, r: Retained<NSURLRequest>) {
     let id = id.to_owned();
     // SAFETY: a main-thread read of a live view.
     let store = unsafe { web.configuration().websiteDataStore() };
+    let overtaken = |id: &str| STATE.with_borrow(|s| s.pages.get(id).map(|p| p.overtaken));
+    let asked = overtaken(&id);
     super::webkit_cookies::when_ready(web.mtm(), &store, move || {
-        // None: closed or reopened while it waited.
-        if let Some(web) = current(&id, generation) {
-            // SAFETY: a main-thread call on a live view.
-            unsafe { web.loadRequest(&r) };
+        let agent_profile = STATE.with_borrow(|s| s.pages.get(&id).is_none_or(|p| p.agent_profile));
+        let go = move || {
+            // None: closed or reopened while it waited.
+            if let Some(web) = current(&id, generation).filter(|_| overtaken(&id) == asked) {
+                // SAFETY: a main-thread call on a live view.
+                unsafe { web.loadRequest(&r) };
+            }
+        };
+        if agent_profile { go() } else { super::webkit_extensions::when_started(go) }
+    });
+}
+
+/// Page `id` goes somewhere without `load`: one still waiting there won't run.
+fn overtake(id: &str) {
+    STATE.with_borrow_mut(|s| {
+        if let Some(p) = s.pages.get_mut(id) {
+            p.overtaken += 1;
         }
     });
 }
@@ -1034,6 +1068,7 @@ pub fn navigate(id: &str, url: &str) -> Result<(), String> {
                 p.allowed_local_pdf = Some(pdf_path.clone());
             }
         });
+        overtake(id);
         return load_local_pdf_url(&web, &pdf_path);
     }
     tracing::warn!("browser: {id} not sent to {}: only http, https and about:blank pages open", agent::loggable(url), id = super::log_safe(id));
@@ -2018,6 +2053,7 @@ unsafe extern "C" {
 /// Detaches delegates from a popup window and optionally closes the `NSWindow`.
 /// Always called after dropping any `STATE` borrow.
 fn detach_and_close_popup(popup: PopupWindow, close_window: bool) {
+    super::webkit_extensions::did_close_tab(&webkit_ext_helpers::popup_tab_id(popup.id));
     // SAFETY: main-thread teardown of a live popup NSWindow and WKWebView.
     unsafe {
         popup.window.setDelegate(None);
@@ -2303,6 +2339,17 @@ define_class!(
 
     unsafe impl NSObjectProtocol for PopupDelegate {}
 
+    impl PopupDelegate {
+        #[unsafe(method(herdrKeyWindow:))]
+        fn popup_key_window(&self, notification: &NSNotification) {
+            guard::quiet("popup_key_window", || {
+                if let Some(window) = notification.object().and_then(|w| w.downcast::<NSWindow>().ok()) {
+                    self.key_window_is(&window);
+                }
+            });
+        }
+    }
+
     unsafe impl WKNavigationDelegate for PopupDelegate {
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn popup_decide_action(&self, web: &WKWebView, action: &WKNavigationAction, handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
@@ -2347,6 +2394,20 @@ define_class!(
                 if let Some(window) = web.window() {
                     window.setTitle(&ns(&display));
                 }
+                super::webkit_extensions::did_change_tab_properties(
+                    &webkit_ext_helpers::popup_tab_id(self.ivars().popup_id),
+                    WKWebExtensionTabChangedProperties::Loading | WKWebExtensionTabChangedProperties::Title,
+                );
+            });
+        }
+
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn popup_did_commit(&self, _web: &WKWebView, _navigation: Option<&WKNavigation>) {
+            guard::quiet("popup_did_commit", || {
+                super::webkit_extensions::did_change_tab_properties(
+                    &webkit_ext_helpers::popup_tab_id(self.ivars().popup_id),
+                    WKWebExtensionTabChangedProperties::URL | WKWebExtensionTabChangedProperties::Loading,
+                );
             });
         }
 
@@ -2385,6 +2446,30 @@ define_class!(
 );
 
 impl PopupDelegate {
+    /// Any window of the app took the keyboard (`watch_key_windows`). Extensions
+    /// fill the active tab: that is this sign-in window from when the person comes
+    /// to it until they go to a main window. An extension's own popover, or another
+    /// app such as 1Password asking for a fingerprint, doesn't end it.
+    fn key_window_is(&self, window: &NSWindow) {
+        let popup = self.ivars().popup_id;
+        let tab = webkit_ext_helpers::popup_tab_id(popup);
+        if popup_window(&tab).is_some_and(|own| std::ptr::eq(&*own, window)) {
+            super::webkit_extensions::did_activate_tab(&tab);
+        } else if window.canBecomeMainWindow() {
+            super::webkit_extensions::did_leave_popup(&tab);
+        }
+    }
+
+    /// The notification center doesn't keep the delegate, and lets go of it by
+    /// itself when it is released.
+    fn watch_key_windows(&self) {
+        // SAFETY: main-thread registration of a selector this class defines.
+        unsafe {
+            let center: Retained<AnyObject> = msg_send![objc2::class!(NSNotificationCenter), defaultCenter];
+            let _: () = msg_send![&*center, addObserver: self, selector: sel!(herdrKeyWindow:), name: &*ns("NSWindowDidBecomeKeyNotification"), object: std::ptr::null::<AnyObject>()];
+        }
+    }
+
     fn new(mtm: MainThreadMarker, popup_id: u64, parent_id: &str) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(PopupIvars {
             popup_id,
@@ -3378,10 +3463,13 @@ impl Delegate {
                 parent_id: id.clone(),
                 window: popup_window.clone(),
                 web: popup_web.clone(),
-                _delegate: popup_delegate,
+                _delegate: popup_delegate.clone(),
             });
         });
 
+        // An extension gets no messages from a page that isn't one of its tabs.
+        super::webkit_extensions::did_open_tab(mtm, &webkit_ext_helpers::popup_tab_id(popup_id), &popup_web);
+        popup_delegate.watch_key_windows();
         popup_window.makeKeyAndOrderFront(None);
         tracing::info!(
             "browser: {} opened popup window #{popup_id} ({}x{}) for {}",
