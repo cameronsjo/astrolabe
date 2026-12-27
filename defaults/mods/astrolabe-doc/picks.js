@@ -61,12 +61,14 @@ export function parseKept(json) {
   return (Array.isArray(v?.docs) ? v.docs : []).filter((d) => typeof d?.key === "string" && Array.isArray(d.rows));
 }
 
-// The file's text with `picks` as doc `key`'s. The oldest docs give way when there is no room.
+// The file's text with `picks` as doc `key`'s. The oldest docs give way when there is no room,
+// and picks too long to fit alone leave the file as it is (null).
 export function withPicks(docs, key, picks) {
   const rows = [...picks].map(([text, { order, bold, point }]) => [mark(text), order.every((s, i) => s === i) ? 0 : order, bold, point ? 1 : 0]);
   const out = [...docs.filter((d) => d.key !== key), { key, rows }].slice(-KEPT_DOCS).map((d) => JSON.stringify({ key: d.key, rows: d.rows }));
   let size = out.reduce((n, d) => n + d.length + 1, 20);
-  while (out.length && size > KEPT_CHARS) size -= out.shift().length + 1;
+  if (out.at(-1).length + 20 > KEPT_CHARS) return null;
+  while (size > KEPT_CHARS) size -= out.shift().length + 1;
   return `{"v":1,"docs":[${out.join(",")}]}`;
 }
 
@@ -75,8 +77,10 @@ export function withPicks(docs, key, picks) {
 export function keptPicks(rows) {
   const by = new Map(rows.filter(Array.isArray).map((row) => [row[0], row])), known = new Map();
   const get = (key) => {
-    if (!known.has(key)) known.set(key, pickOf(by.get(mark(key)), key));
-    return known.get(key);
+    if (known.has(key)) return known.get(key);
+    const pick = pickOf(by.get(mark(key)), key);
+    if (pick) known.set(key, pick); // a miss isn't kept: a paragraph being written has a new text on every save
+    return pick;
   };
   return { get, has: (key) => get(key) !== undefined };
 }

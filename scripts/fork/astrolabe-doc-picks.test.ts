@@ -102,4 +102,7 @@ test("the file of kept picks survives damage, and drops the docs asked about lon
   const json = withPicks(docs, "longer", many);
   docs = parseKept(json);
   expect([docs.at(-1).key, docs.at(-1).rows.length, docs.length < 200, json.length <= 300000]).toEqual(["longer", 5000, true, true]);
+  // Picks that can't fit alone don't push the others out.
+  const huge = new Map(Array.from({ length: 4000 }, (_v, i) => [`${i}`, { order: [0], bold: ['"'.repeat(80)], point: true }]));
+  expect(withPicks(docs, "huge", huge)).toBeNull();
 });

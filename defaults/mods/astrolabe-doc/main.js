@@ -50,7 +50,7 @@ async function earlierPicks(key) {
 async function keepPicks(key, picks) {
   const file = picksFile(appHome());
   for (let tries = 0; tries < 3; tries++) {
-    try { const now = await readTextFile(file); await writeTextFile(file, withPicks(parseKept(now), key, picks), now); return; } catch { /* again */ }
+    try { const now = await readTextFile(file), next = withPicks(parseKept(now), key, picks); if (next) await writeTextFile(file, next, now); return; } catch { /* again */ }
   }
 }
 // Split (editor and drawing side by side) needs about 360 px for each half.
@@ -1552,10 +1552,10 @@ export default class Doc extends View {
     const star = svg("mods/astrolabe-doc/picks.svg").size(12).flex_none().text_color(tint(t));
     // Off means the first sentence of each paragraph.
     const claude = asking.busy() ? asking.button(t, { small: true })
-      : toolButton(t, "doc-picks-claude", picks).tooltip(picks ? "Claude picked these sentences. Press for the first ones instead" : "Sends this doc to Claude, which picks the sentences")
+      : toolButton(t, "doc-picks-claude", picks).tooltip(picks ? "Claude picked these sentences. Press for the first ones instead" : "Claude picks the sentences. The doc is sent to Claude the first time")
         .on_click((_e, cx) => this.choose(!picks, cx)).child(star).when(!short, (el) => el.child("Claude's picks"));
     return [levels, claude,
-      ...(picks && !asking.busy() && this.uncovered ? [toolButton(t, "doc-picks-again", false).tooltip("The doc changed since Claude read it").on_click((_e, cx) => this.choose(true, cx, true)).child("Pick again")] : []),
+      ...(picks && !asking.busy() && (this.uncovered || !short) ? [toolButton(t, "doc-picks-again", false).tooltip(this.uncovered ? "The doc changed since Claude read it" : "Asks Claude for new picks").on_click((_e, cx) => this.choose(true, cx, true)).child("Pick again")] : []),
       div().id("doc-fold").flex_shrink(1).min_w(0).truncate().font_normal().text_color(t.dim).tooltip(`${shown} of ${total} words · ${readingTime(shown)}`).child(this.layout === "wide" ? `${shown} of ${total} words · ${readingTime(shown)}` : `${shown} of ${total}`)];
   }
 

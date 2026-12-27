@@ -323,6 +323,17 @@ test("Claude's picks are still there after a restart, without asking again", asy
   const other = await docOn(text, exec, files);
   other.view.zoom(3, other.cx); other.view.choose(true, other.cx); await other.settle();
   expect([asks, other.view.claude, files["/app/astrolabe/doc-picks.json"].length > 20]).toEqual([3, true, true]);
+  // Saved picks that fit nothing in the doc now are not used.
+  const rewritten = await docOn("# T\n\nAll new. Every word.\n\nNothing old. None.\n", exec, files);
+  rewritten.view.zoom(3, rewritten.cx); rewritten.view.choose(true, rewritten.cx); await rewritten.settle();
+  expect([asks, rewritten.view.view.includes("Every word.")]).toEqual([4, true]);
+  // Another pane saves its doc between this one's read and write: both are kept.
+  const file = "/app/astrolabe/doc-picks.json", theirs = { key: "their doc", rows: [["a.b", 0, [], 1]] };
+  let raced = false, held = files[file];
+  Object.defineProperty(files, file, { enumerable: true, set: (v) => { held = v; }, get: () => { const now = held; if (!raced) { raced = true; held = JSON.stringify({ v: 1, docs: [theirs] }); } return now; } });
+  rewritten.view.choose(true, rewritten.cx, true); await rewritten.settle();
+  const docs = JSON.parse(held).docs;
+  expect([asks, raced, docs.length, docs[0]]).toEqual([5, true, 2, theirs]);
 });
 
 test("a message that didn't go keeps its words, says why, and Try again sends what the box says now", async () => {
