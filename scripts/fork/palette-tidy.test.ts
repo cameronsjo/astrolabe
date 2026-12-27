@@ -440,6 +440,32 @@ test("chats are only for a project of this computer that is still as it was chec
   }
 });
 
+test("typing chat always finds a way to start one where you are, project or not", () => {
+  const here = (more: any = {}, focus: any = null) => fork.chatHereRow({ spaces: [{ id: "s1", active: true, folder: "~/src/alpha", machine: null, ...more }], focused: focus })[0];
+  spacesNow = () => [{ id: "s1", name: "alpha", active: true, folder: "~/src/alpha", machine: null, tabs: [] }];
+  try {
+    sharedState["astrolabe.projects"] = { projects: [] };
+    const first = open("chat").rows()[0];
+    expect([first.head, first.e.title, first.e.meta]).toEqual(["Do", "Start a chat in alpha", "Claude Code · asks first · ~/src/alpha"]);
+    tidy.choose(open(), first, false, cx);
+    expect(ran.at(-1)).toEqual(["session.start", { harness: "claude-code", folder: "~/src/alpha", permission_mode: "manual" }]);
+    // With nothing typed it stands in for the projects, and gives way to them.
+    expect(titles(open())).toContain("Start a chat in alpha");
+    sharedState["astrolabe.projects"] = { projects: [project("beta")] };
+    expect(titles(open())).not.toContain("Start a chat in alpha");
+    expect(open("chat").rows()[0].e.title).toBe("Start a chat in alpha");
+    sharedState.layout = "main";
+    expect(fork.entries([], "chat", []).some((e: any) => e.chatHere)).toBe(false);
+  } finally { spacesNow = null; }
+  // The focused terminal's folder comes first, shown whole; one that can't be shown as it is, or is on another machine, is not used.
+  const at = (cwd: any, terminal = "a1") => here({}, { cwd, terminal }).args.folder;
+  expect([at("/w/deep"), at("/w/\u202edeep"), at("/w/a\nb"), at("relative"), at("--flag"), at(null), at("/w/far", "box/1")])
+    .toEqual(["/w/deep", ...Array(6).fill("~/src/alpha")]);
+  expect([here({ folder: "" }).title, here({ folder: "" }).args.folder]).toEqual(["Start a chat in your home folder", "~"]);
+  expect(here({ machine: "box" })).toBeUndefined();
+  expect(fork.chatHereRow({ spaces: [], focused: null })).toEqual([]);
+});
+
 test("the study agents are the ones session.start allows", async () => {
   const { PRESETS } = new Function("shared", `${(await read("defaults/frame/palette/chats.js")).replace(/^import .*$/gm, "").replace(/^export /gm, "")}\nreturn { PRESETS };`)(() => null);
   const rust = /SAFE_ACP_PRESETS: &\[&str\] = &\[([^\]]*)\]/.exec(await read("src/fork/astrolabe.rs"))![1];
