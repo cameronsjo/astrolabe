@@ -54,7 +54,7 @@ const isAgent = (was) => was.key !== "agent";
 // front at the second look), and a program that is no coding agent (isAgent).
 export function track(memory, crashed, agents, panes, terminals, now) {
   const byPane = new Map((Array.isArray(panes) ? panes : []).map((p) => [p.pane, p]));
-  const front = new Map((Array.isArray(terminals) ? terminals : []).map((t) => [t.address, inFront(t)]));
+  const front = new Map((Array.isArray(terminals) ? terminals : []).map((t) => [t?.address, inFront(t)]));
   const next = {};
   const out = { ...crashed };
   let changed = false;

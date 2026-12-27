@@ -1355,7 +1355,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `astrolabe-projects.other` picks a folder to open, and `astrolabe-projects.reopen` opens a shell in the last session's folder: Home's two links.
   `astrolabe-projects.remove:<name>` removes project `<name>` from the projects file (the row's
   right-click menu); the space, folder and agents are left alone.
-  `astrolabe-trouble` notices a crashed agent (it stopped reporting while working or blocked,
+  `astrolabe-trouble` notices a crashed agent (an agent `programs.json` lists stopped reporting while working or blocked, its process gone,
   its pane still there) and offline machines, and publishes them as shared `astrolabe.trouble`
   for the astrolabe layout's pane headers, sidebar and `trouble-banner` block;
   `astrolabe-trouble.restart:<pane>` starts a crashed Claude Code again in a new tab in its
