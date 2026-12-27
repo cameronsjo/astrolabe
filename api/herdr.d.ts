@@ -413,6 +413,11 @@ export interface BrowserInfo {
 /** Every open browser (macOS builds with the `browser` feature; empty elsewhere). Live. */
 export function browsers(): BrowserInfo[];
 
+/** FORK(browser): a page's whole address as its header shows it (no user:password@), for the address
+ *  box the person just opened. null when no header shows it or it is too long, and for every mod but
+ *  sheet-pane, whose box it is. Not live. */
+export function browserAddress(browser: string): string | null;
+
 /** Sets the navigation order for agent.next, agent.prev and agent.select.
  *  Call when rendering the list. The last order stays in memory until another call or app restart.
  *  Missing agents drop out of the order. Unlisted agents follow in model order.
