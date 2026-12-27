@@ -1069,6 +1069,12 @@ pub fn navigate(id: &str, url: &str) -> Result<(), String> {
         .with_borrow(|s| s.pages.get(id).map(|p| (p.web.clone(), p.agent_profile, p.generation)))
         .ok_or_else(|| format!("browser {id} is still opening"))?;
     if agent::allowed_url(url) {
+        // FORK(browser-tabs): another try of a Back or Forward that failed is that step
+        // again, so the history stays as it was.
+        if let Some(item) = failed_step(id, &web).filter(|_| STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.page.url == url))) {
+            go_to(id, &web, &item);
+            return Ok(());
+        }
         STATE.with_borrow_mut(|s| {
             if let Some(p) = s.pages.get_mut(id) {
                 if url.trim() == "about:blank" {
@@ -1120,17 +1126,16 @@ fn clear_failed(id: &str, generation: u64, url: &str) {
     let clear = STATE.with_borrow_mut(|s| {
         let p = s.pages.get_mut(id)?;
         let there = !matches!(p.committed.as_str(), "" | BLANK);
-        // A page that was loading itself again: its own entry is the one that failed.
-        if p.heading.is_none() && there && p.committed == url {
-            p.heading = here;
-        }
+        // The step under way may have given way to another load. A page that was
+        // loading itself again: its own entry is the one that failed.
+        p.heading = p.heading.take().filter(|h| item_url(h) == url).or_else(|| here.filter(|_| there && p.committed == url));
         p.blank = if there { Blank::Clearing } else { Blank::Returning };
         p.cleared = true;
         p.asked = None;
         p.provisional = false;
         Some(there)
     });
-    let (back, forward) = (past(id, &web, -1).is_some(), past(id, &web, 1).is_some());
+    let (back, forward) = (past(id, &web, -1).flatten().is_some(), past(id, &web, 1).flatten().is_some());
     changed(id, |p| *p = Page { url: url.to_owned(), title: String::new(), loading: false, unseen: true, can_go_back: back, can_go_forward: forward, ..p.clone() });
     if clear == Some(true)
         && let Some(blank) = request(BLANK)
@@ -1141,32 +1146,81 @@ fn clear_failed(id: &str, generation: u64, url: &str) {
     }
 }
 
-/// The pane of a blank page names the address it now loads, not the one that failed.
+/// The pane of a blank page names the address it now loads, not the one that failed,
+/// and the view stays out of sight until that comes.
 fn bound_for(id: &str, url: &str) {
     if STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.blank == Blank::Returning)) {
-        changed(id, |p| *p = Page { url: url.to_owned(), title: String::new(), loading: true, ..p.clone() });
+        changed(id, |p| *p = Page { url: url.to_owned(), title: String::new(), loading: true, unseen: true, ..p.clone() });
     }
 }
 
-/// The history entry Back (`step` -1) or Forward (1) goes to where a load has
-/// failed over a page: `registry::past_failed`.
-fn past(id: &str, web: &WKWebView, step: isize) -> Option<Retained<WKBackForwardListItem>> {
-    let (heading, clearing, here) = STATE.with_borrow(|s| {
-        let p = s.pages.get(id)?;
-        Some((p.heading.clone(), p.blank == Blank::Clearing, if p.blank == Blank::No { p.committed.clone() } else { String::new() }))
+fn item_url(item: &WKBackForwardListItem) -> String {
+    // SAFETY: a main-thread read of a live object.
+    unsafe { item.URL() }.absoluteString().map(|u| u.to_string()).unwrap_or_default()
+}
+
+/// Where in the history the entry is that failed to load, while the pane says so:
+/// 0 is WebKit's current entry.
+fn failed_at(id: &str, web: &WKWebView) -> Option<isize> {
+    let heading = STATE.with_borrow(|s| s.pages.get(id).filter(|p| p.blank != Blank::No)?.heading.clone())?;
+    // SAFETY: main-thread reads of a live view.
+    let item = |i: isize| unsafe { web.backForwardList().itemAtIndex(i) };
+    let same = |i: &isize| item(*i).is_some_and(|it| it == heading);
+    let there = |i: &isize| item(*i).is_some();
+    (0..).take_while(there).find(same).or_else(|| (1..).map(|i: isize| -i).take_while(there).find(same))
+}
+
+/// Whether the page a load failed over is still there: the blank one that takes
+/// its place hasn't come, so WebKit's current entry is still that page.
+fn clearing(id: &str) -> bool {
+    STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.blank == Blank::Clearing))
+}
+
+/// The entry a Back or Forward failed to load, while the pane says so. None for a
+/// page that failed to load itself again: its entry is the last one, and going to
+/// it could bring the old page back from WebKit's cache.
+fn failed_step(id: &str, web: &WKWebView) -> Option<Retained<WKBackForwardListItem>> {
+    let last = if clearing(id) { 0 } else { -1 };
+    let at = failed_at(id, web).filter(|at| *at != last)?;
+    // SAFETY: a main-thread read of a live view.
+    unsafe { web.backForwardList().itemAtIndex(at) }
+}
+
+/// Where Back (`step` -1) or Forward (1) goes from a load that failed, or over the
+/// blank page it left (`registry::past_failed`); Some(None): nowhere. None: neither
+/// is in the way, and WebKit's own step is right (it also passes the entries a page
+/// added by script to keep people from leaving).
+fn past(id: &str, web: &WKWebView, step: isize) -> Option<Option<Retained<WKBackForwardListItem>>> {
+    let (blank, here) = STATE.with_borrow(|s| {
+        let p = s.pages.get(id).filter(|p| p.cleared)?;
+        Some((p.blank, if p.blank == Blank::No { p.committed.clone() } else { String::new() }))
     })?;
     // SAFETY: main-thread reads of a live view.
-    let list = unsafe { web.backForwardList() };
-    let item = |i: isize| unsafe { list.itemAtIndex(i) };
-    let failed = heading.and_then(|h| {
-        let same = |i: &isize| item(*i).is_some_and(|it| it == h);
-        let there = |i: &isize| item(*i).is_some();
-        (0..).take_while(there).find(same).or_else(|| (1..).map(|i: isize| -i).take_while(there).find(same))
+    let item = |i: isize| unsafe { web.backForwardList().itemAtIndex(i) };
+    let url = |i| item(i).map(|it| item_url(&it));
+    if blank == Blank::No && url(step).is_none_or(|u| u != BLANK) {
+        return None;
+    }
+    let clearing = blank == Blank::Clearing;
+    // The entry that failed is where the pane stands. A page about to go is the one before it,
+    // and what was after that goes with it.
+    let from = failed_at(id, web).unwrap_or(if clearing { 1 } else { 0 });
+    Some(super::registry::past_failed(url, from, step, &here).filter(|i| !clearing || *i <= 0).and_then(item))
+}
+
+fn go_to(id: &str, web: &WKWebView, item: &Retained<WKBackForwardListItem>) {
+    STATE.with_borrow_mut(|s| {
+        if let Some(p) = s.pages.get_mut(id) {
+            p.heading = Some(item.clone());
+            if p.blank == Blank::Clearing {
+                p.blank = Blank::Returning;
+            }
+        }
     });
-    // The entry that failed is where the pane stands. A page about to go is the one before it.
-    let from = failed.unwrap_or(if clearing { 1 } else { 0 });
-    let url = |i| item(i).map(|it| unsafe { it.URL() }.absoluteString().map(|u| u.to_string()).unwrap_or_default());
-    super::registry::past_failed(url, from, step, &here).and_then(item)
+    bound_for(id, &item_url(item));
+    overtake(id);
+    // SAFETY: a main-thread call on a live view.
+    drop(unsafe { web.goToBackForwardListItem(item) });
 }
 
 /// -1 back, 1 forward.
@@ -1174,22 +1228,9 @@ pub fn history(id: &str, step: i32) -> Result<(), String> {
     may_move(id)?;
     let web = need(id)?;
     // FORK(browser-tabs): past the blank page a failed load left.
-    if STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.cleared)) {
-        let item = past(id, &web, step as isize)
-            .ok_or_else(|| format!("browser {id} has nothing to go {} to", if step < 0 { "back" } else { "forward" }))?;
-        STATE.with_borrow_mut(|s| {
-            if let Some(p) = s.pages.get_mut(id) {
-                p.heading = Some(item.clone());
-                if p.blank == Blank::Clearing {
-                    p.blank = Blank::Returning;
-                }
-            }
-        });
-        // SAFETY: a main-thread read of a live object.
-        bound_for(id, &unsafe { item.URL() }.absoluteString().map(|u| u.to_string()).unwrap_or_default());
-        overtake(id);
-        // SAFETY: a main-thread call on a live view.
-        drop(unsafe { web.goToBackForwardListItem(&item) });
+    if let Some(to) = past(id, &web, step as isize) {
+        let item = to.ok_or_else(|| format!("browser {id} has nothing to go {} to", if step < 0 { "back" } else { "forward" }))?;
+        go_to(id, &web, &item);
         return Ok(());
     }
     // SAFETY: main-thread calls on a live view.
@@ -1499,11 +1540,7 @@ fn refresh(id: &str, generation: u64) {
         )
     };
     // FORK(browser-tabs): not to the blank page a failed load left.
-    let (back, forward) = if STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.cleared)) {
-        (past(id, &web, -1).is_some(), past(id, &web, 1).is_some())
-    } else {
-        (back, forward)
-    };
+    let (back, forward) = (past(id, &web, -1).map_or(back, |to| to.is_some()), past(id, &web, 1).map_or(forward, |to| to.is_some()));
     // The view gives the address it is loading. Over a page still there, that could name
     // a site that never answers, with the page's words under that name: until a page
     // comes, only the site the person asked for shows early.
@@ -1513,11 +1550,6 @@ fn refresh(id: &str, generation: u64) {
             p.provisional = false;
             p.asked = None;
             p.committed = url.clone().unwrap_or_default();
-            // A step within one page (`pushState`) commits nothing.
-            // SAFETY: a main-thread read of a live object.
-            if p.heading.as_ref().is_some_and(|h| unsafe { h.URL() }.absoluteString().is_some_and(|u| u.to_string() == p.committed)) {
-                p.heading = None;
-            }
         }
         let site = |u: &str| super::agent::site(u);
         // A page that changes its own address while it still loads.
