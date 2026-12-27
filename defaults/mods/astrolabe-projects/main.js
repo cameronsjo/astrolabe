@@ -29,8 +29,6 @@ import { agents, appHome, checking, closeOverlay, exec, focused, home, layout, m
 import { lastText, lookAt, parseLast, sessionOf } from "./firstopen.js";
 import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, clipCheck, clipCommand, clipMessage, clipPath, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, remove, restore, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
 import { TEXT, RADIUS, fade, riseSoon, lift, sink } from "./tokens.js";
-import { look } from "./parts.js"; // FORK(astrolabe-home)
-import { DAY_KEY, nextDay } from "./dial.js"; // FORK(astrolabe-home)
 
 const KEY = "astrolabe.projects";
 // A thought the Capture box hands to a new agent ({terminal, thought, at}), used once within CAPTURED_MS.
@@ -61,8 +59,6 @@ const REREAD_MS = 300;
 // How often the background copy looks at the tabs, and at the space order.
 const STACK_TICK_MS = 500;
 const ORDER_TICK_MS = 1000;
-// FORK(astrolabe-home): the dial's record is shared at most this often.
-const DAY_SHARE_MS = 15000;
 // A file problem shows on the first-open view at once, and as a toast only once
 // it has lasted this long (an autosaving editor passes through broken states).
 const TOAST_AFTER_MS = 2000;
@@ -375,20 +371,6 @@ export default class Projects extends View {
     setShared(LAST, this.last);
   }
 
-  // FORK(astrolabe-home): today's runs for the home view's dial, kept only while a theme draws one.
-  dayTick() {
-    if (!look(theme())) return;
-    const now = Date.now();
-    this.day ??= shared(DAY_KEY);
-    const next = nextDay(this.day, (agents() ?? []).filter((a) => typeof a?.address === "string"), now);
-    if (next) { this.day = next; this.dayDirty = true; }
-    // An agent that flips every few seconds redraws the view a few times a minute, not each time.
-    if (!this.dayDirty || now - (this.dayShared ?? 0) < DAY_SHARE_MS) return;
-    this.dayDirty = false;
-    this.dayShared = now;
-    setShared(DAY_KEY, this.day);
-  }
-
   // One look at this computer's agents: an agent that left, or one done or idle, may be a newer
   // finished session. Only a newer one is written (compare-and-swap, once more after losing to
   // another window's write) and published.
@@ -397,7 +379,6 @@ export default class Projects extends View {
     // While this computer's layout loads, agents are missing, not gone.
     const local = (machines() ?? []).find((m) => m.name == null);
     if (local && local.layout !== "ready") return;
-    this.dayTick(); // FORK(astrolabe-home)
     const ps = panes() ?? [];
     const now = (agents() ?? [])
       .filter((a) => typeof a?.address === "string" && !a.address.includes("/"))

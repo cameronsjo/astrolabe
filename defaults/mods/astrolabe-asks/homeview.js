@@ -14,7 +14,6 @@ import { TEXT, RADIUS, lift, brighten, sink, dimMore, dim } from "./tokens.js";
 import { LEDGER_KEY, pace, sessionToday, spentToday } from "./cost.js";
 import { cards, needsWords, span, stats } from "./home.js";
 import { look } from "./parts.js";
-import { DAY_KEY, runsOf } from "./dial.js";
 import { homeLook } from "./homelook.js";
 import { complete } from "./rows.js";
 
@@ -59,7 +58,7 @@ export class HomeView {
   }
 
   // FORK(astrolabe-home): homelook.js draws; here is what its clicks do, the same as the cards'.
-  drawLook(t, needs, { list, now, ag, stats, usage, last, message }) {
+  drawLook(t, needs, { list, now, ag, stats, last, message }) {
     const view = globalThis.window.viewport_size?.() ?? { width: 1280, height: 820 };
     const side = besideWidth(layout());
     const cardsIn = list.map((c) => {
@@ -69,9 +68,9 @@ export class HomeView {
     const since = new Map(ag.map((a) => [a.address, Number(a.since)]));
     const go = (c) => { if (!c) return; run(c.command, c.args ?? {}); run("astrolabe-projects.main", {}); };
     return homeLook(t, {
-      width: view.width - side, height: view.height - 46, list: cardsIn, now, stats, usage, message,
+      width: view.width - side, height: view.height - 46, list: cardsIn, stats, message,
       needs, scroll: this.view.rowsAt, focus: this.view.tray.handle, onKey: (e, cx) => this.view.tray.key(e, cx),
-      runs: runsOf(shared(DAY_KEY), now), steps: shared("astrolabe.steps"), colors: shared("space.colors"),
+      steps: shared("astrolabe.steps"), colors: shared("space.colors"),
       waits: (address) => (since.get(address) > 0 ? span(now - since.get(address)) : ""),
       last: last?.name && last.folder && !list.some((c) => c.last) ? { name: clip(last.name, 40), program: clip(last.program, 40), ago: finishedWords(last.at, now), folder: clip(last.folder, 200) } : null,
       hovered: this.hovered, onHover: (position, on, cx) => { if (on) this.hovered = position; else if (this.hovered === position) this.hovered = null; cx.notify(); },
@@ -106,8 +105,8 @@ export class HomeView {
       projects, spaces: spaces() ?? [], agents: ag, panes: panes() ?? [], chats: shared("astrolabe.sessions"), terminals: all,
       homeDir, now, spendOf: (address) => sessionToday(ledger, address, now), last,
     });
-    // FORK(astrolabe-home): a theme that names the look's colors gets the dial and the sky.
-    if (look(t)) return this.drawLook(t, needs, { list, now, ag, stats: top, usage: pace(all, now)?.pct ?? null, last, message: data?.message ? clip(data.message, 400) : "" });
+    // FORK(astrolabe-home): a theme that names the look's colors gets the sky.
+    if (look(t)) return this.drawLook(t, needs, { list, now, ag, stats: top, last, message: data?.message ? clip(data.message, 400) : "" });
     // Gold and filled when it is the row's one action (Review); else a plain text link.
     const button = (id, label, onClick, gold = false) =>
       div().id(id).flex_none().h(26).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta)
