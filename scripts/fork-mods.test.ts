@@ -3815,7 +3815,7 @@ async function treeScene(opts: { theme?: Record<string, string>; width?: number;
     home: () => "/home/me",
     setShared: (k: string, v: unknown) => { written[k] = v; }, setAgentOrder: (o: string[]) => orders.push(o),
     openOverlay: (spec: unknown) => { overlays.push(spec); }, window: () => ({ platform: "linux" }), layout: () => ({ id: "sidebar", size: { px: opts.width ?? 268 }, terminal_menu: "astrolabe-menu" }),
-    panes: () => (read("panes"), [...list.map((a) => ({ pane: a.pane, terminal: a.address })), ...(opts.chatPanes ?? []), ...(opts.extraPanes ?? [])]), layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
+    panes: () => (read("panes"), [...list.map((a: any) => ({ pane: a.pane, terminal: a.address, name: a.pane_name ?? null })), ...(opts.chatPanes ?? []), ...(opts.extraPanes ?? [])]), layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
     ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, nextCommand: () => (opts.commands?.length ? Promise.resolve(opts.commands.shift()) : new Promise(() => {})),
     InputState: { new: ({ value }: any) => { const on: Record<string, any> = {}; const state = { text: value, on: (k: string, f: any) => { on[k] = f; }, fire: (k: string, cx: any) => on[k]?.(null, cx), focus() {}, blur() {}, release() {}, set_selected_range() {}, value: () => state.text }; inputs.push(state); return state; } },
     Input: { new: element },
@@ -5267,7 +5267,7 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(imports(await read("terminals.js"))).toEqual([]);
   // FORK(tab-batch): drag.js moves tabs between spaces, or joins them (FORK(tab-join)), and says so, nothing more.
   const drag = await read("drag.js");
-  expect(herdrNames(drag).sort()).toEqual(["agents", "notify", "run", "setShared", "settings", "shared", "spaces"]);
+  expect(herdrNames(drag).sort()).toEqual(["notify", "panes", "run", "setShared", "settings", "shared", "spaces"]);
   expect([...new Set([...drag.matchAll(/\brun\(\s*([^\s,)]+)/g)].map((m) => m[1]))].sort()).toEqual(['"astrolabe-projects.main"', '"pane.rename"', '"tab.arrange"', '"tab.move_to_space"']);
   // FORK(astrolabe-steps): steps.js only reads files: `fs`, and only to list and read.
   const steps = await read("steps.js");
@@ -9029,6 +9029,11 @@ test("astrolabe-agents: a row dropped on an agent's row joins its tab, picked on
   docs.pane_name = "mine";
   await own.view.drag.unjoin("1", cx);
   expect([docs.pane_name, own.runs.at(-1)![0]]).toEqual(["mine", "tab.arrange"]);
+  // A title that says what the tab does is what the row reads next: no name to hold it still.
+  const same = await treeScene({ folded: [] });
+  (same.list.find((a: any) => a.pane === "p-d1") as any).title = "✳ docs";
+  await same.view.drag.join(cx, ["tB"], "Docs", "tO", "Deploy");
+  expect(same.runs.filter(([c]: any) => c === "pane.rename")).toEqual([]);
   // Tabs don't cross machines.
   const far = await treeScene({ folded: [], otherMachine: "vps" });
   // A tab with no agent takes none in.

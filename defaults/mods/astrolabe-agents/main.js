@@ -144,12 +144,14 @@ function tabsName(a, tab, alone, kept = false) {
   return alone && tab?.named && !/^\d+$/.test(tab.name) && !harness ? tab.name : "";
 }
 // FORK(tab-join): the agent alone in tab `id` that reads the tab's name, or null: in a tab with others
-// it wouldn't, so a join gives its pane that name.
+// it wouldn't, so a join gives its pane that name. Not when the agent's own title says the same (name-sync
+// names a tab from it, in slug form): the row reads that title then, and follows it when it changes.
 function readsTab(id) {
   const own = agents().filter((a) => a.tab === id), tab = spaces().flatMap((s) => s.tabs).find((x) => x.id === id);
   const kept = shared("name-sync.kept");
   const name = own.length === 1 && own[0].pane && !clean(own[0].pane_name) && tabsName(own[0], tab, true, Array.isArray(kept) && kept.includes(id));
-  return name ? { pane: own[0].pane, name } : null;
+  const plain = (x) => (x ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-");
+  return name && plain(name) !== plain(liveTitle(own[0])) ? { pane: own[0].pane, name } : null;
 }
 
 // The name someone gave the pane comes first. An agent alone in a named tab then reads the

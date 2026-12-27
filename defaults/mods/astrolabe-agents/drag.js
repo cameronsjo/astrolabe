@@ -6,7 +6,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, notify, run, setShared, settings, shared, spaces } from "herdr";
+import { notify, panes, run, setShared, settings, shared, spaces } from "herdr";
 import { TEXT, RADIUS } from "./tokens.js";
 import { UNDO_KEY, undoRecord } from "./undo.js";
 
@@ -168,7 +168,7 @@ export class RowDrag {
     const rest = still();
     // Back in its own tab it reads that tab's name again. One renamed since keeps its new name.
     for (const [x, { pane, name }] of join.named) {
-      if (!rest.includes(x) && agents().some((a) => a.pane === pane && a.pane_name === name)) run("pane.rename", { pane, name: "" });
+      if (!rest.includes(x) && panes().some((p) => p.pane === pane && p.name === name)) run("pane.rename", { pane, name: "" });
     }
     if (!rest.length) return;
     this.joins.set(key, { into: join.into, tabs: rest, named: new Map([...join.named].filter(([x]) => rest.includes(x))) });
