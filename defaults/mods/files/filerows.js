@@ -1,7 +1,7 @@
 // FORK(text-menu): the right-click menu and the keys of the Files tree (rowkeys.js), under a theme with the look's colors.
 
 import { ScrollHandle, TextView } from "gpui-base";
-import { exec, focused, notify, panes, run, window } from "herdr";
+import { exec, focused, notify, panes, run, shared, window } from "herdr";
 import { Find } from "./find.js";
 import { LINE, copy, item, open, rows } from "./rowkeys.js";
 
@@ -57,4 +57,19 @@ export function fileKeys(view, cx, ways) {
 
 // FORK(find): the open file, under any theme: `el` holds what is drawn, and Find's bar lies over it.
 export const openText = (view, el, t, cx) => view.find.area(el.track_focus(view.handle), t, cx);
-export const openMarkdown = (view, t) => view.find.mark(TextView.markdown("files-markdown", view.markdown).scrollable(true).selectable(true).size_full(), t, view.file);
+export const openMarkdown = (view, t) => view.find.mark(TextView.markdown("files-markdown", withFrontMatter(view.markdown)).scrollable(true).selectable(true).size_full(), t, view.file);
+
+// The settings lines at the top of a Markdown file, as code. Drawn as Markdown, the rule under them turns them into a heading.
+export function withFrontMatter(text) {
+  const found = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?=\r?\n|$)/.exec(text);
+  if (!found || !/^[\w.-]+:/m.test(found[1])) return text; // a rule at the top, not settings
+  const fence = "`".repeat(Math.max(3, ...[...found[1].matchAll(/`+/g)].map(([run]) => run.length + 1)));
+  return `${fence}yaml\n${found[1]}\n${fence}${text.slice(found[0].length)}`;
+}
+
+// Opens a Markdown file beside this pane, or in a tab where the focused terminal can't split. Doc reads it on the Astrolabe
+// layout, as it does for a link in a terminal; a layout without Doc keeps the plain viewer.
+export function openReader(file, on) {
+  const args = { mod: shared("layout") === "astrolabe" ? "astrolabe-doc" : "markdown", props: { file, on } };
+  focused()?.pane === null ? run("tab.new", args) : run("pane.split", { direction: "right", ...args });
+}
