@@ -738,12 +738,13 @@ Paste into the focused terminal (copied files as if dropped; an image alone as t
 
 ## `terminal.put_path`
 
-Type a file's path at a terminal's prompt (default: the focused one), quoted for its shell, without Enter. The path must be on the terminal's machine. Refused on the control socket.
+Type a file's path at the prompt of the terminal a pane shows, quoted for its shell, without Enter, and focus it. `on` is the path's machine, null for this one, and must be the terminal's. Refused on the control socket.
 
 | Argument | Required |
 |---|---|
 | `path` | yes |
-| `terminal` | no |
+| `pane` | yes |
+| `on` | no |
 
 ## `terminal.paste_image`
 

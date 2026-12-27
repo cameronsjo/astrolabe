@@ -2,7 +2,7 @@
 import { View, div, svg } from "gpui-kit";
 // FORK(markdown): TextView (the next line) and run (the line after); above, not on the line, so upstream tests that strip import lines still match.
 import { v_flex, h_flex, Editor, EditorState, TextView } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run } from "herdr";
+import { copyId, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run } from "herdr";
 // FORK(files-look): the pane under a theme with the look's colors.
 import { filesLook, ways } from "./fileslook.js";
 // FORK(files-wait): what it says while it reads, and when it can't.
@@ -56,12 +56,17 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
   return null;
 }
 
+const kept = new Map(); // FORK(text-menu): copy -> its last place
 function location() {
   const pin = props(); if (typeof pin?.folder === "string") return { cwd: pin.folder, on: pin.on ?? null }; // FORK(astrolabe-tabs): a pane a tab-row toggle opened stays on its folder, in every space
   const space = spaces().find(s => s.active), f = focused();
   const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
   const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
-  return { cwd: pane?.cwd || f?.cwd || space?.folder, on, space: space?.id };
+  // FORK(text-menu): a press on a row focuses this pane, which has no folder of its own. The list stays, or its menu would be about another folder.
+  const last = kept.get(copyId()); if (pane?.mod === "files" && last?.space === space?.id && last) return last;
+  const place = { cwd: pane?.cwd || f?.cwd || space?.folder, on, space: space?.id };
+  kept.set(copyId(), place);
+  return place;
 }
 const key = () => JSON.stringify(location());
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;

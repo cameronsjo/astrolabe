@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inlineForkImports } from "./inline-fork-imports.ts";
-let terminals: any[] = []; // panes()
+let terminals: any[] = [], pinned = true, focusedOn: any = null; // panes(), props().folder, focused()
 
 const dir = new URL("../../defaults/mods/files/", import.meta.url);
 const branch = await import(new URL("branch.js", dir).href);
@@ -93,7 +93,7 @@ async function pane(theme: any, answers: (args: string[]) => string = () => "", 
   const cx: any = { notify() {}, focus_handle: () => ({}), write_to_clipboard: (s: string) => copied.push(s), sleep: async () => {}, spawn: (f: any) => { let done = false; tasks.push(f(cx).finally(() => { done = true; })); return { is_done: () => done, cancel() {} }; }, timer: { every() {} } };
   const env: Record<string, unknown> = {
     View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Editor: { new: el }, ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => scrolled.push(i) }) }, rowSpot: el, TextView: { markdown: el }, EditorState: { new: (o: any) => ({ value: () => o.value, release() {}, mark_lines: (l: any, c: string) => { if (drawing) throw new Error("mark_lines cannot run during render"); marked.push([l, c]); } }) },
-    spaces: () => [{ id: "s1", active: true, folder: "/r" }], panes: () => terminals, focused: () => ({ tab: "t1", pane: terminal, terminal: "1", space: "s1" }), watchFolder: async () => { throw new Error("no watch here"); },
+    spaces: () => [{ id: "s1", active: true, folder: "/r" }], panes: () => terminals, focused: () => focusedOn ?? ({ tab: "t1", pane: terminal, terminal: "1", space: "s1" }), watchFolder: async () => { throw new Error("no watch here"); },
     exec: async (cmd: string, args: string[], opts: any) => {
       if (cmd === "sh") return { code: 0, stdout: args[3] === "/r" ? "d\0src\0f\0new.js\0" : "f\0a.js\0f\0b.js\0", stderr: "" };
       const plain = args.slice(args.findIndex((a, i) => i > 0 && !a.startsWith("-") && args[i - 1] !== "-c"));
@@ -101,7 +101,7 @@ async function pane(theme: any, answers: (args: string[]) => string = () => "", 
       git.push(rest); if (rest[0] === "diff") dirs.push(opts.cwd);
       return { code: 0, stdout: answers(rest), stderr: "" };
     },
-    readTextFile: async () => "one\ntwo\n", theme: () => THEMES.now ?? theme, settings: () => ({ zoom: 1 }), window: () => ({ active: true, platform: "macos" }), props: () => ({ bare: true, folder: "/r" }),
+    readTextFile: async () => "one\ntwo\n", theme: () => THEMES.now ?? theme, settings: () => ({ zoom: 1 }), window: () => ({ active: true, platform: "macos" }), props: () => (pinned ? { bare: true, folder: "/r" } : { bare: true }),
     run: (c: string, a: any) => ran.push([c, a]), shared: () => null, setShared: () => null, now: Date.now, copyId: () => 1, nextCommand: () => new Promise(() => {}),
   };
   const Files = new Function(...Object.keys(env), `${source}; return Files;`)(...Object.values(env));
@@ -322,14 +322,25 @@ test("files rows: a path goes to the terminal used last, never to a guess betwee
     const at = (p.ran as any)[0][1].items.findIndex((x: any) => x?.label === "Put path in the terminal");
     p.ran.length = 0;
     if (at >= 0) p.view.list.menu.items[at].run(p.cx);
-    return (p.ran as any).map(([c, a]: any) => [c, a.terminal]);
+    return (p.ran as any).map(([c, a]: any) => [c, a.pane, a.on]);
   };
   p.draw(); await p.settle(); p.draw();
-  terminals = [{ tab: "t1", terminal: "agent" }, { tab: "t1", terminal: "shell" }, { tab: "t2", terminal: "far", focused: true }];
+  terminals = [{ tab: "t1", pane: "p1", terminal: "agent" }, { tab: "t1", pane: "p2", terminal: "shell" }, { tab: "t2", pane: "p3", terminal: "far", focused: true }];
   p.draw(); expect(goes()).toEqual([]);
   terminals[2].focused = false; terminals[1].focused = true; p.draw();
   terminals[1].focused = false; p.draw(); // Files has the keyboard now
-  expect(goes()).toEqual([["terminal.put_path", "shell"], ["pane.focus", "shell"]]);
-  terminals = [{ tab: "t1", terminal: "box/1" }]; p.draw(); expect(goes()).toEqual([]); // another machine's
+  expect(goes()).toEqual([["terminal.put_path", "p2", null]]);
+  terminals = [{ tab: "t1", pane: "p1", terminal: "box/1" }]; p.draw(); expect(goes()).toEqual([]); // another machine's
   terminals = [];
+});
+
+test("files rows: focusing Files itself keeps the folder it shows, so a row's menu stays about it", async () => {
+  pinned = false;
+  terminals = [{ tab: "t1", pane: "p1", terminal: "1", cwd: "/r/deep" }, { tab: "t1", pane: "p2", terminal: null, mod: "files" }];
+  focusedOn = { tab: "t1", pane: "p1", terminal: "1", space: "s1" };
+  const p = await pane({ ...THEME, ...LOOK }, answers);
+  p.draw(); expect(p.view.root).toBe("/r/deep");
+  focusedOn = { tab: "t1", pane: "p2", terminal: null, space: "s1" }; p.draw(); expect(p.view.root).toBe("/r/deep");
+  focusedOn = { tab: "t1", pane: "p3", terminal: "9", cwd: "/r/other", space: "s1" }; p.view.context.watch = null; p.draw(); expect(p.view.root).toBe("/r/other");
+  pinned = true; terminals = []; focusedOn = null;
 });

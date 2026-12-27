@@ -3438,7 +3438,7 @@ test("astrolabe-tabs: a Files or Changes pane a toggle opened stays on the folde
       panes: () => [{ pane: "p9", cwd: null }],
       // The new pane took focus: a mod pane, with no folder of its own.
       focused: () => ({ pane: "p9", terminal: null, cwd: null }),
-      props: () => props,
+      props: () => props, copyId: () => 1,
     });
     const pinned = (await load(mod, ["location"], env({ bare: true, folder: "/repo/a", on: "vps" }))).location();
     expect(`${mod}: ${pinned.cwd} on ${pinned.on}`).toBe(`${mod}: /repo/a on vps`);

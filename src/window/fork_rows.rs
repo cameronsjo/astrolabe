@@ -45,15 +45,23 @@ impl AppWindow {
         }
     }
 
-    /// `terminal.put_path`: what dropping the file on the terminal types.
+    /// `terminal.put_path`: what dropping the file on a pane's terminal types, into the one
+    /// the pane shows now (a swapped-in one covers its own), which also gets the keyboard.
     pub(super) fn fork_put_path(&mut self, args: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !person {
             return self.fail("terminal.put_path: only a mod the person is using can run it");
         }
         let Some(path) = Self::owned(args, "path") else { return self.fail("terminal.put_path: path must be text") };
-        match self.fork_terminal_for("terminal.put_path", args, person, window, cx) {
+        let pane = Self::owned(args, "pane").unwrap_or_default();
+        let shown = [format!("{pane}{SWAP}"), pane].into_iter().find_map(|slot| self.terms.get(&slot).map(|t| (slot, t.address.clone())));
+        let Some((slot, address)) = shown else { return self.fail("terminal.put_path: pane must be one that shows a terminal") };
+        if address.split_once('/').map(|(machine, _)| machine) != args.get("on").and_then(Value::as_str) {
+            return self.fail("terminal.put_path: the path is on another machine than the terminal");
+        }
+        self.fork.pressed_terminal = Some(slot);
+        match self.fork_terminal_for("terminal.put_path", &serde_json::json!({ "terminal": address }), person, window, cx) {
             Ok(Some(view)) => view.read(cx).paste_paths([path]),
-            Ok(None) => self.fail("no focused terminal to put a path in"),
+            Ok(None) => {}
             Err(error) => self.fail(error),
         }
     }
@@ -208,6 +216,8 @@ export default class Probe extends View {
         // Not for a script.
         view.update_in(cx, |this, window, cx| {
             assert!(this.run_as("pane.menu", json!({ "copy": 1, "items": [{ "label": "x" }] }), false, window, cx)["error"].is_string());
+            assert!(this.run_as("terminal.put_path", json!({ "path": "/x", "pane": "pt" }), false, window, cx)["error"].is_string());
+            assert!(this.run_as("terminal.put_path", json!({ "path": "/x", "pane": "pt" }), true, window, cx)["error"].is_string(), "no terminal there");
             assert!(this.run_as("probe.row-open:1", json!({}), false, window, cx)["error"].is_string());
         });
     }

@@ -39,8 +39,11 @@ pub(super) fn quote_paths(paths: impl IntoIterator<Item = String>, target: &str,
     let paths: Vec<_> = paths.into_iter().collect();
     validate_paths(&paths)?;
     // Remote Files and file transfers currently target Unix machines, even from Windows.
-    let windows = local_windows && !target.contains('/');
+    let local_windows = local_windows && !target.contains('/');
     let quote = |p: String| {
+        // FORK(text-menu): Files also lists a Windows machine's folders from here; the path says so.
+        let drive = p.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && p.as_bytes().get(1) == Some(&b':');
+        let windows = local_windows || drive || p.starts_with(r"\\");
         if p.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+=:@%~".contains(c) || (!windows && c == ',')) {
             return p;
         }
@@ -102,6 +105,9 @@ mod tests {
         let q = |p: &str, windows| quote_paths(vec![p.into()], "t1", windows).unwrap();
         assert_eq!(q(r"/r/a\';touch x;#", false), r"'/r/a'\\''\'';touch x;#' ");
         assert_eq!(q("C:/r/a\u{2019};calc;\u{2018}b", true), "'C:/r/a\u{2019}\u{2019};calc;\u{2018}\u{2018}b' ");
+        // A Windows machine seen from a Mac.
+        let far = quote_paths(vec![r"C:\r\x’;calc;#".into()], "box/t1", false).unwrap();
+        assert_eq!(far, "'C:\\r\\x\u{2019}\u{2019};calc;#' ");
     }
 
     #[test]

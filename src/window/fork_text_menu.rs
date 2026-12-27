@@ -288,6 +288,16 @@ mod tests {
             assert_eq!(this.focused_pane.as_deref(), Some("b"));
             assert_eq!(this.model.focused_pane().as_deref(), Some("b"));
             assert!(this.swapped.contains_key("b"));
+            // A path goes to what the pane shows, never to the terminal under it, nor to another machine's.
+            this.model.focus_pane("a");
+            this.focused_pane = Some("a".into());
+            let far = this.run_as("terminal.put_path", serde_json::json!({ "path": "/x", "pane": "b", "on": "box" }), true, window, cx);
+            assert!(far["error"].is_string());
+            assert_eq!(this.focused_pane.as_deref(), Some("a"));
+            let here = this.run_as("terminal.put_path", serde_json::json!({ "path": "/x", "pane": "b" }), true, window, cx);
+            assert!(here["error"].is_null(), "{here}");
+            assert!(this.terms["b#swap"].focus.is_focused(window));
+            assert!(this.swapped.contains_key("b"));
         });
     }
 
