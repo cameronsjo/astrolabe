@@ -16,7 +16,7 @@
 // The app sends a letter typed on the pane as "filter-<code point>:<when>" (src/window/fork_filter.rs), and ⌘F
 // as "find:<when>". From the second letter on, the box itself has the keyboard.
 
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { Input, InputState, h_flex } from "gpui-base";
 import { focused, panes } from "herdr";
 import { RADIUS, TEXT, liftText, sink } from "./tokens.js";
@@ -144,7 +144,7 @@ export class Filter {
       .child(Input.new(this.input).flex_1().min_w(0).text_size(TEXT.body).text_color(t.foreground))
       .child(div().id("filter-count").flex_none().text_size(TEXT.meta).text_color(t.dim).child(said ?? (this.words ? `${shown} of ${all}` : "")))
       .child(h_flex().id("filter-close").size(24).flex_none().items_center().justify_center().rounded(RADIUS.control).tooltip("Clear (Esc)").text_color(t.dim).cursor_pointer().hover(liftText(t)).active(sink)
-        .on_click((_e, cx) => this.close(cx)).child("✕"));
+        .on_click((_e, cx) => this.close(cx)).child(svg("mods/workspace-chrome/x.svg").size(12)));
   }
 
   // In place of the rows when none match.
