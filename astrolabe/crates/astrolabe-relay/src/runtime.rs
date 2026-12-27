@@ -7,7 +7,7 @@ use crate::approvals::ApprovalBinding;
 use crate::codex_app;
 use crate::event_log::{EventBus, EventLog, emit_event};
 use crate::pool::{WarmPool, WarmProcess};
-use crate::sessions::{HarnessIdentity, SessionState};
+use crate::sessions::{HarnessIdentity, SessionSettings, SessionState};
 use astrolabe_protocol::{ClientCommand, HarnessKind, RelayEvent, SessionMode, SessionStatus};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -81,31 +81,23 @@ pub fn encode_client_command(harness: HarnessKind, cmd: &ClientCommand) -> Optio
         (HarnessKind::ClaudeCode, ClientCommand::SetModel { model, .. }) => Some(
             json!({
                 "type": "control_request",
-                "request_id": "astrolabe_set_model",
+                "request_id": crate::adapters::SET_MODEL_ID,
                 "request": { "subtype": "set_model", "model": model }
             })
             .to_string(),
         ),
-        (HarnessKind::ClaudeCode, ClientCommand::SetThinking { level, .. }) => Some(
+        (HarnessKind::ClaudeCode, ClientCommand::SetThinking { level: effort, .. } | ClientCommand::SetEffort { effort, .. }) => Some(
             json!({
                 "type": "control_request",
-                "request_id": "astrolabe_set_effort",
-                "request": { "subtype": "set_effort", "effort": level }
-            })
-            .to_string(),
-        ),
-        (HarnessKind::ClaudeCode, ClientCommand::SetEffort { effort, .. }) => Some(
-            json!({
-                "type": "control_request",
-                "request_id": "astrolabe_set_effort",
-                "request": { "subtype": "set_effort", "effort": effort }
+                "request_id": format!("{}:{effort}", crate::adapters::SET_EFFORT_ID),
+                "request": { "subtype": "apply_flag_settings", "settings": { "effortLevel": effort } }
             })
             .to_string(),
         ),
         (HarnessKind::ClaudeCode, ClientCommand::SetPermissionMode { mode, .. }) => Some(
             json!({
                 "type": "control_request",
-                "request_id": "astrolabe_set_permission_mode",
+                "request_id": crate::adapters::SET_MODE_ID,
                 "request": { "subtype": "set_permission_mode", "mode": mode }
             })
             .to_string(),
@@ -303,6 +295,14 @@ pub enum RuntimeNotice {
         generation: u64,
         identity: HarnessIdentity,
     },
+    /// The child refused the permission mode it was asked for.
+    ModeRefused { session_id: String, generation: u64 },
+    /// The child's model, effort or permission mode changed; `None` for what did not.
+    Settings {
+        session_id: String,
+        generation: u64,
+        settings: SessionSettings,
+    },
 }
 
 /// True when `frame` carries a non-empty `parent_tool_use_id` (subagent stream).
@@ -468,6 +468,8 @@ pub struct SpawnPlan {
     pub model: Option<String>,
     /// Claude Code `--permission-mode` or Codex sandbox mode for a cold spawn.
     pub permission_mode: Option<String>,
+    /// Claude Code `--effort` for a cold spawn.
+    pub effort: Option<String>,
     /// Optional ACP preset name (for `HarnessKind::Acp`).
     pub preset: Option<String>,
     /// Session space name used to filter Study ACP `mcpServers` and room charters.
@@ -530,6 +532,10 @@ pub fn cold_spawn_args(harness: HarnessKind, plan: &SpawnPlan) -> Result<Vec<Str
         args.push(mode.into());
         args.push("--settings".into());
         args.push(crate::start_policy::CLAUDE_START_SETTINGS.into());
+        if let Some(effort) = plan.effort.as_deref().filter(|e| crate::start_policy::is_effort(e)) {
+            args.push("--effort".into());
+            args.push(effort.into());
+        }
     }
     Ok(args)
 }
@@ -935,6 +941,28 @@ impl LineProcessor {
                     session_id: self.sid.clone(),
                     generation: self.generation,
                     state: (*status).into(),
+                });
+            }
+            if let RelayEvent::SystemNotice { subtype, message, .. } = &ev
+                && subtype == "setting_refused"
+                && message.contains("permission mode")
+            {
+                let _ = self.notice_tx.send(RuntimeNotice::ModeRefused {
+                    session_id: self.sid.clone(),
+                    generation: self.generation,
+                });
+            }
+            if let RelayEvent::SessionCapabilities { model, effort, permission_mode, .. } = &ev
+                && self.harness == HarnessKind::ClaudeCode
+            {
+                let _ = self.notice_tx.send(RuntimeNotice::Settings {
+                    session_id: self.sid.clone(),
+                    generation: self.generation,
+                    settings: SessionSettings {
+                        model: model.clone(),
+                        effort: effort.clone(),
+                        permission_mode: permission_mode.clone(),
+                    },
                 });
             }
             if let RelayEvent::TurnDelta { kind, delta, .. } = &ev
@@ -2130,6 +2158,28 @@ mod tests {
         assert_eq!(perm_val["request"]["subtype"], "set_permission_mode");
         assert_eq!(perm_val["request"]["mode"], "plan");
         assert!(encode_client_command(HarnessKind::Pi, &perm).is_none());
+
+        let effort = ClientCommand::SetEffort {
+            session_id: "cc-1".into(),
+            effort: "high".into(),
+        };
+        let effort: Value =
+            serde_json::from_str(&encode_client_command(HarnessKind::ClaudeCode, &effort).unwrap())
+                .unwrap();
+        // Claude Code has no `set_effort` request: it answers "Unsupported control request subtype".
+        assert_eq!(effort["request"]["subtype"], "apply_flag_settings");
+        assert_eq!(effort["request"]["settings"]["effortLevel"], "high");
+        assert_eq!(effort["request_id"], "astrolabe_set_effort:high");
+    }
+
+    #[test]
+    fn cold_spawn_args_carry_an_effort_claude_knows() {
+        let args = |effort: &str| {
+            let plan = SpawnPlan { effort: Some(effort.into()), ..SpawnPlan::default() };
+            cold_spawn_args(HarnessKind::ClaudeCode, &plan).unwrap()
+        };
+        assert!(args("max").windows(2).any(|w| w == ["--effort", "max"]));
+        assert!(!args("--resume").contains(&"--effort".to_string()));
     }
 
     #[test]

@@ -7,9 +7,13 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 ### Added
 
 - `system.notice` carries `hook` (`event`, `failed`, `exitCode`) for a Claude Code hook, and the message of an `api_retry` notice says which attempt it is.
+- `session.capabilities` carries `modelInfo` (`value`, `resolved`, `description`, `autoMode`) for the models Claude Code lists.
+- A model, effort or permission mode changed in a Claude Code session is kept, so the session's next child starts with it. With no child running, the change is recorded and announced at once.
 
 ### Fixed
 
+- Changing the effort of a Claude Code session did nothing: the relay sent a `set_effort` request Claude Code does not have. It now sends `apply_flag_settings`.
+- A changed permission mode was never confirmed to the app. The relay now reads Claude Code's own `status` line, and a change Claude Code refuses gives a `setting_refused` notice. A refused change to a stricter mode still holds for the next child.
 - The relay wrote `events.jsonl` once per streamed delta, tens of times a second per session, and the app pays about 0.76 ms of its main thread for each write in the state folder. Text, thinking and tool-input deltas now reach the file in batches at most 100 ms apart (about 10 writes a second however many sessions stream, from about 45 a second for one session and 90 to 190 for five); every other event is still written at once, and subscribers still get every event as it happens. A relay killed before writing its waiting deltas no longer lets the next relay reuse their seqs, which made a reconnecting app skip new events: without the clean-stop marker `events.jsonl.clean`, the next relay starts its seqs past any the old one could have handed out, and a client that saw a lost delta reseeds.
 - The relay installer and `astrolabe-ctl stack` (cameronsjo/herdr-app#466):
   - An install or rollback killed between its three renames no longer leaves a mixed trio that reads as a dev build forever. A `started` line goes into `~/.local/state/astrolabe/installed` before any file changes (when it can't be written, nothing is changed), and the next install repairs a mix of the two releases. A mix that holds a dev build is still never replaced without `--force-dev`. `stack status` shows `mixed`.

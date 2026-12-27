@@ -460,6 +460,15 @@ Added 2026-12-27. Hooks that ran one after another are one quiet line ("Session 
 - Outside a session's start, a hook shows only when it failed or said something.
 - An API retry is one line that counts up, and `commands_changed` is not shown.
 
+### The chat's model, effort and permission menus (`FORK(astrolabe-session)`)
+
+Added 2026-12-27. The three words in the message box each open a menu above them: a name, what it means, and a tick on the one in use. The model menu names models ("Haiku 5.5", not an id) and folds the older ones. The permission menu has Ask first, Accept edits, Auto and Plan only.
+
+- `bypassPermissions` stays out: the relay refuses it (`start_policy.rs`).
+- Names and order are in `astrolabe_session/models.rs`, from the relay's `modelInfo`; `astrolabe_session/view/menus.rs` draws the menus.
+- The mode shown changes once Claude Code confirms it. A change it refuses says so in the chat and goes back.
+- Picking an effort now works: the relay sent Claude Code a request it does not have.
+
 ### Doc along a line (`FORK(page-track)`)
 
 With those colors, the Doc pane's Read view runs along one line in the color of the project its agent works in: a ring at the title, a tick at each section. Titles take the display face, tables keep only thin rules, code sits on the darker ground, and the comment box is one filled row. Any other theme draws the doc as before.

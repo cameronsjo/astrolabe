@@ -20,7 +20,7 @@ use crate::runtime::{
 use crate::error::{ErrorCode, RelayError};
 use crate::session_sock;
 use crate::writer::{FileWriter, write_atomic};
-use crate::sessions::{SessionManager, TerminalHandoffSpec, TrackedSession};
+use crate::sessions::{SessionManager, SessionSettings, TerminalHandoffSpec, TrackedSession};
 use astrolabe_protocol::{
     ApprovalScope, ClientCommand, EgressRequest, EgressResponse, HarnessKind, HookRequest,
     HookRequester, HookResponse, NeedsYouItem, OperatorRequest, OperatorResponse, RelayEvent,
@@ -1011,8 +1011,8 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                     record_resolution(&state, p, Decision::Deny, ResolvedBy::ChildExit, None);
                 }
                 end_child_network(&state, &(session_id.clone(), generation));
-                if is_current_child(&state, &session_id, generation, true) {
-                    let mut st = lock(&state);
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, true) {
                     st.sessions.observe(&session_id, Observed::Gone);
                     st.write_state_file();
                 }
@@ -1022,9 +1022,30 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 generation,
                 state: next,
             } => {
-                if is_current_child(&state, &session_id, generation, false) {
-                    let mut st = lock(&state);
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false) {
                     st.sessions.observe(&session_id, Observed::Reported(next));
+                    st.write_state_file();
+                }
+            }
+            RuntimeNotice::ModeRefused {
+                session_id,
+                generation,
+            } => {
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false) {
+                    st.sessions.forget_ask(&session_id);
+                }
+            }
+            RuntimeNotice::Settings {
+                session_id,
+                generation,
+                settings,
+            } => {
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false)
+                    && st.sessions.child_settings(&session_id, settings)
+                {
                     st.write_state_file();
                 }
             }
@@ -1033,11 +1054,11 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 generation,
                 identity,
             } => {
-                if is_current_child(&state, &session_id, generation, false) {
-                    let mut st = lock(&state);
-                    if st.sessions.set_identity(&session_id, identity) {
-                        st.write_state_file();
-                    }
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false)
+                    && st.sessions.set_identity(&session_id, identity)
+                {
+                    st.write_state_file();
                 }
             }
         }
@@ -1090,14 +1111,15 @@ fn end_child_network(state: &SharedRelay, key: &ChildKey) {
 /// a State or Identity notice already queued from the killed child is dropped.
 /// `ensure_session` inserts the child under the runtime lock before any notice from it can
 /// be read here, so a new child is never missing.
+/// The caller keeps the state lock while it writes: a replacement's settings are read and its
+/// asks recorded under that lock.
 fn is_current_child(
-    state: &SharedRelay,
+    st: &RelayState,
     session_id: &str,
     generation: u64,
     missing_is_current: bool,
 ) -> bool {
-    let runtime = Arc::clone(&lock(state).runtime);
-    let current = lock_runtime(&runtime).generation_of(session_id);
+    let current = lock_runtime(&st.runtime).generation_of(session_id);
     match current {
         Some(g) => g == generation,
         None => missing_is_current,
@@ -1475,7 +1497,7 @@ pub async fn handoff_to_ui(
                 elapsed_ms: None,
             },
         );
-        let plan = spawn_plan_for(state, &runtime, session_id).await;
+        let mut plan = spawn_plan_for(state, &runtime, session_id).await;
         let spawn_res = {
             let st = lock(state);
             if st
@@ -1490,6 +1512,7 @@ pub async fn handoff_to_ui(
                 // Shutdown's `kill_all` may already have run: start no child (CAM-2823).
                 Err(format!("session {session_id} not resumed: the relay is stopping"))
             } else {
+                refresh_settings(&st, session_id, &mut plan);
                 let mut rt = lock_runtime(&runtime);
                 rt.ensure_session(
                     session_id,
@@ -1837,7 +1860,7 @@ async fn spawn_plan_for(
     runtime: &Arc<Mutex<SessionRuntime>>,
     session_id: &str,
 ) -> SpawnPlan {
-    let (session_file, harness_session_id, model, permission_mode, preset, space, session_cwd) = {
+    let (session_file, harness_session_id, model, permission_mode, effort, preset, space, session_cwd) = {
         let st = lock(state);
         match st.sessions.get(session_id) {
             Some(s) => (
@@ -1847,11 +1870,12 @@ async fn spawn_plan_for(
                     .filter(|id| crate::sessions::filter_harness_session_id(s.harness, id)),
                 s.model.clone(),
                 s.permission_mode.clone(),
+                s.effort.clone(),
                 s.preset.clone(),
                 s.space.clone(),
                 s.cwd.clone(),
             ),
-            None => (None, None, None, None, None, None, st.default_cwd.clone()),
+            None => (None, None, None, None, None, None, None, st.default_cwd.clone()),
         }
     };
     let mut plan = SpawnPlan {
@@ -1859,6 +1883,7 @@ async fn spawn_plan_for(
         harness_session_id,
         model,
         permission_mode,
+        effort,
         preset,
         space,
         ..SpawnPlan::default()
@@ -2047,7 +2072,7 @@ async fn dispatch_client_command(
             return Err(RelayError::new(ErrorCode::StartRefused, msg));
         }
     }
-    let plan = plan_spawn(state, &runtime, &cmd).await;
+    let mut plan = plan_spawn(state, &runtime, &cmd).await;
     #[cfg(any(test, feature = "test-seams"))]
     {
         let barrier = lock(state).pre_spawn_barrier.clone();
@@ -2081,6 +2106,9 @@ async fn dispatch_client_command(
                 ErrorCode::Stopping,
                 "the relay is stopping; send the message again",
             ));
+        }
+        if let Some(sid) = &spawning {
+            refresh_settings(&st, sid, &mut plan);
         }
         let mut rt = lock_runtime(&runtime);
         let res = rt.handle_command(
@@ -2130,6 +2158,30 @@ async fn dispatch_client_command(
                     };
                     st.sessions.observe(sid, event);
                 }
+                (ClientCommand::SetPermissionMode { mode, .. }, true)
+                    if res.is_ok() && SessionRuntime::infer_harness(sid) == HarnessKind::ClaudeCode =>
+                {
+                    st.sessions.ask_mode(sid, mode);
+                }
+                // No child to ask: the next one starts with it, and the panes hear it now.
+                (_, false) if res.is_ok() => {
+                    if let Some(new) = settings_of(&cmd)
+                        && SessionRuntime::infer_harness(sid) == HarnessKind::ClaudeCode
+                        && st.sessions.get(sid).is_some()
+                    {
+                        st.sessions.pick_settings(sid, new.clone());
+                        // What the row holds now: a value the start policy refuses was not kept.
+                        if let Some(row) = st.sessions.get(sid) {
+                            let event = crate::adapters::settings_now(
+                                sid,
+                                new.model.and(row.model.clone()),
+                                new.effort.and(row.effort.clone()),
+                                new.permission_mode.and(row.permission_mode.clone()),
+                            );
+                            emit_event_locked(&st, sid, event);
+                        }
+                    }
+                }
                 _ => {}
             }
             st.write_state_file();
@@ -2147,6 +2199,27 @@ async fn dispatch_client_command(
         }
     }
     cmd_res.map_err(RelayError::from)
+}
+
+/// Puts the settings as they are now in a plan made before the state lock was taken: one picked
+/// since then has been announced, so the child must start with it.
+fn refresh_settings(st: &RelayState, session_id: &str, plan: &mut SpawnPlan) {
+    if let Some(s) = st.sessions.get(session_id) {
+        plan.model.clone_from(&s.model);
+        plan.permission_mode.clone_from(&s.permission_mode);
+        plan.effort.clone_from(&s.effort);
+    }
+}
+
+/// The settings a command changes, if that is what it does.
+fn settings_of(cmd: &ClientCommand) -> Option<SessionSettings> {
+    let none = SessionSettings::default();
+    match cmd {
+        ClientCommand::SetModel { model, .. } => Some(SessionSettings { model: Some(model.clone()), ..none }),
+        ClientCommand::SetEffort { effort, .. } => Some(SessionSettings { effort: Some(effort.clone()), ..none }),
+        ClientCommand::SetPermissionMode { mode, .. } => Some(SessionSettings { permission_mode: Some(mode.clone()), ..none }),
+        _ => None,
+    }
 }
 
 /// The session id of a prompt or abort aimed at a session handed off to a terminal.

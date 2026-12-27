@@ -175,6 +175,21 @@ pub enum NetworkPosture {
     Unknown,
 }
 
+/// One model a session can switch to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    /// The name a switch is asked for by: an alias such as `opus`, or a full model id.
+    pub value: String,
+    /// The full id the alias stands for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether the `auto` permission mode works with it; absent when the harness doesn't say.
+    #[serde(rename = "autoMode", default, skip_serializing_if = "Option::is_none")]
+    pub auto_mode: Option<bool>,
+}
+
 /// How one Claude Code hook ran.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookRun {
@@ -387,6 +402,9 @@ pub enum RelayEvent {
         slash_commands: Vec<SlashCommandInfo>,
         #[serde(default)]
         models: Vec<String>,
+        /// What the harness says about each of `models`, when it says more than its name.
+        #[serde(rename = "modelInfo", default, skip_serializing_if = "Vec::is_empty")]
+        model_info: Vec<ModelInfo>,
     },
     #[serde(rename = "prompt.suggestion")]
     PromptSuggestion {
@@ -2028,6 +2046,7 @@ mod tests {
                     argument_hint: None,
                 }],
                 models: vec!["claude-opus-4-6".into()],
+                model_info: Vec::new(),
             },
             RelayEvent::PromptSuggestion {
                 session_id: "cc-1".into(),

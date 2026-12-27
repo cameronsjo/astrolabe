@@ -1,5 +1,6 @@
 //! FORK(astrolabe-session): Docked composer: notices, queue, popups, draft, and controls.
 
+use super::menus::{ChipMenu, effort_chip_label, mode_chip_label};
 use super::*;
 
 impl SessionView {
@@ -335,7 +336,7 @@ impl SessionView {
         }
 
         // One box: the draft, then a row of plain-word chips and a round send button.
-        let model_label = model_chip_label(self.store.plan.model.as_deref());
+        let model_label = self.model_label();
         let effort_label = effort_chip_label(self.store.plan.effort.as_deref());
         let actual_perm = self.store.plan.permission_mode.as_deref().unwrap_or("manual");
         let perm_label = match self.pending_permission_mode.as_deref() {
@@ -391,12 +392,9 @@ impl SessionView {
             .items_center()
             .gap(px(6.))
             .overflow_hidden()
-            .child(chip("as-pill-model", model_label).on_click(cx.listener(|this, _, _, cx| this.toggle_menu(ChipMenu::Model, cx))))
-            .child(chip("as-pill-effort", effort_label).on_click(cx.listener(|this, _, _, cx| this.toggle_menu(ChipMenu::Effort, cx))))
-            .child(
-                chip("as-pill-perm", perm_label)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(ChipMenu::Mode, cx))),
-            )
+            .child(self.with_menu(ChipMenu::Model, chip("as-pill-model", model_label), cx))
+            .child(self.with_menu(ChipMenu::Effort, chip("as-pill-effort", effort_label), cx))
+            .child(self.with_menu(ChipMenu::Mode, chip("as-pill-perm", perm_label), cx))
             .when(track && !numbers.is_empty(), |d| {
                 d.child(div().min_w(px(0.)).truncate().px(px(4.)).text_size(tokens::text::META).text_color(dim).child(SharedString::from(numbers)))
             })
@@ -412,10 +410,6 @@ impl SessionView {
                     .on_click(cx.listener(|this, _, window, cx| this.submit_composer(None, window, cx)))
                     .child(if busy { "Steer" } else { "↑" }),
             );
-
-        if let Some(menu) = self.open_menu {
-            box_el = box_el.child(self.render_chip_menu(menu, cx));
-        }
 
         box_el.child(
             div()
@@ -519,92 +513,6 @@ impl SessionView {
         }
         "Working".into()
     }
-
-    fn toggle_menu(&mut self, menu: ChipMenu, cx: &mut Context<Self>) {
-        self.open_menu = if self.open_menu == Some(menu) { None } else { Some(menu) };
-        cx.notify();
-    }
-
-    /// The open chip's choices, as a list above the composer box. The current value is checked.
-    fn render_chip_menu(&self, menu: ChipMenu, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let fg = crate::settings::color("foreground");
-        let dim = crate::settings::color("dim");
-        let hover = crate::settings::color("hover");
-        let raised = crate::settings::color("raised");
-        let border = crate::settings::color("border");
-
-        let (choices, current, note): (Vec<(String, String)>, String, Option<&'static str>) = match menu {
-            ChipMenu::Model => (
-                self.store.capabilities.models.iter().map(|m| (m.clone(), model_chip_label(Some(m)))).collect(),
-                self.store.plan.model.clone().unwrap_or_default(),
-                self.store.capabilities.models.is_empty().then_some("This session lists no other models."),
-            ),
-            ChipMenu::Effort => (
-                EFFORT_LEVELS.iter().map(|e| ((*e).to_owned(), effort_chip_label(Some(e)))).collect(),
-                self.store.plan.effort.clone().unwrap_or_else(|| "medium".into()),
-                None,
-            ),
-            ChipMenu::Mode => (
-                if self.can_set_permission_mode() {
-                    SAFE_PERMISSION_MODES.iter().map(|m| ((*m).to_owned(), mode_chip_label(m))).collect()
-                } else {
-                    Vec::new()
-                },
-                self.pending_permission_mode
-                    .clone()
-                    .or_else(|| self.store.plan.permission_mode.clone())
-                    .unwrap_or_else(|| "manual".into()),
-                (!self.can_set_permission_mode()).then_some("Only Claude Code sessions can change this here."),
-            ),
-        };
-
-        // Capped and scrollable, so a long model list never pushes the draft out of view.
-        let mut list = div()
-            .id(ElementId::Name(format!("as-menu-{menu:?}").into()))
-            .max_h(px(240.))
-            .overflow_y_scroll()
-            .w(px(220.))
-            .p(px(4.))
-            .rounded(tokens::radius::CARD)
-            .bg(raised)
-            .border_1()
-            .border_color(border)
-            .flex()
-            .flex_col()
-            .gap(px(2.));
-        if let Some(note) = note {
-            list = list.child(div().px(px(8.)).py(px(4.)).text_size(tokens::text::META).text_color(dim).child(note));
-        }
-        for (i, (value, label)) in choices.into_iter().enumerate() {
-            let on = value == current;
-            list = list.child(
-                div()
-                    .id(ElementId::Name(format!("as-menu-{menu:?}-{i}").into()))
-                    .h(px(24.))
-                    .px(px(8.))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded(tokens::radius::CONTROL)
-                    .cursor_pointer()
-                    .hover(|h| h.bg(hover))
-                    .active(|s| s.bg(tokens::press()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_menu = None;
-                        match menu {
-                            ChipMenu::Model => this.set_model(&value, cx),
-                            ChipMenu::Effort => this.set_effort(&value, cx),
-                            ChipMenu::Mode => this.set_permission_mode(&value, cx),
-                        }
-                        cx.notify();
-                    }))
-                    .child(div().flex_none().w(px(12.)).text_size(tokens::text::META).text_color(fg).child(if on { "✓" } else { "" }))
-                    .child(div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::META).text_color(fg).child(SharedString::from(label))),
-            );
-        }
-        list
-    }
 }
 
 /// The next history position for Up (`older`) or Down: `Some(Some(i))` shows message `i`
@@ -656,48 +564,6 @@ fn tool_doing(name: &str, target: &str) -> String {
     if target.is_empty() { verb.trim_end_matches(':').to_owned() } else { format!("{verb} {target}") }
 }
 
-/// A composer chip whose choices open as a menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ChipMenu {
-    Model,
-    Effort,
-    Mode,
-}
-
-/// The model as the agent names it, first letter raised ("opus" → "Opus").
-fn model_chip_label(model: Option<&str>) -> String {
-    let model = vis(model.filter(|m| !m.is_empty()).unwrap_or("Model"));
-    let mut chars = model.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => model,
-    }
-}
-
-/// "Medium effort"; `xhigh` reads "Extra high effort".
-fn effort_chip_label(effort: Option<&str>) -> String {
-    let word = match effort.unwrap_or("medium") {
-        "low" => "Low",
-        "medium" => "Medium",
-        "high" => "High",
-        "xhigh" => "Extra high",
-        "max" => "Max",
-        other => return format!("{} effort", vis(other)),
-    };
-    format!("{word} effort")
-}
-
-/// The permission mode in plain words. Only the safe modes can be set from the pane; any
-/// other mode the agent reports keeps its own name behind "Mode:", so it can never read
-/// as one of the plain-word safe modes.
-fn mode_chip_label(mode: &str) -> String {
-    match mode {
-        "manual" => "Ask first".into(),
-        "plan" => "Plan only".into(),
-        other => format!("Mode: {}", vis(other)),
-    }
-}
-
 /// Lead word for a queued message: a steer goes in mid-turn, anything else waits its turn.
 fn queued_lead(behavior: &str) -> &'static str {
     if behavior == "steer" { "Steering:" } else { "Next:" }
@@ -706,26 +572,6 @@ fn queued_lead(behavior: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn chips_use_plain_words() {
-        assert_eq!(model_chip_label(Some("opus")), "Opus");
-        assert_eq!(model_chip_label(None), "Model");
-        assert_eq!(model_chip_label(Some("")), "Model");
-        assert_eq!(effort_chip_label(None), "Medium effort");
-        assert_eq!(effort_chip_label(Some("xhigh")), "Extra high effort");
-        assert_eq!(mode_chip_label("manual"), "Ask first");
-        assert_eq!(mode_chip_label("plan"), "Plan only");
-        assert_eq!(mode_chip_label("acceptEdits"), "Mode: acceptEdits");
-        assert_ne!(mode_chip_label("Ask first"), mode_chip_label("manual"));
-    }
-
-    #[test]
-    fn agent_text_in_chips_shows_hidden_characters() {
-        assert!(!model_chip_label(Some("op\u{202e}us")).contains('\u{202e}'));
-        assert!(!effort_chip_label(Some("hi\u{202e}gh")).contains('\u{202e}'));
-        assert!(!mode_chip_label("au\u{202e}to").contains('\u{202e}'));
-    }
 
     #[test]
     fn text_given_back_goes_before_what_is_being_written() {

@@ -7,6 +7,7 @@ pub mod client;
 pub mod diff;
 pub mod markdown;
 pub mod mentions;
+pub mod models;
 pub mod notices;
 pub mod protocol;
 pub mod store;

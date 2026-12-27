@@ -12,7 +12,7 @@ use super::diff::{DiffSummary, diff_from_tool_input};
 use super::markdown::{IncrementalMarkdownScanner, MarkdownChunks};
 use super::notices::{self, HookNote};
 use super::protocol::{
-    HookRun,
+    HookRun, ModelInfo,
     LoggedEvent, RelayEvent, SessionSocketFrame, SlashCommandInfo, TodoItem,
 };
 
@@ -347,6 +347,7 @@ impl FilesState {
 pub struct CapabilitiesState {
     pub slash_commands: Vec<SlashCommandInfo>,
     pub models: Vec<String>,
+    pub model_info: Vec<ModelInfo>,
 }
 
 /// Pure, backend-agnostic store for one Astrolabe session pane.
@@ -402,6 +403,8 @@ pub struct ThreadStore {
 
     // Extracted tab states:
     pub plan: PlanState,
+    /// The model and effort the agent last confirmed.
+    settled: (Option<String>, Option<String>),
     pub files: FilesState,
     pub capabilities: CapabilitiesState,
 }
@@ -495,6 +498,7 @@ impl ThreadStore {
             terminal_handoff_outstanding: false,
             stopping: None,
             plan: PlanState::default(),
+            settled: (None, None),
             files: FilesState::default(),
             capabilities: CapabilitiesState::default(),
         }
@@ -881,6 +885,10 @@ impl ThreadStore {
         if notices::is_noise(&subtype) {
             return;
         }
+        if subtype == "setting_refused" {
+            // A pick shows at once; refused, it goes back to what the agent last said it runs.
+            (self.plan.model, self.plan.effort) = self.settled.clone();
+        }
         if subtype == "api_retry"
             && let Some(ix) = self.blocks.len().checked_sub(1)
             && let BlockState { version, kind: BlockKind::SystemNotice { subtype: was, message: words, .. }, .. } = &mut self.blocks[ix]
@@ -925,9 +933,11 @@ impl ThreadStore {
                     self.plan.cwd = cwd;
                 }
                 if model.is_some() {
+                    self.settled.0 = model.clone();
                     self.plan.model = model;
                 }
                 if effort.is_some() {
+                    self.settled.1 = effort.clone();
                     self.plan.effort = effort;
                 }
                 if let Some(pm) = permission_mode {
@@ -1272,6 +1282,7 @@ impl ThreadStore {
                     self.plan.context_pct = context_pct;
                 }
                 if model.is_some() {
+                    self.settled.0 = model.clone();
                     self.plan.model = model;
                 }
             }
@@ -1282,11 +1293,13 @@ impl ThreadStore {
 
             RelayEvent::SystemNotice { subtype, message, detail, hook, .. } => self.take_notice(subtype, message, detail, hook),
 
-            RelayEvent::SessionCapabilities { model, effort, permission_mode, slash_commands, models, .. } => {
+            RelayEvent::SessionCapabilities { model, effort, permission_mode, slash_commands, models, model_info, .. } => {
                 if model.is_some() {
+                    self.settled.0 = model.clone();
                     self.plan.model = model;
                 }
                 if effort.is_some() {
+                    self.settled.1 = effort.clone();
                     self.plan.effort = effort;
                 }
                 if let Some(pm) = permission_mode {
@@ -1297,6 +1310,7 @@ impl ThreadStore {
                 }
                 if !models.is_empty() {
                     self.capabilities.models = models;
+                    self.capabilities.model_info = model_info;
                 }
             }
 
@@ -1743,6 +1757,19 @@ fn reported_mode(mode: String) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_refused_setting_goes_back_to_the_last_confirmed_one() {
+        let mut store = ThreadStore::new("s1");
+        let mut send = |store: &mut ThreadStore, seq: u64, event: serde_json::Value| {
+            let frame = serde_json::json!({"frame": "event", "event": {"seq": seq, "sessionId": "s1", "event": event}});
+            store.apply_frame(serde_json::from_value(frame).unwrap());
+        };
+        send(&mut store, 1, serde_json::json!({"type": "session.capabilities", "sessionId": "s1", "model": "opus", "effort": "low"}));
+        store.plan.effort = Some("max".into());
+        send(&mut store, 2, serde_json::json!({"type": "system.notice", "sessionId": "s1", "subtype": "setting_refused", "message": "Claude Code kept the effort as it was."}));
+        assert_eq!((store.plan.model.as_deref(), store.plan.effort.as_deref()), (Some("opus"), Some("low")));
+    }
+
     #[test]
     fn hooks_in_a_row_are_one_line_and_retries_replace_each_other() {
         let mut store = ThreadStore::new("s1");

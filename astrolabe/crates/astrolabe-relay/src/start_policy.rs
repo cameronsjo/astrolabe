@@ -11,6 +11,13 @@ use std::path::{Path, PathBuf};
 /// attended session) are refused, as is anything not listed.
 pub const CLAUDE_PERMISSION_MODES: &[&str] = &["default", "manual", "plan", "acceptEdits", "auto"];
 
+/// Claude Code's `--effort` levels.
+pub const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+pub fn is_effort(effort: &str) -> bool {
+    CLAUDE_EFFORTS.contains(&effort)
+}
+
 /// Longest model name a start accepts, in bytes.
 pub const MODEL_MAX_LEN: usize = 128;
 

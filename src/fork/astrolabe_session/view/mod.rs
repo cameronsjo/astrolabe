@@ -57,6 +57,7 @@ mod drop;
 mod find;
 mod header;
 mod message_actions;
+mod menus;
 mod motion;
 mod notices;
 mod quiet;
@@ -114,7 +115,9 @@ pub struct SessionView {
     /// The block whose text was last copied, so its button reads "Copied".
     copied_block: Option<u64>,
     /// The composer chip whose menu is open.
-    open_menu: Option<composer::ChipMenu>,
+    open_menu: Option<menus::ChipMenu>,
+    /// Whether the open model menu also lists the older models.
+    older_models: bool,
     /// Which sent message the composer is showing from history (0 = newest), if any.
     recall_ix: Option<usize>,
     /// Monotonic id counter for staged attachments.
@@ -231,6 +234,7 @@ impl SessionView {
             attachments: Vec::new(),
             copied_block: None,
             open_menu: None,
+            older_models: false,
             recall_ix: None,
             busy_since: None,
             tick_task: None,
@@ -831,6 +835,11 @@ fn apply_ordered_client_events(store: &mut ThreadStore, batch: Vec<ClientEvent>)
                     }
                     super::protocol::SessionSocketFrame::Error { op, .. }
                         if op == "set_permission_mode" =>
+                    {
+                        clear_pending_perm = true;
+                    }
+                    super::protocol::SessionSocketFrame::Event { event }
+                        if matches!(&event.event, super::protocol::RelayEvent::SystemNotice { subtype, message, .. } if subtype == "setting_refused" && message.contains("permission mode")) =>
                     {
                         clear_pending_perm = true;
                     }

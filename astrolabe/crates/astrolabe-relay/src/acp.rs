@@ -560,6 +560,7 @@ pub fn normalize_acp_frame(
                             permission_mode: None,
                             slash_commands,
                             models: Vec::new(),
+                            model_info: Vec::new(),
                         });
                     }
                     _ => {}
