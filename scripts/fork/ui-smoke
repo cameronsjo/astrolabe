@@ -557,7 +557,7 @@ step settings-browser app.settings '{"section":"browser"}'
 app "do" overlay.close '{"id":"settings"}' >/dev/null 2>&1 || true
 close_overlays
 # FORK(move): the Move pane dialog for a split pane: New tab and New space pinned over the tabs, grouped by space.
-setup pane.split '{"direction":"right","argv":["bash"]}'
+step terminal-beside pane.split '{"direction":"right","argv":["bash"]}'  # FORK(terminal-rows): a terminal in an agent's tab has a row under it
 step move-pane mod.open '{"name":"move-pane"}'
 close_overlays
 # FORK(browser-profiles): the browser bar's profile menu. No engine here keeps named profiles, so it lists Personal alone.
