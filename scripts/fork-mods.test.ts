@@ -5607,9 +5607,9 @@ async function loadSheetPaneFork(shown: unknown, host: { terminals?: () => unkno
     });
     return proxy;
   };
-  return new Function("div", "svg", "h_flex", "props", "run", "openOverlay", "layout", "terminals", "spaces", "browsers", "BrowserBar", "shared", "settings",
-    `${source}; return { netLabel, showsNet, netPill, stillMarks, workingMark, sessionName, hoverButtons, takeOver, lookDraws, headMark, headSteps, headSized, flipButton };`)(el, el, el, () => null, host.run ?? (() => {}), () => {}, () => shown,
-    host.terminals ?? (() => []), host.spaces ?? (() => []), host.browsers ?? (() => []), class {}, host.shared ?? (() => null), () => ({ zoom: host.zoom?.() ?? 1 }));
+  return new Function("div", "svg", "h_flex", "props", "run", "openOverlay", "layout", "terminals", "spaces", "browsers", "BrowserBar", "shared", "settings", "panes",
+    `${source}; return { endRoom, netLabel, showsNet, netPill, stillMarks, workingMark, sessionName, hoverButtons, takeOver, lookDraws, headMark, headSteps, headSized, flipButton };`)(el, el, el, () => null, host.run ?? (() => {}), () => {}, () => shown,
+    host.terminals ?? (() => []), host.spaces ?? (() => []), host.browsers ?? (() => []), class {}, host.shared ?? (() => null), () => ({ zoom: host.zoom?.() ?? 1 }), host.panes ?? (() => []));
 }
 
 test("sheet-pane: an agent pane on the astrolabe layout gets a network pill that never reads unknown as Off", async () => {
@@ -6860,6 +6860,21 @@ test("sheet-pane: no hover buttons on the astrolabe layout; other layouts keep a
   const fork = await readFile(new URL("../defaults/mods/sheet-pane/fork.js", import.meta.url), "utf8");
   expect(main).toContain(".when(this.hovered && hoverButtons(), el => el");
   expect(fork).toContain(".when(view.hovered && hoverButtons(), el => el");
+});
+
+// FORK(fill-tab): the window draws the button over the header (src/window/fork_fill.rs).
+test("sheet-pane: a header keeps its end free for the fill button only where the window draws one", async () => {
+  const p = { pane: "p1", tab: "a", movable: true, zoomed: false };
+  let all: any[] = [p, { pane: "p2", tab: "a" }, { pane: "p3", tab: "b" }];
+  const astro = await loadSheetPaneFork({ terminal_menu: "astrolabe-menu" }, { panes: () => all });
+  expect([astro.endRoom(p, 14), astro.endRoom(p, 8, true), astro.endRoom({ ...p, movable: false }, 8, true)]).toEqual([42, 76, 42]);
+  expect(astro.endRoom({ ...p, zoomed: true, movable: false }, 14)).toBe(92);
+  const other = await loadSheetPaneFork({ terminal_menu: "menu" }, { panes: () => all });
+  expect(other.endRoom(p, 14)).toBe(14);
+  all = [p, { pane: "p3", tab: "b" }];
+  expect(astro.endRoom(p, 14)).toBe(14); // alone in its tab
+  const mod = (file: string) => readFile(new URL(`../defaults/mods/sheet-pane/${file}`, import.meta.url), "utf8");
+  for (const [file, call] of [["main.js", ".pr(endRoom(p, 14))"], ["trouble.js", ".pr(endRoom(p, 14))"], ["fork.js", ".pr(endRoom(p, 8, true))"]]) expect(await mod(file)).toContain(call);
 });
 
 test("sheet-pane: Take over shows on an agent-driven browser pane on the astrolabe layout and only turns access off", async () => {
