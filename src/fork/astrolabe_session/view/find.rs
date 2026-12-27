@@ -52,7 +52,7 @@ struct Place {
 
 #[derive(Default)]
 pub(super) struct ChatFind {
-    pub(super) shown: bool,
+    shown: bool,
     input: Option<Entity<InputState>>,
     /// What had the keyboard before the bar.
     before: Option<FocusHandle>,
@@ -159,6 +159,11 @@ impl SessionView {
             input.select_all(window, cx);
         });
         cx.notify();
+    }
+
+    /// Whether the bar is on screen: it stays open behind the other tabs, where Escape is not for it.
+    pub(super) fn finding(&self) -> bool {
+        self.find.shown && self.store.active_tab == SessionTab::Chat && self.store.timeline_len() > 0
     }
 
     /// Closes it and gives the keyboard back; false when it wasn't open.
@@ -462,6 +467,13 @@ mod tests {
         let at = view.read_with(cx, |view, _| line(view));
         assert_eq!((at.0, at.1), (false, ScrollMode::DetachedReading));
         assert!(at.2 <= last && view.read_with(cx, |view, _| view.list_state.logical_scroll_top().offset_in_item < px(60.)), "{at:?}");
+        // Behind another tab it is not on screen, so Escape is not for it.
+        view.update(cx, |view, cx| {
+            view.store.active_tab = SessionTab::Plan;
+            assert!(!view.finding());
+            view.store.active_tab = SessionTab::Chat;
+            cx.notify();
+        });
         cx.simulate_keystrokes("escape");
         settle(cx);
         assert!(!says(&view, cx).0);

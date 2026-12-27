@@ -450,7 +450,7 @@ impl SessionView {
                         this.open_menu = None;
                         cx.stop_propagation();
                         cx.notify();
-                    } else if ev.keystroke.key == "escape" && !this.find.shown && this.store.is_busy() {
+                    } else if ev.keystroke.key == "escape" && !this.finding() && this.store.is_busy() {
                         this.send_interrupt(cx);
                     }
                 }))

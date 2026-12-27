@@ -726,7 +726,7 @@ impl Render for SessionView {
                 if ev.keystroke.key != "escape" {
                     return;
                 }
-                if this.open_menu.take().is_some() || this.close_find(window, cx) {
+                if this.open_menu.take().is_some() || (this.finding() && this.close_find(window, cx)) {
                     cx.stop_propagation();
                     cx.notify();
                 }
