@@ -357,6 +357,7 @@ export function boardList(t, { boards, file, archived, input, height, act }) {
 
 // One line over the board: a failed save, a board that changed elsewhere.
 //   note: { text, error, actions: [{ id, label, onClick }] }.
-export const noteBar = (t, note) => panel(t, h_flex()).id("studio-note").left(12).top(12).max_w(440).px(12).py(8).gap(8).items_center().flex_wrap().text_size(TEXT.meta)
+// `most`: how wide it may be, so it ends before the card at the right.
+export const noteBar = (t, note, most = 440) => panel(t, h_flex()).id("studio-note").left(12).top(12).max_w(Math.min(440, most)).px(12).py(8).gap(8).items_center().flex_wrap().text_size(TEXT.meta)
   .when(note.error, (el) => el.child(div().size(6).flex_none().rounded(RADIUS.pill).bg(t.blocked)))
   .child(div().min_w(0).child(note.text)).children(note.actions.map((a) => button(t, `studio-note-${a.id}`, a.label, a.onClick)));
