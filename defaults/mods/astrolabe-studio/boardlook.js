@@ -12,7 +12,7 @@ import { look, star } from "./parts.js";
 import { FAMILIES, PARTS, partOf, stateLabel, tidy, twoLines } from "./board.js";
 import { ENDS, LINES, ROUTES, STATES, VERBS, wireLook } from "./core-board.js";
 import { lit } from "./live.js";
-import { BOX_HEAD, CELL, PART, bounds, knobsOf, placeOf, route } from "./plan.js";
+import { BOX_HEAD, CELL, PART, bounds, knobsOf, placeOf, waysOf } from "./plan.js";
 
 const ART = "mods/astrolabe-studio/icons";
 const WIRE = { "hands-to": { width: 4 }, calls: { width: 3, dash: [9, 8] }, blocks: { width: 4, dash: [4, 7] }, "waits-for": { width: 3, dash: [14, 6, 3, 6] } };
@@ -144,11 +144,11 @@ function part(t, n, p, { board, view, picks, hovered, extra, hue, live, hueOf },
 export const hintColor = (t, hue) => { const hues = look(t)?.hues; return hues ? (hues[1] === hue ? hues[2] : hues[1]) : t.accent; };
 export const hintId = (id) => `hint:${id}`;
 export function hintPlaces(board, hints) {
-  const node = (id) => board.nodes.find((n) => n.id === id);
+  const node = (id) => board.nodes.find((n) => n.id === id), stands = (id) => { const n = node(id); return Boolean(n && placeOf(n)); };
   return hints.flatMap((hint) => {
-    if (hint.wire) { const [a, b] = [placeOf(node(hint.wire.from) ?? {}), placeOf(node(hint.wire.to) ?? {})]; return a && b ? [{ hint, ways: [route(a, b, { between: true })] }] : []; }
-    const p = placeOf(hint.at), [a, b] = (hint.between ?? []).map((id) => placeOf(node(id) ?? {}));
-    return [{ hint, p, ways: [a && route(a, p), b && route(p, b)].filter(Boolean) }];
+    if (hint.wire) { const { from, to } = hint.wire; return stands(from) && stands(to) ? [{ hint, ways: waysOf(board, [{ from, to }]) }] : []; }
+    const p = placeOf(hint.at), [a, b] = hint.between ?? [];
+    return [{ hint, p, ways: waysOf(board, [...(stands(a) ? [{ from: a, to: p }] : []), ...(stands(b) ? [{ from: p, to: b }] : [])]) }];
   });
 }
 function ghosts(t, held, boxes) {

@@ -101,13 +101,17 @@ test("board: removing a part takes its wires; removing a box leaves what it held
   expect(B.remove(sample(), "l1").links.map((l: any) => l.id)).toEqual(["l2", "l3"]);
 });
 
-test("plan: wires run straight ahead, over the top going back, and over a part in the way", () => {
-  const b = sample(), way = (id: string, board = b) => P.wires(board).find((w: any) => w.link.id === id);
-  expect(way("l1").steps).toEqual([["M", 111, 218], ["L", 189, 218]]);
-  const top = Math.min(...way("l3").steps.map((s: any) => s.at(-1)));
-  expect(top).toBe(218 - 36 - 36);
-  const over = B.addLink(b, "idea", "merge", seeded()).board;
-  expect(P.wires(over).at(-1).steps.length).toBe(6);
+test("plan: wires run ahead, side by side when they go both ways, and around a part in the way", () => {
+  const b = sample(), way = (id: string, board = b) => P.wires(board).find((w: any) => w.link.id === id), ys = (w: any) => w.steps.flatMap((s: any) => s.slice(1).filter((_v: any, i: number) => i % 2));
+  expect([way("l1").steps[0][1], way("l1").steps.at(-1).at(-2)].map(Math.round)).toEqual([111, 189]); // from edge to edge
+  expect(way("l1").mid[1]).not.toBe(way("l3").mid[1]);
+  expect(way("l3").steps[0][1]).toBeGreaterThan(way("l3").steps.at(-1).at(-2)); // back, not over the top
+  const over = way("over", { ...b, links: [{ id: "over", from: "idea", to: "merge" }] });
+  expect(Math.min(...ys(over))).toBeLessThan(218 - P.PART.half); // clear of the part between
+  // Once worked out they are kept, and a drag moves only what it holds.
+  expect(P.wires(b)[0]).toBe(P.wires(b)[0]);
+  const held = P.wires(b, { ids: new Set(["idea"]), dx: 0, dy: -40 }).find((w: any) => w.link.id === "l1");
+  expect(held.steps[0][2]).toBeLessThan(way("l1").steps[0][2]);
 });
 
 test("plan: a press finds the port, the part, the wire and the box's heading, in that order", () => {
@@ -115,7 +119,7 @@ test("plan: a press finds the port, the part, the wire and the box's heading, in
   expect(at(75, 218)).toBe("part idea");
   expect(at(114, 218)).toBe("part idea");
   expect(at(114, 218, { showPort: new Set(["idea"]) })).toBe("port idea");
-  expect(at(150, 222)).toBe("wire l1");
+  expect(at(150, 208)).toBe("wire l1");
   expect(at(60, 50)).toBe("box loop");
   expect(at(150, 100)).toBeNull(); // inside the box: the board pans
   expect(at(296, 312, { showPort: new Set(["loop"]) })).toBe("grip loop");
