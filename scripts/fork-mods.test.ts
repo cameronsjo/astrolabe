@@ -7950,19 +7950,19 @@ test("astrolabe-trouble: an agent gone for two looks while working or blocked, i
   const agent = (pane: string, address: string, status: string) => ({ pane, address, status, app: "claude", program: { name: "Claude Code" }, space: "s1", tab: "tab1", pane_name: null });
   const pane = (p: string, terminal: string) => ({ pane: p, terminal, cwd: "/w", tab: "tab1" });
   const panes = [pane("p1", "t1"), pane("p2", "t2"), pane("p3", "t3")];
-  let r = track({}, {}, [agent("p1", "t1", "working"), agent("p2", "t2", "idle"), agent("p3", "t3", "blocked")], panes, 1);
+  let r = track({}, {}, [agent("p1", "t1", "working"), agent("p2", "t2", "idle"), agent("p3", "t3", "blocked")], panes, [], 1);
   expect(r.changed).toBe(false);
   // One look with no agents (right after a start, a reconnect): nothing yet.
-  r = track(r.memory, r.crashed, [], panes, 2);
+  r = track(r.memory, r.crashed, [], panes, [], 2);
   expect(r.changed).toBe(false);
   expect(r.crashed).toEqual({});
   // Still gone at the next look. The idle one exited on purpose: not a crash.
-  r = track(r.memory, r.crashed, [], panes, 3);
+  r = track(r.memory, r.crashed, [], panes, [], 3);
   expect(r.changed).toBe(true);
   expect(Object.keys(r.crashed).sort()).toEqual(["p1", "p3"]);
   expect(r.crashed.p1).toEqual({ pane: "p1", terminal: "t1", name: null, app: "claude", program: "Claude Code", space: "s1", tab: "tab1", cwd: "/w", status: "working", at: 3 });
   // An agent reports in p1 again: its crash clears. p3's pane closes: its crash clears too.
-  r = track(r.memory, r.crashed, [agent("p1", "t1", "working")], [pane("p1", "t1")], 4);
+  r = track(r.memory, r.crashed, [agent("p1", "t1", "working")], [pane("p1", "t1")], [], 4);
   expect(Object.keys(r.crashed)).toEqual([]);
 });
 
@@ -7970,18 +7970,60 @@ test("astrolabe-trouble: an agent back after one empty look is no crash", async 
   const { track } = await troubleMod();
   const a = [{ pane: "p1", address: "t1", status: "working" }];
   const panes = [{ pane: "p1", terminal: "t1" }];
-  let r = track({}, {}, a, panes, 1);
-  r = track(r.memory, r.crashed, [], panes, 2);
-  r = track(r.memory, r.crashed, a, panes, 3);
-  r = track(r.memory, r.crashed, [], panes, 4);
+  let r = track({}, {}, a, panes, [], 1);
+  r = track(r.memory, r.crashed, [], panes, [], 2);
+  r = track(r.memory, r.crashed, a, panes, [], 3);
+  r = track(r.memory, r.crashed, [], panes, [], 4);
   expect(r.crashed).toEqual({});
+});
+
+// Desk (forgectl) reports only while something waits on the person, and takes the report back when
+// nothing does. It read as crashed while it was up and drawing.
+test("astrolabe-trouble: Desk taking its report back is no crash, running or quit", async () => {
+  const { track } = await troubleMod();
+  const panes = [{ pane: "p1", terminal: "t1", cwd: "/w" }];
+  const desk = (status: string) => [{ pane: "p1", address: "t1", status, app: "forgectl", program: { key: "agent", name: "forgectl" } }];
+  const front = (pid: number, ...argv: string[]) => [{ address: "t1", foreground: { pid, argv } }];
+  const up = front(7, "forgectl", "desk");
+  const item = front(8, "script", "x"); // a script Desk runs has the terminal for a while
+  const after = (looks: [object[], object[]][]) => {
+    let r: any = { memory: {}, crashed: {} };
+    looks.forEach(([agents, terminals], i) => { r = track(r.memory, r.crashed, agents, panes, terminals, i); });
+    return r.crashed;
+  };
+  // One script waiting, then none (an ask may still be open): Desk is up all along.
+  expect(after([[desk("blocked"), up], [[], up], [[], up], [[], up]])).toEqual({});
+  // A script failed: Desk says so, runs the next one, and has nothing left to say.
+  expect(after([[desk("blocked"), up], [desk("working"), item], [[], up], [[], up]])).toEqual({});
+  // Quit with a script still waiting.
+  expect(after([[desk("blocked"), up], [[], front(3, "-zsh")], [[], front(3, "-zsh")]])).toEqual({});
+});
+
+test("astrolabe-trouble: an agent that stops reporting crashed only if its process is gone", async () => {
+  const { track } = await troubleMod();
+  const panes = [{ pane: "p1", terminal: "t1" }];
+  const claude = [{ pane: "p1", address: "t1", status: "working", program: { key: "claude", name: "Claude Code" } }];
+  const front = (pid: number, ...argv: string[]) => [{ address: "t1", foreground: { pid, argv } }];
+  const crashed = (before: object[], first: object[], second: object[]) => {
+    let r = track({}, {}, claude, panes, before, 1);
+    r = track(r.memory, r.crashed, [], panes, first, 2);
+    return track(r.memory, r.crashed, [], panes, second, 3).crashed;
+  };
+  const up = front(7, "claude");
+  expect(crashed(up, up, up)).toEqual({});
+  // The report can go a moment before the process does.
+  expect(crashed(up, up, front(3, "-zsh")).p1).toEqual({ pane: "p1", terminal: "t1", name: null, app: null, program: "Claude Code", space: null, tab: null, cwd: null, status: "working", at: 3 });
+  // The app's wrapper becomes a shell under the pid it had.
+  expect(Object.keys(crashed(front(3, "zsh", "-ic", "x", "zsh", "claude"), front(3, "zsh", "-i"), front(3, "zsh", "-i")))).toEqual(["p1"]);
+  // The core doesn't say what runs there: gone is gone.
+  expect(Object.keys(crashed([], [], []))).toEqual(["p1"]);
 });
 
 test("astrolabe-trouble: a remote agent, a closed pane or a new terminal in the pane is not a crash", async () => {
   const { track } = await troubleMod();
   const agent = (pane: string, address: string) => ({ pane, address, status: "working" });
-  let r = track({}, {}, [agent("vps/p1", "vps/t1"), agent("p2", "t2"), agent("p3", "t3")], [{ pane: "vps/p1", terminal: "vps/t1" }, { pane: "p2", terminal: "t2" }, { pane: "p3", terminal: "t3" }], 1);
-  for (const now of [2, 3]) r = track(r.memory, r.crashed, [], [{ pane: "vps/p1", terminal: "vps/t1" }, { pane: "p3", terminal: "t9" }], now);
+  let r = track({}, {}, [agent("vps/p1", "vps/t1"), agent("p2", "t2"), agent("p3", "t3")], [{ pane: "vps/p1", terminal: "vps/t1" }, { pane: "p2", terminal: "t2" }, { pane: "p3", terminal: "t3" }], [], 1);
+  for (const now of [2, 3]) r = track(r.memory, r.crashed, [], [{ pane: "vps/p1", terminal: "vps/t1" }, { pane: "p3", terminal: "t9" }], [], now);
   expect(r.crashed).toEqual({});
   expect(r.changed).toBe(false);
 });
