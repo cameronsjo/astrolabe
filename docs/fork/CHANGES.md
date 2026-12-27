@@ -303,7 +303,7 @@ Added 2026-12-27. The `astrolabe-xray` mod shows, for each line of a skill, the 
 - `xray.js` has the rules: which places an edit leaves behind, what Update can put there without rewording, and how a save applies. Edits wait in the pane. Save checks every file against what the scan read before it writes the first.
 - "Reword with Claude" runs `claude -p` with no tools, as the Timeline's Recap does. Its answer waits for Save like any other edit.
 - Seam: `astrolabe-xray` in `OWN_HEAD` (`src/window/fork_browser.rs`, a fork file).
-- Pins: `scripts/fork/astrolabe-xray.test.ts`, which edits and saves a real folder through the pane; `ui-smoke` steps `astrolabe-dark-xray`, `astrolabe-light-xray`, `narrow-xray`.
+- Pins: `scripts/fork/astrolabe-xray.test.ts`, which edits and saves a real folder through the pane; `ui-smoke` steps `astrolabe-dark-xray`, `xray-behind`, `astrolabe-light-xray`, `narrow-xray`.
 
 ## Study Folio shelf, `astrolabe-ctl mcp`, and ACP project starts (`FORK(astrolabe-folio)`, `CAM-3631`)
 

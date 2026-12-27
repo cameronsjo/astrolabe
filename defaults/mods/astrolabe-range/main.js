@@ -246,13 +246,14 @@ export default class GuardRange extends View {
   render(_cx) {
     this.list.start(this.picking ? "sessions" : this.session?.path ?? "");
     const t = theme(), got = this.got(), zoom = settings().zoom || 1;
+    const width = (this.width ?? 1000) / zoom, fits = widthFits(width, CUTS, this.fits); // before the rows: they draw by it
+    if (this.width) this.fits = fits;
     const root = v_flex().id("astrolabe-range").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
       .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } }).children(this.rows(t));
     if (this.picking && this.sessions) return root.child(this.sessionList(t));
     if (!got) return root.child(this.empty(t));
     if (!got.commands.length) return root.child(quiet(div, t, { id: "range-quiet", title: "This session ran no commands." }));
-    const width = (this.width ?? 1000) / zoom, fits = widthFits(width, CUTS, this.fits), n = tally(got.commands, this.off), freed = tally(got.commands);
-    if (this.width) this.fits = fits;
+    const n = tally(got.commands, this.off), freed = tally(got.commands);
     const off = [...this.off], without = off.length && freed.stop - n.stop;
     const card = this.card(t, got), spoke = spokenAt(got.commands).length ? this.spoke(t, got) : null;
     const list = this.writes.line(t);

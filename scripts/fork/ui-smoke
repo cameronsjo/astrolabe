@@ -751,6 +751,11 @@ python3 "$fixtures/xray.py" "$user/Projects/desk"
 setup tab.new "{\"mod\":\"astrolabe-xray\",\"props\":{\"bare\":true,\"folder\":\"$user/Projects/desk\",\"skill\":\"wrap-up\"}}"
 sleep 3
 step astrolabe-dark-xray
+# The line in hand, typed over: its two copies fall behind.
+pointer_or_sandbox click 560 360 >/dev/null 2>&1 || true
+sleep 1
+"$sandbox" key a Control_L >/dev/null 2>&1 || true
+step xray-behind - type "Small jobs get a short plan before the pull request. Bigger jobs need a plan the person has read."
 setup tab.close
 step astrolabe-dark-studio tab.new '{"mod":"astrolabe-studio","props":{"bare":true}}'  # FORK(astrolabe-studio): a board of parts and wires
 setup tab.close
