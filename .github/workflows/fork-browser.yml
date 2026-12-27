@@ -18,7 +18,7 @@ permissions:
 concurrency:
   # Master: one group per commit, so no push cancels a run by itself; app-latest
   # needs this run passed on the commit it points the app at. FORK(mac-queue):
-  # fork-mac-queue.yml cancels runs of skipped-over commits that never started.
+  # fork-mac-queue.yml cancels those of older commits whose macOS job never started.
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 

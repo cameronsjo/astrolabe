@@ -1405,8 +1405,8 @@ Changed 2026-12-12. A release reaches the in-app updater's feed (`app-latest`, `
 
 Added 2026-12-27. Every merge puts up to five jobs in line for a macOS machine (the app build, the relay build, signing, and the macOS legs of `ci.yml` and `fork-browser.yml`), and one group per commit (above) means none of them ever leaves the line. On a day with a merge every few minutes the newest commit waited behind every commit before it: 59 runs were in line, 45 of them for `master`, and no new build came out for over an hour.
 
-- `.github/workflows/fork-mac-queue.yml` runs `scripts/fork/drop-waiting-builds` on each push to `master`. It cancels runs of `ci.yml`, `fork-browser.yml` and `fork-mac-build.yml` for older commits when no macOS job of that commit has started.
-- **Merges can't starve it.** A commit with a macOS job under way is kept whole, all three workflows, so it still ends as a build. When no commit is under way, the oldest one waiting is kept too.
+- `.github/workflows/fork-mac-queue.yml` runs `scripts/fork/drop-waiting-builds` on each push to `master`. It cancels runs of `ci.yml`, `fork-browser.yml` and `fork-mac-build.yml` for older commits, when no macOS job of the commit has started. Once a commit has a failure it can't ship, so its runs that still wait go too, even if another one is under way.
+- **Merges can't starve it.** A commit with a macOS job under way and no failure is kept whole, all three workflows, so it still ends as a build. When no commit is under way, the oldest one waiting is kept too.
 - **One decision for the three workflows, not a concurrency group in each.** Each group would keep a different commit, and `app-latest` ships only a commit that has all three: the stall fixed on 2026-12-12.
 - `fork-astrolabe.yml` is never cancelled. A commit that leaves the relay alone ships on the newest relay run before it, and a cancelled one would hold it back.
 - A run you start again by hand is kept. `scripts/fork/drop-waiting-builds --dry-run` prints what it would do (needs `REPO` and a `gh` login).

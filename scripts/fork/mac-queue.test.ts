@@ -40,8 +40,8 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 type State = "waiting" | "started" | "built" | "broken" | "passed" | "failed" | "cancelled" | "linux";
 type Commit = { states: [State, State, State]; attempt?: number };
 const all = (s: State): Commit => ({ states: [s, s, s] });
-// Shas run against the order of the commits: only run ids tell it.
-const sha = (n: number) => String(9 - n).repeat(40);
+// Shas in no order: only run ids tell which commit is newer.
+const sha = (n: number) => String([0, 3, 1, 4, 2, 5][n]).repeat(40);
 // The run ids of commit n (1 is the oldest): n1, n2, n3 in WFS order.
 const ids = (n: number) => WFS.map((_, i) => n * 10 + i + 1);
 

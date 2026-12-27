@@ -66,7 +66,7 @@ done
 jq -rn --slurpfile runs "$work/runs" --slurpfile jobs "$work/jobs" '
   ($jobs | map({key: (.id | tostring), value: .}) | from_entries) as $on
   | [$runs | group_by(.sha)[]
-      | { sha: .[0].sha, id: (map(.id) | min),
+      | { sha: .[0].sha, id: (map(.id) | max),
           rerun: any(.[]; .attempt > 1),
           over: any(.[]; if .status == "completed" then .conclusion != "success" else $on[.id | tostring].failed end),
           going: any(.[]; if .status == "completed" then .conclusion == "success" else $on[.id | tostring].started end),
