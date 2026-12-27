@@ -13,7 +13,7 @@ function world(on: any = {}) {
   const fired: any = {}, timers: any[] = [], log: string[] = [];
   const box: any = { text: "", on: (k: string, f: any) => { fired[k] = f; }, value: () => box.text, set_value: (s: string) => { box.text = s; }, focus: () => log.push("focus"), set_selected_range: (r: any) => log.push(`${r.start}-${r.end}`) };
   const Filter = new Function("div", "h_flex", "Input", "InputState", "RADIUS", "TEXT", "liftText", "sink", "focused", "panes", "Date", `${bare(canonical)}; return Filter;`)(null, null, null, { new: () => box }, {}, {}, null, null, () => ({ pane: at }), () => [{ pane: "p1", mod: "files", terminal: null }, { pane: "p2", mod: null, terminal: "t1" }, { pane: "p3", mod: "astrolabe-diff", terminal: null }], { now: () => now });
-  const list: any = { at: null, shown: false, heard: [], hear: (text: string) => list.heard.push(text) };
+  const list: any = { at: null, shown: false, heard: [], picked: 0, letGo: () => { const had = list.picked > 0; list.picked = 0; return had; }, hear: (text: string) => list.heard.push(text) };
   const cx: any = { notify() {}, timer: { after: (_ms: number, f: any) => timers.push(f) } };
   const filter = new Filter({ mod: "files", list, can: () => true, top: () => log.push("top"), back: () => log.push("back"), ...on });
   const letter = (c: string, late = 0) => filter.hear(`filter-${c.codePointAt(0)!.toString(16)}:${now - late}`, cx);
@@ -146,4 +146,13 @@ test("files: a big folder is looked through in turns, and stops when the words c
   const all = await search(paths, "f", async () => { turns++; return true; });
   expect([turns, all.count, all.paths.length]).toEqual([2, 12_000, SHOWN]);
   expect(await search(paths, "f", async () => false)).toBe(null);
+});
+
+test("filter: Escape lets go of the rows picked first, and new words do too", () => {
+  const w = world(); let key: any; w.filter.area({ on_key_down: (f: any) => { key = f; } });
+  const esc = () => { let stopped = false; key({ key: "escape" }, { ...w.cx, stop_propagation() { stopped = true; } }); return stopped; };
+  expect(esc()).toBe(false); // nothing to let go of: the pane's own
+  w.letter("r"); w.list.picked = 2;
+  expect([esc(), w.filter.shown]).toEqual([true, true]); expect([esc(), w.filter.shown]).toEqual([true, false]);
+  w.letter("r"); w.list.picked = 2; w.type("re"); expect(w.list.picked).toBe(0);
 });

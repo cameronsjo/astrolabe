@@ -11,7 +11,7 @@ import { action, actions, commands, failure, plain, pulse, waiting } from "./act
 import { TEXT, RADIUS, lift, sink, quiet, reaches } from "./tokens.js";
 import { headRow, paneName, segments, toolRow } from "./toolbar.js";
 import { checkWords, diffLook, noteBox } from "./difflook.js";
-import { diffKeys, fileRow, lineText, prRow, sideways, startRows } from "./diffrows.js";
+import { diffKeys, fileClick, filePicked, fileRow, lineText, prRow, sideways, startRows } from "./diffrows.js";
 import { look, spaceHue } from "./parts.js";
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
@@ -751,7 +751,7 @@ export default class Diff extends View {
           rows,
           commits: (this.commits ?? []).map((c) => ({ sha: c.sha, parents: c.parents, subject: visible(c.subject) })), capped: (this.commits?.length ?? 0) >= MAX_COMMITS, lastLook: this.lastLookKnown === false ? null : this.lastLook, picked: this.mode === "commits" ? this.commitIndex : null,
           width, beside, hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0], onCommit: (i, cx) => this.pickCommit(i, cx),
-          filter: this.filter, shown: this.shownFiles, scroll: this.fileScroll, files: this.files, totals: `+${add} -${del}`, path: this.open, onFile: (path, cx) => this.pick(path, cx), fileRow: (path, el) => fileRow(this, t, path, el), mono: settings().font_family ?? "JetBrains Mono", show: visible, minCode: DIFF_MIN,
+          filter: this.filter, shown: this.shownFiles, scroll: this.fileScroll, files: this.files, totals: `+${add} -${del}`, path: this.open, onFile: (path, cx) => this.pick(path, cx), picked: (path) => filePicked(this, path), click: (path, go) => fileClick(this, path, go), fileRow: (path, el) => fileRow(this, t, path, el), mono: settings().font_family ?? "JetBrains Mono", show: visible, minCode: DIFF_MIN,
           code, notes: noteList, bar,
         }));
     }
@@ -765,8 +765,8 @@ export default class Diff extends View {
           .child(div().flex_1().min_h(0).relative()
             .child(v_flex().id("diff-files").absolute().inset_0().overflow_y_scroll().track_scroll(this.fileScroll).gap(2).children(this.filter.words && !this.shownFiles.length ? [this.filter.none(t, "name")] : []).children(this.shownFiles.map((f) =>
               fileRow(this, t, f.path, h_flex().id(`file-${f.path}`)).px(8).py(4).gap(8).rounded(RADIUS.control).border_1().border_color("#00000000").cursor_pointer().font_family(settings().font_family ?? "JetBrains Mono")
-                .when(this.open === f.path, (e) => e.bg(t.selected).border_color(faintAccent(t)).font_medium()).hover(lift(t)).active(sink)
-                .on_click((_e, cx) => this.pick(f.path, cx)).tooltip(visible(f.path))
+                .when(this.open === f.path, (e) => e.bg(t.selected).border_color(faintAccent(t)).font_medium()).when(!filePicked(this, f.path), (e) => e.hover(lift(t)).active(sink))
+                .on_click(fileClick(this, f.path, (_e, cx) => this.pick(f.path, cx))).tooltip(visible(f.path))
                 .child(div().flex_1().min_w(0).child(this.filter.text(t, visible(f.path))))
                 .child(div().flex_none().text_color(t.muted).child(f.binary ? "bin" : `+${f.add} -${f.del}`)))))
             .child(Scrollbar.vertical("diff-files").absolute().inset_0()))

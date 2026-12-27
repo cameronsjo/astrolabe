@@ -1580,6 +1580,15 @@ Added 2026-12-27. The rules are in `docs/fork/interactions.md` (Drag).
 - The badge at the pointer reads "3 files" for several, where it named the first and counted the rest.
 - Seams: `src/terminal.rs` (the hint), `src/terminal/drag_paths.rs` (its words), `crates/herdr-shell/src/drag_paths.rs` (the badge's words), `defaults/mods/files/main.js` (the tree under upstream's themes).
 
+## Several rows at once (`FORK(row-picks)`)
+
+Added 2026-12-27. The rules are in `docs/fork/interactions.md` (Several rows at once).
+
+- ⌘-click, ⇧-click, ⇧↑ ⇧↓ and ⌘A pick rows in Files, Diff's files and Queue, and one menu works on all of them (`rowkeys.js`, a `group` per list). `src/window/fork_rows.rs` sends the new keys.
+- Files and Diff offer "Mention in Chat" and "Put path in the terminal" for one file or many, in the pane last used (`rowplaces.js`).
+- `terminal.put_path` takes a list of paths, and a Chat pane, where it types mentions. Still a person's alone.
+- No new seam: the one changed line in an upstream file is the command's text in `src/commands.rs`, on the fork's own row.
+
 ## Closing says less, Undo stays longer (`FORK(blank-shell)`, `FORK(undo-line)`)
 
 - **A shell nobody used closes with no notice (`FORK(blank-shell)`).** Since a closed tab is held with an Undo toast (`FORK(held-close)`), ⌘W on an empty tab said "keeps running for 10 min" about nothing: `park-pane` closed the pane, and a tab's only pane closes the tab. Now `park-pane` and a tab's ✕ (`astrolabe-tabs`) both ask `blank.js` whether the shell's screen shows one bare prompt and it has no child, and if so pass `tab.close` the new `quiet: true`: the tab is held as before, with no toast. It is still held because a shell cleared with `clear` looks the same. A space's last tab still gets the app's own question. `blank.js` is `park-pane`'s old check moved to its own file, a byte copy in each mod.

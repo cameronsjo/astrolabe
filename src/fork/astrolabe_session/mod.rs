@@ -83,6 +83,12 @@ pub fn open_find(window_id: WindowId, session_id: &str, window: &mut gpui::Windo
     }
 }
 
+/// FORK(row-picks): types a mention of each file in the shown Chat of `session_id`; false when it can't.
+pub fn mention(window_id: WindowId, session_id: &str, files: &herdr_shell::DraggedPaths, window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
+    let view = VIEWS.with_borrow(|map| map.get(&(window_id, session_id.to_owned())).cloned());
+    view.is_some_and(|view| view.update(cx, |view, cx| view.mention_dropped(files, window, cx)))
+}
+
 /// Evicts all retained `SessionView` entries belonging to `window_id`.
 pub fn evict_window(window_id: WindowId) {
     VIEWS.with_borrow_mut(|map| {

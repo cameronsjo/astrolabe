@@ -875,8 +875,8 @@ The main ones:
   `terminal.keep {terminal, place?}`, `terminal.park {terminal}`,
   `terminal.peek {terminal}` (peek over the tab, with keep-as-tab and close),
   `terminal.show {terminal?, pane?}`, `terminal.search {terminal?}` (screen and scrollback;
-  find bar state stays with that terminal), `terminal.put_path {path, pane, on?}` (types a file's path
-  at the prompt, quoted, without Enter; refused on the control socket), <!-- FORK(text-menu) -->
+  find bar state stays with that terminal), `terminal.put_path {path, pane, on?}` (types a file's path,
+  or a list of them, at the prompt, quoted, without Enter, or in a Chat pane's message as mentions; refused on the control socket), <!-- FORK(text-menu) -->
   `terminal.select_all {terminal?}` (selects the whole
   screen and scrollback for copying; only the alternate screen in vim and similar apps;
   Cmd+A on macOS, no default on Linux/Windows), `terminal.copy {terminal?}`, `terminal.paste {terminal?}` (copied

@@ -31,8 +31,8 @@ pub(super) fn drop_says(paths: &DraggedPaths, target: &str) -> Option<String> {
     match target.split_once('/') {
         // A file of this computer's goes there first, so that is what it says.
         Some((machine, _)) if !same => {
-            let any = paths.paths.iter().any(|p| upload_refusal(std::path::Path::new(p)).is_none());
-            any.then(|| if n == 1 { format!("Copy it to {machine} and type its path") } else { format!("Copy {n} files to {machine} and type their paths") })
+            let n = paths.paths.iter().filter(|p| upload_refusal(std::path::Path::new(p)).is_none()).count();
+            (n > 0).then(|| if n == 1 { format!("Copy it to {machine} and type its path") } else { format!("Copy {n} files to {machine} and type their paths") })
         }
         _ => Some(if n == 1 { "Type its path here".into() } else { format!("Type {n} paths here") }),
     }
@@ -122,6 +122,8 @@ mod tests {
         assert_eq!(drop_says(&one(Some("box")), "t1"), None);
         let folder = DraggedPaths { paths: vec![std::env::temp_dir().to_string_lossy().into_owned()], on: None };
         assert!(drop_says(&folder, "t1").is_some() && drop_says(&folder, "box/t1").is_none());
+        let both = DraggedPaths { paths: vec!["/work/a.txt".into(), std::env::temp_dir().to_string_lossy().into_owned()], on: None };
+        assert_eq!(drop_says(&both, "box/t1").unwrap(), "Copy it to box and type its path"); // a folder stays here
     }
 
     // FORK(text-menu)

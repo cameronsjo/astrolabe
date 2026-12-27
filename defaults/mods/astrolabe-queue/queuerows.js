@@ -30,11 +30,25 @@ export function taskItems(view, id) {
   ];
 }
 
+// FORK(row-picks): the items of several tasks.
+const PAGES = 10; // more tabs than this at once is a slip
+function manyItems(view, ids) {
+  const tasks = ids.map((id) => (view.tasks ?? []).find((x) => x.id === id)).filter(Boolean), n = tasks.length;
+  const links = tasks.map((task) => task.url ?? task.pr?.url), pages = tasks.map((task) => task.url);
+  return [
+    // A tab each: beside the queue they would share its width.
+    pages.every(Boolean) && { ...open(() => pages.forEach((url, i) => run("browser.open", { url, place: "tab", focus: i === 0 })), `Open ${n} in ${view.config?.tracker ?? "the tracker"}`), off: n > PAGES },
+    LINE,
+    links.every(Boolean) && copy(`Copy ${n} links`, links.join("\n"), { lines: true }),
+    copy(`Copy ${n} issue numbers`, tasks.map((task) => task.id).join("\n"), { long: links.every(Boolean), lines: true }),
+  ];
+}
+
 // In init(): the rows, and what hears their keys.
 export function queueKeys(view, cx) {
   view.scroll = ScrollHandle.new();
   view.places = new Map(); // task id -> its place in the scroll
-  view.list = rows(cx, (id) => taskItems(view, id), { moved: (id) => view.scroll.scroll_to_item(view.places.get(id) ?? 0) });
+  view.list = rows(cx, (id) => taskItems(view, id), { group: (ids) => manyItems(view, ids), moved: (id) => view.scroll.scroll_to_item(view.places.get(id) ?? 0) });
   view.filter = new Filter({ mod: "astrolabe-queue", list: view.list, can: () => view.tasks !== null, top: () => view.scroll.scroll_to_item(0), back: () => view.list.handle.focus() }); // FORK(filter)
   return (text, cx) => view.filter.hear(text, cx) || view.list.hear(text, cx);
 }

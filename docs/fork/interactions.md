@@ -138,6 +138,17 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
 - The menu is a second way in, so nothing is only there. Web pages keep the Mac's own menu, and a terminal
   program that asked for right-clicks still gets them.
 
+## Several rows at once
+
+- A list whose rows can be worked on together gives `rowkeys.js` a `group`. ⌘-click takes a row in or out, ⇧-click
+  and ⇧↑ ⇧↓ take all between, ⌘A takes the list. A plain click, an arrow key or new filter words let go of them, and so does
+  Escape, before it does anything else. Picked rows have the selected color; the outline stays on the one the keys are on.
+- The menu then holds only what works for every picked row, with their number in the words ("Copy 3 paths"). The keys
+  follow it. A right-click on a row beside them picks that one alone.
+- Picks stay in one list, and in what is on screen. A row that must be answered by itself is never picked with others, and says so.
+- What ends or puts away several at once has one Undo for all of them.
+- Dragging a picked row drags all of them, up to 50.
+
 ## Find
 
 - ⌘F opens Find in the focused pane, and so does "Find…" in the menu over its text. The bar is `find.js`'s
@@ -173,13 +184,14 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
   message"), and the one under the pointer stands out. A native pane draws that with `src/fork/drop_hint.rs`.
 - A drop types an `@` mention at the cursor in Chat, a quoted path in a terminal. No message is sent, and Return is never pressed.
   A terminal on another machine gets a copy of the file first, and its hint says so.
+- Where a menu offers the same ("Mention in Chat", "Put path in the terminal"), `rowplaces.js` says which pane: the last one used in this tab, or the only one.
 - A pane that can't take them says nothing: Chat with another machine's files, or a name with a quote mark or a character that hides.
 
 ## The keyboard
 
 - In a pane with a filter, a letter starts it (Filter, above).
 - In a pane with rows, ↑ and ↓ move an outline over them, Return opens one, ⌘C copies it and ⌃Return opens its
-  menu. They work once the pane is focused, with nothing to click first. A text box keeps every key while it is
+  menu. ⇧↑, ⇧↓ and ⌘A pick several where the list allows it (Several rows at once, above). They work once the pane is focused, with nothing to click first. A text box keeps every key while it is
   typed in, and Return is the button's while Tab's ring is on one.
 - Tab and Shift-Tab move a ring over the focused pane's buttons, in the order they are drawn, round
   and round. Return or Space presses the one with the ring. The ring is the text color; gold only ever

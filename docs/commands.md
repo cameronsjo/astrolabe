@@ -749,7 +749,7 @@ Paste into the focused terminal (copied files as if dropped; an image alone as t
 
 ## `terminal.put_path`
 
-Type a file's path at the prompt of the terminal a pane shows, quoted for its shell, without Enter, and focus it. `on` is the path's machine, null for this one, and must be the terminal's. Refused on the control socket.
+Type a file's path, or a list of them, at the prompt of the terminal a pane shows, quoted for its shell, without Enter, and focus it; in a Chat pane, as mentions in its message. `on` is the path's machine, null for this one, and must be the terminal's. Refused on the control socket.
 
 | Argument | Required |
 |---|---|

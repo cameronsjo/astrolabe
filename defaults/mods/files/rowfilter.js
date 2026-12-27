@@ -80,6 +80,7 @@ export class Filter {
       this.words = words;
       this.led = undefined;
       this.on.list.opened = 0; // a Return after typing is a new one
+      this.on.list.letGo(cx);
       this.on.typed?.(cx);
     }
     cx.notify();
@@ -138,7 +139,7 @@ export class Filter {
       .on_key_down((e, cx) => {
         if (e.key !== "up" && e.key !== "down") return;
         cx.stop_propagation();
-        this.key(e.key, cx);
+        this.key(e.modifiers?.shift ? `grow-${e.key}` : e.key, cx);
       })
       .child(Input.new(this.input).flex_1().min_w(0).text_size(TEXT.body).text_color(t.foreground))
       .child(div().id("filter-count").flex_none().text_size(TEXT.meta).text_color(t.dim).child(said ?? (this.words ? `${shown} of ${all}` : "")))
@@ -149,12 +150,14 @@ export class Filter {
   // In place of the rows when none match.
   none(t, what) { return div().id("filter-none").p(8).text_color(t.dim).child(`Nothing here has “${this.words}” in its ${what}.`); }
 
-  // What holds the pane. Escape in it brings every row back.
+  // What holds the pane. Escape in it lets go of the rows picked, then brings every row back.
   area(el) {
-    return !this.shown ? el : el.on_key_down((e, cx) => {
+    return el.on_key_down((e, cx) => {
       if (e.key !== "escape") return;
+      const picked = this.on.list.letGo(cx);
+      if (!picked && !this.shown) return;
       cx.stop_propagation();
-      this.close(cx);
+      if (!picked) this.close(cx);
     });
   }
 }

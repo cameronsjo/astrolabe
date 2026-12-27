@@ -19,10 +19,10 @@ async function lookModule(env: Record<string, unknown>) {
 }
 // diffrows.js on rowkeys.js, on the same stand-ins too.
 async function rowsModule(env: Record<string, unknown>) {
-  const [find, filter, keys, own] = await Promise.all(["find.js", "rowfilter.js", "rowkeys.js", "diffrows.js"].map(async (f) => inlineTokens(await readFile(new URL(f, dir), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "")));
+  const [find, filter, keys, spots, own] = await Promise.all(["find.js", "rowfilter.js", "rowkeys.js", "rowplaces.js", "diffrows.js"].map(async (f) => inlineTokens(await readFile(new URL(f, dir), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "")));
   // The pane is the focused one.
-  const all: Record<string, unknown> = { ...env, focused: () => ({ pane: "own" }), panes: () => [{ pane: "own", mod: "astrolabe-diff" }], rowSpot: env.div, copyId: () => 1, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ y: 0 }), content_size: () => ({ height: 100 }) }) }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
-  return new Function(...Object.keys(all), `const { Find, WIDE } = (() => { ${find}; return { Find, WIDE }; })();\nconst { Filter } = (() => { ${filter}; return { Filter }; })();\n${keys}\n${own}; return { diffKeys, fileRow, lineText, prRow, sideways, startRows };`)(...Object.values(all));
+  const all: Record<string, unknown> = { ...env, focused: () => ({ pane: "own", tab: "t" }), panes: () => [{ pane: "own", tab: "t", focused: true, mod: "astrolabe-diff", terminal: null }, { pane: "term", tab: "t", terminal: "t1" }, { pane: "chat", tab: "t", mod: "astrolabe-session", terminal: null }], rowSpot: env.div, copyId: () => 1, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ y: 0 }), content_size: () => ({ height: 100 }) }) }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
+  return new Function(...Object.keys(all), `const { Find, WIDE } = (() => { ${find}; return { Find, WIDE }; })();\nconst { Filter } = (() => { ${filter}; return { Filter }; })();\n${keys}\nconst { note, places } = (() => { ${spots}; return { note, places }; })();\n${own}; return { diffKeys, fileClick, filePicked, fileRow, lineText, prRow, sideways, startRows };`)(...Object.values(all));
 }
 const SHA_A = "a".repeat(40), SHA_B = "b".repeat(40), SHA_C = "c".repeat(40);
 
@@ -191,7 +191,7 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   expect(drawn).not.toMatch(/\bimport\s*\(|\b(?:run|exec|hc|fetch)\(/);
   // A row's menu and keys open a file beside, and nothing else.
   const rows = code(await readFile(new URL("diffrows.js", dir), "utf8"));
-  expect((rows.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.trim())).toEqual(['import { div } from "gpui-kit";', 'import { ScrollHandle, VirtualListScrollHandle } from "gpui-base";', 'import { run } from "herdr";', 'import { githubUrl, visible } from "./review.js";', 'import { Find, WIDE } from "./find.js";', 'import { Filter } from "./rowfilter.js";', 'import { LINE, copy, item, open, rows } from "./rowkeys.js";']);
+  expect((rows.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.trim())).toEqual(['import { div } from "gpui-kit";', 'import { ScrollHandle, VirtualListScrollHandle } from "gpui-base";', 'import { run } from "herdr";', 'import { githubUrl, visible } from "./review.js";', 'import { Find, WIDE } from "./find.js";', 'import { Filter } from "./rowfilter.js";', 'import { LINE, copy, copyPaths, item, open, rows } from "./rowkeys.js";', 'import { note, places } from "./rowplaces.js";']);
   expect([...rows.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1])).toEqual(["pane.split", "browser.open"]);
   expect(rows).not.toMatch(/\bimport\s*\(|\b(?:exec|hc|send|fetch|merge)\(/);
   expect(code(await readFile(new URL("stops.js", dir), "utf8"))).not.toMatch(/\bimport\b/);
@@ -1358,7 +1358,7 @@ test("astrolabe-diff: a line's menu and keys note, open and copy it, and old lin
   const gen = p.view.rowsGen;
   expect(names(`${gen}:2`)).toEqual(["Add a note", "Open file here", "-", "Copy line", "Copy path and line"]);
   expect(names(`${gen}:0`)).toEqual([]);
-  expect(names("file:src/a.ts")).toEqual(["Open", "Open file beside", "-", "Copy path", "Copy full path"]);
+  expect(names("file:src/a.ts")).toEqual(["Open", "Open file beside", "-", "Copy path", "Copy full path", "Mention in Chat", "Put path in the terminal"]);
   expect(names("pr")).toEqual(["Open on GitHub", "-", "Copy link"]);
   p.view.pr = null;
   expect(names("pr")).toEqual([]);
@@ -1399,6 +1399,25 @@ test("astrolabe-diff: typing filters the files; the arrows and Return go over wh
   expect([p.view.list.at, p.view.shownFiles.length]).toEqual([p.view.lineIds.ids[1], 2]);
   p.view.filter.close(cx); p.view.render(p.cx);
   expect([p.view.shownFiles.length, p.view.list.at]).toEqual([3, null]);
+});
+
+test("astrolabe-diff: several files are picked for one menu, beside the lines the arrows go over", async () => {
+  const p = await pane({ exec: repoExec() }), copied: string[] = [], cx: any = { ...p.cx, write_to_clipboard: (s: string) => copied.push(s) };
+  p.view.init({}, p.cx);
+  await p.settle();
+  p.view.files = ["src/a.ts", "docs/B.md", "diff --git odd", "src/b.ts"].map((path) => ({ path, add: 1, del: 0, lines: ["@@ -1 +1 @@", "+x"] }));
+  p.view.open = "src/a.ts"; p.view.setLines(["@@ -8 +8 @@", "+x"]); p.view.render(p.cx);
+  const { list } = p.view, opened: string[] = [];
+  const click = (path: string, held: any = {}) => { list.click(`file:${path}`, () => opened.push(path))({ modifiers: held }, cx); p.view.render(p.cx); };
+  click("docs/B.md", { platform: true }); click("src/b.ts", { platform: true }); click("diff --git odd", { control: true });
+  expect([list.picks(), opened]).toEqual([["file:docs/B.md", "file:src/b.ts"], []]);
+  p.calls.run.length = 0; list.show(false);
+  expect(p.calls.run[0][1].items.map((x: any) => x.label)).toEqual(["Copy 2 paths", "Copy 2 full paths", "Mention 2 in Chat", "Put 2 paths in the terminal"]);
+  list.menu.items[2].run(cx);
+  expect(p.calls.run[1]).toEqual(["terminal.put_path", { path: ["/repo/docs/B.md", "/repo/src/b.ts"], pane: "chat" }]);
+  p.hears(`row-copy:${Date.now()}`, cx); expect(copied).toEqual(["docs/B.md\nsrc/b.ts"]);
+  click("src/a.ts", { shift: true }); expect(list.picks()).toEqual(["file:src/a.ts", "file:docs/B.md", "file:src/b.ts"]); // never the header
+  click("src/a.ts"); expect([list.picks(), opened]).toEqual([[], ["src/a.ts"]]);
 });
 
 test("astrolabe-diff: ⌘F looks in the open file's lines, scrolls to one and marks it; other keys reach the lines", async () => {

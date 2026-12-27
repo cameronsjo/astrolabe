@@ -738,6 +738,9 @@ sleep 2
 step astrolabe-dark-files - click 330 260                                         # FORK(files-look): config.js, its changed lines marked
 "$sandbox" type "re" >/dev/null 2>&1 || true                                     # FORK(filter): over the tree, under this look alone
 step astrolabe-dark-files-filter - key Down
+for keys in Escape Down "Down Shift_L"; do "$sandbox" key $keys >/dev/null 2>&1 || true; done  # shellcheck disable=SC2086
+step astrolabe-dark-files-picks - key Return Control_L                           # FORK(row-picks): two rows, one menu
+"$sandbox" key Escape >/dev/null 2>&1 || true
 setup tab.close
 step astrolabe-dark-queue tab.new "{\"mod\":\"astrolabe-queue\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"  # FORK(astrolabe-queue): each task on its track
 setup tab.close

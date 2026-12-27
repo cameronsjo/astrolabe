@@ -13,9 +13,9 @@ pub(super) fn hint(window: &mut Window, cx: &mut App) -> impl IntoElement {
 }
 
 impl SessionView {
-    /// Types a mention of each file dropped at the cursor. Nothing is sent.
-    pub(super) fn mention_dropped(&mut self, dropped: &DraggedPaths, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mentions) = dropped_mentions(dropped, self.store.plan.cwd.as_deref()) else { return };
+    /// Types a mention of each file dropped at the cursor; false when one can't be. Nothing is sent.
+    pub(in crate::fork::astrolabe_session) fn mention_dropped(&mut self, dropped: &DraggedPaths, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(mentions) = dropped_mentions(dropped, self.store.plan.cwd.as_deref()) else { return false };
         self.composer.update(cx, |input, cx| {
             let (text, at) = (input.value(), input.cursor());
             let apart = text[..at].chars().next_back().is_none_or(char::is_whitespace);
@@ -24,6 +24,7 @@ impl SessionView {
         });
         self.store.composer_draft = self.composer.read(cx).value().to_string();
         cx.notify();
+        true
     }
 }
 

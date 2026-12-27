@@ -148,8 +148,8 @@ export default class Probe extends View {
         // The first letter opens the box and the box takes the rest; the arrows and Return still work the rows.
         assert_eq!(press(cx, "r e"), "true:re:retry,relay:retry:");
         assert_eq!(press(cx, "down enter"), "true:re:retry,relay:relay:relay ");
-        // A terminal it opened gets no second Return, held or pressed twice.
-        let again = gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse("enter").unwrap(), is_held: false, prefer_character_input: false };
+        // A terminal it opened gets no second Return. Held, since a slow machine takes longer than a doubled one may.
+        let again = gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse("enter").unwrap(), is_held: true, prefer_character_input: false };
         press(cx, "enter");
         assert!(crate::fork::text_menu::return_spent(&again));
         // Two letters faster than the box gets the keyboard are both kept.

@@ -7,7 +7,8 @@ import { run } from "herdr";
 import { githubUrl, visible } from "./review.js";
 import { Find, WIDE } from "./find.js";
 import { Filter } from "./rowfilter.js";
-import { LINE, copy, item, open, rows } from "./rowkeys.js";
+import { LINE, copy, copyPaths, item, open, rows } from "./rowkeys.js";
+import { note, places } from "./rowplaces.js"; // FORK(row-picks)
 
 const FILE = "file:";
 const PR = "pr";
@@ -35,7 +36,17 @@ const fileItems = (view, path) => [
   LINE,
   copy("Copy path", path, { exact: true }),
   copy("Copy full path", full(view, path), { long: true, exact: true }),
+  ...(named(path) ? places(view, [full(view, path)]) : []),
 ];
+
+// FORK(row-picks): the items of several files.
+const manyItems = (view, paths) => [
+  copyPaths(`Copy ${paths.length} paths`, paths),
+  copyPaths(`Copy ${paths.length} full paths`, paths.map((path) => full(view, path)), { long: true }),
+  ...places(view, paths.map((path) => full(view, path))),
+];
+// A header stands where git's text named no path.
+const named = (path) => !path.startsWith("diff --git ");
 
 const prItems = (view) => {
   const url = githubUrl(view.pr?.url);
@@ -44,14 +55,18 @@ const prItems = (view) => {
 
 // The pane's top row, which names the pull request on review. A click on it leaves the keys on their line.
 export const prRow = (view, t, el) => el.relative().on_mouse_down("right", (_e, cx) => view.list.press(PR, cx)).children(view.list.mark(t, PR, null));
-// FORK(drag-files): dragged, it is the path here, whatever version the pane shows. A header stands where git's text named no path.
-export const fileRow = (view, t, path, el) => view.list.row(t, FILE + path, path.startsWith("diff --git ") ? el : el.drag_paths([full(view, path)], { on: view.on ?? null }), { keys: false });
+// FORK(drag-files): dragged, it is the path here, whatever version the pane shows.
+export const fileRow = (view, t, path, el) => view.list.row(t, FILE + path, !named(path) ? el : el.drag_paths(view.list.dragged(FILE + path).map((id) => full(view, id.slice(FILE.length))), { on: view.on ?? null }), { keys: false });
+
+export const filePicked = (view, path) => view.list.picked.has(FILE + path);
+export const fileClick = (view, path, go) => view.list.click(FILE + path, go);
 
 // In init(): the rows, and what hears their keys.
 export function diffKeys(view, cx) {
   view.lineScroll = VirtualListScrollHandle.new();
   view.list = rows(cx, (id) => (id === PR ? prItems(view) : id.startsWith(FILE) ? fileItems(view, id.slice(FILE.length)) : lineItems(view, id)),
-    { moved: (id, place) => (id.startsWith(FILE) ? view.fileScroll.scroll_to_item(place) : view.lineScroll.scroll_to_item(Number(id.split(":")[1]), "center")) });
+    { group: (ids) => manyItems(view, ids.map((id) => id.slice(FILE.length))), kin: (id) => (id.startsWith(FILE) && named(id.slice(FILE.length)) ? FILE : null), focus: () => view.handle.focus(),
+      moved: (id, place) => (id.startsWith(FILE) ? view.fileScroll.scroll_to_item(place) : view.lineScroll.scroll_to_item(Number(id.split(":")[1]), "center")) });
   // FORK(filter): over the files. ⌘F finds words in the open one, so here it is typing alone that filters.
   view.fileScroll = ScrollHandle.new();
   view.filter = new Filter({ mod: "astrolabe-diff", list: view.list, can: () => view.files.length > 0, top: () => view.fileScroll.scroll_to_item(0), finds: () => false, back: () => view.handle.focus() });
@@ -95,6 +110,7 @@ export function sideways(view, el, wide, left) {
 export function startRows(view) {
   const { filter } = view, place = `${view.on ?? ""} ${view.root ?? ""}`;
   filter.keep(place);
+  note(view);
   view.shownFiles = filter.words ? view.files.filter((f) => filter.has(visible(f.path))) : view.files;
   if (!view.lineIds || view.lineIds.gen !== view.rowsGen) view.lineIds = { gen: view.rowsGen, ids: view.rows.flatMap((row, i) => (row.number === undefined ? [] : [`${view.rowsGen}:${i}`])) };
   if (filter.words) {

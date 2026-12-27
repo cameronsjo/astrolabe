@@ -235,8 +235,8 @@ export default class Queue extends View {
     } else if (agent) {
       hand = [this.link(t, `${id}-agent`, agentWords(task, agent), () => this.openAgent(agent))];
     }
-    const el = this.list.row(t, task.id, this.cells(t, id, task, state, hand));
-    return task.state === "ready" ? el : el.bg(t.surface);
+    const el = this.cells(t, id, task, state, hand).on_click(this.list.click(task.id));
+    return this.list.row(t, task.id, task.state === "ready" ? el : el.bg(t.surface));
   }
 
   empty(t) {

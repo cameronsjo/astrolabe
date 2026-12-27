@@ -13,13 +13,18 @@
 // Keys, while the pane has the keyboard and no text box does: ↑ and ↓ move over the rows in the order they
 // were drawn, Return opens one, ⌘C and ⌥⌘C copy it, and ⌃Return opens its menu. The app sends them here
 // (src/window/fork_rows.rs) as "row-down:<when>".
+//
+// Several rows at once, for a list with a `group`: ⌘-click takes a row in or out, ⇧-click and ⇧↑ ⇧↓ take all
+// between, ⌘A takes the list, Escape lets go (rowfilter.js, or the pane itself, asks letGo()). A row's click goes
+// through click(id, go), and its drag through dragged(id). The menu and the keys are then `group`'s.
 
 import { div } from "gpui-kit";
 import { copyId, run } from "herdr";
 import { rowSpot } from "herdr-native";
-import { RADIUS } from "./tokens.js";
+import { RADIUS, sink } from "./tokens.js";
 
 const SOON = 400; // a key read later than this was for something else
+const DRAGGED = 50; // every picked row holds all their paths, so more than this many can't be dragged
 const HOLD = 700; // Return held down opens once: longer than a keyboard waits before it repeats
 
 // The items. `run(cx)` does it. `off`: it can't work right now, so it is dim.
@@ -35,6 +40,9 @@ export const copy = (label, text, { long = false, lines = false, exact = false }
   run: (cx) => cx.write_to_clipboard(String(text).replace(lines ? /[^\P{Cc}\n\t]/gu : /\p{Cc}/gu, "")),
 });
 
+// Several paths, one to a line. One that can't be copied exactly would be missed in a long list, so then none is.
+export const copyPaths = (label, paths, { long = false } = {}) => ({ ...copy(label, paths.join("\n"), { long, lines: true }), off: paths.some((path) => copy("", path, { exact: true }).off) });
+
 // No line first, last or twice in a row, whatever was left out around it.
 export function tidy(items) {
   const kept = items.filter((x) => x !== undefined && x !== false);
@@ -44,33 +52,42 @@ export function tidy(items) {
 let tokens = 0;
 
 class Rows {
-  constructor(cx, items, moved) {
-    this.items = items;
-    this.moved = moved;
+  constructor(cx, items, { moved = null, group = null, kin = () => "", refuse = null, focus = null } = {}) {
+    Object.assign(this, { items, moved, group, kin, refuse });
     this.ids = []; // as drawn
+    this.drawn = new Set(); // with the rows the keys don't go over
+    this.picked = new Set();
+    this.from = null; // where ⇧ takes rows from
+    this.taking = []; // the picked ones as last drawn, for a drag
     this.source = undefined; // what they are rows of
     this.at = null; // the row the keys and the menu are on
     this.shown = false; // its outline: once a key or a right press picked it, not a click
     this.menu = null;
     this.opened = 0;
     this.handle = cx.focus_handle(); // only init() or an event may make one
+    this.focus = focus ?? (() => this.handle.focus());
   }
 
   // First in every render. source: what the rows belong to, as text (a folder, a pull request). In a new one
   // a row of the same name is another row, so nothing is picked and an open menu does nothing.
   start(source = "") {
+    if (source !== this.source) { this.at = this.menu = this.from = null; this.shown = false; this.picked.clear(); }
+    this.taking = this.picks();
     this.ids = [];
-    if (source !== this.source) { this.at = this.menu = null; this.shown = false; }
+    this.drawn = new Set();
     this.source = source;
   }
 
   // A row: it hears a right press, and has the outline when the keys are on it. keys: false for a row beside
   // the ones the keys go over (a diff's files beside its lines): it has the menu alone. out: how far the outline
-  // stands off a row whose words start at its very edge.
+  // stands off a row whose words start at its very edge; what is in such a row is added after this, over its fill.
   row(t, id, el, { keys = true, out = 0 } = {}) {
-    if (keys && !this.ids.includes(id)) this.ids.push(id);
+    if (keys && !this.drawn.has(id)) this.ids.push(id);
+    this.drawn.add(id);
     return el.relative()
-      .on_mouse_down("left", () => this.pressed(id))
+      .when(this.picked.has(id) && out > 0, (box) => box.child(div().absolute().top(0).bottom(0).left(-out).right(-out).rounded(RADIUS.control).bg(t.selected)))
+      .when(this.picked.has(id) && !out, (box) => box.bg(t.selected).hover((s) => s.bg(t.selected)).active(sink))
+      .on_mouse_down("left", (e) => { if (!this.taker(e)) this.pressed(id); })
       // The press goes on to the pane, which takes the keyboard: Return after Escape must not reach a terminal.
       .on_mouse_down("right", (_e, cx) => this.press(id, cx))
       .children(this.mark(t, id, out));
@@ -82,7 +99,12 @@ class Rows {
   // its own gets the place its menu opens at, and no second one.
   hold(ids) { this.ids = ids; }
   pressed(id) { this.at = id; this.shown = false; }
-  press(id, cx) { if (tidy(this.items(id) ?? []).length) { this.pick(id, cx); this.show(false); } }
+  press(id, cx) {
+    if (!this.itemsOf(id).length) return;
+    if (!this.picked.has(id)) this.picked.clear();
+    this.pick(id, cx);
+    this.show(false);
+  }
   mark(t, id, out = 0) {
     if (this.at !== id) return [];
     return [div().absolute().top(0).bottom(0).left(-(out ?? 0)).right(-(out ?? 0)).rounded(RADIUS.control).when(this.shown && out !== null, (box) => box.border(1).border_color(t.muted ?? t.dim)).child(rowSpot(String(copyId())).absolute().inset_0())];
@@ -99,8 +121,83 @@ class Rows {
     cx.notify();
   }
 
+  // The picked rows on screen, in its order.
+  order() { return this.drawn.size ? [...this.drawn] : this.ids; }
+  picks() { return this.picked.size ? this.order().filter((id) => this.picked.has(id)) : []; }
+  // What is done with a row is done with all the picked ones, when it is one of them.
+  itemsOf(id) {
+    const all = this.picked.has(id) ? this.picks() : [];
+    return tidy((all.length > 1 ? this.group(all) : this.items(id)) ?? []);
+  }
+  // The rows a drag of this one takes; none when that is too many.
+  dragged(id) { return !this.picked.has(id) || !this.taking.includes(id) ? [id] : this.taking.length > DRAGGED ? [] : this.taking; }
+
+  // What a click asks for with the keys held: "between", "one" or nothing.
+  taker(e) {
+    const held = e?.modifiers;
+    return !this.group || !held ? null : held.shift ? "between" : held.platform || held.control ? "one" : null;
+  }
+
+  // A row's on_click: go(e, cx) is what a plain one does, which lets go of the picked rows.
+  click(id, go = null) {
+    return (e, cx) => {
+      const how = this.taker(e);
+      if (!how) {
+        this.letGo(cx);
+        return go?.(e, cx);
+      }
+      const kin = this.kin(id);
+      if (kin === null) return void this.refuse?.(id, cx);
+      if (how === "between") this.reach(id);
+      else {
+        // The first one picked takes the row the keys are on with it.
+        if (!this.picks().length) this.picked = new Set(this.order().includes(this.at) ? [this.at, id] : [id]);
+        else if (!this.picked.delete(id)) this.picked.add(id);
+        for (const other of this.picked) if (this.kin(other) !== kin) this.picked.delete(other);
+        this.from = id;
+      }
+      this.pick(id, cx);
+    };
+  }
+
+  // Takes the rows from where the last one was picked to this one, those of its own list.
+  reach(id) {
+    const all = this.order(), kin = this.kin(id), start = this.picks().length ? this.from : this.at;
+    this.from = all.includes(start) && this.kin(start) === kin ? start : id;
+    const [a, b] = [all.indexOf(this.from), all.indexOf(id)].sort((x, y) => x - y);
+    this.picked = new Set(all.slice(a, b + 1).filter((x) => this.kin(x) === kin));
+  }
+
+  // Lets go of the picked rows; false when there are none.
+  letGo(cx) {
+    if (!this.picked.size) return false;
+    this.picked.clear();
+    cx.notify();
+    return true;
+  }
+
+  // ⇧↑ and ⇧↓, and ⌘A.
+  take(key, cx) {
+    const all = this.order(), at = all.indexOf(this.at);
+    if (key === "all") {
+      const kin = this.kin(at < 0 ? all.find((id) => this.kin(id) !== null) : this.at);
+      if (kin === null) return this.refuse?.(this.at, cx);
+      this.picked = new Set(all.filter((id) => this.kin(id) === kin));
+      if (at < 0) this.at = this.picks()[0];
+      this.from = this.at;
+      this.pick(this.at, cx);
+    } else {
+      const next = at < 0 ? (key === "grow-down" ? 0 : all.length - 1) : at + (key === "grow-down" ? 1 : -1), id = all[next];
+      if (id === undefined || this.kin(id) === null || (at >= 0 && this.kin(this.at) !== this.kin(id))) return;
+      this.reach(id);
+      this.pick(id, cx);
+      this.moved?.(id, next, cx);
+    }
+    this.focus(); // Escape comes to the pane
+  }
+
   show(row) {
-    const items = tidy(this.items(this.at) ?? []);
+    const items = this.itemsOf(this.at);
     if (!items.length) return;
     this.menu = { token: ++tokens, items };
     run("pane.menu", { copy: copyId(), token: tokens, row, items: items.map((x) => (x === LINE ? null : { label: x.label, key: x.key, off: Boolean(x.off), ends: Boolean(x.ends) })) });
@@ -108,7 +205,7 @@ class Rows {
 
   // Takes what the app sent for the rows; false when it was something else.
   hear(text, cx) {
-    const [, key, digits] = /^row-(up|down|open|menu|copy|long|pick):(\d+)$/.exec(text) ?? [];
+    const [, key, digits] = /^row-(up|down|grow-up|grow-down|all|open|menu|copy|long|pick):(\d+)$/.exec(text) ?? [];
     if (!key) return false;
     if (key === "pick") {
       const menu = this.menu, ix = Number(digits.slice(-2));
@@ -118,22 +215,30 @@ class Rows {
       return true;
     }
     if (Date.now() - Number(digits) > SOON || !this.ids.length) return true;
+    if (key === "all" || key.startsWith("grow-")) {
+      if (this.group) this.take(key, cx);
+      return true;
+    }
     const from = this.ids.indexOf(this.at), last = this.opened;
     this.opened = 0; // another key: Return was let go
     if (key === "up" || key === "down") {
       const by = key === "down" ? 1 : -1, n = this.ids.length;
       const next = from < 0 ? (by > 0 ? 0 : n - 1) : (from + by + n) % n;
+      this.picked.clear();
       this.pick(this.ids[next], cx);
       this.moved?.(this.at, next, cx);
       return true;
     }
-    if (from < 0) return true; // nothing is picked, or its row has gone
+    // The keys are on no row, or its row has gone. A picked one takes them beside the ones they go over, too.
+    if (from < 0 && !(this.picked.has(this.at) && this.drawn.has(this.at))) return true;
     if (key === "menu") { this.pick(this.at, cx); this.moved?.(this.at, from, cx); cx.timer.after(20, () => this.show(true)); return true; } // once its place is drawn
     if (key === "open") {
       this.opened = Date.now();
       if (this.opened - last < HOLD) return true;
     }
-    this.act(tidy(this.items(this.at) ?? []).find((x) => x?.key === key), cx);
+    const its = (items) => items.find((x) => x?.key === key);
+    // Return on one of several opens that one, unless they have an item for it.
+    this.act(its(this.itemsOf(this.at)) ?? (key === "open" ? its(tidy(this.items(this.at) ?? [])) : undefined), cx);
     return true;
   }
 
@@ -145,4 +250,7 @@ class Rows {
 
 // items(id): the row's items in order, LINE between groups, asked for when they are needed. An item left out is
 // undefined or false. moved(id, place, cx): the keys went to that row, for a list that scrolls to it.
-export const rows = (cx, items, { moved = null } = {}) => new Rows(cx, items, moved);
+// group(ids): the items for several rows, only what works for each of them, with their number in the words.
+// kin(id): the list a row is in, for a pane with more than one; rows are picked within one. null: never with
+// others, and refuse(id, cx) says so. focus(): gives the pane the keyboard, where area() isn't used.
+export const rows = (cx, items, more) => new Rows(cx, items, more);
