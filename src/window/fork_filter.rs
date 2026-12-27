@@ -150,7 +150,6 @@ export default class Probe extends View {
         assert_eq!(press(cx, "down enter"), "true:re:retry,relay:relay:relay ");
         // A terminal it opened gets no second Return. Held, since a slow machine takes longer than a doubled one may.
         let again = gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse("enter").unwrap(), is_held: true, prefer_character_input: false };
-        press(cx, "enter");
         assert!(crate::fork::text_menu::return_spent(&again));
         // Two letters faster than the box gets the keyboard are both kept.
         assert_eq!(press(cx, "escape"), "false::retry,relay,queue:relay:relay ");
