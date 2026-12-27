@@ -621,13 +621,10 @@ const MAX_MARKDOWN_CACHE: usize = 256;
 pub(super) fn cached_markdown_entity(
     cache: &mut HashMap<(u64, usize, u64), Entity<TextViewState>>,
     order: &mut VecDeque<(u64, usize, u64)>,
-    block_id: u64,
-    chunk_index: usize,
-    hash: u64,
+    key: (u64, usize, u64),
     text: &str,
     cx: &mut Context<SessionView>,
 ) -> Entity<TextViewState> {
-    let key = (block_id, chunk_index, hash);
     if let Some(existing) = cache.get(&key) {
         return existing.clone();
     }
@@ -651,7 +648,7 @@ impl Focusable for SessionView {
 }
 
 impl Render for SessionView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = crate::settings::color("background");
         let fg = crate::settings::color("foreground");
         let space = crate::fork::look::space_of(self.window_handle.window_id(), &self.store.session_id);
@@ -672,7 +669,7 @@ impl Render for SessionView {
             self.list_state.remeasure();
         }
 
-        self.find_follows();
+        self.find_follows(window);
         let body: AnyElement = match self.store.active_tab {
             SessionTab::Chat if self.store.timeline_len() == 0 => {
                 self.render_empty_chat().map_or_else(|| div().into_any_element(), |el| el.into_any_element())

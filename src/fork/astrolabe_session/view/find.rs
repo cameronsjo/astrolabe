@@ -5,7 +5,7 @@
 //! main thread, once a piece: a long chat has thousands. What the agent is still writing is found once its
 //! paragraph is done.
 
-use super::super::markdown::hash_chunk;
+use super::super::{markdown::MarkdownChunks, store::BlockState};
 use super::*;
 use gpui::{StyledText, Task};
 use gpui_base::{
@@ -19,7 +19,8 @@ const MOST: usize = 1000;
 /// The chunk number of a message that is one piece: yours.
 const WHOLE: usize = usize::MAX;
 
-/// A piece of a message: its block, its chunk and its text's hash, as `markdown_cache` has them.
+/// A piece of a message: its block, its chunk and what it reads, as `markdown_cache` has them: the chunk's hash, or the
+/// block's version for one with no hash.
 type Key = (u64, usize, u64);
 
 /// A piece's text, and how it is drawn.
@@ -51,7 +52,7 @@ struct Place {
 
 #[derive(Default)]
 pub(super) struct ChatFind {
-    shown: bool,
+    pub(super) shown: bool,
     input: Option<Entity<InputState>>,
     /// What had the keyboard before the bar.
     before: Option<FocusHandle>,
@@ -69,6 +70,8 @@ pub(super) struct ChatFind {
     eager: bool,
     /// The place to bring on screen when its message is drawn.
     reveal: Option<Place>,
+    /// A place was just gone to: only once that is drawn is it known whether the chat left its end.
+    went: bool,
 }
 
 impl ChatFind {
@@ -104,6 +107,18 @@ impl ChatFind {
         let accent = crate::settings::color("accent");
         let marked = places.iter().take(MOST).enumerate().filter(|(_, p)| p.key == key);
         marked.map(|(i, p)| (p.source.clone(), accent.opacity(if i == self.current { 0.55 } else { 0.22 }))).collect()
+    }
+
+    /// Marks the words in an agent's piece, and brings the place gone to on screen when it is in it.
+    pub(super) fn in_markdown(&mut self, key: Key, state: &Entity<TextViewState>, view: TextView, cx: &mut App) -> TextView {
+        if let Some(place) = self.reveal.take_if(|place| place.key == key) {
+            // A big piece is read in the background, and drawn again after.
+            let ready = state.update(cx, |state, cx| state.rendered_text().len() >= place.at.end && state.reveal_range(place.at.clone(), cx).is_ok());
+            if !ready {
+                self.reveal = Some(place);
+            }
+        }
+        self.marks(key).into_iter().fold(view, |view, (at, color)| view.highlight_source_range(at, color))
     }
 }
 
@@ -175,10 +190,10 @@ impl SessionView {
             };
             let Some(block) = self.store.blocks.get(ix) else { return Vec::new() };
             match &block.kind {
-                BlockKind::User { text, .. } => vec![(row, (block.id, WHOLE, hash_chunk(text)), text.as_str())],
+                BlockKind::User { text, .. } => vec![(row, (block.id, WHOLE, block.version), text.as_str())],
                 BlockKind::AssistantText { chunks, complete, .. } => {
                     let done = chunks.completed.iter().map(|chunk| (row, (block.id, chunk.index, chunk.hash), chunk.text.as_str()));
-                    done.chain(last_piece(block.id, chunks, *complete).map(|(key, text)| (row, key, text))).collect()
+                    done.chain(last_piece(block, chunks, *complete).map(|(key, text)| (row, key, text))).collect()
                 }
                 _ => Vec::new(),
             }
@@ -256,41 +271,32 @@ impl SessionView {
     fn show_place(&mut self, cx: &mut Context<Self>) {
         let Some(place) = self.find.places.as_ref().and_then(|places| places.get(self.find.current)).cloned() else { return };
         let view = self.list_state.viewport_bounds();
+        // A list at its end gives no bounds, so it scrolls, which is also what lets go of the end.
         if self.list_state.bounds_for_item(place.row).is_none_or(|row| !row.intersects(&view)) {
             self.list_state.scroll_to(gpui::ListOffset { item_ix: place.row, offset_in_item: px(0.) });
         }
         // Else the next word the agent writes would take the chat back to its end.
         self.store.scroll_mode = ScrollMode::DetachedReading;
-        self.find.reveal = Some(place);
+        (self.find.reveal, self.find.went) = (Some(place), true);
         cx.notify();
     }
 
-    /// Whether the chat still follows its end while Find is open: a place that was on screen moved nothing.
-    pub(super) fn find_follows(&mut self) {
-        if self.find.shown && self.find.reveal.is_none() {
+    /// Whether the chat follows its end while Find is open: it goes on when the place is its very end.
+    pub(super) fn find_follows(&mut self, window: &mut Window) {
+        if std::mem::take(&mut self.find.went) {
+            window.request_animation_frame();
+        } else if self.find.shown && self.find.reveal.is_none() {
             self.store.scroll_mode = if self.list_state.is_following_tail() { ScrollMode::PinnedBottom } else { ScrollMode::DetachedReading };
         }
     }
 
-    /// Marks the words in an agent's piece, and brings the place gone to on screen when it is in it.
-    pub(super) fn find_in_markdown(&mut self, key: Key, state: &Entity<TextViewState>, view: TextView, cx: &mut Context<Self>) -> TextView {
-        if let Some(place) = self.find.reveal.take_if(|place| place.key == key) {
-            // A big piece is read in the background, and drawn again after.
-            let ready = state.update(cx, |state, cx| state.rendered_text().len() >= place.at.end && state.reveal_range(place.at.clone(), cx).is_ok());
-            if !ready {
-                self.find.reveal = Some(place);
-            }
-        }
-        self.find.marks(key).into_iter().fold(view, |view, (at, color)| view.highlight_source_range(at, color))
-    }
-
-    /// The same in one of your messages.
-    pub(super) fn find_in_text(&self, block_id: u64, text: &str, cx: &Context<Self>) -> AnyElement {
+    /// Marks the words in one of your messages, the same way.
+    pub(super) fn find_in_text(&self, block: &BlockState, text: &str, cx: &Context<Self>) -> AnyElement {
         let text = SharedString::from(text.to_owned());
         if !self.find.shown {
             return text.into_any_element();
         }
-        let key = (block_id, WHOLE, hash_chunk(&text));
+        let key = (block.id, WHOLE, block.version);
         let marks = self.find.marks(key).into_iter().map(|(at, color)| (at, HighlightStyle { background_color: Some(color), ..Default::default() }));
         let text = StyledText::new(text).with_highlights(marks);
         let Some(place) = self.find.reveal.clone().filter(|place| place.key == key) else { return text.into_any_element() };
@@ -359,9 +365,9 @@ impl SessionView {
 }
 
 /// What a finished message ends in: its last paragraph has no line after it, so it is in no finished chunk.
-pub(super) fn last_piece(block_id: u64, chunks: &super::super::markdown::MarkdownChunks, complete: bool) -> Option<(Key, &str)> {
+pub(super) fn last_piece<'a>(block: &BlockState, chunks: &'a MarkdownChunks, complete: bool) -> Option<(Key, &'a str)> {
     let text = chunks.streaming.as_str();
-    (complete && !text.trim().is_empty()).then(|| ((block_id, chunks.completed.len(), hash_chunk(text)), text))
+    (complete && !text.trim().is_empty()).then(|| ((block.id, chunks.completed.len(), block.version), text))
 }
 
 #[cfg(test)]
@@ -444,6 +450,18 @@ mod tests {
         settle(cx);
         assert_eq!(says(&view, cx).1, "3 / 4");
         view.read_with(cx, |view, _| assert_eq!((view.list_state.logical_scroll_top().item_ix, view.list_state.logical_scroll_top().offset_in_item), (top.item_ix, top.offset_in_item)));
+        // In a long last message, with the chat following its end: up to its first line, and the end is let go.
+        feed(&view, cx, &said("m3", &format!("One zebra.\n\n{filler}The end")), 7);
+        view.update(cx, |view, cx| view.jump_to_latest(cx));
+        settle(cx);
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("zebra");
+        settle(cx);
+        let line = |view: &SessionView| (view.list_state.is_following_tail(), view.store.scroll_mode, view.list_state.logical_scroll_top().item_ix);
+        let last = view.read_with(cx, |view, _| view.store.timeline_len() - 1);
+        let at = view.read_with(cx, |view, _| line(view));
+        assert_eq!((at.0, at.1), (false, ScrollMode::DetachedReading));
+        assert!(at.2 <= last && view.read_with(cx, |view, _| view.list_state.logical_scroll_top().offset_in_item < px(60.)), "{at:?}");
         cx.simulate_keystrokes("escape");
         settle(cx);
         assert!(!says(&view, cx).0);

@@ -110,7 +110,7 @@ impl SessionView {
                     .text_size(look::ASKED)
                     .line_height(look::SAID_LINE)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.find_in_text(block.id, text, cx)),
+                    .child(self.find_in_text(block, text, cx)),
             )
             .when_some(when, |el, when| {
                 el.child(

@@ -1,7 +1,6 @@
 //! FORK(astrolabe-session): Chat timeline rows: user and agent text, thinking, activity groups, approvals, notices.
 
 use super::*;
-use super::super::markdown::MarkdownChunk;
 use super::rows::{StepState, activity_summary, step_body, step_detail, step_mark, step_row, tool_title};
 
 impl SessionView {
@@ -73,7 +72,7 @@ impl SessionView {
                     .bg(hover)
                     .text_size(tokens::text::BODY)
                     .text_color(fg)
-                    .child(self.find_in_text(block_id, text, cx)),
+                    .child(self.find_in_text(block, text, cx)),
             );
         let copy = (!*optimistic).then_some(block_index);
         let pending = optimistic.then_some("Sending…");
@@ -97,16 +96,15 @@ impl SessionView {
             container = look.frame(container).gap(TextLook::block_gap(&style, px(4.)));
         }
         // A finished message's last paragraph is as settled as the others, so it is kept like them.
-        let last = find::last_piece(block_id, chunks, *complete).map(|((_, index, hash), text)| MarkdownChunk { index, hash, text: text.to_owned() });
+        let last = find::last_piece(block, chunks, *complete);
         let writing = if last.is_some() { String::new() } else { strip_invisible(&chunks.streaming) };
-        for chunk in chunks.completed.clone().iter().chain(&last) {
+        let pieces = chunks.completed.iter().map(|chunk| ((block_id, chunk.index, chunk.hash), chunk.text.as_str()));
+        for (key, text) in pieces.chain(last) {
             let state = cached_markdown_entity(
                 &mut self.markdown_cache,
                 &mut self.markdown_cache_order,
-                block_id,
-                chunk.index,
-                chunk.hash,
-                &chunk.text,
+                key,
+                text,
                 cx,
             );
             let view = TextView::new(&state)
@@ -116,7 +114,7 @@ impl SessionView {
                 .selectable(true)
                 .markdown_raw_html(false)
                 .on_link_click(open_link);
-            container = container.child(self.find_in_markdown((block_id, chunk.index, chunk.hash), &state, view, cx));
+            container = container.child(self.find.in_markdown(key, &state, view, cx));
         }
         if !writing.trim().is_empty() {
             container = container.child(
