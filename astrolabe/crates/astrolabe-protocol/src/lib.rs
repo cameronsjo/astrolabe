@@ -698,6 +698,7 @@ pub const FEATURES: &[&str] = &[
     "deny_reason",
     "session_new",
     "stop_if_idle",
+    "allow_folder",
 ];
 
 /// Whether an app speaking `protocol` is too old for this relay.
@@ -800,6 +801,10 @@ pub enum OperatorRequest {
         /// creates it and passes its folder.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         worktree: bool,
+        /// Allows chats in this folder from now on: `data.folder` of the `folder_not_allowed`
+        /// refusal the person was asked about. Ignored for a folder already allowed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allow_folder: Option<String>,
     },
 }
 
@@ -894,6 +899,8 @@ pub enum ErrorCode {
     Stopping,
     /// A new session refused (folder, model or mode).
     StartRefused,
+    /// Nobody has allowed chats in this folder yet; `data.folder` is the resolved path.
+    FolderNotAllowed,
     /// The session is unknown or not running.
     NoSession,
     /// The request did not come from the Herdr app.
@@ -907,7 +914,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 13] = [
+    pub const ALL: [ErrorCode; 14] = [
         ErrorCode::StaleCard,
         ErrorCode::Gone,
         ErrorCode::InTerminal,
@@ -916,6 +923,7 @@ impl ErrorCode {
         ErrorCode::BadReason,
         ErrorCode::Stopping,
         ErrorCode::StartRefused,
+        ErrorCode::FolderNotAllowed,
         ErrorCode::NoSession,
         ErrorCode::NotAllowed,
         ErrorCode::VersionMismatch,
@@ -934,6 +942,7 @@ impl ErrorCode {
             ErrorCode::BadReason => "bad_reason",
             ErrorCode::Stopping => "stopping",
             ErrorCode::StartRefused => "start_refused",
+            ErrorCode::FolderNotAllowed => "folder_not_allowed",
             ErrorCode::NoSession => "no_session",
             ErrorCode::NotAllowed => "not_allowed",
             ErrorCode::VersionMismatch => "version_mismatch",
@@ -961,6 +970,7 @@ impl ErrorCode {
             ErrorCode::StartRefused => {
                 "Pick a folder under an allowed root, or check the model and mode."
             }
+            ErrorCode::FolderNotAllowed => "Allow chats in this folder, or pick another one.",
             ErrorCode::NoSession => "Start a new chat from the palette.",
             ErrorCode::NotAllowed => "Use the button in the Herdr app.",
             ErrorCode::VersionMismatch => "Update Herdr and the relay to the same release.",

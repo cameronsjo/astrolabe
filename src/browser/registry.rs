@@ -90,9 +90,50 @@ pub struct Entry {
     pub prev_url: String,
     /// `Block::shown`.
     pub shown: bool,
-    /// Why the page never came up, in words for the person (`why_failed`);
+    /// Why the page didn't load, in words for the person (`why_failed`);
     /// `page.url` is then the address that failed. A new load clears it.
     pub failed: Option<&'static str>,
+}
+
+/// `why_failed` for the load of `url`: on this computer, nothing answering
+/// means that the server isn't running.
+#[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
+pub fn why_failed_at(url: &str, domain: &str, code: isize) -> &'static str {
+    let host = super::url_authority(url).map(|(_, h)| h.to_ascii_lowercase()).unwrap_or_default();
+    let name = if host.starts_with('[') { host.split_inclusive(']').next() } else { host.split(':').next() }.unwrap_or_default();
+    let here = name == "localhost" || name.ends_with(".localhost") || name == "[::1]" || name.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback());
+    if here && (domain, code) == ("NSURLErrorDomain", -1004) { "Nothing is running at this address." } else { why_failed(domain, code) }
+}
+
+/// What a toast says of a failed load, where the page can't: the site, never
+/// the path or query, and why.
+#[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
+pub fn failed_notice(url: Option<&str>, domain: &str, code: isize) -> String {
+    let why = url.map_or_else(|| why_failed(domain, code), |u| why_failed_at(u, domain, code));
+    match url.map(super::public_url).filter(|u| !u.is_empty()) {
+        Some(site) => format!("{}: {why}", super::log_safe(&site)),
+        None => why.to_owned(),
+    }
+}
+
+/// Back (`step` -1) or Forward (1) from entry `from` of a page's history where a
+/// failed load left a blank entry: the nearest one that is a page. `url`: the
+/// address at an index, None past the end. A try that worked after the failure is
+/// in the history twice, with the blank one between: `here`, the address on
+/// screen, right behind a blank entry is that same page.
+#[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
+pub fn past_failed(url: impl Fn(isize) -> Option<String>, from: isize, step: isize, here: &str) -> Option<isize> {
+    let mut i = from + step;
+    let mut blank = false;
+    loop {
+        let u = url(i)?;
+        if u == "about:blank" {
+            blank = true;
+        } else if !(blank && u == here) {
+            return Some(i);
+        }
+        i += step;
+    }
 }
 
 /// Why a page didn't load, from WebKit's error domain and code.
@@ -142,7 +183,12 @@ impl Entry {
     /// before: its blank page may hold what a site wrote.
     pub fn bare(&self) -> bool {
         let empty = !self.page.loading && self.page.title.is_empty() && self.prev_url.is_empty() && matches!(self.page.url.as_str(), "" | "about:blank");
-        !self.agent_profile && !self.agent_access && (self.failed.is_some() || self.page.unseen || empty)
+        !self.agent_profile && !self.agent_access && (self.covered() || empty)
+    }
+
+    /// What the web view holds isn't from the address the pane names.
+    pub fn covered(&self) -> bool {
+        self.failed.is_some() || self.page.unseen
     }
 
     pub fn json(&self, focused: bool) -> Value {
@@ -666,6 +712,65 @@ mod tests {
         r.retried("b1");
         r.page("b1", at("https://down.test/x", false));
         assert!(!r.get("b1").unwrap().bare());
+    }
+
+    /// What the engine reports when a load fails over a page (`clear_failed`).
+    #[test]
+    fn a_load_that_fails_over_a_page_takes_its_place() {
+        let mut r = Registry::default();
+        r.reconcile(&[block("b1", "http://localhost:5173/", "p1", Some("sp1"))]);
+        r.page("b1", Page { url: "http://localhost:5173/app".into(), title: "My app".into(), ..Page::default() });
+        let gone = |loading| Page { url: "http://localhost:5173/app".into(), unseen: true, loading, ..Page::default() };
+        r.page("b1", gone(false));
+        r.failed("b1", "http://localhost:5173/app", why_failed_at("http://localhost:5173/app", "NSURLErrorDomain", -1004));
+        let e = r.get("b1").unwrap();
+        assert!(e.bare() && e.page.title.is_empty());
+        assert_eq!(e.failed, Some("Nothing is running at this address."));
+        // While a new try loads, there is still no page to show.
+        r.retried("b1");
+        r.page("b1", gone(true));
+        assert!(r.get("b1").unwrap().bare() && r.get("b1").unwrap().failed.is_none());
+        r.page("b1", Page { unseen: false, ..gone(true) });
+        r.page("b1", Page { unseen: false, title: "My app".into(), ..gone(false) });
+        assert!(!r.get("b1").unwrap().covered());
+        // One that comes with nobody asking ends the reason too: it says it loads first.
+        r.failed("b1", "http://localhost:5173/app", why_failed("NSURLErrorDomain", -1004));
+        r.page("b1", Page { unseen: false, ..gone(true) });
+        assert_eq!(r.get("b1").unwrap().failed, None);
+    }
+
+    #[test]
+    fn back_and_forward_pass_the_blank_page_a_failed_load_left() {
+        // Index 0 is the entry on screen, as in WebKit's list.
+        let go = |list: &[&str], now: isize, from: isize, step: isize, here: &str| {
+            past_failed(|i| usize::try_from(now + i).ok().and_then(|i| list.get(i)).map(|u| (*u).to_owned()), from, step, here).map(|i| list[(now + i) as usize].to_owned())
+        };
+        let blank = "about:blank";
+        // A link from "a" failed: Back is "a", and Forward from "a" has nothing.
+        assert_eq!(go(&["a", blank], 1, 0, -1, "").as_deref(), Some("a"));
+        assert_eq!(go(&["a", blank], 0, 0, 1, "a"), None);
+        // Back from "b" to "a" failed: Back again passes "a", and Forward is "b".
+        assert_eq!(go(&["z", "a", "b", blank], 3, -2, -1, "").as_deref(), Some("z"));
+        assert_eq!(go(&["z", "a", "b", blank], 3, -2, 1, "").as_deref(), Some("b"));
+        // The same before the blank page has come: "b" is still the entry on screen.
+        assert_eq!(go(&["z", "a", "b"], 2, -1, -1, "").as_deref(), Some("z"));
+        // "b" failed and came on a second try: Back is "a", not "b" again.
+        assert_eq!(go(&["a", "b", blank, "b"], 3, 0, -1, "b").as_deref(), Some("a"));
+        // Two entries of one page with no failure between are both there.
+        assert_eq!(go(&["a", "b", "b"], 2, 0, -1, "b").as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_failed_load_says_why_in_words() {
+        for here in ["http://localhost:5173/a?b", "http://127.0.0.1/", "http://[::1]:80/", "http://app.localhost/"] {
+            assert_eq!(why_failed_at(here, "NSURLErrorDomain", -1004), "Nothing is running at this address.", "{here}");
+        }
+        for away in ["https://a.test/", "http://localhost.test/", "http://192.168.1.4:80/", ""] {
+            assert_eq!(why_failed_at(away, "NSURLErrorDomain", -1004), "Nothing answers at this address.", "{away}");
+        }
+        assert_eq!(why_failed_at("http://localhost/", "NSURLErrorDomain", -1001), "The site took too long to answer.");
+        assert_eq!(failed_notice(Some("https://a.test/x?token=1"), "NSURLErrorDomain", -1005), "https://a.test: The connection dropped.");
+        assert_eq!(failed_notice(None, "NSURLErrorDomain", -1005), "The connection dropped.");
     }
 
     #[test]
