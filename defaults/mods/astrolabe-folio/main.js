@@ -117,6 +117,7 @@ export default class Folio extends View {
     if (!this.items.some((it) => it.id === id)) return;
     if (!filterItems(this.items, this.kind, this.query).some((it) => it.id === id)) { this.kind = "all"; this.find(false, cx); }
     this.selectedId = id;
+    if (this.list.at !== id) this.list.pressed(id); // the keys go on from the piece that is up
     this.reading = true;
     this.loadBody(id, cx);
     cx.notify();

@@ -1182,8 +1182,8 @@ fn command(card: &Card) -> Option<String> {
         _ if card.kind == "terminal_approval" => card.detail.trim().to_owned(),
         _ => return None,
     };
-    let seen = text.replace('\t', " ");
-    (!text.is_empty() && visible(&seen, true) == seen).then_some(text)
+    let text = text.trim_end().to_owned();
+    (!text.is_empty() && !text.chars().any(|c| !matches!(c, '\n' | '\t') && (c == '\r' || hidden(c)))).then_some(text)
 }
 
 /// FORK(text-menu): the card's right-click menu. It never holds Approve or Deny.
@@ -1581,7 +1581,7 @@ pub(super) mod tests {
         assert_eq!(labels(card_with(r#"{"file_path":"a.rs"}"#)), [item("Review…", true)]);
         let from = Requester::Terminal { address: "t3".into(), name: "auth-fix".into() };
         assert_eq!(labels(Card { requester: Some(from), ..card_with("{}") }), [item("Review…", true), item("Go to agent", true)]);
-        assert_eq!(command(&card_with(r#"{"command":"a\n\tb"}"#)).as_deref(), Some("a\n\tb"));
+        assert_eq!(command(&card_with(r#"{"command":"grep a\\.rs\n\tb\n"}"#)).as_deref(), Some("grep a\\.rs\n\tb"));
     }
 
     /// A detail over `DETAIL_MAX`: Approve is unavailable, and says why. A file write's

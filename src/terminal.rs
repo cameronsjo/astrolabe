@@ -1257,7 +1257,8 @@ impl TerminalView {
             // leak its keystrokes into the shell running in this terminal.
             return;
         }
-        if self.send_key_event(ev, false, cx) {
+        // FORK(text-menu): the Return that went here from a row or a menu types nothing.
+        if crate::fork::text_menu::return_spent(ev) || self.send_key_event(ev, false, cx) {
             cx.stop_propagation();
         }
     }

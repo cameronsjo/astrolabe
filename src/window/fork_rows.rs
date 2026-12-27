@@ -26,6 +26,8 @@ fn row_key(stroke: &gpui::Keystroke) -> Option<&'static str> {
 pub(crate) fn go_to_terminal(address: &str, window: &mut Window, cx: &mut App) {
     let Some(this) = window.root::<AppWindow>().flatten() else { return };
     let args = serde_json::json!({ "terminal": address });
+    // Home stays up while the focus doesn't move, and the pane behind it may be this one.
+    mods::send_command("astrolabe-projects", "main");
     this.update(cx, |this, cx| {
         this.run_as("pane.focus", args, true, window, cx);
     });
@@ -93,6 +95,9 @@ impl AppWindow {
             }
             let Some(this) = this.upgrade() else { return };
             if let Some(copy) = this.read(cx).keys_target(&event.context_stack, "rowkeys.js", window, cx) {
+                if key == "open" {
+                    text_menu::return_used();
+                }
                 fork_stop::send_key(copy, &format!("row-{key}"));
                 cx.stop_propagation();
             }

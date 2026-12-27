@@ -101,6 +101,28 @@ thread_local! {
     static OFFERS: RefCell<Vec<Offer>> = const { RefCell::new(Vec::new()) };
 }
 
+/// A Return within this long of one that went somewhere belongs to it: a key pressed twice by accident.
+const SAME_RETURN: std::time::Duration = std::time::Duration::from_millis(500);
+
+thread_local! {
+    /// When Return last picked a menu's item or opened a row.
+    static RETURN_USED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn return_used() {
+    RETURN_USED.set(Some(std::time::Instant::now()));
+}
+
+/// Whether this key is the Return that just brought the keyboard here, still down or doubled. A
+/// terminal must not get it: at a permission prompt it would say yes to something no one has read.
+pub fn return_spent(ev: &KeyDownEvent) -> bool {
+    if ev.keystroke.key == "enter" && RETURN_USED.get().is_some_and(|at| ev.is_held || at.elapsed() < SAME_RETURN) {
+        return true;
+    }
+    RETURN_USED.set(None);
+    false
+}
+
 /// Adds items to the menu this right press opens. Call it from a `MouseButton::Right`
 /// listener. A press on text opens the text's menu with them; one beside it, theirs alone.
 pub fn offer(offers: impl IntoIterator<Item = Offer>, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
@@ -280,6 +302,7 @@ fn key(ev: &KeyDownEvent, window: &mut Window, cx: &mut App) {
         "enter" if ev.is_held => {}
         "enter" => {
             if let Some(on) = OPEN.with_borrow(|open| open.as_ref().and_then(|m| m.on)) {
+                return_used();
                 choose(on, window, cx);
             }
         }
@@ -391,6 +414,20 @@ mod tests {
         // A hidden password never reaches the clipboard.
         let hidden = InputContextMenuCapabilities::new().selection(true).masked(true);
         assert_eq!(labels(&input_entries(NativeMenu::new(), hidden)), ["Undo", "-", "Cut (off)", "Copy (off)", "Paste", "Select all"]);
+    }
+
+    #[test]
+    fn the_return_that_went_somewhere_is_not_typed_there() {
+        let press = |key: &'static str, is_held| KeyDownEvent { keystroke: gpui::Keystroke::parse(key).unwrap(), is_held, prefer_character_input: false };
+        assert!(!return_spent(&press("enter", false)));
+        return_used();
+        assert!(return_spent(&press("enter", true)) && return_spent(&press("enter", false)), "still down, or doubled");
+        RETURN_USED.set(std::time::Instant::now().checked_sub(SAME_RETURN));
+        assert!(return_spent(&press("enter", true)), "held for longer");
+        assert!(!return_spent(&press("enter", false)), "pressed anew");
+        assert!(!return_spent(&press("enter", true)), "and that one repeats as ever");
+        return_used();
+        assert!(!return_spent(&press("a", false)) && !return_spent(&press("enter", false)), "typing went on");
     }
 
     #[test]
