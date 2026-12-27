@@ -99,7 +99,8 @@ async function pane(theme: any, answers: (args: string[]) => string = () => "", 
     return self;
   };
   const tasks: Promise<unknown>[] = [];
-  const cx: any = { notify() {}, focus_handle: () => ({}), write_to_clipboard: (s: string) => copied.push(s), sleep: sleep ?? (async () => {}), spawn: (f: any) => { let done = false; tasks.push(f(cx).finally(() => { done = true; })); return { is_done: () => done, cancel() {} }; }, timer: { every: (_ms: number, f: any) => { ticks.push(f); } } };
+  // A wait moves the clock, as the app's do: a list read in the millisecond it was asked for is asked for again.
+  const cx: any = { notify() {}, focus_handle: () => ({}), write_to_clipboard: (s: string) => copied.push(s), sleep: sleep ?? (() => Bun.sleep(2)), spawn: (f: any) => { let done = false; tasks.push(f(cx).finally(() => { done = true; })); return { is_done: () => done, cancel() {} }; }, timer: { every: (_ms: number, f: any) => { ticks.push(f); } } };
   const env: Record<string, unknown> = {
     View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Editor: { new: el }, ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => scrolled.push(i), offset: () => ({ x: 0, y: down.y }), viewport_size: () => ({ width: 0, height: down.height }) }) }, rowSpot: el, TextView: { markdown: el }, EditorState: { new: (o: any) => ({ value: () => o.value, scroll_y: (y?: number) => { if (y !== undefined) went.push(y); return went.at(-1) ?? 0; }, set_selected_range: (r: any) => chosen.push(r), release() {}, mark_lines: (l: any, c: string) => { if (drawing) throw new Error("mark_lines cannot run during render"); marked.push([l, c]); } }) },
     spaces: () => [{ id: "s1", active: true, folder: "/r" }], panes: () => terminals, focused: () => focusedOn ?? ({ tab: "t1", pane: terminal, terminal: "1", space: "s1" }), watchFolder: async () => { throw new Error("no watch here"); },
