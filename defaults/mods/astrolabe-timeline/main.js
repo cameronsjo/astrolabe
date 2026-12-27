@@ -14,7 +14,7 @@
 // Open it with `pane.split {direction, pane, mod: "astrolabe-timeline", props: {agent?, session?, on?, folder?}}`;
 // the tab row's Timeline toggle does.
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex } from "gpui-base";
 import { sessionTimeline } from "herdr-native";
 import { agents, appHome, props, readTextFile, run, terminals, theme, writeTextFile } from "herdr";
 import {
