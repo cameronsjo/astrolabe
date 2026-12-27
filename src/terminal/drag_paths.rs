@@ -44,7 +44,14 @@ pub(super) fn quote_paths(paths: impl IntoIterator<Item = String>, target: &str,
         if p.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+=:@%~".contains(c) || (!windows && c == ',')) {
             return p;
         }
-        if windows { format!("'{}'", p.replace('\'', "''")) } else { format!("'{}'", p.replace('\'', "'\\''")) }
+        // FORK(text-menu): a name in a repo is anyone's. PowerShell closes a string at a curly quote too, and
+        // fish reads \' and \\ inside quotes, so a backslash goes outside them, where every shell reads it alike.
+        let quoted: String = p.chars().map(|c| match c {
+            '\'' | '\u{2018}'..='\u{201b}' if windows => format!("{c}{c}"),
+            '\'' | '\\' if !windows => format!("'\\{c}'"),
+            c => c.to_string(),
+        }).collect();
+        format!("'{quoted}'")
     };
     let mut out = paths.into_iter().map(quote).collect::<Vec<_>>().join(" ");
     out.push(' ');
@@ -87,6 +94,14 @@ mod tests {
         assert_eq!(q(&["/tmp/my shot.png", "/a/b"]), "'/tmp/my shot.png' /a/b ");
         assert_eq!(q(&["/tmp/it's.png"]), "'/tmp/it'\\''s.png' ");
         assert_eq!(q(&["/tmp/a,b.txt"]), "/tmp/a,b.txt ");
+    }
+
+    // FORK(text-menu)
+    #[test]
+    fn a_name_cannot_leave_its_quotes_in_fish_or_powershell() {
+        let q = |p: &str, windows| quote_paths(vec![p.into()], "t1", windows).unwrap();
+        assert_eq!(q(r"/r/a\';touch x;#", false), r"'/r/a'\\''\'';touch x;#' ");
+        assert_eq!(q("C:/r/a\u{2019};calc;\u{2018}b", true), "'C:/r/a\u{2019}\u{2019};calc;\u{2018}\u{2018}b' ");
     }
 
     #[test]

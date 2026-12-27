@@ -7,11 +7,17 @@ import { LINE, copy, item, open, rows } from "./rowkeys.js";
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
 const MARKDOWN = /\.(md|markdown)$/i;
 
-// The terminal a path can go in: one beside this pane, on the machine the files are on. The one with the keys last wins.
-function terminalFor(on) {
+// In every render: which terminal had the keyboard last. Using Files takes it away.
+export function noteTerminal(view) {
+  view.terminal = panes().find((p) => p.focused && p.terminal)?.terminal ?? view.terminal;
+}
+
+// The terminal a path can go in: in this tab, on the machine the files are on, and the last one used or the only
+// one. Never a guess between two: one may be an agent waiting for Return.
+function terminalFor(view) {
   const tab = focused()?.tab, machine = (address) => (address.includes("/") ? address.split("/")[0] : null);
-  const here = panes().filter((p) => p.tab === tab && p.terminal && machine(p.terminal) === (on ?? null));
-  return (here.find((p) => p.focused) ?? here[0])?.terminal ?? null;
+  const here = panes().filter((p) => p.tab === tab && p.terminal && machine(p.terminal) === (view.on ?? null)).map((p) => p.terminal);
+  return here.includes(view.terminal) ? view.terminal : here.length === 1 ? here[0] : null;
 }
 
 function showInFinder(full) {
@@ -22,14 +28,14 @@ function showInFinder(full) {
 // A row's items. ways: what fileslook.js does for a click elsewhere: beside(path), change(path).
 export function fileItems(view, path, ways) {
   const dir = Boolean(view.entries.get(path.slice(0, Math.max(0, path.lastIndexOf("/"))))?.find((e) => e.name === path.slice(path.lastIndexOf("/") + 1))?.dir);
-  const full = under(view.root, path), terminal = terminalFor(view.on);
+  const full = under(view.root, path), terminal = terminalFor(view);
   return [
     dir ? open((cx) => view.toggle(path, cx), view.folders.has(path) ? "Close folder" : "Open folder") : open((cx) => { view.show(path, cx); cx.notify(); }),
     !dir && MARKDOWN.test(path) && item("Open beside", () => ways.beside(path)),
     !dir && Boolean(view.branch?.committed.has(full)) && item("See the change", () => ways.change(path)),
     LINE,
-    copy("Copy path", path),
-    copy("Copy full path", full, { long: true }),
+    copy("Copy path", path, { exact: true }),
+    copy("Copy full path", full, { long: true, exact: true }),
     terminal && item("Put path in the terminal", () => { run("terminal.put_path", { path: full, terminal }); run("pane.focus", { terminal }); }),
     LINE,
     !view.on && window()?.platform === "macos" && item("Show in Finder", () => showInFinder(full)),

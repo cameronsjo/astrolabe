@@ -185,12 +185,18 @@ export default class Probe extends View {
         assert!(first.top() >= pane.y + gpui::px(60.) && first.top() < pane.y + gpui::px(80.), "under row b, not at the pointer: {first:?}");
         assert_eq!(press(cx, "up enter"), "open b. end b. ");
         assert!(!menu(cx));
-        // By the pointer, for the row under it.
+        // By the pointer, for the row under it. The press focuses the pane, so Return after Escape is not another's.
+        view.update_in(cx, |this, window, cx| {
+            this.model.focus_pane("pt");
+            this.focused_pane = Some("pt".into());
+            this.sync(window, cx);
+        });
         let at = pane + gpui::point(gpui::px(20.), gpui::px(10.));
         cx.simulate_mouse_move(at, None, Default::default());
         cx.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
         cx.simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
         settle(cx);
+        assert_eq!(view.read_with(cx, |this, _| this.model.focused_pane()), Some(slot.clone()));
         press(cx, long);
         assert!(!menu(cx));
         assert_eq!(copied(cx), "/full/a");

@@ -8,6 +8,7 @@ import { v_flex, h_flex, Editor, TextView } from "gpui-base";
 import { exec, focused, props, readTextFile, run, settings, shared, spaces, theme } from "herdr";
 import { TEXT, RADIUS, brighten, dimMore, lift, reaches, sink } from "./tokens.js";
 import { look, spaceHue } from "./parts.js";
+import { noteTerminal } from "./filerows.js";
 import { folderNote, insideNote, openNote } from "./reading.js";
 import { READ, branchFiles, changedLines, foldersOf, safeConfig } from "./branch.js";
 
@@ -117,6 +118,10 @@ function openFile(view, t, alone, cx) {
 
 // The pane, or null when the theme doesn't name the look's colors.
 export function filesLook(view, cx) {
+  // In every render, also one with no rows: a narrow pane with a file open, or another theme.
+  view.list.start(`${view.on ?? ""} ${view.root}`);
+  view.places.clear();
+  noteTerminal(view);
   const t = theme(), own = look(t);
   if (!own) return null;
   const hue = spaceHue(t, spaces().find((s) => s.active)?.id, shared("space.colors")) ?? own.hues[0], bare = props()?.bare === true;
@@ -128,8 +133,6 @@ export function filesLook(view, cx) {
   const note = (words) => div().p(8).text_color(t.dim).child(words);
   const tree = () => {
     const over = [folderNote(view, t, cx)].filter(Boolean); // over the rows, so a long list can't hide it
-    view.list.start();
-    view.places.clear();
     return view.list.area(v_flex().id("files-tree")).min_h(0).h_full().overflow_y_scrollbar().track_scroll(view.scroll).p(8)
       .when(Boolean(view.file), (el) => el.w(TREE_W).flex_none().border_r(1).border_color(t.border)).when(!view.file, (el) => el.flex_1())
       .children(rows(view, t, hue, "", 0, over, cx))

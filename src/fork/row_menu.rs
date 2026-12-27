@@ -48,8 +48,8 @@ pub fn entries(items: &Value, pick: impl Fn(usize) + Clone + 'static) -> Vec<Ent
             if item.is_null() {
                 return Some(Entry::Line);
             }
-            // A row's own words can be in a label: one line, cut to what a menu holds.
-            let label: String = item.get("label")?.as_str()?.chars().filter(|c| !c.is_control()).take(60).collect();
+            // A row's own words can be in a label: one line, nothing hidden, cut to what a menu holds.
+            let label: String = item.get("label")?.as_str()?.chars().filter(|c| !super::astrolabe_card::hidden(*c)).take(60).collect();
             let on = |key: &str| item.get(key).and_then(Value::as_bool).unwrap_or(false);
             let pick = pick.clone();
             let entry = Item::new(label, move |_, _| pick(ix)).enabled(!on("off")).ends(on("ends"));
