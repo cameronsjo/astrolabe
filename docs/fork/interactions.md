@@ -143,6 +143,7 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
 - A list whose rows can be worked on together gives `rowkeys.js` a `group`. ⌘-click takes a row in or out, ⇧-click
   and ⇧↑ ⇧↓ take all between, ⌘A takes the list. A plain click, an arrow key or new filter words let go of them, and so does
   Escape, before it does anything else. Picked rows have the selected color; the outline stays on the one the keys are on.
+  A row that is no longer drawn (its folder closed) is let go too.
 - The menu then holds only what works for every picked row, with their number in the words ("Copy 3 paths"). The keys
   follow it. A right-click on a row beside them picks that one alone.
 - Picks stay in one list, and in what is on screen. A row that must be answered by itself is never picked with others, and says so.

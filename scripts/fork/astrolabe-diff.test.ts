@@ -1418,6 +1418,13 @@ test("astrolabe-diff: several files are picked for one menu, beside the lines th
   p.hears(`row-copy:${Date.now()}`, cx); expect(copied).toEqual(["docs/B.md\nsrc/b.ts"]);
   click("src/a.ts", { shift: true }); expect(list.picks()).toEqual(["file:src/a.ts", "file:docs/B.md", "file:src/b.ts"]); // never the header
   click("src/a.ts"); expect([list.picks(), opened]).toEqual([[], ["src/a.ts"]]);
+  // The file a click opened is taken along with the next, and a new reading of the diff keeps the picks.
+  list.pressed("file:src/a.ts"); click("src/a.ts"); p.view.setLines(["@@ -8 +8 @@", "+y"]); p.view.render(p.cx);
+  click("docs/B.md", { platform: true }); p.view.setLines(["@@ -8 +8 @@", "+z"]); p.view.render(p.cx);
+  expect(list.picks()).toEqual(["file:src/a.ts", "file:docs/B.md"]);
+  // On a line, ⇧ and an arrow pick no file, and a click lets go.
+  p.view.clickRow(p.view.lineIds.ids[0], cx); p.view.render(p.cx); expect(list.picks()).toEqual([]);
+  p.hears(`row-grow-down:${Date.now()}`, cx); expect([list.picks(), list.at]).toEqual([[], p.view.lineIds.ids[0]]);
 });
 
 test("astrolabe-diff: ⌘F looks in the open file's lines, scrolls to one and marks it; other keys reach the lines", async () => {

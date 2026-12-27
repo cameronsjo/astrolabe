@@ -35,9 +35,10 @@ const PAGES = 10; // more tabs than this at once is a slip
 function manyItems(view, ids) {
   const tasks = ids.map((id) => (view.tasks ?? []).find((x) => x.id === id)).filter(Boolean), n = tasks.length;
   const links = tasks.map((task) => task.url ?? task.pr?.url), pages = tasks.map((task) => task.url);
+  const sites = new Set(pages.map((url) => String(url).split("/")[2])); // the words name one tracker
   return [
     // A tab each: beside the queue they would share its width.
-    pages.every(Boolean) && { ...open(() => pages.forEach((url, i) => run("browser.open", { url, place: "tab", focus: i === 0 })), `Open ${n} in ${view.config?.tracker ?? "the tracker"}`), off: n > PAGES },
+    pages.every(Boolean) && sites.size === 1 && { ...open(() => pages.forEach((url, i) => run("browser.open", { url, place: "tab", focus: i === 0 })), `Open ${n} in ${view.config?.tracker ?? "the tracker"}`), off: n > PAGES },
     LINE,
     links.every(Boolean) && copy(`Copy ${n} links`, links.join("\n"), { lines: true }),
     copy(`Copy ${n} issue numbers`, tasks.map((task) => task.id).join("\n"), { long: links.every(Boolean), lines: true }),

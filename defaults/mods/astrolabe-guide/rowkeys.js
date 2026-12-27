@@ -16,7 +16,7 @@
 //
 // Several rows at once, for a list with a `group`: ⌘-click takes a row in or out, ⇧-click and ⇧↑ ⇧↓ take all
 // between, ⌘A takes the list, Escape lets go (rowfilter.js, or the pane itself, asks letGo()). A row's click goes
-// through click(id, go), and its drag through dragged(id). The menu and the keys are then `group`'s.
+// through click(id, go), and its drag through drag(id, el, path, on). The menu and the keys are then `group`'s.
 
 import { div } from "gpui-kit";
 import { copyId, run } from "herdr";
@@ -59,6 +59,7 @@ class Rows {
     this.picked = new Set();
     this.from = null; // where ⇧ takes rows from
     this.taking = []; // the picked ones as last drawn, for a drag
+    this.lone = null; // the row a click or an arrow chose: ⌘-click takes it in with the next
     this.source = undefined; // what they are rows of
     this.at = null; // the row the keys and the menu are on
     this.shown = false; // its outline: once a key or a right press picked it, not a click
@@ -71,12 +72,16 @@ class Rows {
   // First in every render. source: what the rows belong to, as text (a folder, a pull request). In a new one
   // a row of the same name is another row, so nothing is picked and an open menu does nothing.
   start(source = "") {
-    if (source !== this.source) { this.at = this.menu = this.from = null; this.shown = false; this.picked.clear(); }
+    if (source !== this.source) { this.at = this.menu = this.from = this.lone = null; this.shown = false; this.picked.clear(); }
     this.taking = this.picks();
+    if (this.drawn.size) this.picked = new Set(this.taking); // one no longer drawn is let go: nobody sees it
     this.ids = [];
     this.drawn = new Set();
     this.source = source;
   }
+
+  // The row the keys are on and an open menu's, when it is one of these: its id now names another.
+  gone(those) { if (this.at !== null && those(this.at)) { this.at = this.lone = this.menu = null; this.shown = false; } }
 
   // A row: it hears a right press, and has the outline when the keys are on it. keys: false for a row beside
   // the ones the keys go over (a diff's files beside its lines): it has the menu alone. out: how far the outline
@@ -98,10 +103,10 @@ class Rows {
   // it builds takes mark(t, id) as children, in a `.relative()` box. mark(t, id, null): a row with an outline of
   // its own gets the place its menu opens at, and no second one.
   hold(ids) { this.ids = ids; }
-  pressed(id) { this.at = id; this.shown = false; }
+  pressed(id) { this.at = this.lone = id; this.shown = false; }
   press(id, cx) {
     if (!this.itemsOf(id).length) return;
-    if (!this.picked.has(id)) this.picked.clear();
+    if (!this.picked.has(id)) { this.picked.clear(); this.lone = id; }
     this.pick(id, cx);
     this.show(false);
   }
@@ -130,6 +135,10 @@ class Rows {
     return tidy((all.length > 1 ? this.group(all) : this.items(id)) ?? []);
   }
   // The rows a drag of this one takes; none when that is too many.
+  drag(id, el, path, on = null) {
+    const ids = this.dragged(id);
+    return ids.length ? el.drag_paths(ids.map(path), { on }) : el; // it takes no empty list
+  }
   dragged(id) { return !this.picked.has(id) || !this.taking.includes(id) ? [id] : this.taking.length > DRAGGED ? [] : this.taking; }
 
   // What a click asks for with the keys held: "between", "one" or nothing.
@@ -144,20 +153,30 @@ class Rows {
       const how = this.taker(e);
       if (!how) {
         this.letGo(cx);
+        this.lone = id;
         return go?.(e, cx);
       }
       const kin = this.kin(id);
       if (kin === null) return void this.refuse?.(id, cx);
       if (how === "between") this.reach(id);
       else {
-        // The first one picked takes the row the keys are on with it.
-        if (!this.picks().length) this.picked = new Set(this.order().includes(this.at) ? [this.at, id] : [id]);
-        else if (!this.picked.delete(id)) this.picked.add(id);
+        // The first one picked takes the row chosen before it along.
+        if (!this.picks().length) this.picked = new Set(this.order().includes(this.lone) ? [this.lone, id] : [id]);
+        else if (this.picked.delete(id)) return this.left(id, cx);
+        else this.picked.add(id);
         for (const other of this.picked) if (this.kin(other) !== kin) this.picked.delete(other);
         this.from = id;
       }
       this.pick(id, cx);
     };
+  }
+
+  // A row was taken out: the keys go to the nearest one still picked, or they would work on this one.
+  left(id, cx) {
+    const all = this.order(), far = (x) => Math.abs(all.indexOf(x) - all.indexOf(id));
+    this.lone = null;
+    this.from = this.picks().sort((a, b) => far(a) - far(b))[0] ?? id;
+    this.pick(this.from, cx);
   }
 
   // Takes the rows from where the last one was picked to this one, those of its own list.
@@ -172,6 +191,7 @@ class Rows {
   letGo(cx) {
     if (!this.picked.size) return false;
     this.picked.clear();
+    this.lone = null;
     cx.notify();
     return true;
   }
@@ -180,7 +200,8 @@ class Rows {
   take(key, cx) {
     const all = this.order(), at = all.indexOf(this.at);
     if (key === "all") {
-      const kin = this.kin(at < 0 ? all.find((id) => this.kin(id) !== null) : this.at);
+      const first = at < 0 ? all.find((id) => this.kin(id) !== null) : this.at, kin = first === undefined ? undefined : this.kin(first);
+      if (kin === undefined) return;
       if (kin === null) return this.refuse?.(this.at, cx);
       this.picked = new Set(all.filter((id) => this.kin(id) === kin));
       if (at < 0) this.at = this.picks()[0];
@@ -188,7 +209,8 @@ class Rows {
       this.pick(this.at, cx);
     } else {
       const next = at < 0 ? (key === "grow-down" ? 0 : all.length - 1) : at + (key === "grow-down" ? 1 : -1), id = all[next];
-      if (id === undefined || this.kin(id) === null || (at >= 0 && this.kin(this.at) !== this.kin(id))) return;
+      // From a row the keys go over beside these ones (a diff's line) there is nothing to grow.
+      if (id === undefined || (at < 0 && !this.ids.includes(id)) || this.kin(id) === null || (at >= 0 && this.kin(this.at) !== this.kin(id))) return;
       this.reach(id);
       this.pick(id, cx);
       this.moved?.(id, next, cx);
@@ -225,7 +247,8 @@ class Rows {
       const by = key === "down" ? 1 : -1, n = this.ids.length;
       const next = from < 0 ? (by > 0 ? 0 : n - 1) : (from + by + n) % n;
       this.picked.clear();
-      this.pick(this.ids[next], cx);
+      this.lone = this.ids[next];
+      this.pick(this.lone, cx);
       this.moved?.(this.at, next, cx);
       return true;
     }

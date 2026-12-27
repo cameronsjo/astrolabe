@@ -26,6 +26,11 @@ impl SessionView {
         cx.notify();
         true
     }
+
+    #[cfg(test)]
+    pub(in crate::fork::astrolabe_session) fn draft(&self) -> &str {
+        &self.store.composer_draft
+    }
 }
 
 #[cfg(test)]

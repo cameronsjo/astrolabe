@@ -633,6 +633,7 @@ export default class Diff extends View {
   // A click on a row. The list takes one handler for all rows (one inside a row throws, and then
   // nothing draws), so the key says which row, and which lines it was drawn from.
   clickRow(key, cx) {
+    this.list.letGo(cx);
     this.list.pressed(key);
     const [gen, i] = key.split(":").map(Number);
     if (gen === this.rowsGen && this.rows[i]) this.startNote(this.rows[i], cx);

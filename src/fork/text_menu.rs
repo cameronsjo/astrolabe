@@ -124,8 +124,17 @@ pub fn return_used() {
 /// terminal must not get it: at a permission prompt it would say yes to something no one has read.
 /// With ⌃ too: ⌃Return opens a row's menu.
 pub fn return_spent(ev: &KeyDownEvent) -> bool {
+    spent(&ev.keystroke, ev.is_held)
+}
+
+/// The same where nothing says a key is held, before it reaches a binding.
+pub fn return_doubled(stroke: &gpui::Keystroke) -> bool {
+    spent(stroke, false)
+}
+
+fn spent(stroke: &gpui::Keystroke, is_held: bool) -> bool {
     let now = Instant::now();
-    if let Some(until) = RETURN_USED.get().filter(|until| ev.keystroke.key == "enter" && (ev.is_held || now < *until)) {
+    if let Some(until) = RETURN_USED.get().filter(|until| stroke.key == "enter" && (is_held || now < *until)) {
         RETURN_USED.set(Some(until.max(now + NEXT_REPEAT)));
         return true;
     }

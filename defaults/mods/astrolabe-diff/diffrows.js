@@ -56,7 +56,7 @@ const prItems = (view) => {
 // The pane's top row, which names the pull request on review. A click on it leaves the keys on their line.
 export const prRow = (view, t, el) => el.relative().on_mouse_down("right", (_e, cx) => view.list.press(PR, cx)).children(view.list.mark(t, PR, null));
 // FORK(drag-files): dragged, it is the path here, whatever version the pane shows.
-export const fileRow = (view, t, path, el) => view.list.row(t, FILE + path, !named(path) ? el : el.drag_paths(view.list.dragged(FILE + path).map((id) => full(view, id.slice(FILE.length))), { on: view.on ?? null }), { keys: false });
+export const fileRow = (view, t, path, el) => view.list.row(t, FILE + path, !named(path) ? el : view.list.drag(FILE + path, el, (id) => full(view, id.slice(FILE.length)), view.on ?? null), { keys: false });
 
 export const filePicked = (view, path) => view.list.picked.has(FILE + path);
 export const fileClick = (view, path, go) => view.list.click(FILE + path, go);
@@ -112,14 +112,15 @@ export function startRows(view) {
   filter.keep(place);
   note(view);
   view.shownFiles = filter.words ? view.files.filter((f) => filter.has(visible(f.path))) : view.files;
+  // The files stay the same rows when another one opens or the pane reads again; the lines don't.
+  view.list.start(`${place} ${view.targetKey()} ${view.rangeKey()}${filter.words ? " files" : ""}`);
+  if (view.lineIds && view.lineIds.gen !== view.rowsGen) view.list.gone((id) => id !== PR && !id.startsWith(FILE));
   if (!view.lineIds || view.lineIds.gen !== view.rowsGen) view.lineIds = { gen: view.rowsGen, ids: view.rows.flatMap((row, i) => (row.number === undefined ? [] : [`${view.rowsGen}:${i}`])) };
   if (filter.words) {
     const ids = view.shownFiles.map((f) => FILE + f.path);
-    view.list.start(`${place} files`);
     filter.settle(ids);
     view.list.hold(view.list.at?.startsWith(`${view.rowsGen}:`) ? view.lineIds.ids : ids); // a line pressed since has the keys
     return;
   }
-  view.list.start(`${view.on ?? ""} ${view.root ?? ""} ${view.rowsGen ?? 0}`);
   view.list.hold(view.lineIds.ids);
 }

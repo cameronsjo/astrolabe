@@ -107,7 +107,9 @@ test("rows: ⌘-click takes rows in and out, with the one the keys are on first;
   const w = picking();
   w.click("a1"); w.one("a3"); expect(w.list.picks()).toEqual(["a1", "a3"]);
   w.one("a1"); w.one("a3"); expect(w.list.picks()).toEqual([]);
-  w.one("a3"); expect(w.list.picks()).toEqual(["a3"]); // the row the keys are on, by itself
+  w.one("a3"); expect(w.list.picks()).toEqual(["a3"]); // the ones taken out stay out
+  w.one("a1"); w.one("a4"); w.one("a4"); expect([w.list.picks(), w.list.at]).toEqual([["a1", "a3"], "a3"]); // the keys go to one still picked
+  w.list.letGo(w.cx); w.one("a2"); expect(w.list.picks()).toEqual(["a2"]); // after Escape too
   w.one("b1"); expect(w.list.picks()).toEqual(["b1"]); // of another list
   w.one("x"); expect([w.list.picks(), w.done]).toEqual([["b1"], ["go a1", "no x"]]);
   w.click("a2"); expect([w.list.picks(), w.done.at(-1), w.list.at]).toEqual([[], "go a2", "a2"]);
@@ -126,6 +128,9 @@ test("rows: ⇧ takes all between from the same place, by click and by key, with
   w.key(w.list, "down"); expect([w.list.picks(), w.list.at]).toEqual([[], "a4"]);
   w.list.at = null; w.key(w.list, "all"); expect([w.list.picks().length, w.list.at]).toEqual([4, "a1"]);
   expect([w.list.letGo(w.cx), w.list.letGo(w.cx)]).toEqual([true, false]);
+  // On a row beside these ones, ⇧ and an arrow take nothing.
+  w.list.hold(["line"]); w.list.at = "line"; w.key(w.list, "grow-down"); w.list.at = null; w.key(w.list, "grow-up"); expect(w.list.picks()).toEqual([]);
+  w.list.start("one"); w.key(w.list, "all"); expect(w.list.picks()).toEqual([]);
 });
 
 test("rows: the menu and the keys are for all the picked rows still there, or the one pressed beside them", () => {
@@ -137,6 +142,9 @@ test("rows: the menu and the keys are for all the picked rows still there, or th
   w.list.press("a4", w.cx); expect([w.list.picks(), w.ran.at(-1)[1].items.length]).toEqual([[], 2]);
   const many = Array.from({ length: 51 }, (_, i) => `a${i}`);
   w.draw(...many); w.key(w.list, "all"); w.draw(...many); expect(w.list.dragged("a7")).toEqual([]);
+  const drags: any[] = [], el = { drag_paths: (paths: string[], on: any) => (drags.push(paths, on), "drags") };
+  expect([w.list.drag("a7", el, (id: string) => `/${id}`), w.list.drag("z", el, (id: string) => `/${id}`), drags]).toEqual([el, "drags", [["/z"], { on: null }]]);
+  w.draw("a1", "a2"); w.draw("a1", "a2"); w.draw(...many); expect(w.list.picks()).toEqual(["a1", "a2"]); // out of sight, it is let go
   w.list.start("two"); expect(w.list.picks()).toEqual([]);
 });
 

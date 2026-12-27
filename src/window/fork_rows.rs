@@ -72,16 +72,21 @@ impl AppWindow {
         };
         let Some(paths) = paths.filter(|paths| !paths.is_empty()) else { return self.fail("terminal.put_path: path must be text, or a list of texts") };
         let pane = Self::owned(args, "pane").unwrap_or_default();
-        if let Some(session) = self.copies.get(&pane).filter(|copy| copy.inst.name == "astrolabe-session").and_then(|copy| copy.inst.props.get("session")?.as_str()) {
-            let session = session.trim().to_owned();
-            if !self.visible().1.iter().any(|(drawn, _)| *drawn == pane) {
+        if let Some(chat) = self.copies.get(&pane).filter(|copy| copy.inst.name == "astrolabe-session") {
+            let session = chat.inst.props.get("session").and_then(Value::as_str).unwrap_or_default().trim().to_owned();
+            if session.is_empty() {
+                return self.fail("terminal.put_path: no agent is in that Chat yet");
+            }
+            // A terminal shown over it covers its message.
+            if self.terms.contains_key(&format!("{pane}{SWAP}")) || !self.visible().1.iter().any(|(drawn, _)| *drawn == pane) {
                 return self.fail("terminal.put_path: the pane is not on screen");
             }
             let files = herdr_shell::DraggedPaths { paths, on: Self::owned(args, "on") };
             if !crate::fork::astrolabe_session::mention(window.window_handle().window_id(), &session, &files, window, cx) {
-                self.fail("terminal.put_path: Chat can't mention that: a name in it has a quote mark or a hidden character, or it is on another machine");
+                return self.fail("terminal.put_path: Chat can't mention that: a name in it has a quote mark or a hidden character or ends in \" (agent)\", or it is on another machine");
             }
-            return;
+            self.focused_block = None;
+            return self.fork_to_pane(&pane, cx);
         }
         let shown = [format!("{pane}{SWAP}"), pane].into_iter().find_map(|slot| self.terms.get(&slot).map(|t| (slot, t.address.clone())));
         let Some((slot, address)) = shown else { return self.fail("terminal.put_path: pane must be one that shows a terminal") };
@@ -101,13 +106,21 @@ impl AppWindow {
         }
     }
 
+    fn in_chat(&self, window: &Window, cx: &App) -> bool {
+        self.stop_target(window, cx).and_then(|slot| self.copies.get(&slot)).is_some_and(|copy| copy.inst.name == "astrolabe-session")
+    }
+
     pub(super) fn fork_row_keys(&self, window: &Window, cx: &mut Context<Self>) {
         let (this, home) = (cx.weak_entity(), window.window_handle());
         cx.intercept_keystrokes(move |event, window, cx| {
-            let Some(key) = row_key(&event.keystroke) else { return };
             if window.window_handle() != home || window.has_pending_keystrokes() || text_menu::open_in(home.window_id()) {
                 return;
             }
+            // The Return that brought the keyboard to Chat, still down or doubled, sends nothing there.
+            if this.upgrade().is_some_and(|this| this.read(cx).in_chat(window, cx)) && text_menu::return_doubled(&event.keystroke) {
+                return cx.stop_propagation();
+            }
+            let Some(key) = row_key(&event.keystroke) else { return };
             // Return presses the button that has Tab's ring.
             if key == "open" && event.context_stack.last().is_some_and(|c| c.contains("Ring")) {
                 return;
@@ -293,6 +306,15 @@ export default class Probe extends View {
             assert!(!put(json!(["/r/a.rs", "/r/b.rs"]), true));
             assert!(put(json!(["/r/a.rs"]), false) && put(json!([]), true) && put(json!(["/r/a.rs", 1]), true) && put(json!("/r/a\"b"), true));
         });
+        // The Return that picked the menu's item, still down, doesn't send them.
+        settle(cx);
+        crate::fork::text_menu::return_used();
+        assert!(view.update_in(cx, |this, window, cx| this.in_chat(window, cx)));
+        let draft = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| crate::fork::astrolabe_session::draft(window.window_handle().window_id(), "s", cx));
+        press(cx, "enter");
+        assert!(draft(cx).contains("a.rs"), "{}", draft(cx));
+        press(cx, "x enter");
+        assert_eq!(draft(cx), "", "one pressed after typing on does");
         // Not for a script.
         view.update_in(cx, |this, window, cx| {
             assert!(this.run_as("pane.menu", json!({ "copy": 1, "items": [{ "label": "x" }] }), false, window, cx)["error"].is_string());
