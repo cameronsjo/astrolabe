@@ -1,6 +1,6 @@
 // FORK(astrolabe-dials): what the Astrolabe dials draw with: points and arcs on a circle, and one
 // color mixed into another. Pure, and handed gpui-kit's PathBuilder, so tests run it on plain values.
-// astrolabe-cost keeps a byte-for-byte copy (scripts/fork/astrolabe-dial.test.ts holds them equal).
+// Each mod that draws with it keeps a byte-for-byte copy (scripts/fork/astrolabe-sky.test.ts holds them equal).
 
 // "#rrggbb" as [r, g, b], else null.
 export function rgb(hex) {
