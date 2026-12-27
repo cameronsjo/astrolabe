@@ -101,8 +101,9 @@ thread_local! {
     static OFFERS: RefCell<Vec<Offer>> = const { RefCell::new(Vec::new()) };
 }
 
-/// A Return within this long of one that went somewhere belongs to it: a key pressed twice by accident.
-const SAME_RETURN: std::time::Duration = std::time::Duration::from_millis(500);
+/// A Return within this long of one that went somewhere belongs to it: pressed twice by accident, or
+/// held. X11 doesn't say a key is held, so this is longer than its first repeat takes (660 ms).
+const SAME_RETURN: std::time::Duration = std::time::Duration::from_millis(750);
 
 thread_local! {
     /// When Return last picked a menu's item or opened a row.
@@ -116,8 +117,14 @@ pub fn return_used() {
 /// Whether this key is the Return that just brought the keyboard here, still down or doubled. A
 /// terminal must not get it: at a permission prompt it would say yes to something no one has read.
 pub fn return_spent(ev: &KeyDownEvent) -> bool {
-    if ev.keystroke.key == "enter" && RETURN_USED.get().is_some_and(|at| ev.is_held || at.elapsed() < SAME_RETURN) {
-        return true;
+    if let Some(at) = RETURN_USED.get().filter(|_| ev.keystroke.key == "enter" && !ev.keystroke.modifiers.modified()) {
+        if at.elapsed() < SAME_RETURN {
+            return_used(); // the next repeat counts from this one
+            return true;
+        }
+        if ev.is_held {
+            return true;
+        }
     }
     RETURN_USED.set(None);
     false
@@ -426,6 +433,8 @@ mod tests {
         assert!(return_spent(&press("enter", true)), "held for longer");
         assert!(!return_spent(&press("enter", false)), "pressed anew");
         assert!(!return_spent(&press("enter", true)), "and that one repeats as ever");
+        return_used();
+        assert!(!return_spent(&press("shift-enter", false)), "another key");
         return_used();
         assert!(!return_spent(&press("a", false)) && !return_spent(&press("enter", false)), "typing went on");
     }
