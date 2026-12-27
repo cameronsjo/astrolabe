@@ -307,9 +307,11 @@ mod spike {
                 }
 
                 // 9. Accessibility clients see the page.
-                window
-                    .update(cx, |spike, _, _| unsafe { accessible(&spike.web_view) })
-                    .unwrap();
+                // Asked for as macOS does, not from inside an update: GPUI then
+                // says that every point is its own.
+                let web_view = window.update(cx, |spike, _, _| spike.web_view.clone()).unwrap();
+                // SAFETY: a live view in this window, on the main thread.
+                unsafe { accessible(&web_view) };
 
                 // 8. The helper window for hidden pages.
                 let mtm = objc2::MainThreadMarker::new().unwrap_or_else(|| fail("8. not on the main thread"));

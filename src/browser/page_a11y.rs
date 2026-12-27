@@ -112,10 +112,12 @@ unsafe extern "C-unwind" fn focused_with_pages(this: &NSView, cmd: Sel) -> *mut 
         let responder = this.window()?.firstResponder()?.downcast::<NSView>().ok()?;
         let page = (shown.pages)(this).into_iter().find(|page| responder.isDescendantOf(page))?;
         // SAFETY: a main-thread read of a live view.
-        unsafe { msg_send![&*page, accessibilityFocusedUIElement] }
+        let inside: Option<Retained<AnyObject>> = unsafe { msg_send![&*page, accessibilityFocusedUIElement] };
+        // None: WebKit has paused the page's process.
+        Some(inside.unwrap_or_else(|| page.into()))
     });
     match page {
-        Some(element) => Retained::<AnyObject>::autorelease_return(element),
+        Some(element) => Retained::autorelease_return(element),
         // SAFETY: AccessKit's own method, called as AppKit would.
         None => unsafe { (shown.focused)(this, cmd) },
     }
@@ -140,11 +142,12 @@ unsafe extern "C-unwind" fn hit_test_with_pages(this: &NSView, cmd: Sel, point: 
             let hit: Option<Retained<NSView>> = msg_send![this, hitTest: at];
             let hit = hit?;
             let page = pages.into_iter().find(|page| hit.isDescendantOf(page))?;
-            msg_send![&*page, accessibilityHitTest: point]
+            let inside: Option<Retained<AnyObject>> = msg_send![&*page, accessibilityHitTest: point];
+            Some(inside.unwrap_or_else(|| page.into()))
         }
     });
     match page {
-        Some(element) => Retained::<AnyObject>::autorelease_return(element),
+        Some(element) => Retained::autorelease_return(element),
         // SAFETY: AccessKit's own method, called as AppKit would.
         None => unsafe { (shown.hit_test)(this, cmd, point) },
     }
