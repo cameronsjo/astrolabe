@@ -93,6 +93,8 @@ struct ExtState {
     tab_order: Vec<String>,
     /// Currently active (focused or last-focused) person-profile browser id.
     active_browser: Option<String>,
+    /// The page that was active before the sign-in window that is now.
+    page_before_popup: Option<String>,
     /// Loaded extension contexts.
     extensions: Vec<LoadedExtension>,
     /// Active persistent native messaging ports, keyed by port id.
@@ -505,7 +507,7 @@ pub fn did_close_tab(browser_id: &str) {
             s.tab_order.remove(pos);
         }
         let next = if s.active_browser.as_deref() == Some(browser_id) {
-            s.active_browser = s.tab_order.last().cloned();
+            s.active_browser = webkit_ext_helpers::next_active_tab(s.page_before_popup.take().as_deref(), &s.tab_order);
             s.active_browser.as_deref().and_then(|id| s.tabs.get(id).cloned())
         } else {
             None
@@ -540,7 +542,12 @@ pub fn did_activate_tab(browser_id: &str) {
             .active_browser
             .as_deref()
             .and_then(|id| s.tabs.get(id).cloned());
-        s.active_browser = Some(browser_id.to_owned());
+        let was = s.active_browser.replace(browser_id.to_owned());
+        if webkit_ext_helpers::popup_of_tab(browser_id).is_none() {
+            s.page_before_popup = None;
+        } else if was.as_deref().is_some_and(|id| webkit_ext_helpers::popup_of_tab(id).is_none()) {
+            s.page_before_popup = was;
+        }
         (s.controller.clone(), Some(tab), prev)
     });
 
@@ -553,10 +560,16 @@ pub fn did_activate_tab(browser_id: &str) {
     }
 }
 
-/// Makes `next` the active tab if `browser_id` is it.
-pub fn did_leave_tab(browser_id: &str, next: &str) {
-    if EXT_STATE.with_borrow(|s| s.active_browser.as_deref() == Some(browser_id)) {
-        did_activate_tab(next);
+/// The person went from sign-in window `tab` back to a main window: if it is the
+/// active tab, the page before it is again.
+pub fn did_leave_popup(tab: &str) {
+    let next = EXT_STATE.with_borrow(|s| {
+        (s.active_browser.as_deref() == Some(tab))
+            .then(|| webkit_ext_helpers::next_active_tab(s.page_before_popup.as_deref(), &s.tab_order))
+            .flatten()
+    });
+    if let Some(next) = next {
+        did_activate_tab(&next);
     }
 }
 
@@ -614,8 +627,11 @@ pub fn perform_action(browser_id: &str, extension: Option<&str>) -> Result<Value
     let Some(tab) = tab else {
         return Err(format!("browser {browser_id} is not registered as a person-profile extension tab"));
     };
-    // The popup asks for the active tab, and a press on the header isn't one in the page.
-    did_activate_tab(browser_id);
+    // The extension's popup asks for the active tab, and a press on the header
+    // isn't one in the page. A page out of sight can't show the popup.
+    if super::view::is_visible(browser_id) {
+        did_activate_tab(browser_id);
+    }
 
     // SAFETY: main-thread WebKit action invocation after dropping EXT_STATE borrow.
     unsafe {
@@ -846,7 +862,7 @@ define_class!(
                     s.active_browser
                         .as_deref()
                         .and_then(|id| s.tabs.get(id))
-                        .or_else(|| s.tab_order.last().and_then(|id| s.tabs.get(id)))
+                        .or_else(|| webkit_ext_helpers::next_active_tab(None, &s.tab_order).and_then(|id| s.tabs.get(&id)))
                         .map(|t| ProtocolObject::from_retained(t.clone()))
                 })
             })
@@ -1341,7 +1357,7 @@ define_class!(
                             s.active_browser
                                 .as_deref()
                                 .and_then(|id| s.tabs.get(id))
-                                .or_else(|| s.tab_order.last().and_then(|id| s.tabs.get(id)))
+                                .or_else(|| webkit_ext_helpers::next_active_tab(None, &s.tab_order).and_then(|id| s.tabs.get(&id)))
                                 .and_then(|t| t.ivars().web.load())
                         })
                     });

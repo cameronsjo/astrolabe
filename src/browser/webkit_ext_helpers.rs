@@ -331,6 +331,18 @@ pub fn popup_of_tab(id: &str) -> Option<u64> {
     id.strip_prefix("popup:")?.parse().ok()
 }
 
+/// The active tab once the active one closes or a sign-in window goes behind:
+/// the page that was active `before` the sign-in window, else the newest page.
+/// Never a sign-in window: a website opens those, also from a page that is
+/// itself out of sight.
+pub fn next_active_tab(before: Option<&str>, order: &[String]) -> Option<String> {
+    order
+        .iter()
+        .find(|id| before == Some(id.as_str()))
+        .or_else(|| order.iter().rev().find(|id| popup_of_tab(id).is_none()))
+        .cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,6 +526,16 @@ mod tests {
         assert_eq!(popup_of_tab(&popup_tab_id(7)), Some(7));
         assert_eq!(popup_of_tab("b7"), None);
         assert_eq!(popup_of_tab("popup:x"), None);
+    }
+
+    #[test]
+    fn a_popup_gives_the_active_tab_back_to_the_page_before_it() {
+        let order = ["b1", "b2", "popup:1"].map(str::to_owned);
+        // b2 opened it, but the person was in b1.
+        assert_eq!(next_active_tab(Some("b1"), &order).as_deref(), Some("b1"));
+        assert_eq!(next_active_tab(Some("closed"), &order).as_deref(), Some("b2"));
+        assert_eq!(next_active_tab(None, &order).as_deref(), Some("b2"), "never a popup");
+        assert_eq!(next_active_tab(None, &["popup:1".to_owned()]), None);
     }
 
     #[test]
