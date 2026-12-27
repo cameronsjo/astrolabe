@@ -149,7 +149,7 @@ impl SessionView {
                     .child(step_mark(state)),
             )
             .when(open && !text.is_empty(), |d| {
-                d.child(self.step_body_for(row_key, step_body().text_size(tokens::text::META).text_color(dim).child(SharedString::from(text.clone()))))
+                d.child(self.step_body_for(row_key, step_body().text_size(tokens::text::META).text_color(dim).child(SharedString::from(strip_invisible(text)))))
             })
             .into_any_element()
     }
@@ -194,7 +194,7 @@ impl SessionView {
             if let Some(tidx) = preceding_thinking {
                 if let Some(BlockKind::Thinking { text, .. }) = self.store.blocks.get(tidx).map(|b| &b.kind) {
                     if !text.is_empty() {
-                        body = body.child(div().text_size(tokens::text::META).text_color(dim).child(SharedString::from(text.clone())));
+                        body = body.child(div().text_size(tokens::text::META).text_color(dim).child(SharedString::from(strip_invisible(text))));
                     }
                 }
             }
