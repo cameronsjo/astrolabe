@@ -96,6 +96,13 @@ export function inMode(record, look) {
 const plain = (s) => String(s ?? "").replace(/[\p{Cc}\p{Cf}]/gu, "").trim();
 const unmarked = (s) => plain(s).replace(/^[^\p{L}\p{N}]+/u, ""); // Claude's title starts with a mark
 
+// FORK(row-picks): the ids of what waits for an answer now, itself or a helper under it, which ends with it.
+export function waiting(all) {
+  const by = new Map(all.map((t) => [idOf(t), t])), out = new Set();
+  for (const t of all) if (t.status === "blocked" && live(t)) for (let at = t; at && !out.has(idOf(at)); at = by.get(at.parent)) out.add(idOf(at));
+  return out;
+}
+
 // The record to keep for an agent at rest that can come back, or { why } it is left alone.
 // null: not an agent at rest at all, so nothing to say. `parents`: ids that have sub-agents.
 export function resting(t, parents) {
@@ -191,12 +198,16 @@ export function bringBack(ended, all, session, now) {
 }
 
 // `end:<terminal>`, `undo:<terminal>`, `restore:<session>`, `forget:<session>`, `unforget:<session>` and
-// `sweep` or `sweep:<ms>` → { action, session | terminal | by }, else null.
+// `sweep` or `sweep:<ms>` → { action, ids | session | by }, else null. FORK(row-picks): end, undo, forget and
+// unforget take several, with commas between. `endpicked:` is `end:` for what was picked as one of many: it leaves
+// alone what can't come back or waits for an answer.
+const TERMINAL = /^[A-Za-z0-9_-]{1,64}$/;
 export function commandOf(text) {
   const sweep = /^sweep(?::(\d{1,15}))?$/.exec(String(text ?? ""));
   if (sweep) return { action: "sweep", by: sweep[1] ? Number(sweep[1]) : null };
-  const end = /^(end|undo):([A-Za-z0-9_-]{1,64})$/.exec(String(text ?? ""));
-  if (end) return { action: end[1], terminal: end[2] };
-  const m = /^(restore|forget|unforget):([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(String(text ?? ""));
-  return m ? { action: m[1], session: m[2] } : null;
+  const [, action, rest] = /^([a-z]+):(.+)$/.exec(String(text ?? "")) ?? [];
+  const session = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+  if (action === "restore") return session.test(rest) ? { action, session: rest } : null;
+  const one = new Map([["end", TERMINAL], ["endpicked", TERMINAL], ["undo", TERMINAL], ["forget", session], ["unforget", session]]).get(action), ids = one ? [...new Set(rest.split(","))] : [];
+  return ids.length && ids.every((id) => one.test(id)) ? { action, ids } : null;
 }

@@ -167,17 +167,21 @@ impl AppWindow {
             focus.focus(window, cx);
             // Its pane too: drawing does that for a pane's own terminal, not for a swapped-in one
             // or one whose Find has the keyboard, and Close would then close another pane.
-            let pane = slot.strip_suffix(super::SWAP).unwrap_or(&slot);
-            if self.focused_pane.as_deref() != Some(pane) && (self.model.tab_of(pane).is_some() || super::terminal_block(self.shown_chrome(), Some(pane)).is_some()) {
-                self.model.focus_pane(pane);
-                self.focused_pane = Some(pane.to_owned());
-                self.synced_model_pane = self.model.focused_pane();
-                self.publish(cx);
-                self.save();
-                cx.notify();
-            }
+            self.fork_to_pane(slot.strip_suffix(super::SWAP).unwrap_or(&slot), cx);
         }
         Ok(Some(view))
+    }
+
+    /// Makes a pane on screen the focused one.
+    pub(super) fn fork_to_pane(&mut self, pane: &str, cx: &mut Context<Self>) {
+        if self.focused_pane.as_deref() != Some(pane) && (self.model.tab_of(pane).is_some() || super::terminal_block(self.shown_chrome(), Some(pane)).is_some()) {
+            self.model.focus_pane(pane);
+            self.focused_pane = Some(pane.to_owned());
+            self.synced_model_pane = self.model.focused_pane();
+            self.publish(cx);
+            self.save();
+            cx.notify();
+        }
     }
 
     /// A link's own items: a web page opens beside or in the person's browser, under the

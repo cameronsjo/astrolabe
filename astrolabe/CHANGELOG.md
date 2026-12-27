@@ -4,6 +4,10 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- `system.notice` carries `hook` (`event`, `failed`, `exitCode`) for a Claude Code hook, and the message of an `api_retry` notice says which attempt it is.
+
 ### Fixed
 
 - The relay wrote `events.jsonl` once per streamed delta, tens of times a second per session, and the app pays about 0.76 ms of its main thread for each write in the state folder. Text, thinking and tool-input deltas now reach the file in batches at most 100 ms apart (about 10 writes a second however many sessions stream, from about 45 a second for one session and 90 to 190 for five); every other event is still written at once, and subscribers still get every event as it happens. A relay killed before writing its waiting deltas no longer lets the next relay reuse their seqs, which made a reconnecting app skip new events: without the clean-stop marker `events.jsonl.clean`, the next relay starts its seqs past any the old one could have handed out, and a client that saw a lost delta reseeds.
@@ -25,6 +29,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Added
 
+- `astrolabe_protocol::study_store` (`StudyProfile`, `StudyStore` with `CompositeKey`, lease-backed `NodeHealth`, `is_all_clear`, incremental inverted-token `search`, and persistent monotonic `0600` `O_NOFOLLOW` `Outbox`), `Work`-profile enforcement and env forwarding in `study_acp.rs` and `astrolabe-ctl`, plus Linux `SO_PEERPIDFD` peer/egress attestation, `PeerRole`, `0600` `EnrolledDeviceRegistry`, and `target_node_id`-bound `canonical_shown_v3_signing_bytes` in `peer_auth.rs` (`CAM-3673`).
 - `astrolabe-ctl mcp --role desk` (`study-desk`), canonical SHA-256 `inputDigest`/`ruleDigest`, and four-stage Standing-Rules evaluator (`astrolabe_protocol::desk`) with un-waivable human floors; `study-desk` is strictly read/propose-only and default-enabled in `acp-study.json` alongside `folio` and `panes` (`CAM-3630`).
 - `session_new` for a folder nobody has allowed is refused with the new code `folder_not_allowed` and the folder's resolved path, and `allow_folder` with that path allows it from then on (`<state dir>/allowed-folders.json`, one exact folder each, no restart needed). It was a plain `start_refused` before, and the only way on was to edit `allowed-roots.json` and restart the relay. The `hello` features list has `allow_folder`.
 - `astrolabe-relay` reports installed ACP presets as `acpPresets` in `state.json` and `operator.sock` `status`, and `session_new` now fails fast with `start_refused` before registering a row when an ACP preset binary is missing on `PATH` (`CAM-3691`).
