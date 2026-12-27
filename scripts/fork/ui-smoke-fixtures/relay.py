@@ -26,7 +26,8 @@ def tool(tool_id, minutes_ago, name, given, output="", took=None):
 
 
 add("session.state", 95, state="working", harness="claude-code", cwd="/work/alpha", model="opus", effort="medium", permissionMode="manual")
-add("session.capabilities", 95, models=["opus", "sonnet"], slashCommands=[])
+add("session.capabilities", 95, models=["opus", "sonnet"], slashCommands=[], modelInfo=[
+    {"value": "opus", "resolved": "claude-opus-5-6", "description": "Opus 5.6 · For complex work", "autoMode": True}])
 for detail, failed in [("<using-notes>\n# Using notes\n\n- **Bugs:** find the cause first\n- **Features:** write a spec\n</using-notes>", False), ("exit 1", True), (None, False), (None, False)]:
     detail = json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": detail}}) if detail and not failed else detail
     add("system.notice", 95, subtype="hook_response", message="SessionStart:startup", **({"detail": detail} if detail else {}), hook={"event": "SessionStart", "failed": failed, **({"exitCode": 1} if failed else {})})

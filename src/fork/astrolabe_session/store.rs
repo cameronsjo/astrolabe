@@ -12,7 +12,7 @@ use super::diff::{DiffSummary, diff_from_tool_input};
 use super::markdown::{IncrementalMarkdownScanner, MarkdownChunks};
 use super::notices::{self, HookNote};
 use super::protocol::{
-    HookRun,
+    HookRun, ModelInfo,
     LoggedEvent, RelayEvent, SessionSocketFrame, SlashCommandInfo, TodoItem,
 };
 
@@ -347,6 +347,7 @@ impl FilesState {
 pub struct CapabilitiesState {
     pub slash_commands: Vec<SlashCommandInfo>,
     pub models: Vec<String>,
+    pub model_info: Vec<ModelInfo>,
 }
 
 /// Pure, backend-agnostic store for one Astrolabe session pane.
@@ -1282,7 +1283,7 @@ impl ThreadStore {
 
             RelayEvent::SystemNotice { subtype, message, detail, hook, .. } => self.take_notice(subtype, message, detail, hook),
 
-            RelayEvent::SessionCapabilities { model, effort, permission_mode, slash_commands, models, .. } => {
+            RelayEvent::SessionCapabilities { model, effort, permission_mode, slash_commands, models, model_info, .. } => {
                 if model.is_some() {
                     self.plan.model = model;
                 }
@@ -1297,6 +1298,7 @@ impl ThreadStore {
                 }
                 if !models.is_empty() {
                     self.capabilities.models = models;
+                    self.capabilities.model_info = model_info;
                 }
             }
 

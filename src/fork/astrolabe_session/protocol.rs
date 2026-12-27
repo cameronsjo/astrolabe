@@ -9,10 +9,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Safe permission modes permitted from the session UI. Bypass modes, and modes that skip
-/// approvals (`acceptEdits`, `auto`), are never representable or accepted here: those need a
-/// granted project config.
-pub const SAFE_PERMISSION_MODES: [&str; 2] = ["manual", "plan"];
+/// The permission modes the session UI can set, in the order it lists them: the relay's own list
+/// (`start_policy.rs`). A person picks one from the menu. Bypass and `dontAsk` are never
+/// representable or accepted here.
+pub const SAFE_PERMISSION_MODES: [&str; 4] = ["manual", "acceptEdits", "auto", "plan"];
 
 /// Supported reasoning effort levels.
 pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -20,6 +20,19 @@ pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// Returns true iff `mode` is one of the safe permission modes allowed on `session.sock`.
 pub fn is_safe_permission_mode(mode: &str) -> bool {
     SAFE_PERMISSION_MODES.contains(&mode)
+}
+
+/// What the relay says about one of a session's models.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub resolved: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default, rename = "autoMode")]
+    pub auto_mode: Option<bool>,
 }
 
 /// How one Claude Code hook ran.
@@ -422,6 +435,9 @@ pub enum RelayEvent {
         slash_commands: Vec<SlashCommandInfo>,
         #[serde(default)]
         models: Vec<String>,
+        /// A relay from before it sends none.
+        #[serde(default, rename = "modelInfo")]
+        model_info: Vec<ModelInfo>,
     },
 
     #[serde(rename = "prompt.suggestion", rename_all = "camelCase")]
@@ -654,7 +670,7 @@ mod tests {
         for safe in SAFE_PERMISSION_MODES {
             assert!(is_safe_permission_mode(safe));
         }
-        for unsafe_mode in ["bypassPermissions", "dontAsk", "yolo", "acceptEdits", "auto", "read-only", ""] {
+        for unsafe_mode in ["bypassPermissions", "dontAsk", "yolo", "read-only", ""] {
             assert!(!is_safe_permission_mode(unsafe_mode));
         }
     }

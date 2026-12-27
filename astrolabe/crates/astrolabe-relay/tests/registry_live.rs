@@ -624,6 +624,37 @@ async fn a_child_that_exits_on_its_own_is_respawned_by_the_next_prompt() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A mode and an effort picked while no child runs are what the next child starts with.
+#[tokio::test]
+async fn settings_picked_between_children_reach_the_next_one() {
+    let dir = scratch("settings");
+    let harness = fake_harness(&dir, &[]);
+    let args = dir.join("args.log");
+    let recording = format!("#!/bin/bash\nprintf '%s\\n' \"$*\" >> '{}'", args.display());
+    let wrapper = fs::read_to_string(&harness).unwrap().replace("#!/bin/bash", &recording);
+    fs::write(&harness, wrapper).unwrap();
+    let state = start(&dir, &harness);
+    let started = || fs::read_to_string(&args).unwrap_or_default();
+
+    relay::handle_client_command(&state, prompt("cc-1")).await;
+    wait_until(|| !started().is_empty()).await;
+    let runtime = Arc::clone(&state.lock().unwrap().runtime);
+    let live = || runtime.lock().unwrap().is_live("cc-1");
+    runtime.lock().unwrap().kill_session("cc-1");
+    wait_until(|| !live()).await;
+    let session_id = || "cc-1".to_string();
+    relay::handle_client_command(&state, ClientCommand::SetPermissionMode { session_id: session_id(), mode: "acceptEdits".into() }).await;
+    relay::handle_client_command(&state, ClientCommand::SetEffort { session_id: session_id(), effort: "high".into() }).await;
+    assert!(!live(), "picking a setting starts nothing");
+
+    relay::handle_client_command(&state, prompt("cc-1")).await;
+    wait_until(|| started().lines().count() == 2).await;
+    let second = started().lines().last().unwrap().to_owned();
+    assert!(second.contains("--permission-mode acceptEdits") && second.contains("--effort high"), "{second}");
+    relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The client's own `handoff.request` to a terminal marks the session the way the operator
 /// path does: its child is killed and later prompts are refused.
 #[tokio::test]

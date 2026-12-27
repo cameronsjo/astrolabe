@@ -147,6 +147,12 @@ fn samples() -> Vec<RelayEvent> {
                 argument_hint: Some(s("[target]")),
             }],
             models: vec![s("opus"), s("sonnet")],
+            model_info: vec![ModelInfo {
+                value: s("opus"),
+                resolved: Some(s("claude-opus-5-6")),
+                description: Some(s("Opus 5.6 · For complex work")),
+                auto_mode: Some(true),
+            }],
         },
         RelayEvent::PromptSuggestion { session_id: sid.clone(), suggestions: vec![s("run the tests")] },
         RelayEvent::TurnEnd { session_id: sid.clone(), duration_ms: Some(900), cost_usd: Some(0.25), is_error: true },

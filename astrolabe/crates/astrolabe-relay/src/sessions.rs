@@ -45,6 +45,9 @@ pub struct TrackedSession {
     /// Claude Code `--permission-mode` or Codex sandbox mode the session was started with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
+    /// Claude Code's effort, once it was changed from the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Optional ACP preset name (for `harness: "acp"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
@@ -76,6 +79,7 @@ impl TrackedSession {
             cwd,
             model: None,
             permission_mode: None,
+            effort: None,
             preset: None,
             state: SessionState::Starting,
             harness_session_id: None,
@@ -92,6 +96,14 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// What a person can change in a running session; `None` for what stays.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionSettings {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<String>,
 }
 
 /// What a harness child said about itself: its own session id, session file, or model.
@@ -554,6 +566,35 @@ impl SessionManager {
         changed
     }
 
+    /// Records changed settings, so the session's next child starts with them. A value the start
+    /// policy would refuse is left out: the row keeps what it had. True when something changed.
+    pub fn set_settings(&mut self, session_id: &str, new: SessionSettings) -> bool {
+        let Some(s) = self.sessions.get_mut(session_id) else {
+            return false;
+        };
+        let harness = s.harness;
+        let kept = [
+            (&mut s.model, new.model.filter(|m| crate::start_policy::check_model(Some(m)).is_ok())),
+            (&mut s.effort, new.effort.filter(|e| crate::start_policy::is_effort(e))),
+            (
+                &mut s.permission_mode,
+                new.permission_mode.filter(|m| crate::start_policy::check_permission_mode(harness, Some(m)).is_ok()),
+            ),
+        ];
+        let mut changed = false;
+        for (was, now) in kept {
+            if now.is_some() && *was != now {
+                *was = now;
+                changed = true;
+            }
+        }
+        if changed {
+            self.touch(session_id);
+            self.save();
+        }
+        changed
+    }
+
     /// Records or clears the transcript byte watermark for terminal-to-UI backfill.
     /// Saves only when it changed. False for an unknown id.
     pub fn set_terminal_handoff_offset(
@@ -776,6 +817,20 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::Duration;
+
+    #[test]
+    fn changed_settings_are_kept_and_refused_ones_are_not() {
+        let mut m = SessionManager::default();
+        m.register(TrackedSession::new("cc-1", HarnessKind::ClaudeCode, "/tmp".into()));
+        let set = |m: &mut SessionManager, effort: &str, mode: &str| {
+            m.set_settings("cc-1", SessionSettings { model: None, effort: Some(effort.into()), permission_mode: Some(mode.into()) })
+        };
+        assert!(set(&mut m, "high", "acceptEdits"));
+        assert!(!set(&mut m, "huge", "bypassPermissions"));
+        let s = m.get("cc-1").unwrap();
+        assert_eq!((s.effort.as_deref(), s.permission_mode.as_deref()), (Some("high"), Some("acceptEdits")));
+        assert!(!m.set_settings("cc-2", SessionSettings::default()));
+    }
 
     /// The registry kept row by row gives exactly the bytes of every row serialized at
     /// once, through adds, changes, a replaced row with another start time, and a drop.

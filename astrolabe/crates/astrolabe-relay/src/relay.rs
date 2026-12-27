@@ -20,7 +20,7 @@ use crate::runtime::{
 use crate::error::{ErrorCode, RelayError};
 use crate::session_sock;
 use crate::writer::{FileWriter, write_atomic};
-use crate::sessions::{SessionManager, TerminalHandoffSpec, TrackedSession};
+use crate::sessions::{SessionManager, SessionSettings, TerminalHandoffSpec, TrackedSession};
 use astrolabe_protocol::{
     ApprovalScope, ClientCommand, EgressRequest, EgressResponse, HarnessKind, HookRequest,
     HookRequester, HookResponse, NeedsYouItem, OperatorRequest, OperatorResponse, RelayEvent,
@@ -1028,6 +1028,18 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                     st.write_state_file();
                 }
             }
+            RuntimeNotice::Settings {
+                session_id,
+                generation,
+                settings,
+            } => {
+                if is_current_child(&state, &session_id, generation, false) {
+                    let mut st = lock(&state);
+                    if st.sessions.set_settings(&session_id, settings) {
+                        st.write_state_file();
+                    }
+                }
+            }
             RuntimeNotice::Identity {
                 session_id,
                 generation,
@@ -1837,7 +1849,7 @@ async fn spawn_plan_for(
     runtime: &Arc<Mutex<SessionRuntime>>,
     session_id: &str,
 ) -> SpawnPlan {
-    let (session_file, harness_session_id, model, permission_mode, preset, space, session_cwd) = {
+    let (session_file, harness_session_id, model, permission_mode, effort, preset, space, session_cwd) = {
         let st = lock(state);
         match st.sessions.get(session_id) {
             Some(s) => (
@@ -1847,11 +1859,12 @@ async fn spawn_plan_for(
                     .filter(|id| crate::sessions::filter_harness_session_id(s.harness, id)),
                 s.model.clone(),
                 s.permission_mode.clone(),
+                s.effort.clone(),
                 s.preset.clone(),
                 s.space.clone(),
                 s.cwd.clone(),
             ),
-            None => (None, None, None, None, None, None, st.default_cwd.clone()),
+            None => (None, None, None, None, None, None, None, st.default_cwd.clone()),
         }
     };
     let mut plan = SpawnPlan {
@@ -1859,6 +1872,7 @@ async fn spawn_plan_for(
         harness_session_id,
         model,
         permission_mode,
+        effort,
         preset,
         space,
         ..SpawnPlan::default()
@@ -2059,6 +2073,7 @@ async fn dispatch_client_command(
     // The state lock is held from the mode check through the spawn (state, then runtime:
     // the order every other nested take uses), so a handoff either runs before and the
     // command is refused, or after and kills the child spawned here.
+    let mut settled = None;
     let cmd_res = {
         let mut st = lock(state);
         if let Some(sid) = terminal_bound(&st, &cmd) {
@@ -2130,12 +2145,24 @@ async fn dispatch_client_command(
                     };
                     st.sessions.observe(sid, event);
                 }
+                // No child to ask: the next one starts with it, and the panes hear it now.
+                (_, false) if res.is_ok() => {
+                    if let Some(new) = settings_of(&cmd)
+                        && SessionRuntime::infer_harness(sid) == HarnessKind::ClaudeCode
+                        && st.sessions.set_settings(sid, new.clone())
+                    {
+                        settled = Some(crate::adapters::settings_now(sid, new.model, new.effort, new.permission_mode));
+                    }
+                }
                 _ => {}
             }
             st.write_state_file();
         }
         res
     };
+    if let (Some(event), Some(sid)) = (settled, command_session_id(&cmd)) {
+        emit_event(state, sid, event);
+    }
     #[cfg(any(test, feature = "test-seams"))]
     {
         let barrier = lock(state).post_prompt_barrier.clone();
@@ -2147,6 +2174,17 @@ async fn dispatch_client_command(
         }
     }
     cmd_res.map_err(RelayError::from)
+}
+
+/// The settings a command changes, if that is what it does.
+fn settings_of(cmd: &ClientCommand) -> Option<SessionSettings> {
+    let none = SessionSettings::default();
+    match cmd {
+        ClientCommand::SetModel { model, .. } => Some(SessionSettings { model: Some(model.clone()), ..none }),
+        ClientCommand::SetEffort { effort, .. } => Some(SessionSettings { effort: Some(effort.clone()), ..none }),
+        ClientCommand::SetPermissionMode { mode, .. } => Some(SessionSettings { permission_mode: Some(mode.clone()), ..none }),
+        _ => None,
+    }
 }
 
 /// The session id of a prompt or abort aimed at a session handed off to a terminal.

@@ -1,15 +1,83 @@
 use astrolabe_protocol::{
-    ApprovalKind, ApprovalOption, ApprovalProvenance, ApprovalScope, HarnessKind, HookRun,
+    ApprovalKind, ApprovalOption, ApprovalProvenance, ApprovalScope, HarnessKind, HookRun, ModelInfo,
     RelayEvent, SessionMode, SessionStatus, SlashCommandInfo, TodoItem,
 };
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
 
+/// Request ids of the settings the relay changes in Claude Code; the effort's ends in `:<level>`,
+/// since the answer does not repeat it.
+pub const SET_MODEL_ID: &str = "astrolabe_set_model";
+pub const SET_MODE_ID: &str = "astrolabe_set_permission_mode";
+pub const SET_EFFORT_ID: &str = "astrolabe_set_effort";
+
 /// Which try this is, for an `api_retry` frame.
 fn retry_words(subtype: &str, frame: &Value) -> Option<String> {
     let attempt = frame.get("attempt").and_then(Value::as_u64)?;
     (subtype == "api_retry").then(|| format!("attempt {attempt}"))
+}
+
+/// What Claude Code's `initialize` answer says about each model.
+fn model_info(payload: &Value) -> Vec<ModelInfo> {
+    let models = payload.get("models").and_then(Value::as_array);
+    let text = |item: &Value, key: &str| item.get(key).and_then(Value::as_str).map(String::from);
+    models
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            Some(ModelInfo {
+                value: text(item, "value")?,
+                resolved: text(item, "resolvedModel"),
+                description: text(item, "description"),
+                auto_mode: item.get("supportsAutoMode").and_then(Value::as_bool),
+            })
+        })
+        .collect()
+}
+
+/// A session's settings as they are now; the fields left `None` did not change.
+pub fn settings_now(session_id: &str, model: Option<String>, effort: Option<String>, permission_mode: Option<String>) -> RelayEvent {
+    RelayEvent::SessionCapabilities {
+        session_id: session_id.into(),
+        model,
+        effort,
+        permission_mode,
+        slash_commands: Vec::new(),
+        models: Vec::new(),
+        model_info: Vec::new(),
+    }
+}
+
+/// Claude Code's answer to a change of model, effort or permission mode the relay sent. The mode
+/// is left to the `status` frame, which also comes when the agent changes it (leaving plan mode).
+fn setting_answer(session_id: &str, req_id: &str, resp: &Value) -> Vec<RelayEvent> {
+    let (what, effort) = match req_id {
+        SET_MODEL_ID => ("model", None),
+        SET_MODE_ID => ("permission mode", None),
+        _ => match req_id.strip_prefix(SET_EFFORT_ID).and_then(|rest| rest.strip_prefix(':')) {
+            Some(level) => ("effort", Some(level)),
+            None => return Vec::new(),
+        },
+    };
+    let text = |v: Option<&Value>| v.and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
+    if resp.get("subtype").and_then(Value::as_str) == Some("error") {
+        // It names the model it kept, so the panes go back to it.
+        let kept = text(resp.get("model")).map(|model| settings_now(session_id, Some(model), None, None));
+        let refused = RelayEvent::SystemNotice {
+            session_id: session_id.into(),
+            subtype: "setting_refused".into(),
+            message: format!("Claude Code kept the {what} as it was."),
+            detail: text(resp.get("error")),
+            hook: None,
+        };
+        return kept.into_iter().chain([refused]).collect();
+    }
+    let model = text(resp.pointer("/response/model"));
+    if model.is_none() && effort.is_none() {
+        return Vec::new();
+    }
+    vec![settings_now(session_id, model, effort.map(String::from), None)]
 }
 
 /// How the hook of a `hook_response` frame ran.
@@ -840,6 +908,9 @@ pub fn normalize_claude_frame(
                 .and_then(|r| r.get("request_id"))
                 .or_else(|| frame.get("request_id"))
                 .and_then(Value::as_str);
+            if let (Some(id), Some(resp)) = (req_id, resp) {
+                out.extend(setting_answer(session_id, id, resp));
+            }
             if req_id == Some("init_1") {
                 let payload = resp
                     .and_then(|r| r.get("response"))
@@ -914,6 +985,7 @@ pub fn normalize_claude_frame(
                     permission_mode,
                     slash_commands,
                     models,
+                    model_info: model_info(payload),
                 });
             }
         }
@@ -929,6 +1001,11 @@ pub fn normalize_claude_frame(
                         .into(),
                     files_changed: Vec::new(),
                 }),
+                "status" => {
+                    if let Some(mode) = frame.get("permissionMode").and_then(Value::as_str) {
+                        out.push(settings_now(session_id, None, None, Some(mode.into())));
+                    }
+                }
                 "compact_boundary"
                 | "api_retry"
                 | "rate_limit"
@@ -1675,6 +1752,27 @@ mod tests {
             [RelayEvent::SystemNotice { message, hook: None, .. }] if message == "attempt 3"
         ));
 
+        // Claude Code's answers to a change of settings (frames as 2.1.358 writes them).
+        let answer = |v: Value| normalize_claude_frame("cc-1", "default", false, &json!({ "type": "control_response", "response": v }));
+        assert_eq!(
+            answer(json!({ "subtype": "success", "request_id": "astrolabe_set_effort:high" })),
+            vec![settings_now("cc-1", None, Some("high".into()), None)]
+        );
+        assert_eq!(
+            answer(json!({ "subtype": "success", "request_id": "astrolabe_set_model", "response": { "model": "claude-haiku-5-5" } })),
+            vec![settings_now("cc-1", Some("claude-haiku-5-5".into()), None, None)]
+        );
+        assert!(matches!(
+            &answer(json!({ "subtype": "error", "request_id": "astrolabe_set_permission_mode", "error": "no" }))[..],
+            [RelayEvent::SystemNotice { subtype, detail: Some(d), .. }] if subtype == "setting_refused" && d == "no"
+        ));
+        assert!(answer(json!({ "subtype": "success", "request_id": "other" })).is_empty());
+        let status = json!({ "type": "system", "subtype": "status", "status": null, "permissionMode": "auto" });
+        assert_eq!(
+            normalize_claude_frame("cc-1", "default", false, &status),
+            vec![settings_now("cc-1", None, None, Some("auto".into()))]
+        );
+
         // control_response for init_1 -> SessionCapabilities.
         let init_resp = json!({
             "type": "control_response",
@@ -1701,6 +1799,12 @@ mod tests {
                     argument_hint: None,
                 }],
                 models: vec!["claude-opus-4-6".into()],
+                model_info: vec![ModelInfo {
+                    value: "claude-opus-4-6".into(),
+                    resolved: None,
+                    description: None,
+                    auto_mode: None,
+                }],
             }]
         );
 
