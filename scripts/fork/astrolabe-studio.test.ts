@@ -6,7 +6,10 @@ import { inlineForkImports } from "./inline-fork-imports.ts";
 
 const dir = new URL("../../defaults/mods/astrolabe-studio/", import.meta.url);
 const load = (file: string) => import(new URL(file, dir).href);
-const B = await load("board.js"), P = await load("plan.js"), F = await load("files.js"), G = await load("plugin.js"), S = await load("suggest.js"), L = await load("live.js");
+const core = await load("core-board.js");
+// The core's answers as the board they leave: the same one when an edit is refused.
+const left = (edit: any) => (board: any, ...args: any[]) => edit(board, ...args).board ?? board;
+const B = { ...core, ...await load("board.js"), moveAll: left(core.moveAll), arrange: left(core.arrange), move: left((b: any, id: string, dx: number, dy: number) => core.moveAll(b, [id], dx * 4, dy * 4)) }, P = await load("plan.js"), F = await load("files.js"), G = await load("plugin.js"), S = await load("suggest.js"), L = await load("live.js");
 const part = (id: string) => B.partOf(id);
 const seeded = () => { let n = 7; return () => (n = (n * 16807) % 2147483647) / 2147483647; };
 
@@ -564,7 +567,7 @@ test("suggest: one that can't stand on this board is left out, and no two share 
   expect(read([{ id: "a", part: { kind: "k".repeat(41) } }])).toEqual([]);
   const odd = B.setNode(b, "spec", { w: 1.5 });
   expect(read([gate("a")], odd)[0].at).toEqual({ x: 2, y: 1 });
-  expect(read([gate("a")], B.setNode(b, "spec", { x: 10000 }))).toEqual([]);
+  expect(read([gate("a")], B.setNode(b, "spec", { x: 10000 }))).toMatchObject([{ at: { x: 9999, y: 1 } }]);
   const full = { ...b, links: [...b.links, ...Array.from({ length: 596 }, (_v, i) => ({ id: `x${i}`, from: "loop", to: "idea" }))] };
   expect(S.takeHint(full, two[0])).toBeNull();
 });
@@ -957,3 +960,33 @@ test("board: a copy that paste would not take back whole is refused", () => {
   expect(B.pasteParts(b, B.copyParts({ ...b, nodes: [bare] }, ["idea"]).text).ids).toHaveLength(1);
 });
 
+test("pane: a box that would cut across another says so, and Make box takes the room there is", async () => {
+  const node = (id: string, x: number, y: number, more = {}) => ({ id, kind: "step", label: id, state: "idle", x, y, ...more });
+  const b = { ...B.newBoard("b", "Two"), nodes: [node("out", 0, 0, { w: 3, h: 2 }), node("a", 1, 1), node("two", 3, 0, { w: 2, h: 2 })] };
+  expect(core.moveAll(b, ["two"], -4, 0)).toEqual({ error: "partial-overlap" });
+  expect(B.refusal({ error: "partial-overlap" })).toContain("cut across");
+  const p = await pane({ "/h/astrolabe/studio/boards/b.json": B.boardText(b) });
+  // The arrows go past a box's edge; a drop that would cut across it says so until the next edit.
+  p.view.pick("two"); p.key("left");
+  expect([p.view.node("two").x, p.view.said]).toEqual([1, null]); // into the larger box, past its edge
+  p.key("right");
+  expect([p.view.node("two").x, p.view.said]).toEqual([3, null]); // and out again
+  p.view.place(core.moveAll(p.view.board, ["two"], -4, 0), p.cx, true);
+  expect(p.view.note().text).toContain("cut across");
+  p.key("right");
+  expect([p.view.node("two").x, p.view.said]).toEqual([4, null]);
+  expect(B.refusal({ error: "occupied-cell" }, true)).toContain("exactly that place");
+  expect(B.boxed(b, "a").board.nodes[1]).toMatchObject({ w: 2, h: 1 });
+  // Two boxes of one size side by side, the widest too: past the place where they would be the same.
+  for (const w of [3, 12]) {
+    const pair = await pane({ "/h/astrolabe/studio/boards/b.json": B.boardText({ ...b, nodes: [node("one", 0, 0, { w, h: 2 }), node("two", w, 0, { w, h: 2 })] }) });
+    pair.view.pick("two"); pair.key("left");
+    expect(pair.view.node("two").x).toBe(-w);
+  }
+  // Two boxes on the same cells already don't stop what holds them.
+  const twins = { ...b, nodes: [node("out", 0, 0, { w: 4, h: 4 }), node("one", 1, 1, { w: 2, h: 2 }), node("same", 1, 1, { w: 2, h: 2 })] };
+  expect(B.moveAll(twins, ["out"], 4, 0).nodes.map((n: any) => n.x)).toEqual([1, 2, 2]);
+  // Wired parts that share a cell are joined straight down, not over the top.
+  const shared = { ...b, nodes: [node("up", 0, 0, { dy: -2 }), node("low", 0, 0, { dy: 1 })], links: [{ id: "l", from: "up", to: "low" }] };
+  expect(P.wires(shared)[0].steps).toHaveLength(2);
+});

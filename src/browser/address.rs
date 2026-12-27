@@ -1,15 +1,16 @@
 //! FORK(browser): a browser pane's whole address, painted by the window into
 //! the header bar's `nativeView("address", id)` slot (Linear CAM-2531).
 //!
-//! The text never goes through a mod: `AppWindow::fork_header_address` reads
-//! `Browsers::page_url`, asks [`painted_text`] what to show, and paints it
-//! after the bar's mod. A `herdr-app shot` is a window image any control
+//! `AppWindow::fork_header_address` reads `Browsers::page_url`, asks
+//! [`painted_text`] what to show, and paints it after the bar's mod. A mod gets
+//! the text in one case: the bar's own mod asks for it ([`for_bar`], `herdr`'s
+//! `browserAddress`) when the person opens the address box, to edit or copy it. A `herdr-app shot` is a window image any control
 //! client can ask for, so while one is taken [`painted_text`] gives the host
 //! only (`public_url`), and [`save_shot`] writes no file unless every address
 //! on screen was painted again under that rule.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 thread_local! {
     /// Set while a shot renders: addresses paint as scheme and host.
@@ -20,6 +21,63 @@ thread_local! {
     static SHOWN: RefCell<BTreeSet<String>> = RefCell::default();
     /// Browsers whose address was painted while [`FOR_SHOT`] was set.
     static FOR_SHOT_PAINTED: RefCell<BTreeSet<String>> = RefCell::default();
+    /// The url each browser's header last drew, if a box can hold it.
+    static IN_HEADER: RefCell<BTreeMap<String, String>> = RefCell::default();
+    /// Browsers whose address box may hold the whole address: the bar was given
+    /// it and the painted address isn't back yet.
+    static IN_BOX: RefCell<BTreeSet<String>> = RefCell::default();
+}
+
+/// The mod that draws the address box.
+const BAR_MOD: &str = "sheet-pane";
+
+/// The longest address the box gets, in bytes: a `data:` page's can be megabytes.
+const BOX_MAX: usize = 16 * 1024;
+
+/// `browser`'s header draws `url` this frame: what [`for_bar`] answers with.
+pub fn in_header(browser: &str, url: &str) {
+    IN_HEADER.with_borrow_mut(|m| {
+        if url.len() > BOX_MAX {
+            m.remove(browser);
+        } else if m.get(browser).is_none_or(|had| had != url) {
+            m.insert(browser.to_owned(), url.to_owned());
+        }
+    });
+}
+
+/// `browser` closed: nothing of its address stays here.
+pub fn forget(browser: &str) {
+    IN_HEADER.with_borrow_mut(|m| m.remove(browser));
+    IN_BOX.with_borrow_mut(|b| b.remove(browser));
+}
+
+/// `herdr`'s `browserAddress(browser)`: the whole address, as the header paints
+/// it, for the bar's mod to put in the box the person opened. None for any other
+/// mod, a browser no header shows, an address too long for a box, or one that is
+/// painted with escapes (Enter would open the escaped spelling); the bar then falls back to the host `browsers()` gives.
+pub fn for_bar(caller: &str, browser: &str) -> Option<String> {
+    if caller != BAR_MOD {
+        return None;
+    }
+    let text = IN_HEADER.with_borrow(|m| m.get(browser).map(|url| without_userinfo(url)))?;
+    if super::log_escaped(&text) != text {
+        return None;
+    }
+    IN_BOX.with_borrow_mut(|b| b.insert(browser.to_owned()));
+    Some(text)
+}
+
+/// The painted address is back in place of the box.
+pub fn box_closed(browser: &str) {
+    IN_BOX.with_borrow_mut(|b| b.remove(browser));
+}
+
+/// Whether a shot being taken must cover a header that has a box in place of its
+/// painted address: some box may show a whole address, which a shot never does.
+/// Not by browser: for a moment after a page switch the box still holds the last
+/// page's.
+pub fn cover_box() -> bool {
+    FOR_SHOT.get() && IN_BOX.with_borrow(|b| !b.is_empty())
 }
 
 /// What a page's address looks like in the header: the whole url, with
@@ -159,6 +217,8 @@ mod tests {
     use super::*;
 
     fn reset() {
+        IN_HEADER.with_borrow_mut(BTreeMap::clear);
+        IN_BOX.with_borrow_mut(BTreeSet::clear);
         PAINTING.with_borrow_mut(BTreeSet::clear);
         SHOWN.with_borrow_mut(BTreeSet::clear);
         FOR_SHOT_PAINTED.with_borrow_mut(BTreeSet::clear);
@@ -277,6 +337,40 @@ mod tests {
             }
             assert!(!label.trim_end_matches(']').contains("]:"), "{url} -> {label} carries a port");
         }
+    }
+
+    #[test]
+    fn the_box_gets_the_whole_address_and_no_other_mod_does() {
+        reset();
+        let url = "https://me:secret@site.test/settings/new?scopes=repo#top";
+        assert_eq!(for_bar("sheet-pane", "b1"), None, "no header shows it");
+        in_header("b1", url);
+        assert_eq!(for_bar("sheet-pane", "b1").as_deref(), Some("https://site.test/settings/new?scopes=repo#top"), "whole, without the password");
+        for other in ["frame-palette", "browser-prototype", "astrolabe-agents", ""] {
+            assert_eq!(for_bar(other, "b1"), None, "{other}");
+        }
+        // The page moved on: the next opening gets the new one.
+        in_header("b1", "https://site.test/next");
+        assert_eq!(for_bar("sheet-pane", "b1").as_deref(), Some("https://site.test/next"));
+        in_header("b1", &format!("data:text/html,{}", "x".repeat(BOX_MAX)));
+        assert_eq!(for_bar("sheet-pane", "b1"), None, "too long for a box");
+        in_header("b1", "https://site.test/\u{202e}x");
+        assert_eq!(for_bar("sheet-pane", "b1"), None, "painted with escapes");
+        forget("b1");
+        assert_eq!(for_bar("sheet-pane", "b1"), None);
+    }
+
+    #[test]
+    fn a_shot_covers_an_open_box() {
+        reset();
+        in_header("b1", "https://site.test/x?token=1");
+        for_bar("sheet-pane", "b1");
+        assert!(!cover_box(), "the person sees their own box");
+        let flag = ForShot::set();
+        assert!(cover_box());
+        box_closed("b1");
+        assert!(!cover_box(), "the painted address is back, as its host");
+        drop(flag);
     }
 
     /// T0 correction 3: every address on screen must repaint for the shot.
