@@ -7,7 +7,11 @@
 //! gives it back to what had it. `docs/fork/interactions.md` has the rules:
 //! open first, copy next, whatever ends something last.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     Action, AnyElement, App, FocusHandle, InteractiveElement as _, IntoElement as _, KeyDownEvent, ParentElement as _, Pixels, Point, SharedString,
@@ -101,30 +105,29 @@ thread_local! {
     static OFFERS: RefCell<Vec<Offer>> = const { RefCell::new(Vec::new()) };
 }
 
-/// A Return within this long of one that went somewhere belongs to it: pressed twice by accident, or
-/// held. X11 doesn't say a key is held, so this is longer than its first repeat takes (660 ms).
-const SAME_RETURN: std::time::Duration = std::time::Duration::from_millis(750);
+/// A Return this soon after one that went somewhere belongs to it: pressed twice by accident, or held.
+/// X11 doesn't say a key is held, so this is longer than its first repeat takes (660 ms).
+const SAME_RETURN: Duration = Duration::from_millis(750);
+/// And this soon after one that was left out: the next repeat of a held key, not someone pressing again.
+const NEXT_REPEAT: Duration = Duration::from_millis(150);
 
 thread_local! {
-    /// When Return last picked a menu's item or opened a row.
-    static RETURN_USED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    /// Set when Return picked a menu's item or opened a row: until when another one belongs to it.
+    static RETURN_USED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 pub fn return_used() {
-    RETURN_USED.set(Some(std::time::Instant::now()));
+    RETURN_USED.set(Some(Instant::now() + SAME_RETURN));
 }
 
 /// Whether this key is the Return that just brought the keyboard here, still down or doubled. A
 /// terminal must not get it: at a permission prompt it would say yes to something no one has read.
+/// With ⌃ too: ⌃Return opens a row's menu.
 pub fn return_spent(ev: &KeyDownEvent) -> bool {
-    if let Some(at) = RETURN_USED.get().filter(|_| ev.keystroke.key == "enter" && !ev.keystroke.modifiers.modified()) {
-        if at.elapsed() < SAME_RETURN {
-            return_used(); // the next repeat counts from this one
-            return true;
-        }
-        if ev.is_held {
-            return true;
-        }
+    let now = Instant::now();
+    if let Some(until) = RETURN_USED.get().filter(|until| ev.keystroke.key == "enter" && (ev.is_held || now < *until)) {
+        RETURN_USED.set(Some(until.max(now + NEXT_REPEAT)));
+        return true;
     }
     RETURN_USED.set(None);
     false
@@ -429,12 +432,12 @@ mod tests {
         assert!(!return_spent(&press("enter", false)));
         return_used();
         assert!(return_spent(&press("enter", true)) && return_spent(&press("enter", false)), "still down, or doubled");
-        RETURN_USED.set(std::time::Instant::now().checked_sub(SAME_RETURN));
-        assert!(return_spent(&press("enter", true)), "held for longer");
+        assert!(return_spent(&press("ctrl-enter", false)), "from ⌃Return");
+        RETURN_USED.set(Some(Instant::now()));
+        assert!(return_spent(&press("enter", true)) && return_spent(&press("enter", false)), "held for longer, on X11 too");
+        RETURN_USED.set(Some(Instant::now()));
         assert!(!return_spent(&press("enter", false)), "pressed anew");
         assert!(!return_spent(&press("enter", true)), "and that one repeats as ever");
-        return_used();
-        assert!(!return_spent(&press("shift-enter", false)), "another key");
         return_used();
         assert!(!return_spent(&press("a", false)) && !return_spent(&press("enter", false)), "typing went on");
     }

@@ -1182,7 +1182,7 @@ fn command(card: &Card) -> Option<String> {
         _ if card.kind == "terminal_approval" => card.detail.trim().to_owned(),
         _ => return None,
     };
-    let text = text.trim_end().to_owned();
+    let text = text.trim_end_matches('\n').to_owned();
     (!text.is_empty() && !text.chars().any(|c| !matches!(c, '\n' | '\t') && (c == '\r' || hidden(c)))).then_some(text)
 }
 
