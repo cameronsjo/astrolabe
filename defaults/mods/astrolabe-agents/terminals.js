@@ -20,9 +20,22 @@ const plain = (s, max = 80) => {
   return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("");
 };
 
-// A value that follows a name like these stays off the screen: a row is there for as long as its command
+// Values given with a name like these stay off the screen: a row is there for as long as its command
 // runs, also while the screen is shared.
-const SECRET = /((?:password|passwd|token|secret|api[-_]?key)["']?(?:\s*[=:]\s*|\s+)|authorization:\s*(?:bearer\s+|basic\s+)?)[^\s"']+/gi;
+const SECRET = /password|passwd|token|secret|(?:api|access|private)[-_]?key|authorization|cookie|credential/i;
+const HIDDEN = "•••";
+function hideSecrets(words) {
+  return words.map((w, i) => {
+    const before = words[i - 1] ?? "";
+    // `--token abc`, `-u me:pass`: the word after the flag.
+    if (before.startsWith("-") && !/[=:]/.test(before) && (SECRET.test(before) || (before === "-u" && w.includes(":")))) return HIDDEN;
+    const name = SECRET.exec(w);
+    const cut = name ? w.slice(name.index).search(/[=:]/) : -1;
+    // `API_KEY=abc`, `Authorization: Bearer abc`: the rest of the word.
+    if (cut >= 0) return `${w.slice(0, name.index + cut + 1)}${HIDDEN}`;
+    return w.replace(/(:\/\/)[^\s/@]+@/, `$1${HIDDEN}@`);
+  });
+}
 
 // Whether a shell waits for a command: its own process is in front, with flags alone (idle.js's rule in
 // astrolabe-tabs). With no word from the core on what is in front, a shell counts as waiting.
@@ -41,7 +54,7 @@ export function whatRuns(t) {
   let words = (Array.isArray(from) ? from : []).filter((x) => typeof x === "string" && x).slice(0, 16).map((x) => x.slice(0, 200));
   if (!words.length) return plain(t?.program?.name) || "Terminal";
   if (words.length > 1 && RUNNERS.test(baseName(words[0]).replace(/^-/, "")) && words[1].includes("/")) words = words.slice(1);
-  return plain(words.map((w, i) => ((i === 0 || /^(~|\.{0,2})\//.test(w)) && !/\s/.test(w) ? baseName(w).replace(/^-/, "") : w)).join(" ").replace(SECRET, "$1•••"));
+  return plain(hideSecrets(words).map((w, i) => ((i === 0 || /^(~|\.{0,2})\//.test(w)) && !/\s/.test(w) ? baseName(w).replace(/^-/, "") : w)).join(" "));
 }
 
 // A folder as a row shows it: "~/code/api", or "~/…/api" when it is deeper, since its end is what tells it apart.
@@ -76,18 +89,24 @@ export class Clocks {
   constructor(seen, started) {
     this.seen = Object.fromEntries(Object.entries(seen && typeof seen === "object" && !Array.isArray(seen) ? seen : {}).filter(([, c]) => c && typeof c === "object"));
     this.started = started;
-    this.machines = new Map(); // another machine -> when its first terminal was seen: it can connect late
+    this.machines = new Map(); // another machine -> when it came in (`sees`)
     this.words = new Map(); // address -> what its row says it runs, null at a prompt
   }
 
+  // Notes when each other machine's terminals come in: it can connect late, or again. `live`: every
+  // terminal by address. Called before the looks.
+  sees(live, now) {
+    const here = new Set();
+    for (const address of live.keys()) if (address.includes("/")) here.add(address.slice(0, address.lastIndexOf("/")));
+    for (const m of this.machines.keys()) if (!here.has(m)) this.machines.delete(m);
+    for (const m of here) if (!this.machines.has(m)) this.machines.set(m, now);
+  }
+
   // Since when a terminal first seen now has done what it does: now, or 0 (unknown) for one that was
-  // there when its machine's terminals first came in.
+  // there when its machine came in.
   first(address, now) {
-    const at = address.lastIndexOf("/");
-    if (at < 0) return now - this.started < START_MS ? 0 : now;
-    const machine = address.slice(0, at);
-    if (!this.machines.has(machine)) this.machines.set(machine, now);
-    return now - this.machines.get(machine) < START_MS ? 0 : now;
+    const came = address.includes("/") ? this.machines.get(address.slice(0, address.lastIndexOf("/"))) ?? now : this.started;
+    return now - came < START_MS ? 0 : now;
   }
 
   // Looks at one terminal: { runs, since, due }. `runs` is null at a prompt; `since` 0 when unknown;

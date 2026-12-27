@@ -580,6 +580,7 @@ export default class Agents extends View {
     const agentTabs = new Set([...list, ...crashed].map((a) => a.tab));
     const termTabs = terminalTabs(sp, ps, all, (tab) => agentTabs.has(tab));
     const termTabIds = new Set(termTabs.map((x) => x.tab.id));
+    this.clocks.sees(terminalOf, now);
     for (const x of termTabs) x.looks = x.terminals.map((y) => this.clocks.look(y.t, now));
     // Those have a row of their own, so none under the agent that opened them or among the strays, unless
     // it holds helpers that need a row to hang under.

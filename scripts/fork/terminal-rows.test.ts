@@ -34,7 +34,10 @@ test("terminal rows: a shell waiting reads as its folder, anything else as what 
     [["/usr/bin/python3.12", "./serve.py"], "serve.py"],
     [["-zsh"], "zsh"],
     [["curl", "https://example.com/a/b"], "curl https://example.com/a/b"],
-    [["curl", "-H", "Authorization: Bearer abc.def", "https://x.y"], "curl -H Authorization: Bearer ••• https://x.y"],
+    [["curl", "-H", "Authorization: Bearer abc.def", "https://x.y"], "curl -H Authorization:••• https://x.y"],
+    [["run", "AWS_SECRET_ACCESS_KEY=abc", "{\"password\":\"abc\"}", "--token", "abc def"], "run AWS_SECRET_ACCESS_KEY=••• {\"password\":••• --token •••"],
+    [["curl", "-u", "me:abc", "postgres://me:abc@db/x"], "curl -u ••• postgres://•••@db/x"],
+    [["npm", "run", "token", "build"], "npm run token build"],
     [["serve", "--token", "abc", "--api-key=def", "--port", "80"], "serve --token ••• --api-key=••• --port 80"],
     [["vim", "a\u202eb\nc"], "vim a b c"],
   ] as const) expect(whatRuns(running("t", [...argv]))).toBe(says);
@@ -86,8 +89,16 @@ test("terminal rows: a command too short to read never shows, and times survive 
   // Changed while the sidebar was away, or another shell at the same address: unknown again.
   expect(next.look(shell("new", { pid: 99, foreground: { pid: 99, argv: ["-zsh"] } }), 100_500).since).toBe(0);
   // Another machine can connect late: what it already ran has no known time either.
+  const vps = (...ids: string[]) => new Map(ids.map((id) => [`vps/${id}`, 1]));
+  next.sees(vps("t1"), 500_000);
   expect(next.look(shell("vps/t1"), 500_000).since).toBe(0);
+  next.sees(vps("t1", "t2"), 520_000);
   expect(next.look(shell("vps/t2"), 520_000).since).toBe(520_000);
+  // The same when it goes and comes back.
+  next.sees(new Map(), 521_000);
+  next.written(vps("t2"), 522_000);
+  next.sees(vps("t1", "t2"), 525_000);
+  expect([next.look(shell("vps/t1"), 525_000).since, next.look(shell("vps/t2"), 525_000).since]).toEqual([0, 520_000]);
   // A closed one goes: at once with no known time, else after 30 days.
   next.written(new Map([["vps/t2", 1]]), 530_000);
   expect(Object.keys(next.seen).sort()).toEqual(["t", "vps/t2"]);
