@@ -181,9 +181,11 @@ impl SessionView {
             }
         });
 
-        // Background 16 ms coalescing drain loop on GPUI foreground executor.
+        // Background 16 ms coalescing drain loop on GPUI foreground executor. Not in a test: the client's
+        // own thread would wake it at any moment, which GPUI's test scheduler panics on. Tests hand the
+        // view its events with `apply_client_batch`.
         let events_rx = client.events.clone();
-        let drain_task = cx.spawn_in(window, async move |weak, cx| {
+        let drain_task = if cfg!(test) { gpui::Task::ready(()) } else { cx.spawn_in(window, async move |weak, cx| {
             while let Ok(first) = events_rx.recv().await {
                 let mut batch = vec![first];
                 // Coalesce bursts arriving within a single 16 ms frame budget.
@@ -201,7 +203,7 @@ impl SessionView {
                     break;
                 }
             }
-        });
+        }) };
 
         Self {
             store,
