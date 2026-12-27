@@ -103,8 +103,10 @@ export function place(groups, width, height) {
       const stars = g.stars.map((s, i) => ({ row: s, x: at[i][0], y: at[i][1], name: null }));
       const lines = form.lines.map(([a, b]) => [...at[a], ...at[b]]);
       const taken = stars.map((s) => ({ x: s.x - 14, y: s.y - 14, w: 28, h: 28 }));
+      // A name may reach the sky's own edge, but not into the next column.
+      const low = c === 0 ? 0 : from, high = c === columns - 1 ? width : from + cell;
       for (const s of stars) {
-        if (!s.row.needs || s.x - NAME_W / 2 < from || s.x + NAME_W / 2 > from + cell) continue;
+        if (!s.row.needs || s.x - NAME_W / 2 < low || s.x + NAME_W / 2 > high) continue;
         // Under its star, or over it when a line runs through the words there and not above.
         const spots = [s.y + 20, s.y - 38].map((top) => ({ x: s.x - NAME_W / 2, y: top, w: NAME_W, h: 18 })).filter((box) => !taken.some((o) => over(box, o)));
         const box = spots.find((o) => !lines.some((l) => crosses(l, o))) ?? spots[0];

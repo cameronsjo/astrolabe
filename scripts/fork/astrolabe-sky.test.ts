@@ -77,6 +77,8 @@ test("sky: a name shows for a star that needs you, unless it would lie on anothe
   // A line down from the star would run through the words, so they go over it.
   const down = D.place([{ id: 1, rows: [star("a", "blocked"), ...["b", "c", "d", "e"].map((k) => star(k))] }], 540, 600)[0].stars[0];
   expect(down.name).toBeLessThan(down.y);
+  // In the narrowest sky the two ends of a shape still have theirs.
+  expect(D.place([{ id: 1, rows: many(2, "blocked") }], 340, 600)[0].stars.every((s: any) => s.name !== null)).toBe(true);
   const crowd = D.place([{ id: 1, rows: many(12, "blocked") }], 540, 460)[0].stars.filter((s: any) => s.name !== null);
   expect(crowd.length).toBeGreaterThan(0);
   crowd.forEach((a: any, i: number) => crowd.slice(i + 1).forEach((b: any) => expect(Math.abs(a.x - b.x) >= D.NAME_W || Math.abs(a.name - b.name) >= 18).toBe(true)));
