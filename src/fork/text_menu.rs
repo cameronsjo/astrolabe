@@ -29,6 +29,8 @@ pub type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 #[derive(Clone)]
 pub enum Entry {
     Item(Item),
+    /// A quiet line of text: where a link goes.
+    Note(SharedString),
     Line,
 }
 
@@ -92,18 +94,32 @@ thread_local! {
     static OFFERS: RefCell<Vec<Offer>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Adds items to the menu the right press being dispatched opens. Call it from a
-/// `MouseButton::Right` listener: the window's root reads it last, once.
-pub fn offer(offers: impl IntoIterator<Item = Offer>) {
+/// Adds items to the menu this right press opens. Call it from a `MouseButton::Right`
+/// listener. A press on text opens the text's menu with them; one beside it, theirs alone.
+pub fn offer(offers: impl IntoIterator<Item = Offer>, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
     OFFERS.with_borrow_mut(|held| held.extend(offers));
+    // The text heard the press first, so its menu has taken the offers by now.
+    window.defer(cx, move |window, cx| open(offered(take_offers(), None), at, window, cx));
 }
 
 pub fn take_offers() -> Vec<Offer> {
     OFFERS.take()
 }
 
-/// Every text box in the app gets this menu, a mod's as well as our own.
+/// The menu's entries for `offers`; `words` is what was selected before the press.
+pub fn offered(offers: Vec<Offer>, words: Option<String>) -> Vec<Entry> {
+    offers
+        .into_iter()
+        .map(|offer| {
+            let words = words.clone();
+            Item::new(offer.label, move |window, cx| (offer.run)(words.clone(), window, cx)).into()
+        })
+        .collect()
+}
+
+/// Every text box and every text you can select gets this menu, a mod's as well as our own.
 pub fn init(cx: &mut App) {
+    gpui_base::context_press::set_text_menu(Rc::new(crate::window::text_pressed), cx);
     gpui_base::context_press::set_input_menu(
         Rc::new(|own, can, at, window, cx| open(input_entries(own, can), at, window, cx)),
         cx,
@@ -190,8 +206,38 @@ fn step(entries: &[Entry], on: Option<usize>, down: bool) -> Option<usize> {
         .or(on)
 }
 
+/// The item whose key is the platform's edit key and `letter` (⌘V is `v`).
+fn item_for(letter: &str) -> Option<usize> {
+    let keys = format!("{}-{letter}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" });
+    OPEN.with_borrow(|open| open.as_ref()?.entries.iter().position(|e| matches!(e, Entry::Item(item) if item.keys == keys)))
+}
+
+/// An edit key pressed while the menu is open does what its item does. With no such
+/// item it does nothing: it must not reach a terminal behind the menu.
+fn edit(letter: &str, window: &mut Window, cx: &mut App) {
+    if let Some(ix) = item_for(letter) {
+        choose(ix, window, cx);
+    }
+    cx.stop_propagation();
+}
+
+/// The letter of an edit command, whichever way it was pressed.
+fn edit_letter(id: &str) -> Option<&'static str> {
+    match id {
+        "terminal.copy" => Some("c"),
+        "terminal.paste" => Some("v"),
+        "terminal.select_all" => Some("a"),
+        _ => None,
+    }
+}
+
 fn key(ev: &KeyDownEvent, window: &mut Window, cx: &mut App) {
-    match ev.keystroke.key.as_str() {
+    let letter = ev.keystroke.key.as_str();
+    let platform = if cfg!(target_os = "macos") { gpui::Modifiers::command() } else { gpui::Modifiers::control() };
+    if ev.keystroke.modifiers == platform && item_for(letter).is_some() {
+        return edit(letter, window, cx);
+    }
+    match letter {
         "escape" => close(window, cx),
         "enter" => {
             if let Some(on) = OPEN.with_borrow(|open| open.as_ref().and_then(|m| m.on)) {
@@ -222,6 +268,21 @@ pub fn layer(window: &mut Window) -> Option<AnyElement> {
         .track_focus(&focus)
         .key_context("TextMenu")
         .on_key_down(key)
+        // The keymap and the Mac's Edit menu send commands, which come before a key does.
+        .on_action(|a: &herdr_shell::action::ShellAction, window, cx| match edit_letter(a.id()) {
+            Some(letter) => edit(letter, window, cx),
+            // Any other command closes the menu and runs where the keyboard was.
+            None => {
+                close(window, cx);
+                cx.propagate();
+            }
+        })
+        .on_action(|_: &crate::keys::CommandBinding, window, cx| {
+            close(window, cx);
+            cx.propagate();
+        })
+        .on_action(|_: &Undo, window, cx| edit("z", window, cx))
+        .on_action(|_: &Cut, window, cx| edit("x", window, cx))
         .occlude()
         .keep_text_selection("text-menu-panel-keep")
         .w(z(210.))
@@ -253,8 +314,10 @@ pub fn layer(window: &mut Window) -> Option<AnyElement> {
 }
 
 fn row(ix: usize, entry: Entry, on: bool) -> AnyElement {
-    let Entry::Item(item) = entry else {
-        return div().mx(z(8.)).my(z(4.)).h(px(1.)).flex_none().bg(color("border")).into_any_element();
+    let item = match entry {
+        Entry::Item(item) => item,
+        Entry::Note(text) => return div().px(z(8.)).py(z(4.)).flex_none().truncate().text_color(color("dim")).child(text).into_any_element(),
+        Entry::Line => return div().mx(z(8.)).my(z(4.)).h(px(1.)).flex_none().bg(color("border")).into_any_element(),
     };
     let enabled = item.enabled;
     div()
@@ -287,7 +350,7 @@ mod tests {
     use gpui::{AppContext as _, Focusable as _};
 
     fn labels(entries: &[Entry]) -> Vec<String> {
-        entries.iter().map(|e| match e { Entry::Item(i) => format!("{}{}", i.label, if i.enabled { "" } else { " (off)" }), Entry::Line => "-".into() }).collect()
+        entries.iter().map(|e| match e { Entry::Item(i) => format!("{}{}", i.label, if i.enabled { "" } else { " (off)" }), Entry::Note(t) => t.to_string(), Entry::Line => "-".into() }).collect()
     }
 
     #[test]
@@ -329,20 +392,6 @@ mod tests {
                 .size_full()
                 .relative()
                 .child(gpui_base::TextSelectionLayer)
-                .on_mouse_down(gpui::MouseButton::Right, |ev, window, cx| {
-                    let Some(press) = gpui_base::context_press::take_text_press(cx) else { return };
-                    let copy = Item::new("Copy", |window, cx| {
-                        let text = gpui_base::TextSelection::selected_text(window, cx);
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                    });
-                    let (all, md) = (press.clone(), press);
-                    let all = Item::new("All", move |window, cx| all.select_all(window, cx));
-                    let md = Item::new("Markdown", move |window, cx| {
-                        let text = md.markdown(window, cx).unwrap_or_default();
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                    });
-                    open(vec![copy.into(), all.into(), md.into()], ev.position, window, cx);
-                })
                 .child(div().h(px(30.)).w(px(300.)).child(gpui_base::input::Input::new(&self.input)))
                 .child(
                     div().h(px(100.)).w(px(300.)).debug_selector(|| "words".into()).child(
@@ -357,6 +406,22 @@ mod tests {
         cx.update(|cx| {
             gpui_base::init(cx);
             init(cx);
+            gpui_base::context_press::set_text_menu(
+                Rc::new(|press, at, window, cx| {
+                    let copy = Item::new("Copy", |window, cx| {
+                        let text = gpui_base::TextSelection::selected_text(window, cx);
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    });
+                    let (all, md) = (press.clone(), press);
+                    let all = Item::new("All", move |window, cx| all.select_all(window, cx));
+                    let md = Item::new("Markdown", move |window, cx| {
+                        let text = md.markdown(window, cx).unwrap_or_default();
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    });
+                    open(vec![copy.into(), all.into(), md.into()], at, window, cx);
+                }),
+                cx,
+            );
         });
         let (page, cx) = cx.add_window_view(|window, cx| Page {
             input: cx.new(|cx| gpui_base::input::InputState::new(window, cx).default_value("field words")),
@@ -405,6 +470,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_edit_key_works_the_open_menu_and_goes_no_further(cx: &mut gpui::TestAppContext) {
+        let (page, cx) = page(cx);
+        let at = gpui::point(px(12.), px(10.));
+        let send = |id: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.dispatch_action(Box::new(herdr_shell::action::ShellAction::new(id)), cx));
+            cx.run_until_parked();
+        };
+        let open = |cx: &mut gpui::VisualTestContext| cx.update(|window, _| open_in(window.window_handle().window_id()));
+        right_click(at, cx);
+        send("terminal.select_all", cx);
+        right_click(at, cx);
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-x" } else { "ctrl-x" });
+        cx.run_until_parked();
+        assert_eq!(copied(cx), "field words");
+        right_click(at, cx);
+        send("terminal.paste", cx);
+        assert!(!open(cx));
+        page.read_with(cx, |page, cx| assert_eq!(page.input.read(cx).value().as_str(), "field words"));
+        // This menu has no Paste: the key does nothing, and the menu stays.
+        right_click(cx.debug_bounds("words").unwrap().origin + gpui::point(px(60.), px(8.)), cx);
+        send("terminal.paste", cx);
+        assert!(open(cx));
+        send("tab.new", cx);
+        assert!(!open(cx), "any other command closes it");
+    }
+
+    #[gpui::test]
     fn a_right_press_takes_the_word_and_keeps_a_selection(cx: &mut gpui::TestAppContext) {
         let (_, cx) = page(cx);
         let words = cx.debug_bounds("words").unwrap();
@@ -420,6 +512,10 @@ mod tests {
         right_click(at, cx);
         pick("text-menu-Markdown", cx);
         assert_eq!(copied(cx), "alpha **beta** gamma");
+        // Beside the words, the selection stays and the menu acts on it.
+        right_click(words.origin + gpui::point(px(290.), px(8.)), cx);
+        pick("text-menu-Copy", cx);
+        assert_eq!(copied(cx).trim(), "alpha beta gamma");
         // Escape and a click outside both close it, and neither runs anything.
         right_click(at, cx);
         cx.simulate_keystrokes("escape");

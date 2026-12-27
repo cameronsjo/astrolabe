@@ -42,7 +42,7 @@ impl SessionView {
             .group(group)
             .when_some(copy_block, |el, block_index| {
                 let this = cx.weak_entity();
-                el.on_mouse_down(MouseButton::Right, move |_, _, _| text_menu::offer(message_offers(&this, block_id, block_index)))
+                el.on_mouse_down(MouseButton::Right, move |ev, window, cx| text_menu::offer(message_offers(&this, block_id, block_index), ev.position, window, cx))
             })
             .child(row)
             .into_any_element()

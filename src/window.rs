@@ -20,6 +20,7 @@ pub(crate) mod fork_session; // FORK(astrolabe-session): flipping a pane between
 mod fork_home; // FORK(astrolabe-home): ⌘W closes Home, not the tab behind it
 mod fork_stop; // FORK(astrolabe-actions): ⌘. stops the focused pane's work
 mod fork_text_menu; // FORK(text-menu): the right-click menu over text you can read
+pub(crate) use fork_text_menu::text_pressed; // FORK(text-menu)
 mod fork_spaces; // FORK(spaces): moving a tab to another space, merging spaces
 mod fork_toasts; // FORK(toasts): where the toast stack hangs
 mod fork_update_line; // FORK(update-line): "Updated to" in the layout's sidebar
@@ -6940,7 +6941,6 @@ impl Render for AppWindow {
                 }
             }))
             .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| this.pointer = ev.position))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::fork_text_press)) // FORK(text-menu)
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
                 if this.drag.is_none() {

@@ -1,19 +1,34 @@
-//! FORK(text-menu): the right-click menu over text you can read but not edit. The
-//! window's root hears a right press last, so by then the text view under it has
-//! selected the word (`gpui_base::context_press`), and a Chat message or a mod's
-//! pane has said what it adds. Text boxes open theirs in `fork::text_menu`.
+//! FORK(text-menu): the right-click menu over text you can read but not edit. By the
+//! time it opens, the text view has selected the word pressed
+//! (`gpui_base::context_press`), and a Chat message or a mod's pane has said what it
+//! adds. Text boxes open theirs in `fork::text_menu`.
 
 use std::rc::Rc;
 
-use gpui_base::{TextSelection, context_press::PressedLink};
+use gpui_base::{TextSelection, context_press::{PressedLink, TextPress}};
 
 use super::*;
-use crate::fork::text_menu::{self, Entry, Item, Offer};
+use crate::fork::text_menu::{self, Entry, Item, Offer, offered};
 
-/// How much of a link's scheme and host decides "a web page".
-fn is_web(url: &str) -> bool {
-    let url = url.to_ascii_lowercase();
-    url.starts_with("https://") || url.starts_with("http://")
+/// The host a web link goes to, or `None` for anything a person couldn't check by it:
+/// another scheme, a sign-in part (`https://bank.com@evil.com`), a blank, or a host
+/// that isn't plain ASCII.
+fn web_host(url: &str) -> Option<&str> {
+    let (scheme, rest) = url.split_once("://")?;
+    let web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+    let host = rest.split(['/', '\\', '?', '#']).next()?;
+    let plain = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'));
+    (web && plain && !url.contains(|c: char| c.is_whitespace() || c.is_control())).then_some(host)
+}
+
+/// The most of a host the menu fits; a longer one keeps its end, which says whose it is.
+const HOST_SHOWN: usize = 26;
+
+fn shown_host(host: &str) -> String {
+    match host.len().checked_sub(HOST_SHOWN) {
+        Some(cut) if cut > 0 => format!("…{}", &host[cut..]),
+        _ => host.to_owned(),
+    }
 }
 
 fn copy_text(text: String, cx: &mut App) {
@@ -23,26 +38,21 @@ fn copy_text(text: String, cx: &mut App) {
 }
 
 impl AppWindow {
-    pub(super) fn fork_text_press(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let press = gpui_base::context_press::take_text_press(cx);
+    fn fork_text_menu(&self, press: TextPress, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Entry> {
         let mut offers = text_menu::take_offers();
-        let Some(press) = press else {
-            // Not on text: only a view that adds something of its own has a menu here.
-            if !offers.is_empty() {
-                text_menu::open(offered(offers, None), ev.position, window, cx);
-            }
-            return;
-        };
-        offers.extend(self.pane_offers(ev.position));
+        offers.extend(self.pane_offers(at));
         let mut entries = Vec::new();
         if let Some(link) = press.link.clone() {
-            entries.extend(self.link_entries(link, ev.position, cx));
+            entries.extend(self.link_entries(link, at, cx));
             entries.push(Entry::Line);
         }
         let words = press.kept.then(|| TextSelection::selected_text(window, cx).trim().to_owned()).filter(|w| !w.is_empty());
         let label = if offers.is_empty() { "Copy" } else { "Copy selection" };
         entries.push(
-            Item::new(label, |window, cx| copy_text(TextSelection::selected_text(window, cx).trim().to_owned(), cx)).keys("cmd-c", "ctrl-c").into(),
+            Item::new(label, |window, cx| copy_text(TextSelection::selected_text(window, cx).trim().to_owned(), cx))
+                .keys("cmd-c", "ctrl-c")
+                .enabled(!press.kept || words.is_some())
+                .into(),
         );
         // Asked now for whole selections; a word just selected has no range until it is drawn.
         if if press.kept { press.markdown(window, cx).is_some() } else { press.is_markdown(cx) } {
@@ -58,15 +68,17 @@ impl AppWindow {
         entries.extend(offered(offers, words));
         entries.push(Entry::Line);
         entries.push(Item::new("Select all", move |window, cx| press.select_all(window, cx)).keys("cmd-a", "ctrl-a").into());
-        text_menu::open(entries, ev.position, window, cx);
+        entries
     }
 
-    /// A link's own items: a web page opens beside or in the person's browser,
-    /// anything else (another doc, a heading) as a click on it does.
+    /// A link's own items: a web page opens beside or in the person's browser, under the
+    /// host it goes to, since the link's words are the writer's. Anything else (another
+    /// doc, a heading, an address that hides its host) opens as a click on it does.
     fn link_entries(&self, link: PressedLink, at: Point<Pixels>, cx: &mut Context<Self>) -> Vec<Entry> {
         let url = link.url.clone();
         let mut out: Vec<Entry> = Vec::new();
-        if is_web(&url) {
+        if let Some(host) = web_host(&url) {
+            out.push(Entry::Note(shown_host(host).into()));
             if crate::browser::AVAILABLE {
                 let (this, url) = (cx.weak_entity(), url.clone());
                 out.push(
@@ -90,13 +102,14 @@ impl AppWindow {
     /// command goes to that one pane, as `nextCommand()`.
     fn pane_offers(&self, at: Point<Pixels>) -> Vec<Offer> {
         let bounds = self.bounds.borrow();
-        if self.overlays.iter().any(|o| bounds.get(&o.slot).is_some_and(|b| b.contains(&at))) {
-            return Vec::new();
-        }
-        let Some((slot, inst)) = self.visible().1.into_iter().find(|(slot, _)| bounds.get(slot).is_some_and(|b| b.contains(&at))) else {
+        let under = |slot: &String| bounds.get(slot).is_some_and(|b| b.contains(&at));
+        let over = self.overlays.iter().rev().map(|o| &o.slot).find(|slot| under(slot)).cloned();
+        let Some(slot) = over.or_else(|| self.visible().1.into_iter().map(|(slot, _)| slot).find(under)) else {
             return Vec::new();
         };
-        let (Some(copy), Some(found)) = (self.copies.get(&slot), self.view_mod(&inst.name)) else { return Vec::new() };
+        let Some((copy, found)) = self.copies.get(&slot).and_then(|copy| Some((copy, self.view_mod(&copy.inst.name)?))) else {
+            return Vec::new();
+        };
         let id = copy.id;
         text_items(&std::fs::read_to_string(found.dir.join("mod.json")).unwrap_or_default())
             .into_iter()
@@ -105,14 +118,11 @@ impl AppWindow {
     }
 }
 
-fn offered(offers: Vec<Offer>, words: Option<String>) -> Vec<Entry> {
-    offers
-        .into_iter()
-        .map(|offer| {
-            let words = words.clone();
-            Item::new(offer.label, move |window, cx| (offer.run)(words.clone(), window, cx)).into()
-        })
-        .collect()
+/// Opens the menu for a press on text, in whichever of the app's windows it was.
+pub(crate) fn text_pressed(press: TextPress, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let Some(this) = window.root::<AppWindow>().flatten() else { return };
+    let entries = this.update(cx, |this, cx| this.fork_text_menu(press, at, window, cx));
+    text_menu::open(entries, at, window, cx);
 }
 
 /// The `(label, command)` pairs of a manifest's `text_menu`; anything else in it is skipped.
@@ -132,7 +142,7 @@ fn text_items(manifest: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's `test` attribute would replace the standard one.
-    use super::{is_web, text_items};
+    use super::{shown_host, text_items, web_host};
 
     #[test]
     fn a_manifest_names_its_text_items() {
@@ -142,9 +152,14 @@ mod tests {
     }
 
     #[test]
-    fn only_a_web_address_opens_beside() {
-        assert!(is_web("HTTPS://example.org"));
-        assert!(!is_web("notes/plan.md") && !is_web("javascript:alert(1)") && !is_web("file:///etc/passwd"));
+    fn a_web_link_shows_the_host_it_goes_to() {
+        assert_eq!(web_host("HTTPS://example.org:8080/a?b"), Some("example.org:8080"));
+        assert_eq!(web_host("https://evil.com\\@example.org"), Some("evil.com"));
+        for no in ["notes/plan.md", "javascript:alert(1)", "file:///etc/passwd", "https://", "https://bank.com@evil.com/", "https://a.com/x y", "https://\u{430}pple.com"] {
+            assert_eq!(web_host(no), None, "{no}");
+        }
+        assert_eq!(shown_host("example.org"), "example.org");
+        assert_eq!(shown_host("www.a-bank-you-trust.com.evil.example"), format!("…{}", &"www.a-bank-you-trust.com.evil.example"[11..]));
     }
 
     #[test]
@@ -162,11 +177,12 @@ import { TextView } from "gpui-base";
 import { nextCommand, setShared } from "herdr";
 export default class Probe extends View {
   init(_, cx) { cx.spawn(async () => { for (;;) setShared("probe.heard", String(await nextCommand())); }); }
-  render() { return div().size_full().p(20).child(TextView.markdown("t", "[linked](https://example.org/a) words").selectable(true)); }
+  render() { return div().size_full().occlude().p(20).child(TextView.markdown("t", "[linked](https://example.org/a) words").selectable(true)); }
 }
 "#;
+        // `occlude`: an overlay hides presses from the window's root, and its text has a menu all the same.
         let layout = serde_json::json!({ "id": "work", "type": "block", "content": { "mod": "probe" } });
-        let (_, cx) = crate::window::tests::open_window(cx, "probe", probe, layout);
+        let (view, cx) = crate::window::tests::open_window(cx, "probe", probe, layout);
         std::fs::write(crate::mods::app_dir().join("mods/probe/mod.json"), r#"{"text_menu":[{"label":"Add a comment","command":"comment"}]}"#).unwrap();
         let settle = |cx: &mut gpui::VisualTestContext| {
             for _ in 0..3 {
@@ -179,7 +195,9 @@ export default class Probe extends View {
             }
         };
         let right_click = |cx: &mut gpui::VisualTestContext| {
-            let at = gpui::point(gpui::px(35.), gpui::px(30.));
+            // From the pane's own corner: Windows draws a title row above it.
+            let pane = view.read_with(cx, |this, _| this.bounds.borrow()["work"].origin);
+            let at = pane + gpui::point(gpui::px(30.), gpui::px(28.));
             cx.simulate_mouse_move(at, None, Default::default());
             cx.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
             cx.simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());

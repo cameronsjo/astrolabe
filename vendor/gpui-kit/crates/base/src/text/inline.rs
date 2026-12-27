@@ -1421,7 +1421,8 @@ impl Element for Inline {
                 let link_click_handler = self.link_click_handler.clone();
                 move |event: &MouseDownEvent, phase, window, cx| {
                     // FORK(text-menu): a right press selects the word under it, for the host's menu.
-                    let right = event.button == MouseButton::Right;
+                    let right = event.button == MouseButton::Right
+                        && crate::context_press::has_text_menu(cx);
                     if !phase.bubble()
                         || !hitbox.is_hovered(window)
                         || (event.button != MouseButton::Left && !right)
@@ -1429,22 +1430,38 @@ impl Element for Inline {
                         return;
                     }
                     if right {
-                        let kept = text_view_state
+                        let at = text_layout.index_for_position(event.position).ok();
+                        let selected = text_view_state
                             .as_ref()
                             .is_some_and(|view| view.read(cx).is_all_selected())
-                            || text_layout.index_for_position(event.position).is_ok_and(|at| {
+                            || at.is_some_and(|at| {
                                 inline_state.lock().is_ok_and(|state| {
-                                    state.selection.as_ref().is_some_and(|s| (s.start..s.end).contains(&at))
+                                    state
+                                        .selection
+                                        .as_ref()
+                                        .is_some_and(|s| (s.start..s.end).contains(&at))
                                 })
                             });
+                        let kept = selected
+                            || at.is_none()
+                            || selection_for_multi_click(
+                                &text,
+                                &text_layout,
+                                hitbox.bounds,
+                                event.position,
+                                TextViewMultiClickKind::Word,
+                            )
+                            .is_none();
                         let link = Self::link_for_position(&text_layout, &links, event.position)
                             .map(|link| crate::context_press::PressedLink {
                                 url: link.url,
                                 handler: link_click_handler.clone(),
                             });
                         let view = text_view_state.as_ref().map(|view| view.downgrade());
-                        crate::context_press::record_text_press(
+                        crate::context_press::text_pressed(
                             crate::context_press::TextPress { view, link, kept },
+                            event.position,
+                            window,
                             cx,
                         );
                         if kept {

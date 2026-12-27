@@ -1,8 +1,8 @@
 //! FORK(text-menu): what a host needs to draw its own right-click menu over text.
 //!
 //! An input with no menu handler of its own uses the host's ([`set_input_menu`]).
-//! Read-only text records what a right press landed on, and selects the word there,
-//! before the press reaches the host's root element ([`take_text_press`]).
+//! Read-only text selects the word under a right press, then hands the host what was
+//! pressed ([`set_text_menu`]). Without a host menu a right press does what it did.
 
 use std::{rc::Rc, sync::Arc};
 
@@ -66,7 +66,8 @@ impl PressedLink {
 pub struct TextPress {
     pub(crate) view: Option<WeakEntity<TextViewState>>,
     pub link: Option<PressedLink>,
-    /// The press was on text already selected. Otherwise it selected the word there.
+    /// The press left the selection as it was: it landed on it, or on no word.
+    /// Otherwise it selected the word there.
     pub kept: bool,
 }
 
@@ -97,16 +98,30 @@ impl TextPress {
     }
 }
 
-struct LastTextPress(TextPress);
-impl Global for LastTextPress {}
+/// Draws the menu of a pressed text view.
+pub type TextMenu = Rc<dyn Fn(TextPress, Point<Pixels>, &mut Window, &mut App)>;
 
-pub(crate) fn record_text_press(press: TextPress, cx: &mut App) {
-    cx.set_global(LastTextPress(press));
+struct HostTextMenu(TextMenu);
+impl Global for HostTextMenu {}
+
+/// Draws the right-click menu of every selectable text view.
+pub fn set_text_menu(menu: TextMenu, cx: &mut App) {
+    cx.set_global(HostTextMenu(menu));
 }
 
-/// The text view under the right press being dispatched, once. The host's root
-/// calls it for every right press, so one press never answers for the next.
-pub fn take_text_press(cx: &mut App) -> Option<TextPress> {
-    cx.has_global::<LastTextPress>()
-        .then(|| cx.remove_global::<LastTextPress>().0)
+pub(crate) fn has_text_menu(cx: &App) -> bool {
+    cx.has_global::<HostTextMenu>()
+}
+
+/// Runs the host's menu once every listener has had the press. Deferred, not left for
+/// the host's root to collect: an overlay hides the press from the root.
+pub(crate) fn text_pressed(
+    press: TextPress,
+    position: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(menu) = cx.try_global::<HostTextMenu>().map(|host| host.0.clone()) {
+        window.defer(cx, move |window, cx| menu(press, position, window, cx));
+    }
 }
