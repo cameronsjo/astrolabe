@@ -12,6 +12,7 @@ const KEY = "files.places";
 const PLACES = 40, FOLDERS = 100; // folders kept, and open ones in each
 const LOOK = 500; // how often what is on screen is looked at; it is written once it has stood still for one more look
 const SETTLES = 1000; // how long after a file is drawn again its scroll is not yet its own
+const TRIES = 20; // a quarter of an hour, then not until the folder is opened again
 const AGAIN = 5000; // a file that could not be read (a machine not reached yet) is tried again, each time after twice as long
 const FULL = 500; // main.js lists no more of a folder
 const ROW = 28, PAD = 8; // fileslook.js's rows, in the pixels a scroll handle counts in
@@ -84,12 +85,16 @@ export function remember(view, cx) {
     if (!place) return undefined;
     const mine = back = { file: place.file, top: place.top, row: place.row, tree: true };
     if (place.file) cx.spawn(async (cx) => {
-      for (let wait = AGAIN; back === mine && !view.file; wait = Math.min(wait * 2, 60_000)) {
+      for (let wait = AGAIN, tries = 1; back === mine && mine.file && !view.file; wait = Math.min(wait * 2, 60_000), tries++) {
         let text;
         try { text = await readTextFile(under(root, place.file), { on: on ?? null }); }
-        catch { await cx.sleep(wait); continue; }
+        catch {
+          if (tries === TRIES) return; // it may never be: it stays kept
+          await cx.sleep(wait);
+          continue;
+        }
         if (back !== mine) return; // gone on to another folder
-        if (text === null || view.file) break; // it is gone, or the person opened another
+        if (text === null || view.file || !mine.file) break; // it is gone, or the person opened another
         view.show(place.file, cx);
         view.reopened = { file: place.file, top: place.top }; // until goBack has drawn it there: in a tab behind, that is later
       }
@@ -131,6 +136,7 @@ export function remember(view, cx) {
   // In every render: scrolls to where it was, once what it scrolls is there.
   view.goBack = (cx) => {
     const was = view.reopened, code = view.code;
+    if (view.file && back) back.file = null; // the person opened one, or it is back
     if (was && was.file !== view.file) view.reopened = null;
     else if (was && !was.went && (code || view.markdown != null)) {
       was.went = true;

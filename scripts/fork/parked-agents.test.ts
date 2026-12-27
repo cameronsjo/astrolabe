@@ -323,7 +323,14 @@ test("parked agents: several end with one notice and one Undo, and the ones that
   await Bun.sleep(0);
   expect(w.notes.map((n: any) => n.title)).toEqual(["Kept 1 waiting for you", "Ended Fix login"]);
   two.status = "blocked"; wake(); await both;
-  expect([w.runs, w.store[ENDED], w.store["parked-end.ending"]]).toEqual([[], [], {}]);
+  expect([w.runs, w.store[ENDED], w.store["parked-end.ending"], w.notes.at(-1).title]).toEqual([[], [], {}, "Kept Fix login: it is waiting for you"]);
+  // The last one left of several is still one of them, and a helper that waits would end with it.
+  two.status = "idle"; w.notes.length = 0;
+  const last = v.endNow(["t2"], cx, true);
+  await Bun.sleep(0);
+  w.all = [two, { address: "h1", parent: "t2", status: "blocked" }]; wake(); await last;
+  expect([w.runs, w.notes.length]).toEqual([[], 2]);
+  await v.endNow(["t2"], cx, true); expect([w.notes.at(-1).title, w.store[ENDED]]).toEqual(["Kept 1 waiting for you", []]);
   // Forgotten together, and back together.
   w.store[ENDED] = [S, other].map((session) => ({ ...comeback(agent()).record, session, at: 7 }));
   v.forget([S, other]);

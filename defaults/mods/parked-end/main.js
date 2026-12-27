@@ -46,7 +46,7 @@
 
 import { View, div } from "gpui-kit";
 import { terminals, panes, focused, layoutOptions, run, notify, shared, setShared, checking, exec, nextCommand, spaces } from "herdr";
-import { CANT, ENDED, ENDING, LOOK, PS, UNDO_MS, add, bringBack, comeback, commandOf, forget, holds, inMode, prune, resting } from "./agents.js";
+import { CANT, ENDED, ENDING, LOOK, PS, UNDO_MS, add, bringBack, comeback, commandOf, forget, holds, inMode, prune, resting, waiting } from "./agents.js";
 
 const KEY = "parked-end.since";
 const EVERY = 60_000;
@@ -159,6 +159,7 @@ export default class ParkedEnd extends View {
       for (;;) {
         const c = commandOf(await nextCommand());
         if (c?.action === "end") cx.spawn((cx) => this.endNow(c.ids, cx));
+        if (c?.action === "endpicked") cx.spawn((cx) => this.endNow(c.ids, cx, true));
         if (c?.action === "undo") for (const terminal of c.ids) this.undo(terminal);
         if (c?.action === "restore") cx.spawn((cx) => this.restore(c.session, cx));
         if (c?.action === "forget") this.forget(c.ids);
@@ -292,9 +293,9 @@ export default class ParkedEnd extends View {
     return { name, session, hours: limit / HOUR };
   }
 
-  // One terminal, or several: then one notice says so, and one more how many it had to leave.
-  async endNow(terminals, cx) {
-    const ids = [terminals].flat(), begun = await Promise.all(ids.map((id) => this.begin(id, ids.length > 1)));
+  // One terminal, or several (`picked`: they were, whatever is left of them): then one notice says so, and one more how many it had to leave.
+  async endNow(terminals, cx, picked = false) {
+    const ids = [terminals].flat(), begun = await Promise.all(ids.map((id) => this.begin(id, picked || ids.length > 1)));
     const going = begun.filter((b) => b?.end), stay = begun.filter((b) => b?.stays).length, asks = begun.filter((b) => b?.asks).length;
     if (asks) notify({ title: `Kept ${asks} waiting for you`, level: "info" });
     if (stay) notify({ title: `Kept ${stay} that couldn't be brought back`, body: "To end one of them anyway, end it by itself.", level: "warning" });
@@ -319,7 +320,7 @@ export default class ParkedEnd extends View {
       else if (look.stdout.split("\n").includes("config")) r.why = "its session is in another config folder";
     }
     if (!same() || shared(ENDING)?.[terminal]) return; // or pressed twice
-    const asks = () => several && live()?.status === "blocked"; // nobody chose to end that one: it was one of many
+    const asks = () => several && waiting(terminals()).has(terminal); // nobody chose to end that one: it was one of many
     if (asks()) return { asks: true };
     if (r.why && several) return { stays: true };
     if (r.why) return void setShared(CANT, { terminal, why: r.why, at: Date.now(), agent: t.foreground?.pid ?? null, path: t.labels?.transcript_path ?? null });
@@ -330,6 +331,7 @@ export default class ParkedEnd extends View {
     const end = () => {
       const { [terminal]: still, ...others } = shared(ENDING) ?? {};
       if (still?.session !== session || still.at !== at) return; // kept
+      if (live() && asks()) notify({ title: `Kept ${name}: it is waiting for you`, level: "info" });
       if (live() && (!same() || asks())) return void this.undo(terminal);
       setShared(ENDING, others);
       if (!live()) return; // it ended by itself, and can come back all the same

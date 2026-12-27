@@ -10,7 +10,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, home, layout, layoutOptions, notify, panes, run, setShared, shared, spaces, terminals, focused } from "herdr";
 import { awaySpan, canApprove, canClear, laterLine, openReviews, changedReviews, recapLine, REVIEW_CHIPS, sourceNotes, spendShown, complete } from "./rows.js";
-import { idOf, parkedRows, endedRows, endedAgo, endsIn, limitMs, shortAge, idleShells, SWEEP_FROM, endAsk, refusal } from "./parked.js";
+import { waiting, parkedRows, endedRows, endedAgo, endsIn, limitMs, shortAge, idleShells, SWEEP_FROM, endAsk, refusal } from "./parked.js";
 import { TEXT, RADIUS, lift, sink, liftText, brighten, dim, dimMore } from "./tokens.js";
 import { look, star, statusMark } from "./parts.js"; // FORK(astrolabe-parts)
 import { homeInFront } from "./homeview.js";
@@ -436,11 +436,11 @@ export class Tray {
     const meta = (r) => (r.ended ? endedAgo(r.ended, now) : r.status === "working" ? "working"
       : r.status === "blocked" ? "needs you" : endsIn(clocks[r.id], r.status ? limits.agent : limits.shell, now) ?? "");
 
-    const out = [];
+    const out = [], waits = waiting(terminals());
     let drawn = false; // the question over the picked ones
     const add = (r) => {
       if (this.asking && asked.includes(r) && !drawn) { drawn = true; out.push(this.endThese(t, asked)); }
-      this.rows.push({ key: r.id, kin: r.status === "blocked" ? null : "parked", noun: "name", text: r.title, parked: r, i: above + out.length, menu: () => [first(() => this.back(r), "Bring back"), copy("Copy name", r.title), LINE,
+      this.rows.push({ key: r.id, kin: waits.has(r.id) ? null : "parked", noun: "name", text: r.title, parked: r, i: above + out.length, menu: () => [first(() => this.back(r), "Bring back"), copy("Copy name", r.title), LINE,
         r.ended ? entry("Forget", () => run(`parked-end.forget:${r.id}`), { ends: true }) : entry(endAsk(r) ? "End…" : "End", (cx) => this.end(r, cx), { ends: true })] });
       const why = refusal(refused, r.id, terminals());
       out.push(why || this.asking === r.id ? this.confirm(t, r, why) : this.row(t, r, meta(r)));
@@ -488,14 +488,14 @@ export class Tray {
     return this.ask(t, "picked", { title: `End ${rows.length}${kids ? " and their helpers" : ""}?`, says }, "End them", "Keep them", () => {
       const going = this.unasking(rows), agents = going.filter((r) => r.status).map((r) => r.id);
       this.list.picked.clear();
-      if (agents.length) run(`parked-end.end:${agents.join(",")}`);
+      if (agents.length) run(`parked-end.endpicked:${agents.join(",")}`);
       for (const r of going) if (!r.status) run("terminal.kill", { terminal: r.id });
     }, () => {});
   }
 
-  // Of these, the ones that don't wait for an answer now: one may have come to a question while the menu or the question here was open.
+  // Of these, the ones that don't wait for an answer now, nor a helper of theirs: one may have come to a question while the menu or the question here was open.
   unasking(rows) {
-    const asks = new Set(terminals().filter((x) => x.status === "blocked").map(idOf)), kept = rows.filter((r) => !asks.has(r.id));
+    const asks = waiting(terminals()), kept = rows.filter((r) => !asks.has(r.id));
     if (kept.length < rows.length) notify({ title: `Kept ${rows.length - kept.length} waiting for you`, level: "info" });
     return kept;
   }
@@ -506,7 +506,7 @@ export class Tray {
     if (rows.some((r) => endAsk(r))) this.asking = rows.map((r) => r.id);
     else {
       this.list.letGo(cx);
-      run(`parked-end.end:${rows.map((r) => r.id).join(",")}`);
+      run(`parked-end.endpicked:${rows.map((r) => r.id).join(",")}`);
     }
     cx.notify();
   }
