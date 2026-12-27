@@ -18,7 +18,7 @@
 //   each member reads its harness. A pinned agent stays alone under Pinned.
 // - Cache: a finished row's time column is the time left on its prompt cache:
 //   exact from the `cache_until` label a status line publishes, else estimated
-//   (`agents.cacheTtlMin`, Claude's default 60); a snowflake once it ran out.
+//   (`agents.cacheTtlMin`, Claude's default 60); nothing once it ran out.
 //
 // The sheet layout's sidebar (`sheet-side/agents.js`) is a second agents list;
 // it reaches the same one-space, pair and cache code from its own marked lines.
