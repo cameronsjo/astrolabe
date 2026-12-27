@@ -9,7 +9,8 @@ const NAME: usize = 24;
 /// The question and its consequence for closing a space.
 pub fn close_space(name: &str, tabs: usize, terminals: usize) -> (String, String) {
     let mut short: String = name.chars().take(NAME).collect();
-    if short.len() < name.len() {
+    let cut = short.len() < name.len();
+    if cut {
         short = format!("{}\u{2026}", short.trim_end());
     }
     let tabs = if tabs == 1 { "1 tab closes".to_owned() } else { format!("{tabs} tabs close") };
@@ -18,7 +19,9 @@ pub fn close_space(name: &str, tabs: usize, terminals: usize) -> (String, String
         1 => " and its 1 terminal ends".to_owned(),
         n => format!(" and its {n} terminals end"),
     };
-    (format!("Close {short}?"), format!("Its {tabs}{ends}."))
+    // Two long names can start alike: a cut one is written out below, where the text wraps.
+    let whose = if cut { format!("{name}: its") } else { "Its".to_owned() };
+    (format!("Close {short}?"), format!("{whose} {tabs}{ends}."))
 }
 
 /// Adds the buttons' words to a confirm dialog's `props`, by the command it would run.
@@ -41,6 +44,7 @@ mod tests {
         assert_eq!(close_space("gamma", 3, 5).1, "Its 3 tabs close and its 5 terminals end.");
         assert_eq!(close_space("gamma", 2, 0).1, "Its 2 tabs close.");
         assert_eq!(close_space(&"é".repeat(25), 1, 0).0, format!("Close {}…?", "é".repeat(24)));
+        assert_eq!(close_space(&"é".repeat(25), 1, 0).1, format!("{}: its 1 tab closes.", "é".repeat(25)));
         assert_eq!(close_space(&"é".repeat(24), 1, 0).0, format!("Close {}?", "é".repeat(24)));
     }
 
