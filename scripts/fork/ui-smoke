@@ -790,6 +790,16 @@ step astrolabe-light-guide
 setup tab.close
 appearance dark
 setup app.theme '{"name":"astrolabe-dark"}'
+# FORK(astrolabe-trouble): an agent killed mid-work in a shell that stays: its row, the pane's red header.
+setup tab.new "{\"name\":\"stopped short\",\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"bash\",\"-c\",\"claude @working 'stopped short'; exec cat\"]}"
+sleep 6  # astrolabe-trouble looks every 2 s, and has to see it work first
+pkill -f "$root/bin/claude @working stopped short" || { failed=$((failed + 1)); printf 'setup agent-crash\tfailed\t\n' >>"$out/steps.tsv"; echo "agent-crash: no stand-in to kill" >&2; }
+sleep 6
+show_space_of "stopped short"
+setup tab.select "$tab_json"
+step astrolabe-dark-crashed astrolabe-agents.view
+setup astrolabe-agents.view
+setup tab.close
 setup app.theme '{"name":"artificer-dark"}'
 setup app.theme '{"name":"artificer-light"}'
 # FORK(held-close): a person closes a space (its last tab: the app asks), it is held with its

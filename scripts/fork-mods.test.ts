@@ -5132,7 +5132,7 @@ test("astrolabe-agents main.js: Quit to update runs app.update, What's new runs 
 test("astrolabe-agents: each file uses only its allowed imports, commands and shared keys", async () => {
   const { readdir } = await import("node:fs/promises");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
-  expect((await readdir(dir)).sort()).toEqual(["drag.js", "fork.js", "held.js", "logo.svg", "main.js", "mod.json", "parts.js", "star.svg", "steps.js", "terminals.js", "tokens.js", "tree.js", "trouble.js", "undo.js", "update.js"]);
+  expect((await readdir(dir)).sort()).toEqual(["drag.js", "fork.js", "held.js", "logo.svg", "main.js", "mod.json", "parts.js", "star-outline.svg", "star.svg", "steps.js", "terminals.js", "tokens.js", "tree.js", "trouble.js", "undo.js", "update.js"]);
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const read = async (f: string) => code(await readFile(new URL(f, dir), "utf8"));
   const [main, tree, fork, trouble, update] = await Promise.all(["main.js", "tree.js", "fork.js", "trouble.js", "update.js"].map(read));
