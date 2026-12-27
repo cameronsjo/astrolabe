@@ -203,9 +203,9 @@ mod tests {
         }
         let probe = r#"import { View, div } from "gpui-kit";
 import { TextView } from "gpui-base";
-import { nextCommand, setShared } from "herdr";
+import { nextCommand, props, setShared } from "herdr";
 export default class Probe extends View {
-  init(p, cx) { cx.spawn(async () => { for (;;) setShared("probe.heard", `${p?.at ?? "pane"}: ${await nextCommand()}`); }); }
+  init(_, cx) { const at = props()?.at ?? "pane"; cx.spawn(async () => { for (;;) setShared("probe.heard", `${at}: ${await nextCommand()}`); }); }
   render() { return div().w(320).h(100).occlude().p(20).child(TextView.markdown("t", "[linked](https://example.org/a) words").selectable(true)); }
 }
 "#;
