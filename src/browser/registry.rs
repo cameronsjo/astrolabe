@@ -116,6 +116,26 @@ pub fn failed_notice(url: Option<&str>, domain: &str, code: isize) -> String {
     }
 }
 
+/// Back (`step` -1) or Forward (1) from entry `from` of a page's history where a
+/// failed load left a blank entry: the nearest one that is a page. `url`: the
+/// address at an index, None past the end. A try that worked after the failure is
+/// in the history twice, with the blank one between: `here`, the address on
+/// screen, right behind a blank entry is that same page.
+#[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
+pub fn past_failed(url: impl Fn(isize) -> Option<String>, from: isize, step: isize, here: &str) -> Option<isize> {
+    let mut i = from + step;
+    let mut blank = false;
+    loop {
+        let u = url(i)?;
+        if u == "about:blank" {
+            blank = true;
+        } else if !(blank && u == here) {
+            return Some(i);
+        }
+        i += step;
+    }
+}
+
 /// Why a page didn't load, from WebKit's error domain and code.
 #[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
 pub fn why_failed(domain: &str, code: isize) -> &'static str {
@@ -717,6 +737,27 @@ mod tests {
         r.failed("b1", "http://localhost:5173/app", why_failed("NSURLErrorDomain", -1004));
         r.page("b1", Page { unseen: false, ..gone(true) });
         assert_eq!(r.get("b1").unwrap().failed, None);
+    }
+
+    #[test]
+    fn back_and_forward_pass_the_blank_page_a_failed_load_left() {
+        // Index 0 is the entry on screen, as in WebKit's list.
+        let go = |list: &[&str], now: isize, from: isize, step: isize, here: &str| {
+            past_failed(|i| usize::try_from(now + i).ok().and_then(|i| list.get(i)).map(|u| (*u).to_owned()), from, step, here).map(|i| list[(now + i) as usize].to_owned())
+        };
+        let blank = "about:blank";
+        // A link from "a" failed: Back is "a", and Forward from "a" has nothing.
+        assert_eq!(go(&["a", blank], 1, 0, -1, "").as_deref(), Some("a"));
+        assert_eq!(go(&["a", blank], 0, 0, 1, "a"), None);
+        // Back from "b" to "a" failed: Back again passes "a", and Forward is "b".
+        assert_eq!(go(&["z", "a", "b", blank], 3, -2, -1, "").as_deref(), Some("z"));
+        assert_eq!(go(&["z", "a", "b", blank], 3, -2, 1, "").as_deref(), Some("b"));
+        // The same before the blank page has come: "b" is still the entry on screen.
+        assert_eq!(go(&["z", "a", "b"], 2, -1, -1, "").as_deref(), Some("z"));
+        // "b" failed and came on a second try: Back is "a", not "b" again.
+        assert_eq!(go(&["a", "b", blank, "b"], 3, 0, -1, "b").as_deref(), Some("a"));
+        // Two entries of one page with no failure between are both there.
+        assert_eq!(go(&["a", "b", "b"], 2, 0, -1, "b").as_deref(), Some("b"));
     }
 
     #[test]
