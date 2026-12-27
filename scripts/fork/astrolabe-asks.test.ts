@@ -1116,6 +1116,70 @@ test("Home's rows have a menu, and a key never answers, ends or clears", async (
   expect(did.splice(0)).toEqual(["ask"]);
 });
 
+// FORK(row-picks)
+test("several of Home's rows have one menu, and an approval is never picked with others", async () => {
+  const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
+  const [keys, own] = await Promise.all(["rowkeys.js", "tray.js"].map(async (f) => strip(await readFile(here(`mods/astrolabe-asks/${f}`), "utf8"))));
+  const { endAsk, idleShells, SWEEP_FROM, waiting } = await import("../../defaults/mods/astrolabe-asks/parked.js");
+  const el: any = new Proxy(() => el, { get: () => el });
+  const asking: string[] = [], ran: any[] = [], said: any[] = [], store: any = {}, live = ["t-n1", "t-n2"].map((address) => ({ address, status: "blocked", reason: "error" }));
+  const env: any = { div: () => el, copyId: () => 1, rowSpot: () => null, RADIUS: {}, sink: el, agents: () => live, run: (c: string, a: any) => ran.push(a ? [c, a] : [c]), notify: (n: any) => said.push(n),
+    spaces: () => [{ id: "s1" }], focused: () => ({ space: "s1" }), endAsk, shared: (k: string) => store[k], layoutOptions: () => ({}), limitMs: () => null, waiting, terminals: () => asking.map((address) => ({ address, status: "blocked" })), home: () => "/h",
+    endedRows: () => [], endsIn: () => null, refusal: () => null, idleShells, SWEEP_FROM };
+  const Tray = new Function(...Object.keys(env), `const { LINE, copy, item: entry, open: first, rows: rowKeys } = (() => { ${keys}; return { LINE, copy, item, open, rows }; })(); ${own}; return Tray;`)(...Object.values(env));
+  let focus = 0;
+  const copied: string[] = [], cx: any = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus: () => focus++, is_focused: () => true }), timer: { every() {}, after() {} }, write_to_clipboard: (s: string) => copied.push(s) };
+  const tray = new Tray({ rowsAt: { scroll_to_item() {} }, closePanel() {} }, cx, true);
+  const parked = (id: string, o: any = {}) => ({ key: id, kin: "parked", noun: "name", text: id, menu: () => [], parked: { id, title: id, status: "idle", ...o } });
+  const need = (key: string, o: any = {}) => ({ key, kin: "needs", noun: "message", text: `${key}?`, menu: () => [], dismiss: `t-${key}`, ...o });
+  const S = ["0b9d3f52-1111-4222-8333-444455556666", "1b9d3f52-1111-4222-8333-444455556666"];
+  const rows = [need("n1"), need("n2"), need("n3", { noun: "question", dismiss: null }), need("ok", { kin: null }), parked("p1"), parked("p2"), parked("sh", { status: null, shell: true }), ...S.map((id) => parked(id, { ended: 1 }))];
+  const draw = () => { tray.list.start(); tray.rows = rows; tray.list.hold(rows.map((r) => r.key)); };
+  const pick = (...ids: string[]) => { tray.list.picked.clear(); draw(); for (const id of ids) tray.click(id, () => ran.push(["went", id]))({ modifiers: { platform: true } }, cx); draw(); return tray.list.itemsOf(ids.at(-1)); };
+  const words = (items: any[]) => items.map((x) => (x === null ? "-" : x.label));
+  let menu = pick("n1", "n2");
+  expect([words(menu), focus > 0, ran]).toEqual([["Copy 2 messages", "-", "Dismiss 2"], true, []]);
+  menu[0].run(cx); expect(copied).toEqual(["n1?\nn2?"]);
+  live[1].reason = "question"; menu[2].run(cx); // one came to a real question meanwhile
+  expect([ran.splice(0), said.splice(0)[0].title]).toEqual([[["agent.dismiss", { terminal: "t-n1" }]], "Dismissed 1"]);
+  live[1].reason = "error"; pick("n1", "n2")[2].run(cx);
+  expect(ran.splice(0)).toEqual([["agent.dismiss", { terminal: "t-n1,t-n2" }]]);
+  expect(said.splice(0)).toMatchObject([{ title: "Dismissed 2", verb: "Undo", action: { name: "agent.dismiss", args: { terminal: "t-n1,t-n2", undo: true } } }]);
+  expect(words(pick("n1", "n3"))).toEqual(["Copy 2 titles"]); // a real question can't be put away
+  pick("n1", "ok"); expect([tray.list.picks(), said.splice(0)[0].title]).toEqual([["n1"], "Approvals are answered one by one"]);
+  menu = pick("p1", "p2"); expect(words(menu)).toEqual(["Bring back 2", "Copy 2 names", "-", "End 2"]);
+  menu[3].run(cx); expect([ran.splice(0), tray.list.picks()]).toEqual([[["parked-end.endpicked:p1,p2"]], []]);
+  pick("p1", "p2")[0].run(cx); expect(ran.splice(0)).toEqual(["p1", "p2"].map((terminal) => ["terminal.keep", { terminal, place: "tab" }]));
+  // A shell can't come back, so one question asks first, over the picked ones.
+  menu = pick("p1", "sh"); expect(words(menu).at(-1)).toBe("End 2…");
+  menu[3].run(cx); expect([ran, tray.asking]).toEqual([[], ["p1", "sh"]]);
+  let ask: any;
+  tray.ask = (_t: any, _k: string, q: any, _y: string, _n: string, end: any) => { ask = { ...q, end }; };
+  tray.endThese({}, [rows[4], rows[6]].map((r: any) => r.parked));
+  expect([ask.title, ask.says]).toEqual(["End 2?", "1 of them can't be brought back."]);
+  ask.end(); expect(ran.splice(0)).toEqual([["parked-end.endpicked:p1"], ["terminal.kill", { terminal: "sh" }]]);
+  asking.push("p1"); ask.end(); expect([ran.splice(0), said.splice(0)[0].title]).toEqual([[["terminal.kill", { terminal: "sh" }]], "Kept 1 waiting for you"]); // it came to a question since
+  menu = pick("p1", "p2"); menu[3].run(cx); expect(ran.splice(0)).toEqual([["parked-end.endpicked:p2"]]); asking.length = said.length = 0;
+  tray.endThese({}, [{ id: "a", status: "idle", kids: true }, { id: "b", status: "idle" }]);
+  expect([ask.title, ask.says]).toEqual(["End 2 and their helpers?", "Helpers end too, and can't be brought back."]);
+  // Drawn in another order than the terminals are in, it still asks, once, over the first of them.
+  const idle = ["sh", "s2", "s3"], running = ["sh", "p1", "s2", "s3"].map((id) => ({ id, title: id, status: id === "p1" ? "idle" : null, shell: id !== "p1" }));
+  store["parked-end.since"] = Object.fromEntries(idle.map((id) => [id, { at: 0 }]));
+  Object.assign(tray, { endThese: () => "asks", row: (_t: any, r: any) => r.id, section: () => "line", link: () => el });
+  tray.rows = []; tray.asking = ["p1", "sh"]; tray.list.taking = ["p1", "sh"];
+  expect(tray.parked({}, running, {})).toEqual(["asks", "p1", "line", "sh", "s2", "s3"]);
+  tray.list.taking = ["p1"]; expect([tray.parked({}, running, {}).includes("asks"), tray.asking]).toEqual([false, null]); // other picks: another question
+  // One that waits for an answer is never ended with others.
+  asking.push("w"); tray.rows = []; tray.parked({}, [{ id: "w", title: "w", status: "blocked" }], {}); expect(tray.rows[0].kin).toBeNull();
+  expect([...waiting([{ address: "p" }, { address: "h", parent: "p" }, { address: "g", parent: "h", status: "blocked" }, { address: "o" }])]).toEqual(["g", "h", "p"]); // with a helper under it
+  menu = pick(...S); expect(words(menu)).toEqual(["Bring back 2", "Copy 2 names", "-", "Forget 2"]);
+  menu[3].run(cx); expect(ran.splice(0)).toEqual([[`parked-end.forget:${S.join(",")}`]]);
+  expect(words(pick("p1", S[0]))).toEqual(["Bring back 2", "Copy 2 names"]);
+  // Escape lets go first, and a plain click does what it did.
+  tray.key({ key: "escape" }, cx); expect(tray.list.picks()).toEqual([]);
+  pick("p1", "p2"); tray.click("p1", () => ran.push(["went"]))({}, cx); expect([tray.list.picks(), ran]).toEqual([[], [["went"]]]);
+});
+
 test("a row that came back while you were away goes to its agent from its menu", async () => {
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
   const [keys, own] = await Promise.all(["rowkeys.js", "tray.js"].map(async (f) => strip(await readFile(here(`mods/astrolabe-asks/${f}`), "utf8"))));
@@ -1126,7 +1190,7 @@ test("a row that came back while you were away goes to its agent from its menu",
   const { shortAge } = await import("../../defaults/mods/astrolabe-asks/parked.js");
   env.shortAge = shortAge;
   const Tray = new Function(...Object.keys(env), `const { LINE, copy, item: entry, open: first, rows: rowKeys } = (() => { ${keys}; return { LINE, copy, item, open, rows }; })(); ${own}; return Tray;`)(...Object.values(env));
-  const tray = Object.assign(Object.create(Tray.prototype), { rows: [], list: { at: null }, onHome: true, view: { closePanel() {} }, items: () => ({ hot: [], rest: [], later: [], changed: [] }), section: () => el, link: () => el, menued: () => el });
+  const tray = Object.assign(Object.create(Tray.prototype), { rows: [], list: { at: null, picked: new Set(), click: (_id: string, go: any) => go }, onHome: true, view: { closePanel() {} }, items: () => ({ hot: [], rest: [], later: [], changed: [] }), section: () => el, link: () => el, menued: () => el });
   const line = { address: "t1", pane: "p1", name: "auth-fix", status: "done", text: "Finished.", at: 1 };
   tray.needs({}, { data: null, relay: { approvals: [], read: true }, recap: { leftAt: 0, backAt: 1, spend: null, lines: [line] } });
   const items = tray.rows[0].menu();

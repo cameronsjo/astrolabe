@@ -383,6 +383,7 @@ fn normalize_claude_transcript_line(session_id: &str, frame: &Value, out: &mut V
                 subtype: "compact_boundary".into(),
                 message,
                 detail,
+                hook: None,
             });
         }
         _ => {}
@@ -530,6 +531,7 @@ fn normalize_pi_transcript_line(session_id: &str, frame: &Value, out: &mut Vec<R
                 subtype: "compact_boundary".into(),
                 message,
                 detail,
+                hook: None,
             });
         }
         _ => {}

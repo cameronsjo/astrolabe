@@ -7,11 +7,12 @@
 use crate::mcp::{
     DEFAULT_LIST_ITEMS, MAX_INDEX_ITEMS, MAX_RECORD_BYTES, MAX_ROOM_BYTES, MAX_TITLE_CHARS,
     check_existing_private_subdir, ensure_private_subdir, is_invisible, is_valid_id, now_ms,
-    open_private_regular_read, sanitize_single_line, write_atomic_private,
+    open_private_regular_read, sanitize_single_line, validate_node_id_for_profile,
+    write_atomic_private,
 };
 use astrolabe_protocol::{
     DIGEST_VERSION_V1, DeskActionAttributes, DeskItemKind, DeskItemStatus, LOCAL_NODE_ID,
-    StandingRule, StandingRuleState, classify_human_floor, compute_input_digest, is_valid_node_id,
+    StandingRule, StandingRuleState, StudyProfile, classify_human_floor, compute_input_digest,
     normalize_action_kind,
 };
 use serde_json::{Value, json};
@@ -190,9 +191,7 @@ fn parse_optional_node_id(args: &Value) -> Result<String, String> {
         None | Some(Value::Null) => Ok(LOCAL_NODE_ID.to_owned()),
         Some(v) => {
             let s = v.as_str().ok_or("node_id must be a string")?;
-            if !is_valid_node_id(s) {
-                return Err("node_id must be 1-64 ASCII letters, digits, '.', '_' or '-'".into());
-            }
+            validate_node_id_for_profile(s, StudyProfile::from_env_or_compiled())?;
             Ok(s.to_owned())
         }
     }

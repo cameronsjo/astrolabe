@@ -22,6 +22,17 @@ pub fn is_safe_permission_mode(mode: &str) -> bool {
     SAFE_PERMISSION_MODES.contains(&mode)
 }
 
+/// How one Claude Code hook ran.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookRun {
+    #[serde(default)]
+    pub event: String,
+    #[serde(default)]
+    pub failed: bool,
+    #[serde(default, rename = "exitCode")]
+    pub exit_code: Option<i64>,
+}
+
 /// Client → Relay NDJSON request on `session.sock`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -392,6 +403,9 @@ pub enum RelayEvent {
         message: String,
         #[serde(default)]
         detail: Option<String>,
+        /// How the hook ran, on a `hook_response`. A relay from before it sends none.
+        #[serde(default)]
+        hook: Option<HookRun>,
     },
 
     #[serde(rename = "session.capabilities", rename_all = "camelCase")]
