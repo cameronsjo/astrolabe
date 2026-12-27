@@ -60,10 +60,12 @@ export const openText = (view, el, t, cx) => view.find.area(el.track_focus(view.
 export const openMarkdown = (view, t) => view.find.mark(TextView.markdown("files-markdown", withFrontMatter(view.markdown)).scrollable(true).selectable(true).size_full(), t, view.file);
 
 // The settings lines at the top of a Markdown file, as code. Drawn as Markdown, the rule under them turns them into a heading.
+// They start right under the first rule; a doc that only opens with a rule stays as it is.
+const FRONT = /^\uFEFF?---[ \t]*\r?\n((?:#|[\w"'][\w "'./-]*:(?:[ \t]|\r?\n))[\s\S]*?)\r?\n---[ \t]*(?=\r?\n|$)/;
 export function withFrontMatter(text) {
-  const found = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?=\r?\n|$)/.exec(text);
-  if (!found || !/^[\w.-]+:/m.test(found[1])) return text; // a rule at the top, not settings
-  const fence = "`".repeat(Math.max(3, ...[...found[1].matchAll(/`+/g)].map(([run]) => run.length + 1)));
+  const found = FRONT.exec(text);
+  if (!found) return text;
+  const longest = (found[1].match(/`+/g) ?? []).reduce((n, run) => Math.max(n, run.length + 1), 3), fence = "`".repeat(longest);
   return `${fence}yaml\n${found[1]}\n${fence}${text.slice(found[0].length)}`;
 }
 

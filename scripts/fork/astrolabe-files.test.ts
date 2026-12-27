@@ -340,12 +340,13 @@ test("files: Open on a Markdown file goes to Doc on the astrolabe layout, and to
 });
 
 test("files: the settings lines at the top of a Markdown file are drawn as code, never as a heading", async () => {
-  const source = (await readFile(new URL("filerows.js", dir), "utf8")).match(/export (function withFrontMatter[\s\S]*?\n})/)![1];
-  const drawn = new Function(`return ${source}`)() as (text: string) => string;
+  const source = (await readFile(new URL("filerows.js", dir), "utf8")).match(/const FRONT = .*;\nexport function withFrontMatter[\s\S]*?\n}/)![0].replace("export ", "");
+  const drawn = new Function(`${source}; return withFrontMatter;`)() as (text: string) => string;
   expect(drawn("---\nname: a\ndescription: b\n---\n\n# Title\n")).toBe("```yaml\nname: a\ndescription: b\n```\n\n# Title\n");
   expect(drawn("---\r\nname: a\r\n---\r\ntext")).toBe("```yaml\nname: a\n```\r\ntext");
   expect(drawn("---\nnote: ```x```\n---")).toBe("````yaml\nnote: ```x```\n````");
-  for (const plain of ["# Title\n\n---\nname: a\n---\n", "---\n\nJust words\n\n---\nmore", "---\nname: never closed\n", ""]) expect(drawn(plain)).toBe(plain);
+  expect(drawn("\uFEFF---\nLast updated: today\ntags:\n  - a\n\nid: 1\n---\n")).toBe("```yaml\nLast updated: today\ntags:\n  - a\n\nid: 1\n```\n");
+  for (const plain of ["---\n\n# Release 2\n\nNote: breaking\n\n---\n\nrest", "---\n---\n\n# T\n\nwarning: x\n\n---", "---\n## Part one: a\n\nwords", "# Title\n\n---\nname: a\n---\n", "---\n\nJust words\n\n---\nmore", "---\nname: never closed\n", ""]) expect(drawn(plain)).toBe(plain);
 });
 
 test("files rows: a path goes to the terminal used last, never to a guess between two", async () => {
