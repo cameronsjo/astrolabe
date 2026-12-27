@@ -1009,10 +1009,11 @@ mod tests {
         if !crate::window::fork_mods::tests::running_alone("asks_to_allow") {
             return;
         }
+        let folder = std::env::temp_dir().to_string_lossy().into_owned(); // absolute on every system
         let layout = json!({ "id": "context", "type": "block", "content": { "tab": "active" } });
         let (view, cx) = crate::window::tests::open_window(cx, "unused", "", layout);
-        let (req, _) = super::parse_start_args(&json!({ "harness": "pi", "folder": "/tmp/app" }), None).unwrap();
-        let err = crate::fork::astrolabe::StartError { text: "not allowed".into(), not_allowed: Some("/tmp/app".into()) };
+        let (req, _) = super::parse_start_args(&json!({ "harness": "pi", "folder": folder }), None).unwrap();
+        let err = crate::fork::astrolabe::StartError { text: "not allowed".into(), not_allowed: Some(folder) };
         let asked = || super::ASKED.with(|a| a.borrow().as_ref().map(|(key, _)| key.clone()));
         view.update_in(cx, |this, window, cx| {
             this.session_not_started(req.clone(), err.clone(), window, cx);
