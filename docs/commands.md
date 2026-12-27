@@ -123,7 +123,7 @@ Move every tab of a space (default: the shown one) to the end of another space o
 
 ## `tab.arrange`
 
-Arrange a tab's panes. Puts every pane of a tab (the shown one if no id) in one row of equal widths, in their current order. `how` is "side-by-side". Refused for a tab with a stacked group; the zoom is cleared; focus and pane ids stay. With `from`, another tab's id, that tab joins this one instead: its panes go to the right of this tab's, both keep their shape, and its terminals keep running. `how` "apart" with the same `from` undoes that, until the app restarts.
+Arrange a tab's panes. Puts every pane of a tab (the shown one if no id) in one row of equal widths, in their current order. `how` is "side-by-side". Refused for a tab with a stacked group; the zoom is cleared; focus and pane ids stay. With `from`, another tab's id, that tab joins this one instead: its panes go to the right of this tab's, both keep their shape, and its terminals keep running. `how` "apart" with the same `from` undoes that, for the last 40 joins, until the app restarts.
 
 | Argument | Required |
 |---|---|

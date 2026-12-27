@@ -16,6 +16,10 @@ impl AppWindow {
         if !apart && Self::arg(a, "how") != Some("side-by-side") {
             return self.fail("tab.arrange: how must be \"side-by-side\"");
         }
+        // Not a string: without this it would arrange the tab's own panes, which nothing undoes.
+        if a.get("from").is_some_and(|v| !v.is_string()) {
+            return self.fail("tab.arrange: from must be a tab's id");
+        }
         let from = Self::owned(a, "from");
         if apart && from.is_none() {
             return self.fail("tab.arrange: apart needs from, the tab that joined");
@@ -64,7 +68,7 @@ impl AppWindow {
         // The terminals whose tab changes, and the ones labeled for it that have no pane yet.
         let mut terminals: Vec<String> = match (apart, undo) {
             (true, None) => return self.fail("nothing to take apart: that tab didn't join this one, or the app restarted since"),
-            (true, Some(i)) => model::addresses(&kept[i].tab.root).into_iter().filter(|t| self.model.pane_of(t).is_some()).collect(),
+            (true, Some(i)) => arrange::returning(&self.model, &kept[i]),
             (false, _) => match self.model.tab(from) {
                 Some(tab) => model::addresses(&tab.root),
                 None => return self.fail(format!("no tab {from:?}")),
@@ -73,8 +77,12 @@ impl AppWindow {
         if !apart {
             terminals.extend(self.labeled_for(&[from.to_owned()]));
         }
-        // As for a tab that moves to another space: one getting or losing its pane is labeled when that ends.
-        let keeping = self.pending_terminals.values().any(|p| matches!(&p.change, TerminalChange::Keep { tab, .. } if tab == from));
+        // As for a tab that moves to another space: one getting or losing its pane is labeled when that ends,
+        // and one on its way to a space this empties would lose its place.
+        let empties = self.model.space_of(from).filter(|s| s.tabs.len() == 1).map(|s| s.id.clone());
+        let keeping = self.pending_terminals.values().any(|p| {
+            matches!(&p.change, TerminalChange::Keep { space, tab, .. } if tab == from || empties.as_ref() == Some(space))
+        });
         if keeping || terminals.iter().any(|t| self.changing_terminals.contains(t)) {
             return self.fail("a terminal here is still getting or losing its pane; try again in a moment");
         }
@@ -172,6 +180,8 @@ mod tests {
             let out = this.run_as("tab.arrange", join.clone(), false, window, cx);
             assert!(out.get("error").is_some() && this.model.tab("t1").is_some(), "waits for a terminal on the move: {out}");
             this.changing_terminals.clear();
+            let out = this.run_as("tab.arrange", json!({ "id": "t1", "from": null, "how": "side-by-side" }), false, window, cx);
+            assert!(out.get("error").is_some(), "an unset from arranges nothing: {out}");
             let out = this.run_as("tab.arrange", join, false, window, cx);
             assert_eq!(out, json!({ "ok": true, "changed": true, "space": "s1", "closed": null }), "{out}");
             assert!(this.model.tab("t1").is_none());

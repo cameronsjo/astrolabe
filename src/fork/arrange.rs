@@ -121,10 +121,25 @@ pub fn join(m: &mut Model, from: &str, into: &str) -> Result<Joined, String> {
     Ok(Joined { into: into.to_owned(), tab, space: id, index, closed })
 }
 
+/// The terminals [`apart`] would take back: what the joined panes show now, not what they showed then.
+pub fn returning(m: &Model, joined: &Joined) -> Vec<String> {
+    joined.tab.root.panes().iter().filter_map(|p| target_pane(m, &joined.into, &p.id)).flat_map(|p| crate::model::addresses(&p)).collect()
+}
+
+/// Gives every container in `n` whose id `taken` holds a new one.
+fn rename_taken(n: &mut Node, taken: &[String], fresh: &mut impl FnMut() -> String) {
+    if n.axis().is_some() && taken.contains(&n.id) {
+        n.id = fresh();
+    }
+    for c in n.children_mut().into_iter().flatten() {
+        rename_taken(c, taken, fresh);
+    }
+}
+
 /// Undoes a [`join`]: the panes that came along go back to a tab of their own, with its id, name, shape
 /// and place. One closed since stays closed, and one opened since stays where it is. A space that went
 /// with its last tab is not made again: the tab goes to the end of the space of the tab it joined.
-/// The space it went to.
+/// The space it went to. [`returning`] says which terminals it takes along.
 pub fn apart(m: &mut Model, joined: &Joined) -> Result<String, String> {
     let Some(target) = m.tab(&joined.into) else {
         return Err("the tab it joined is gone".into());
@@ -171,6 +186,10 @@ pub fn apart(m: &mut Model, joined: &Joined) -> Result<String, String> {
         // What is left was one cell of the row: it is the whole tab again.
         t.root = Node { id: t.root.id.clone(), size: None, ..only.clone() };
     }
+    // A pane opened inside one of its rows since keeps that row where it is: this tab's gets another id.
+    let machine = m.space(&space).and_then(|s| s.machine.clone());
+    let taken: Vec<String> = m.tab(&joined.into).map(|t| t.root.walk().iter().map(|n| n.id.clone()).collect()).unwrap_or_default();
+    rename_taken(&mut tab.root, &taken, &mut || m.fresh_id_on("s", machine.as_deref()));
     if let Some(s) = m.space_mut(&space) {
         let index = if s.id == joined.space { joined.index.min(s.tabs.len()) } else { s.tabs.len() };
         s.tabs.insert(index, tab);
@@ -250,6 +269,21 @@ mod tests {
         apart(&mut m, &j).unwrap();
         assert_eq!(ids(&m.tab("t1").unwrap().root), ["b", "c"]);
         assert_eq!(m.tab("t1").unwrap().focused_pane().as_deref(), Some("c"));
+        // A pane opened in the joined tab's own column stays, and its column's id is in one tab only. The
+        // terminals that go along are the ones shown now.
+        let mut n = model();
+        let j = join(&mut n, "t1", "t2").unwrap();
+        n.split("b", Axis::Column, "x", "tx");
+        n.split("x", Axis::Column, "y", "ty");
+        assert_eq!(returning(&n, &j), ["ta", "tb", "tc"]);
+        n.remove_pane("c");
+        assert_eq!(returning(&n, &j), ["ta", "tb"]);
+        apart(&mut n, &j).unwrap();
+        let mut all: Vec<String> = ["t1", "t2"].iter().flat_map(|t| n.tab(t).unwrap().root.walk().iter().map(|n| n.id.clone()).collect::<Vec<_>>()).collect();
+        let count = all.len();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), count, "{all:?}");
         // Everything else closed: there is nothing to come apart from.
         let j = join(&mut m, "t3", "t2").unwrap();
         m.remove_pane("d");

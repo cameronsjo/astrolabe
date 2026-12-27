@@ -123,6 +123,7 @@ export class RowDrag {
 
   async join(cx, tabs, what, into, name) {
     run("astrolabe-projects.main", {}); // Home lets go, so what joined is in sight
+    const was = new Map(tabs.map((x) => [x, homeOf(x)]));
     for (const from of tabs) run("tab.arrange", { id: into, from, how: "side-by-side" });
     const joined = () => (homeOf(into) ? tabs.filter((x) => !homeOf(x)) : []);
     for (let left = LAND_MS; left > 0 && joined().length < tabs.length; left -= POLL_MS) await cx.sleep(POLL_MS);
@@ -135,24 +136,35 @@ export class RowDrag {
     for (const old of [...this.joins.keys()].slice(0, -20)) this.joins.delete(old);
     setShared(UNDO_KEY, undoRecord(`Joined ${plural(done.length)}`, undo));
     const all = done.length === tabs.length;
+    // A project whose last tab left has closed, so Undo has only the other tab's project to put it in.
+    const shut = [...new Map(done.map((x) => was.get(x)).filter((s) => !spaces().some((o) => o.id === s.id)).map((s) => [s.id, s.name])).values()];
+    const body = [
+      !all && "The rest stayed where they were. Drag them again to retry.",
+      shut.length > 0 && `${shut.length > 2 ? `${shut.length} projects` : shut.join(" and ")} had no tab left and closed, so Undo puts its tab in ${homeOf(into)?.name || "this project"}.`,
+    ].filter(Boolean).join(" ");
     notify({
       title: !all ? `Joined ${done.length} of ${plural(tabs.length)} to ${name}` : tabs.length === 1 ? `${what} joined ${name}` : `${plural(tabs.length)} joined ${name}`,
       level: all ? "success" : "warning",
-      ...(all ? {} : { body: "The rest stayed where they were. Drag them again to retry." }),
+      ...(body ? { body } : {}),
       timeout: UNDO_MS, verb: "Undo", action: { name: undo },
     });
   }
 
-  // A join notice's Undo: each tab on its own again, the last to join first.
+  // A join notice's Undo: each tab on its own again, the last to join first. One the app refused (its
+  // terminals may still be settling in; the app says why) can be undone again from the sidebar's line.
   async unjoin(key, cx) {
     const join = this.joins.get(key);
     if (!join) return;
     this.joins.delete(key);
     if (shared(UNDO_KEY)?.action === `astrolabe-agents.unjoin:${key}`) setShared(UNDO_KEY, null);
     for (const from of [...join.tabs].reverse()) run("tab.arrange", { id: join.into, from, how: "apart" });
-    const still = () => join.tabs.filter((x) => !homeOf(x)).length;
-    for (let left = LAND_MS; left > 0 && still(); left -= POLL_MS) await cx.sleep(POLL_MS);
-    if (still()) notify({ title: `${plural(still())} not taken apart`, body: "Closed since, or the only one left in its tab.", level: "warning" });
+    const still = () => join.tabs.filter((x) => !homeOf(x));
+    for (let left = LAND_MS; left > 0 && still().length; left -= POLL_MS) await cx.sleep(POLL_MS);
+    const rest = still();
+    if (!rest.length) return;
+    this.joins.set(key, { into: join.into, tabs: rest });
+    if (!shared(UNDO_KEY)) setShared(UNDO_KEY, undoRecord(`Joined ${plural(rest.length)}`, `astrolabe-agents.unjoin:${key}`));
+    notify({ title: `${plural(rest.length)} not taken apart`, body: "Still settling in, closed since, or the only one left in its tab. Undo at the foot of the sidebar tries again.", level: "warning" });
   }
 
   // The sidebar around the rows. It hears a move after the row under the pointer does, so a move no
