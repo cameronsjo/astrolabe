@@ -41,10 +41,10 @@ pub const COMMANDS: &[Command] = &[
     cmd("tab.rename", &[opt("id"), opt("name")], "Rename a tab (asks the person when no name; an empty name: called by its number again)."),
     cmd("tab.move", &[opt("id"), opt("index"), opt("by")], "Move a tab (the active one if no id) to a position in its space (1 = first), or `by` places left (-) or right (+), wrapping."),
     // FORK(spaces): run by src/window/fork_spaces.rs.
-    cmd("tab.move_to_space", &[req("space"), opt("id"), opt("index")], "Move a tab (the active one if no id) with its panes and terminals to another space on the same machine, at a position (1 = first; default: last). Moving a space's last tab takes the space away; its terminals keep running. A shown tab stays shown."),
+    cmd("tab.move_to_space", &[req("space"), opt("id"), opt("index")], "Move a tab to another space. Moves a tab (the active one if no id) with its panes and terminals to another space on the same machine, at a position (1 = first; default: last). Moving a space's last tab takes the space away; its terminals keep running. A shown tab stays shown."),
     cmd("space.merge", &[req("into"), opt("id")], "Move every tab of a space (default: the shown one) to the end of another space on the same machine, in order, and take the emptied space away; its terminals keep running."),
     // FORK(arrange): run by src/window/fork_arrange.rs.
-    cmd("tab.arrange", &[opt("id"), req("how")], "Put every pane of a tab (the shown one if no id) in one row of equal widths, in their current order. `how` is \"side-by-side\". Refused for a tab with a stacked group; the zoom is cleared; focus and pane ids stay."),
+    cmd("tab.arrange", &[opt("id"), req("how")], "Arrange a tab's panes. Puts every pane of a tab (the shown one if no id) in one row of equal widths, in their current order. `how` is \"side-by-side\". Refused for a tab with a stacked group; the zoom is cleared; focus and pane ids stay."),
     // FORK(astrolabe-session): run by src/window/fork_session.rs.
     cmd("session.flip", &[opt("pane"), opt("session")], "Flip to Chat or back. Its terminal and its native Astrolabe session view (`astrolabe-session`) take each other's place (default: the focused pane)."),
     cmd("session.start", &[req("harness"), req("folder"), opt("model"), opt("permission_mode"), opt("preset"), opt("space_id")], "Start a new local Astrolabe relay session (`claude-code`, `pi`, `codex` or `acp`) in `folder` and open it in a new Chat (`astrolabe-session`) tab. Palette-only: refused on the control socket and from other mods."), // FORK(astrolabe-session)
@@ -129,6 +129,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("pane.stop", &[], "Stop what the focused pane is doing: a run with a Stop button, or a Chat's agent, which also denies what it asked for. Never touches a terminal. Refused on the control socket."),
     // FORK(text-menu): run by src/window/fork_rows.rs.
     cmd("pane.menu", &[req("copy"), req("items"), opt("token"), opt("row")], "Open the app's right-click menu for a row of a mod's pane. A mod calls it through `rowkeys.js`: `copy` is its copyId(), `items` a list of {label, key?, off?, ends?} with null for a line, and the choice comes back as the command `row-pick`. Refused on the control socket."),
+    cmd("pane.atmosphere", &[req("preset"), opt("pane"), opt("seconds")], "Glass atmosphere over a pane. Draws a pass-through particle overlay (\"embers\", \"shimmer\", \"frost\", \"snow\" or \"off\") over `pane` (default: the caller's or focused one, or \"all\" with \"off\") for `seconds` (0.5 to 120). Sweeps clear when you type or leave the window, and skips animation with Reduce motion on."), // FORK(atmosphere)
     cmd("terminal.peek", &[req("terminal")], "Peek at a running terminal over the tab, with keep-as-tab and close controls."),
     cmd("terminal.show", &[opt("terminal"), opt("pane")], "Show a terminal in a pane for now, in place of its own (no terminal: back)."),
     cmd("terminal.select_all", &[opt("terminal")], "Select a terminal's whole screen and scrollback (default: the focused one), ready to copy. On the alternate screen, select only that screen."),
@@ -176,7 +177,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("app.test_notification", &[], "Send a test system notification now (macOS asks for permission the first time)."),
     // FORK(app-notify): run by src/window/fork_notify.rs.
     cmd("app.notify", &[req("title"), req("body"), opt("tag"), opt("terminal")], "Post a system notification as Herdr. A later one with the same tag (1 to 64 letters, digits, - or _) replaces it. A click shows `terminal` (an id from `herdr-app ls`), or just brings Herdr forward. Nothing is posted when macOS would not show it: the error starts with notifications_denied, notifications_not_asked, notifications_unavailable or notifications_unknown."),
-    cmd("app.withdraw_notification", &[req("tag")], "Take down the system notification app.notify posted with this tag."),
+    cmd("app.withdraw_notification", &[req("tag")], "Withdraw a notification. Takes down the system notification app.notify posted with this tag."),
     cmd("app.update_core", &[], "Update herdr-core to its latest release of this generation; terminals keep running."),
     cmd("app.reset", &[], "The escape hatch: set the shown layout and keys aside, back to the default screen."),
     cmd("app.theme", &[req("name")], "Use a theme (a preset or themes/<name>.json)."),

@@ -15,6 +15,7 @@ pub mod astrolabe_context;
 pub mod astrolabe_modal;
 pub mod astrolabe_requester;
 pub mod astrolabe_session;
+pub mod atmosphere; // FORK(atmosphere)
 pub mod hardware;
 pub mod harness_alerts;
 pub mod held_close; // FORK(held-close)
