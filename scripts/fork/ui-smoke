@@ -703,6 +703,7 @@ step toast-long-name tab.new "{\"name\":\"Studio v2 done-check\",\"folder\":\"$a
 # FORK(astrolabe-theme): the second theme pair, dark then light, on the same busy window.
 step astrolabe-dark app.theme '{"name":"astrolabe-dark"}'
 step astrolabe-dark-state astrolabe-agents.view                                   # its sidebar By state, as the footer's button switches it
+step astrolabe-dark-terminals tab.new "{\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"tail\",\"-f\",\"/dev/null\"]}"  # FORK(terminal-rows): the Terminals list under the agents
 setup astrolabe-agents.view
 step astrolabe-dark-home astrolabe-asks.open                                    # FORK(astrolabe-home): Home in this look: what needs you, the dial, the sky and the corgi
 step astrolabe-dark-home-closed astrolabe-projects.home_close                     # FORK(astrolabe-tabs): its tab gone from the row, the tabs back

@@ -559,6 +559,7 @@ export default class Agents extends View {
     // at the top of its tab; in another project, it stays in its tab, so a fold there hides nothing.
     const byAddress = new Map(list.map((a) => [a.address, a]));
     const under = (a, k) => {
+      if (termOwn.has(k.address)) return false; // FORK(terminal-rows)
       const own = byAddress.get(k.address);
       return !own || (!own.pinned && own.space === a.space);
     };
@@ -571,6 +572,18 @@ export default class Agents extends View {
         arr.push(k);
       }
     }
+    const trouble = shared("astrolabe.trouble"); // FORK(astrolabe-trouble): a crashed agent keeps a row that says so
+    const crashed = crashedAgents(trouble, ps, new Set(this.listed.keys()));
+    // FORK(terminal-rows): the tabs with a terminal and no agent. Each terminal is looked at whether or not
+    // its row draws, so its time stays right while the list is folded or the sidebar is the rail.
+    const sp = spaces();
+    const agentTabs = new Set([...list, ...crashed].map((a) => a.tab));
+    const termTabs = terminalTabs(sp, ps, all, (tab) => agentTabs.has(tab));
+    const termTabIds = new Set(termTabs.map((x) => x.tab.id));
+    for (const x of termTabs) x.looks = x.terminals.map((y) => this.clocks.look(y.t, now));
+    // Those have a row of their own, so none under the agent that opened them or among the strays, unless
+    // it holds helpers that need a row to hang under.
+    const termOwn = new Set(collapsed ? [] : termTabs.flatMap((x) => x.terminals.map((y) => y.t.address)).filter((x) => !byParent.has(x)));
     // Each agent's live sub-agents, walked once per render.
     const kids = new Map(list.map((a) => [a.address, this.tree(byParent, a.address, [], (k) => under(a, k))]));
     // The rail draws no helper rows, so there a kept sub-agent keeps its own numbered row.
@@ -582,8 +595,6 @@ export default class Agents extends View {
     const tabCounts = new Map();
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     list = list.filter((a) => !nested.has(a.address));
-    const trouble = shared("astrolabe.trouble"); // FORK(astrolabe-trouble): a crashed agent keeps a row that says so
-    const crashed = crashedAgents(trouble, ps, new Set(this.listed.keys()));
     for (const c of crashed) tabCounts.set(c.tab, (tabCounts.get(c.tab) ?? 0) + 1);
     list = [...list, ...crashed];
     const blockedKids = (a) => (kids.get(a.address) ?? []).filter((s) => kidStatus(s.t, this.listed) === "blocked");
@@ -593,12 +604,7 @@ export default class Agents extends View {
     const reached = new Set([...kids.values()].flat().map((s) => s.t.address));
     // A crashed agent keeps its own row in its tab, so it is never a stray too.
     const rowed = new Set([...this.listed.keys(), ...crashed.map((c) => c.address)]);
-    // FORK(terminal-rows): a plain terminal in a tab of its own has its row under Terminals, so it is no stray.
-    const sp = spaces();
-    const agentTabs = new Set([...byAddress.values(), ...crashed].map((a) => a.tab));
-    const termTabs = collapsed ? [] : terminalTabs(sp, ps, all, (tab) => agentTabs.has(tab));
-    const termTabIds = new Set(termTabs.map((x) => x.tab.id));
-    for (const x of termTabs) for (const { t: own } of x.terminals) rowed.add(own.address);
+    for (const address of termOwn) rowed.add(address); // FORK(terminal-rows)
     const strays = collapsed ? [] : strayRoots(all, rowed, reached, this.looped).map((r) => ({ root: r, subs: [{ t: r, lines: [] }, ...this.tree(byParent, r.address, [], (k) => !rowed.has(k.address))] }));
     // The rail's own mark: only a blocked helper with no pane, which has no numbered row of its own there.
     const railUrgent = new Set(list.filter((a) => blockedKids(a).some((s) => !this.listed.has(s.t.address))).map((a) => a.address));
@@ -1055,12 +1061,13 @@ export default class Agents extends View {
     // FORK(terminal-rows): a tab with a terminal and no agent, in two lines: what runs (or its folder, or the
     // name someone gave the tab), then its project, who opened it and for how long. It opens, picks, drags,
     // renames and has the menu of any tab's row.
+    const homeDir = termTabs.length ? home() : "";
     const terminalRow = (x) => {
       const id = x.tab.id;
-      const looks = x.terminals.map((y) => this.clocks.look(y.t, now));
+      const looks = x.looks;
       for (const l of looks) if (l.due) this.breaths.add(l.due);
       const opener = x.terminals.map((y) => byAddress.get(terminalOf.get(y.t.address)?.parent)).find(Boolean);
-      const { title, detail, tip } = rowWords(x, looks, { home: home(), opener: opener ? label(opener) : null, now, duration, kept: kept.has(id) });
+      const { title, detail, tip } = rowWords(x, looks, { home: homeDir, opener: opener ? label(opener) : null, now, duration, kept: kept.has(id) });
       const hue = hues.get(x.space.id) ?? null;
       drawn(id);
       return h_flex()
@@ -1270,7 +1277,7 @@ export default class Agents extends View {
     }
     if (!collapsed) rows.push(...this.chats(t, all, sp, ps)); // FORK(astrolabe-sessions): the relay's live sessions
     // FORK(terminal-rows): the plain terminals, in either view, under one heading that folds.
-    if (termTabs.length) {
+    if (termTabs.length && !collapsed) {
       rows.push(div().id("terminals-rule").mt(8).mx(8).h(1).flex_none().bg(t.border));
       rows.push(heading({ status: "terminals", items: termTabs.map((x) => ({ group: { tab: x.tab, members: [] } })) }));
       if (!this.runsFolded.has("terminals")) rows.push(...termTabs.map(terminalRow));

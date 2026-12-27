@@ -152,6 +152,27 @@ fn the_sidebar_tree_draws_projects_tab_groups_and_agents(cx: &mut TestAppContext
     assert!(!tree.contains("outside-agents"), "{tree}");
 }
 
+/// FORK(terminal-rows): a plain shell in a tab of its own has a row under Terminals, and no other row.
+#[gpui::test]
+fn a_tab_with_only_a_terminal_is_listed_under_terminals(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let (staged, mut values) = tree_fixture("[]", 268, None);
+    let zsh = json!({"key":"shell","name":"zsh","icon":null,"tint":true,"agent":false,"shell":true});
+    for terminal in values.get_mut("terminals").unwrap().as_array_mut().unwrap() {
+        if terminal["address"] == "z1" {
+            terminal["program"] = zsh.clone();
+            terminal["parent"] = json!("c1"); // the agent that opened it
+        }
+    }
+    values.get_mut("panes").unwrap().as_array_mut().unwrap().push(json!({"pane":"p-z1","terminal":"z1","tab":"empty","title":"zsh","cwd":"/fixture/work/api","branch":null,"status":null,"app":null,"program":zsh,"focused":false,"zoomed":false}));
+    let tree = describe_with_values(cx, &staged, "", values, None).unwrap();
+    assert!(at(&tree, "ag-o1") < at(&tree, "run-terminals") && at(&tree, "run-terminals") < at(&tree, "term-empty"), "{tree}");
+    let row = node(&tree, "term-empty");
+    assert!(row.contains("\"Empty\"") && row.contains("Work · ~/work/api · opened by Settle the bucket layout"), "{row}");
+    // Not a name row under its project, nor a helper of the agent that opened it.
+    assert!(!tree.contains("grp-empty") && !tree.contains("fold-c1") && !tree.contains("sub-z1") && !tree.contains("\"strays\""), "{tree}");
+}
+
 #[gpui::test]
 fn the_sidebar_tree_marks_the_shown_tab_and_lists_elsewhere_last(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);

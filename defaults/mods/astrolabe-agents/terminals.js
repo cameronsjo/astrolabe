@@ -20,6 +20,10 @@ const plain = (s, max = 80) => {
   return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("");
 };
 
+// A value that follows a name like these stays off the screen: a row is there for as long as its command
+// runs, also while the screen is shared.
+const SECRET = /((?:password|passwd|token|secret|api[-_]?key)["']?(?:\s*[=:]\s*|\s+)|authorization:\s*(?:bearer\s+|basic\s+)?)[^\s"']+/gi;
+
 // Whether a shell waits for a command: its own process is in front, with flags alone (idle.js's rule in
 // astrolabe-tabs). With no word from the core on what is in front, a shell counts as waiting.
 export function atPrompt(t) {
@@ -34,10 +38,10 @@ export function atPrompt(t) {
 // part, and a script by its own name.
 export function whatRuns(t) {
   const from = Array.isArray(t?.foreground?.argv) && t.foreground.argv.length ? t.foreground.argv : t?.argv;
-  let words = (Array.isArray(from) ? from : []).filter((x) => typeof x === "string" && x);
+  let words = (Array.isArray(from) ? from : []).filter((x) => typeof x === "string" && x).slice(0, 16).map((x) => x.slice(0, 200));
   if (!words.length) return plain(t?.program?.name) || "Terminal";
   if (words.length > 1 && RUNNERS.test(baseName(words[0]).replace(/^-/, "")) && words[1].includes("/")) words = words.slice(1);
-  return plain(words.map((w, i) => ((i === 0 || /^(~|\.{0,2})\//.test(w)) && !/\s/.test(w) ? baseName(w).replace(/^-/, "") : w)).join(" "));
+  return plain(words.map((w, i) => ((i === 0 || /^(~|\.{0,2})\//.test(w)) && !/\s/.test(w) ? baseName(w).replace(/^-/, "") : w)).join(" ").replace(SECRET, "$1•••"));
 }
 
 // A folder as a row shows it: "~/code/api", or "~/…/api" when it is deeper, since its end is what tells it apart.
@@ -59,7 +63,7 @@ export function terminalTabs(spaces, panes, terminals, held) {
     if (!t || t.state === "exited" || t.program?.agent === true) continue;
     const cwd = p.cwd || t.foreground?.cwd || t.cwd || "";
     if (!byTab.has(p.tab)) byTab.set(p.tab, []);
-    byTab.get(p.tab).push({ t, cwd, focused: p.focused === true });
+    byTab.get(p.tab).push({ t, cwd });
   }
   return (spaces ?? []).flatMap((space) => (space.tabs ?? [])
     .filter((tab) => byTab.has(tab.id) && !held(tab.id))
@@ -70,9 +74,20 @@ export function terminalTabs(spaces, panes, terminals, held) {
 // them as it sees them; `seen` (address -> { pid, front, since, next }) is kept over restarts and holds no command.
 export class Clocks {
   constructor(seen, started) {
-    this.seen = seen && typeof seen === "object" && !Array.isArray(seen) ? seen : {};
+    this.seen = Object.fromEntries(Object.entries(seen && typeof seen === "object" && !Array.isArray(seen) ? seen : {}).filter(([, c]) => c && typeof c === "object"));
     this.started = started;
+    this.machines = new Map(); // another machine -> when its first terminal was seen: it can connect late
     this.words = new Map(); // address -> what its row says it runs, null at a prompt
+  }
+
+  // Since when a terminal first seen now has done what it does: now, or 0 (unknown) for one that was
+  // there when its machine's terminals first came in.
+  first(address, now) {
+    const at = address.lastIndexOf("/");
+    if (at < 0) return now - this.started < START_MS ? 0 : now;
+    const machine = address.slice(0, at);
+    if (!this.machines.has(machine)) this.machines.set(machine, now);
+    return now - this.machines.get(machine) < START_MS ? 0 : now;
   }
 
   // Looks at one terminal: { runs, since, due }. `runs` is null at a prompt; `since` 0 when unknown;
@@ -84,7 +99,7 @@ export class Clocks {
     let c = this.seen[t.address];
     // New here, or changed while the sidebar was away.
     if (!c || c.pid !== pid || (c.front !== front && !this.words.has(t.address))) {
-      c = this.seen[t.address] = { pid, front, since: now - this.started < START_MS ? 0 : now, next: 0 };
+      c = this.seen[t.address] = { pid, front, since: this.first(t.address, now), next: 0 };
       this.dirty = true;
     }
     if (c.front === front) {
@@ -105,7 +120,8 @@ export class Clocks {
   written(live, now) {
     if (!this.dirty) return false;
     this.dirty = false;
-    for (const [k, c] of Object.entries(this.seen)) if (!live.has(k) && now - (c.since || this.started) > KEEP_MS) delete this.seen[k];
+    // One with no known time has nothing to keep once the terminals have had a minute to come in.
+    for (const [k, c] of Object.entries(this.seen)) if (!live.has(k) && (c.since ? now - c.since > KEEP_MS : now - this.started > 60_000)) delete this.seen[k];
     return true;
   }
 }
@@ -122,6 +138,6 @@ export function rowWords(row, looks, { home = "", opener = null, now = 0, durati
   const own = tab.named === true && name && !/^\d+$/.test(name) && (kept || !HARNESS.has(name.toLowerCase())) && name !== terminals[at].t.program?.name ? name : "";
   const more = terminals.length - 1;
   const age = since ? `${runs === null ? "idle" : "running"} ${duration(now - since)}` : runs === null ? "" : "running";
-  const detail = [plain(space.name), space.machine, own && own !== does ? does : "", more ? `+${more} more` : "", opener ? `opened by ${plain(opener, 40)}` : "", age].filter(Boolean).join(" · ");
+  const detail = [plain(space.name), plain(space.machine), own && own !== does ? does : "", more ? `+${more} more` : "", opener ? `opened by ${plain(opener, 40)}` : "", age].filter(Boolean).join(" · ");
   return { title: own || does, detail, tip: [own || does, detail, runs === null ? "" : folderText(terminals[at].cwd, space.machine ? "" : home)].filter(Boolean).join(" · ") };
 }
