@@ -392,14 +392,16 @@ test("astrolabe-timeline: Tab reaches the tab that isn't shown, and only that on
 test("astrolabe-timeline: Recap's row offers the full recap once there is one, and only while none is running", async () => {
   const source = await readFile(new URL("astrolabe-timeline/recaplook.js", mods), "utf8");
   const body = /export (function recapBar[^]*?\n})\n/.exec(source)![1];
+  const built: string[] = [];
   const w = world(), row = (_t: any, id: string) => el().id(id);
-  const recapBar = new Function("div", "reach", "toolRow", "toolButton", `${body}\nreturn recapBar;`)(el, w.reach, row, row);
+  const recapBar = new Function("div", "reach", "toolRow", "toolButton", `${body}\nreturn recapBar;`)(el, (e: any, t: any, id: string, ...rest: any[]) => { built.push(id); return w.reach(e, t, id, ...rest); }, row, row);
   let opened = 0;
-  const full = recapBar(T, { since: "3 more asked since", button: el().child("Update"), openFull: () => opened++ });
+  const full = recapBar(T, { since: "3 more asked since", button: () => { built.push("Update"); return el().child("Update"); }, openFull: () => opened++ });
   expect(words(full)).toEqual(["3 more asked since", "Full recap", "Update"]);
+  expect(built).toEqual(["timeline-recap-open", "Update"]); // the order Tab goes in
   flat(full.node).find((n) => n?.id === "timeline-recap-open").click({}, w.cx);
   expect(opened).toBe(1);
-  expect(words(recapBar(T, { since: "5 asked so far", button: null, openFull: null }))).toEqual(["5 asked so far"]);
+  expect(words(recapBar(T, { since: "5 asked so far", button: () => null, openFull: null }))).toEqual(["5 asked so far"]);
   const main = await readFile(new URL("astrolabe-timeline/main.js", mods), "utf8");
   expect(main).toContain("openFull: this.record && !recap.busy() ?");
 });

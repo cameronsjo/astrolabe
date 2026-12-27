@@ -41,12 +41,12 @@ export function tabBar(t, { tab, state, pick }) {
 }
 
 // The second row on Recap: how much has been asked since on the left, the full text and the run on the right.
-//   since: the native count of asks after the recap. button: the run's, or null. openFull: null with no recap yet.
+//   since: the native count of asks after the recap. button(): the run's, or null; built here, after Full recap, since Tab goes in the order things are built. openFull: null with no recap yet.
 export function recapBar(t, { since, button, openFull }) {
   const full = openFull && reach(toolButton(t, "timeline-recap-open", false).on_click(() => openFull()), t, "timeline-recap-open", "Full recap", true);
   return toolRow(t, "timeline-since")
     .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(since))
-    .when(Boolean(full), (el) => el.child(full)).when(button !== null, (el) => el.child(button));
+    .children([full, button()].filter(Boolean));
 }
 
 // The Recap page under those rows: on the card the lead as a headline and what waits on the person, then
@@ -58,7 +58,7 @@ export function recapPage(t, { record, name, now, offset, line, openLink }) {
     .child(TextView.markdown(`${id}-text`, linked(words)).raw_html(false).selectable(true).on_link_click((url) => openLink(url)));
   const card = v_flex().id("timeline-card").flex_none().p(16).gap(16).rounded(RADIUS.card).bg(c.background);
   const page = v_flex().id("timeline-recap").flex_1().min_h(0).p(16).gap(12).overflow_y_scrollbar()
-    .when(line !== null, (el) => el.child(div().flex_none().p(12).rounded(RADIUS.card).bg(t.raised).child(line)));
+    .when(line !== null, (el) => el.child(div().flex_none().p(12).rounded(RADIUS.card).bg(t.chrome ?? t.background).child(line)));
   const head = (words) => {
     const big = Array.from(words).length <= HEADLINE_CHARS;
     return div().flex_none().child(words)
@@ -81,6 +81,6 @@ export function recapPage(t, { record, name, now, offset, line, openLink }) {
           .child(div().flex_none().pt(2).child(star(look(t)?.needs ?? t.accent))).child(text(`timeline-wait-${i}`, w)))))))
     .when(rows.length > 0, (el) => el.child(v_flex().id("timeline-rows").flex_none()
       .children(rows.map((r, i) => h_flex().id(`timeline-row-${i}`).py(12).gap(12).items_start().when(i > 0, (el) => el.border_t(1).border_color(t.border))
-        .when(Boolean(r.label), (el) => el.child(div().w(96).flex_none().text_size(TEXT.body).font_medium().text_color(t.hue2 ?? t.dim).child(r.label)))
+        .when(Boolean(r.label), (el) => el.child(div().w(96).flex_none().text_size(TEXT.body).font_medium().text_color(t.hue2 ?? t.muted).child(r.label)))
         .child(text(`timeline-row-${i}-says`, r.text))))));
 }

@@ -123,7 +123,7 @@ export default class Timeline extends View {
       return root.child(bar)
         .child(recapBar(t, {
           since: sessionTimeline(path, utcOffsetMinutes()).since(this.record?.at ?? 0),
-          button: recap.state === "failed" ? null : recap.button(t, { primary: !this.record, small: true, label: this.record ? "Update" : "Recap this session", args: [{ transcript: path, session, folder }] }),
+          button: () => recap.state === "failed" ? null : recap.button(t, { primary: !this.record, small: true, label: this.record ? "Update" : "Recap this session", args: [{ transcript: path, session, folder }] }),
           // A run's time and Stop need the room.
           openFull: this.record && !recap.busy() ? () => this.openFull(session, address ?? propSession) : null,
         }))

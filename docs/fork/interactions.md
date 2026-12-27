@@ -167,7 +167,6 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
   only where it is shown: Tab counts every one that is built.
 - `button()`, `view()`, `line()` and `plain()` in `actions.js` do this. A clickable `div` of your own is
   not reached, so draw buttons with those. For one that isn't a pill, like a tab, use `reach()`. It adds a
-  border and side padding for the ring, so put it on an inner element that fills its cell (`tabBar` in
-  `astrolabe-timeline/recaplook.js`).
+  border and side padding for the ring, so give the element that much padding, or put it on an inner one that fills its cell.
 - An input keeps its own Tab. Terminals, Chat, the sidebar and dialogs don't change.
 - The pane doesn't scroll to the ring yet: put what matters where it can be seen.
