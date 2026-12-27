@@ -15,6 +15,7 @@ let dir = "";
 
 // Answers GETs from $FIX/<path, / as _>.json; logs each cancel to $FIX/cancelled.
 const GH = `#!/bin/bash
+printf '%s\\n' "$*" >> "$FIX/calls"
 if [ "$2" = -X ]; then
   [[ $3 = POST && $4 =~ /actions/runs/([0-9]+)/cancel$ ]] || exit 3
   echo "\${BASH_REMATCH[1]}" >> "$FIX/cancelled"
@@ -34,18 +35,20 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 // How one workflow run of a commit stands.
-type State = "waiting" | "started" | "passed" | "failed" | "cancelled" | "linux";
+// built: a macOS job finished, the next one is in line again (sign after build).
+// broken: a job failed while another macOS job still waits.
+type State = "waiting" | "started" | "built" | "broken" | "passed" | "failed" | "cancelled" | "linux";
 type Commit = { states: [State, State, State]; attempt?: number };
 const all = (s: State): Commit => ({ states: [s, s, s] });
-const sha = (n: number) => String(n).repeat(40);
+// Shas run against the order of the commits: only run ids tell it.
+const sha = (n: number) => String(9 - n).repeat(40);
 // The run ids of commit n (1 is the oldest): n1, n2, n3 in WFS order.
 const ids = (n: number) => WFS.map((_, i) => n * 10 + i + 1);
 
 const save = (path: string, body: unknown) => writeFileSync(join(dir, path.replaceAll("/", "_") + ".json"), JSON.stringify(body));
 
-// commits: oldest first. The newest is master's head unless `head` says otherwise.
-function queue(commits: Commit[], head = sha(commits.length)) {
-  save(`repos/${REPO}/commits/master`, { sha: head });
+// commits: oldest first.
+function queue(commits: Commit[]) {
   WFS.forEach((wf, i) => {
     const runs = commits.map((c, n) => {
       const s = c.states[i], done = { passed: "success", failed: "failure", cancelled: "cancelled" }[s as string];
@@ -55,7 +58,8 @@ function queue(commits: Commit[], head = sha(commits.length)) {
     commits.forEach((c, n) => save(`repos/${REPO}/actions/runs/${ids(n + 1)[i]}/jobs`, {
       jobs: [
         { labels: ["ubuntu-latest"], status: c.states[i] === "waiting" ? "queued" : "in_progress", conclusion: null },
-        { labels: ["macos-15"], status: c.states[i] === "started" ? "in_progress" : "queued", conclusion: null },
+        { labels: ["macos-26"], ...({ started: { status: "in_progress", conclusion: null }, built: { status: "completed", conclusion: "success" } }[c.states[i] as string] ?? { status: "queued", conclusion: null }) },
+        { labels: ["macos-15"], ...(c.states[i] === "broken" ? { status: "completed", conclusion: "failure" } : { status: "queued", conclusion: null }) },
         // A job its own `if` skipped never had a machine.
         { labels: ["macos-26"], status: "completed", conclusion: "skipped" },
       ],
@@ -101,9 +105,38 @@ test.skipIf(skip)("a commit re-run by hand stays", () => {
   expect(run().cancelled).toEqual(ids(3));
 });
 
-test.skipIf(skip)("a push whose runs GitHub doesn't list yet is the newest, so the commit before it goes", () => {
-  queue([all("started"), all("waiting")], sha(9));
+test.skipIf(skip)("a push that lands between the reads is never taken for an old commit", () => {
+  queue([all("started"), all("waiting"), all("waiting")]);
+  // Commit 3 is in the last list alone.
+  for (const wf of WFS.slice(0, 2)) {
+    const path = `repos/${REPO}/actions/workflows/${wf}/runs`, f = join(dir, path.replaceAll("/", "_") + ".json");
+    save(path, { workflow_runs: JSON.parse(readFileSync(f, "utf8")).workflow_runs.filter((r: { head_sha: string }) => r.head_sha !== sha(3)) });
+  }
   expect(run().cancelled).toEqual(ids(2));
+  // Nothing reads master on its own: that answer can be older than the lists.
+  expect(readFileSync(join(dir, "calls"), "utf8")).not.toContain("/commits");
+});
+
+test.skipIf(skip)("a commit whose app is built and waits to be signed is under way", () => {
+  queue([{ states: ["passed", "passed", "built"] }, all("waiting"), all("waiting")]);
+  expect(run().cancelled).toEqual(ids(2));
+});
+
+test.skipIf(skip)("a commit with a failed job isn't under way while the rest of its run waits", () => {
+  queue([{ states: ["passed", "passed", "broken"] }, all("waiting"), all("waiting"), all("waiting")]);
+  // Commit 2 is the oldest that can still ship.
+  expect(run().cancelled).toEqual(ids(3));
+});
+
+test.skipIf(skip)("the oldest one waiting stays even behind a commit re-run by hand", () => {
+  queue([{ ...all("waiting"), attempt: 2 }, all("waiting"), all("waiting"), all("waiting")]);
+  expect(run().cancelled).toEqual(ids(3));
+});
+
+test.skipIf(skip)("it reads pushes to master alone, so a build started by hand is never seen", () => {
+  queue([all("waiting")]);
+  run();
+  for (const wf of WFS) expect(readFileSync(join(dir, "calls"), "utf8")).toContain(`/${wf}/runs?event=push&branch=master&per_page=100 `);
 });
 
 test.skipIf(skip)("--dry-run cancels nothing and says what it would", () => {
@@ -115,7 +148,7 @@ test.skipIf(skip)("--dry-run cancels nothing and says what it would", () => {
 });
 
 test.skipIf(skip)("a read that fails cancels nothing", () => {
-  for (const gone of [`repos/${REPO}/commits/master`, `repos/${REPO}/actions/workflows/fork-mac-build.yml/runs`, `repos/${REPO}/actions/runs/22/jobs`]) {
+  for (const gone of [`repos/${REPO}/actions/workflows/fork-mac-build.yml/runs`, `repos/${REPO}/actions/runs/22/jobs`]) {
     queue([all("started"), all("waiting"), all("waiting")]);
     rmSync(join(dir, gone.replaceAll("/", "_") + ".json"));
     const r = run();

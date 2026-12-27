@@ -1411,7 +1411,7 @@ Added 2026-12-27. Every merge puts up to five jobs in line for a macOS machine (
 - `fork-astrolabe.yml` is never cancelled. A commit that leaves the relay alone ships on the newest relay run before it, and a cancelled one would hold it back.
 - A run you start again by hand is kept. `scripts/fork/drop-waiting-builds --dry-run` prints what it would do (needs `REPO` and a `gh` login).
 - Cost: a skipped-over commit has no build of its own to go back to, and its Linux and Windows tests on `master` may be cut short. They passed on the PR.
-- `fork-app-latest.yml` now looks 30 commits back (was 10), because the build that finishes can be further behind than that.
+- `scripts/fork/app-latest` now looks at the newest 10 builds that passed, not at `master`'s newest 10 commits. One merge lists its whole branch's commits, so ten were often two or three merges: on 2026-12-27 builds 561 and 562 passed everything and were never offered.
 - Tests: `scripts/fork/mac-queue.test.ts`. Seam: the `FORK(release)` comment in `ci.yml`.
 
 ## PRs don't wait on macOS (`FORK(ci-macos)`)

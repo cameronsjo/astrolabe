@@ -42,36 +42,38 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 down() { echo "drop-waiting-builds: the GitHub API did not answer ($1); nothing cancelled" >&2; exit 1; }
 
-head=$(gh api "repos/$REPO/commits/master" --jq .sha) || down "master's newest commit"
-[[ $head =~ ^[0-9a-f]{40}$ ]] || down "master's newest commit"
 for wf in "${workflows[@]}"; do
   gh api "repos/$REPO/actions/workflows/$wf/runs?event=push&branch=master&per_page=100" \
     --jq ".workflow_runs[] | {id, sha: .head_sha, wf: \"$wf\", status, conclusion, attempt: .run_attempt}" >> "$work/runs" ||
     down "$wf's runs"
 done
 
-# Whether a macOS job of each unfinished run has a machine yet (or had one).
-: > "$work/started"
-for id in $(jq -r 'select(.status != "completed") | .id' "$work/runs"); do
-  gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
-    --jq "{id: $id, started: ([.jobs[] | select(any(.labels[]; startswith(\"macos\")) and (.status == \"in_progress\" or (.status == \"completed\" and .conclusion != \"skipped\")))] | length > 0)}" \
-    >> "$work/started" || down "run $id's jobs"
+# For each unfinished run: whether a macOS job of it has a machine yet (or had
+# one), and whether any job of it already failed.
+: > "$work/jobs"
+unfinished=$(jq -r 'select(.status != "completed") | .id' "$work/runs")
+for id in $unfinished; do
+  gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" --jq "{id: $id,
+      started: any(.jobs[]; any(.labels[]; startswith(\"macos\")) and (.status == \"in_progress\" or (.status == \"completed\" and .conclusion != \"skipped\"))),
+      failed: any(.jobs[]; .status == \"completed\" and .conclusion != \"success\" and .conclusion != \"skipped\")}" \
+    >> "$work/jobs" || down "run $id's jobs"
 done
 
 # One line per commit, newest first: what to do, the commit, why, the runs to cancel.
-jq -rn --arg head "$head" --slurpfile runs "$work/runs" --slurpfile started "$work/started" '
-  ($started | map({key: (.id | tostring), value: .started}) | from_entries) as $on
+# The newest commit is the one with the highest run id, read from the same lists:
+# a separate read of master could miss a push that landed in between, and that
+# push's runs would then look replaced.
+jq -rn --slurpfile runs "$work/runs" --slurpfile jobs "$work/jobs" '
+  ($jobs | map({key: (.id | tostring), value: .}) | from_entries) as $on
   | [$runs | group_by(.sha)[]
       | { sha: .[0].sha, id: (map(.id) | min),
           rerun: any(.[]; .attempt > 1),
-          over: any(.[]; .status == "completed" and .conclusion != "success"),
-          going: any(.[]; if .status == "completed" then .conclusion == "success" else $on[.id | tostring] end),
+          over: any(.[]; if .status == "completed" then .conclusion != "success" else $on[.id | tostring].failed end),
+          going: any(.[]; if .status == "completed" then .conclusion == "success" else $on[.id | tostring].started end),
           open: any(.[]; .status != "completed"),
-          waiting: [.[] | select(.status != "completed" and ($on[.id | tostring] | not))] }]
+          waiting: [.[] | select(.status != "completed" and ($on[.id | tostring].started | not))] }]
   | sort_by(-.id)
-  # A push whose runs GitHub has not listed yet is still the newest commit.
-  | (if any(.[]; .sha == $head) then $head else "" end) as $newest
-  | map(select(.open and .sha != $newest))
+  | .[1:] | map(select(.open))
   | any(.[]; .going and (.over | not)) as $moving
   | ([.[] | select((.over or .going or .rerun) | not)] | last | .sha) as $oldest
   | .[]
@@ -84,7 +86,7 @@ jq -rn --arg head "$head" --slurpfile runs "$work/runs" --slurpfile started "$wo
   | "\($what[0:4])\t\(.sha)\t\($what[5:])\t\(if $what[0:4] == "drop" then .waiting | map("\(.id):\(.wf)") | join(" ") else "" end)"
 ' > "$work/plan"
 
-echo "drop-waiting-builds: master is at ${head:0:8}${dry:+ (dry run)}"
+echo "drop-waiting-builds:${dry:+ dry run,} $(wc -l < "$work/plan" | tr -d ' ') older commits with unfinished runs"
 while IFS=$'\t' read -r what sha why ids; do
   echo "$what ${sha:0:8}: $why"
   for run in $ids; do
