@@ -8777,7 +8777,7 @@ test("astrolabe-tab-batch: the batch, its count, the spaces it can go to and the
   ]);
   // One tab: Rename first, and a lone agent's pane menu. The only space on its machine: no Move to space.
   expect(menuItems(batchOf(["t4"], sps, ags), sps, ags, { pane: true, mac: true }).map((i: any) => [i.label, i.note ?? null])).toEqual([
-    ["Rename…", null], ["Pick", "⌘-click"], ["Move to new space…", null], ["Put away", null], ["Pane actions…", null], ["Close tab…", "ends 1 space"],
+    ["Rename…", null], ["Pick", "⌘-click"], ["Copy name", "⌘C"], ["Move to new space…", null], ["Put away", null], ["Pane actions…", null], ["Close tab…", "ends 1 space"],
   ]);
   expect(menuItems([], sps, ags)).toEqual([]);
 });
@@ -8960,15 +8960,19 @@ test("astrolabe-tab-batch: Rename, Pick, Pane actions and Move to space from the
   expect(w.ran).toEqual([["astrolabe-agents.rename:t1", {}]]);
   press(menu(), "pane");
   expect(opened).toEqual([{ ...pane, kind: "popup" }]);
+  const copied: string[] = [];
+  cx.write_to_clipboard = (text: string) => copied.push(text);
+  Object.assign(menu(), { name: "Fix\nlog\u202ein" }).pickMenu({ act: "copy-name" }, cx);
+  expect([copied, store["astrolabe.picked"]]).toEqual([["Fixlogin"], ["t2", "t3"]]); // the picks stay
   press(menu(), "pick");
   expect(store["astrolabe.picked"]).toEqual(["t2", "t3", "t1"]);
   expect(w.ran.at(-1)).toEqual(["astrolabe-agents.picked", {}]);
-  expect(closed).toBe(3);
+  expect(closed).toBe(4);
   // The list of spaces opens in the same popup; its first row goes back.
   store["astrolabe.picked"] = ["t2"];
   const v = menu();
   press(v, "move-space");
-  expect([closed, v.items().map((i: any) => i.label)]).toEqual([3, ["Move to space", "Ideas"]]);
+  expect([closed, v.items().map((i: any) => i.label)]).toEqual([4, ["Move to space", "Ideas"]]);
   press(v, "back");
   expect(v.items()[v.at].act).toBe("move-space");
   press(v, "move-space");
@@ -8978,7 +8982,7 @@ test("astrolabe-tab-batch: Rename, Pick, Pane actions and Move to space from the
   await job;
   // t2 is still picked, so the sidebar takes the keyboard (Esc clears it).
   expect(w.ran.slice(-2)).toEqual([["tab.move_to_space", { space: "b", id: "t1" }], ["astrolabe-agents.picked", {}]]);
-  expect([store["astrolabe.picked"], closed]).toEqual([["t2"], 4]);
+  expect([store["astrolabe.picked"], closed]).toEqual([["t2"], 5]);
   // No picks left: the keyboard goes back to the pane.
   store["astrolabe.picked"] = [];
   press(menu(), "settle");
