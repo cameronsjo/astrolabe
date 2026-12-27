@@ -77,7 +77,7 @@ export function terminalTabs(spaces, panes, terminals, held) {
     if (!t || t.state === "exited" || t.program?.agent === true) continue;
     const cwd = p.cwd || t.foreground?.cwd || t.cwd || "";
     if (!byTab.has(p.tab)) byTab.set(p.tab, []);
-    byTab.get(p.tab).push({ t, cwd });
+    byTab.get(p.tab).push({ t, cwd, pane: p.pane });
   }
   return (spaces ?? []).flatMap((space) => (space.tabs ?? [])
     .filter((tab) => byTab.has(tab.id) && !held(tab.id))

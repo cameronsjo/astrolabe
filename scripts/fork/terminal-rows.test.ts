@@ -83,6 +83,7 @@ test("terminal rows: a terminal stands under the agent that opened it, or whose 
   // In a tab of two agents: under the one that opened it, else the first. One opened from another tab stays with its own.
   expect(say([], [tab("both", "beside", "opened")])).toEqual({ a: ["beside"], b: ["opened"] });
   expect(say([], [tab("both", "elsewhere")], ["b"])).toEqual({ b: ["elsewhere"] });
+  expect(terminalTabs([{ id: "s", tabs: [{ id: "t" }] }], [pane("t", "x")], [shell("x")], () => false)[0].terminals[0].pane).toBe("p-x");
   // A helper's tab: its parent has the row.
   expect(say([], [tab("kid", "beside")])).toEqual({ a: ["beside"] });
 });

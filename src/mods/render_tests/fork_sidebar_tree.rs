@@ -173,11 +173,20 @@ fn a_plain_terminal_stands_under_its_agent_or_under_terminals(cx: &mut TestAppCo
     beside["program"] = json!(null);
     values.get_mut("terminals").unwrap().as_array_mut().unwrap().push(beside);
     let c1_tab = values["agents"].as_array().unwrap().iter().find(|a| a["address"] == "c1").unwrap()["tab"].clone();
-    values.get_mut("panes").unwrap().as_array_mut().unwrap().push(json!({"pane":"p-z2","terminal":"z2","tab":c1_tab,"title":"bun","cwd":"/fixture/work","branch":null,"status":null,"app":null,"program":null,"focused":false,"zoomed":false}));
+    values.get_mut("panes").unwrap().as_array_mut().unwrap().push(json!({"pane":"p-z2","terminal":"z2","tab":c1_tab.clone(),"title":"bun","cwd":"/fixture/work","branch":null,"status":null,"app":null,"program":null,"focused":false,"zoomed":false}));
     let nested = describe_with_values(cx, &staged, "", values.clone(), None).unwrap();
     assert!(at(&nested, "ag-c1") < at(&nested, "term-empty") && at(&nested, "term-empty") < at(&nested, "beside-z2"), "{nested}");
-    assert!(node(&nested, "terms-c1").contains("\"2\"") && node(&nested, "beside-z2").contains("bun dev"), "{nested}");
+    assert!(node(&nested, "terms-c1").contains("\"2\"") && node(&nested, "beside-z2").contains("bun dev") && node(&nested, "beside-z2").lines().next().unwrap().contains(".pl[Number(32.0)]"), "{nested}");
     assert!(node(&nested, "ag-list").contains("\"term-empty\"") && !nested.contains("run-terminals") && !nested.contains("sub-z"), "{nested}");
+
+    // The tab's only agent, crashed, keeps its row and its terminals.
+    let mut crashed = values.clone();
+    crashed.get_mut("agents").unwrap().as_array_mut().unwrap().retain(|a| a["tab"] != c1_tab);
+    // `outside` is spliced into the scene's script, so this sets the shared trouble after it.
+    let trouble = json!({"crashed":{"c1":{"pane":"p-c1","terminal":"c1","space":"s1","tab":c1_tab,"name":"c1"}}});
+    let (troubled, _) = tree_fixture(&format!("[]); setShared('astrolabe.trouble', {trouble}"), 268, None);
+    let kept = describe_with_values(cx, &troubled, "", crashed, None).unwrap();
+    assert!(at(&kept, "ag-c1") < at(&kept, "term-empty") && at(&kept, "term-empty") < at(&kept, "beside-z2"), "{kept}");
 
     // Its agent gone, the tab's row is at the sidebar's foot.
     for terminal in values.get_mut("terminals").unwrap().as_array_mut().unwrap() {

@@ -564,6 +564,7 @@ export default class Agents extends View {
     this.looped = looped(all);
     this.migratePins(all);
     const shown = focused()?.agent;
+    const inFront = focused()?.terminal; // FORK(terminal-rows)
     const now = Date.now();
     this.track(list, now);
     // A kept sub-agent (one with a pane) is in agents() too: it draws under its parent, not in
@@ -595,7 +596,7 @@ export default class Agents extends View {
     this.clocks.sees(terminalOf, now);
     // The terminals beside an agent, in its tab. One that holds helpers stays in the helpers' tree.
     const isAgent = new Set([...list, ...crashed].map((a) => a.address));
-    const besides = collapsed ? [] : terminalTabs(sp, ps, all, (tab) => !agentTabs.has(tab))
+    const besides = terminalTabs(sp, ps, all, (tab) => !agentTabs.has(tab))
       .map((x) => ({ ...x, terminals: x.terminals.filter((y) => !isAgent.has(y.t.address) && !byParent.has(y.t.address)) }))
       .filter((x) => x.terminals.length > 0);
     for (const x of [...termTabs, ...besides]) x.looks = x.terminals.map((y) => this.clocks.look(y.t, now));
@@ -614,16 +615,16 @@ export default class Agents extends View {
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     list = list.filter((a) => !nested.has(a.address));
     for (const c of crashed) tabCounts.set(c.tab, (tabCounts.get(c.tab) ?? 0) + 1);
-    // FORK(terminal-rows): each terminal's agent, of those with a row of their own (Cameron, 2026-12-27).
+    list = [...list, ...crashed];
+    // FORK(terminal-rows): each terminal's agent, of those with a row of their own, a crashed one too (Cameron, 2026-12-27).
     const tabAgents = new Map();
-    for (const a of byAddress.values()) tabAgents.set(a.tab, [...(tabAgents.get(a.tab) ?? []), a.address]);
+    for (const a of [...byAddress.values(), ...crashed]) tabAgents.set(a.tab, [...(tabAgents.get(a.tab) ?? []), a.address]);
     const termsOf = collapsed ? new Map() : underAgents(termTabs, besides, {
       rows: new Set(list.map((a) => a.address)),
       parentOf: (address) => terminalOf.get(address)?.parent ?? null,
       agentsIn: (tab) => tabAgents.get(tab) ?? [],
     });
     const seated = new Set(); // the terminals' tabs a drawn agent holds, filled as rows draw
-    list = [...list, ...crashed];
     const blockedKids = (a) => (kids.get(a.address) ?? []).filter((s) => kidStatus(s.t, this.listed) === "blocked");
     // An agent with a blocked helper stays in sight when its project folds, so the helper does too.
     const urgent = new Set(list.filter((a) => blockedKids(a).length > 0).map((a) => a.address));
@@ -831,7 +832,8 @@ export default class Agents extends View {
         .on_click((_e, cx) => {
           cx.stop_propagation();
           open ? this.termsFolded.add(a.address) : this.termsFolded.delete(a.address);
-          for (const x of this.termsFolded) if (!byAddress.has(x)) this.termsFolded.delete(x);
+          // Another machine's stay: it can be away for now.
+          for (const x of this.termsFolded) if (!x.includes("/") && !byAddress.has(x)) this.termsFolded.delete(x);
           localStorage.setItem("termsFolded", JSON.stringify([...this.termsFolded]));
           cx.notify();
         })
@@ -1187,8 +1189,8 @@ export default class Agents extends View {
         .gap(8)
         .text_size(TEXT.meta);
       return (beside
-        ? line.when(terminal === shown, (el) => el.bg(t.selected)).cursor_pointer().hover(lift(t)).active(sink).on_click(() => run("pane.focus", { terminal }))
-        : tabOfTerminal(line, x))
+        ? line.when(terminal === inFront, (el) => el.bg(t.selected)).cursor_pointer().hover(lift(t)).active(sink).on_click(() => go({ kind: "agent", pane: x.terminals[at].pane }))
+        : tabOfTerminal(line, x).pl(x.shown && !skin ? 31 : 32)) // grid-exempt: 31 + the shown row's 1 px outline
         .tooltip(words.tip)
         .child(terminalMark(looks))
         .child(beside ? name : nameOr(id, words.title, null, name))
