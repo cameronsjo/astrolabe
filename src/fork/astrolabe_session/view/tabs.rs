@@ -94,7 +94,7 @@ impl SessionView {
                         .gap(px(8.))
                         .text_size(tokens::text::META)
                         .child(div().text_color(color).child(mark))
-                        .child(div().flex_1().text_color(fg).child(SharedString::from(item.content.clone()))),
+                        .child(div().flex_1().text_color(fg).child(SharedString::from(strip_invisible(&item.content)))),
                 );
             }
         }
@@ -160,7 +160,7 @@ impl SessionView {
                             }
                             cx.notify();
                         }))
-                        .child(div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::META).text_color(fg).child(SharedString::from(entry.path.clone())))
+                        .child(div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::META).text_color(fg).child(SharedString::from(vis(&entry.path))))
                         .child(div().flex_none().text_size(tokens::text::META).text_color(dim).child(SharedString::from(stats))),
                 );
 
