@@ -25,6 +25,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Added
 
+- `astrolabe-ctl mcp --role desk` (`study-desk`), canonical SHA-256 `inputDigest`/`ruleDigest`, and four-stage Standing-Rules evaluator (`astrolabe_protocol::desk`) with un-waivable human floors; `study-desk` is strictly read/propose-only and default-enabled in `acp-study.json` alongside `folio` and `panes` (`CAM-3630`).
 - `astrolabe-relay` reports installed ACP presets as `acpPresets` in `state.json` and `operator.sock` `status`, and `session_new` now fails fast with `start_refused` before registering a row when an ACP preset binary is missing on `PATH` (`CAM-3691`).
 - `astrolabe-ctl mcp --role <folio|panes>` stdio JSON-RPC 2.0 MCP servers, `builtin_connectors` injection in `acp-study.json`, and optional `SessionEntry.node_id` / `is_valid_node_id` protocol seam (`CAM-3631`, `CAM-3673`).
 - `<state dir>/acp-study.json` policy-filtered ACP `mcpServers` injection on `session/new` and `session/load` (`standard` vs space-gated `privileged` tiers) plus a deterministic, single-shot four-block `<study-context>` preamble prepended only on turn 1 of fresh ACP sessions (`CAM-3628`).

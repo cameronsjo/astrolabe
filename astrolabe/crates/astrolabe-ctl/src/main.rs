@@ -1,3 +1,4 @@
+mod desk;
 mod install;
 mod mcp;
 mod stack;
