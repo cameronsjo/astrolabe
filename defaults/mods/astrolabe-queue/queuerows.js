@@ -35,7 +35,7 @@ export function queueKeys(view, cx) {
   view.scroll = ScrollHandle.new();
   view.places = new Map(); // task id -> its place in the scroll
   view.list = rows(cx, (id) => taskItems(view, id), { moved: (id) => view.scroll.scroll_to_item(view.places.get(id) ?? 0) });
-  view.filter = new Filter({ list: view.list, can: () => view.tasks !== null, top: () => view.scroll.scroll_to_item(0), back: () => view.list.handle.focus() }); // FORK(filter)
+  view.filter = new Filter({ mod: "astrolabe-queue", list: view.list, can: () => view.tasks !== null, top: () => view.scroll.scroll_to_item(0), back: () => view.list.handle.focus() }); // FORK(filter)
   return (text, cx) => view.filter.hear(text, cx) || view.list.hear(text, cx);
 }
 

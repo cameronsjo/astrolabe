@@ -9,15 +9,15 @@ let safe = true, run: (...a: any[]) => Promise<any>;
 const { gitFiles, parseFiles, plain, search, SHOWN } = new Function("exec", "READ", "safeConfig", `${bare(await readFile(new URL("files/everyfile.js", mods), "utf8"))}; return { gitFiles, parseFiles, plain, search, SHOWN };`)((...a: any[]) => run(...a), ["-r"], async () => safe);
 
 function world(on: any = {}) {
-  let now = 5_000, at = "p1";
+  let now = 5_000, at: string | null = "p1";
   const fired: any = {}, timers: any[] = [], log: string[] = [];
   const box: any = { text: "", on: (k: string, f: any) => { fired[k] = f; }, value: () => box.text, set_value: (s: string) => { box.text = s; }, focus: () => log.push("focus"), set_selected_range: (r: any) => log.push(`${r.start}-${r.end}`) };
-  const Filter = new Function("div", "h_flex", "Input", "InputState", "RADIUS", "TEXT", "liftText", "sink", "focused", "panes", "Date", `${bare(canonical)}; return Filter;`)(null, null, null, { new: () => box }, {}, {}, null, null, () => ({ pane: at }), () => [{ pane: "p1", mod: "files", terminal: null }, { pane: "p2", mod: null, terminal: "t1" }], { now: () => now });
+  const Filter = new Function("div", "h_flex", "Input", "InputState", "RADIUS", "TEXT", "liftText", "sink", "focused", "panes", "Date", `${bare(canonical)}; return Filter;`)(null, null, null, { new: () => box }, {}, {}, null, null, () => ({ pane: at }), () => [{ pane: "p1", mod: "files", terminal: null }, { pane: "p2", mod: null, terminal: "t1" }, { pane: "p3", mod: "astrolabe-diff", terminal: null }], { now: () => now });
   const list: any = { at: null, shown: false, heard: [], hear: (text: string) => list.heard.push(text) };
   const cx: any = { notify() {}, timer: { after: (_ms: number, f: any) => timers.push(f) } };
-  const filter = new Filter({ list, can: () => true, top: () => log.push("top"), back: () => log.push("back"), ...on });
+  const filter = new Filter({ mod: "files", list, can: () => true, top: () => log.push("top"), back: () => log.push("back"), ...on });
   const letter = (c: string, late = 0) => filter.hear(`filter-${c.codePointAt(0)!.toString(16)}:${now - late}`, cx);
-  return { go: (pane: string) => { at = pane; }, filter, list, cx, log, box, letter, find: () => filter.hear(`find:${now}`, cx), type: (s: string) => { box.text = s; fired.change(null, cx); }, enter: () => fired.submit({}, cx), run: () => timers.splice(0).forEach((f) => f(cx)) };
+  return { timers, go: (pane: string | null) => { at = pane; }, filter, list, cx, log, box, letter, find: () => filter.hear(`find:${now}`, cx), type: (s: string) => { box.text = s; fired.change(null, cx); }, enter: () => fired.submit({}, cx), run: () => timers.splice(0).forEach((f) => f(cx)) };
 }
 
 test("filter: every copy is the same bytes, and its mod uses all of it", async () => {
@@ -78,13 +78,16 @@ test("filter: the same words typed again pick the first row again", () => {
   w.type("re"); w.filter.settle(["z"], "r"); expect(w.list.at).toBe("a"); // the last words' rows, still on screen
 });
 
-test("filter: with a terminal as the focused pane (a list in a side panel) no box opens", () => {
-  const w = world(); w.go("p2");
-  expect([w.letter("r"), w.find(), w.filter.shown]).toEqual([true, true, false]);
+test("filter: in a side panel, whatever pane is focused beside it, no box opens", () => {
+  for (const pane of ["p2", "p3", null]) { // null: a terminal that is a block of the layout
+    const w = world(); w.go(pane);
+    expect([w.letter("r"), w.find(), w.filter.shown]).toEqual([true, true, false]);
+  }
 });
 
 test("filter: Return before the box has the keyboard waits for the rows too", () => {
   const w = world(); w.letter("r"); w.list.at = "old";
+  expect(w.filter.hear("row-open:4000", w.cx)).toBe(true); expect(w.timers.length).toBe(1); // too late
   expect(w.filter.hear("row-open:5000", w.cx)).toBe(true); expect(w.list.heard).toEqual([]);
   w.filter.settle(["a"]); w.run(); expect([w.list.at, w.list.heard]).toEqual(["a", ["row-open:5000"]]);
   expect(w.filter.hear("row-open:5000", w.cx)).toBe(false);

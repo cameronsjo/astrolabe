@@ -53,7 +53,7 @@ export function diffKeys(view, cx) {
     { moved: (id, place) => (id.startsWith(FILE) ? view.fileScroll.scroll_to_item(place) : view.lineScroll.scroll_to_item(Number(id.split(":")[1]), "center")) });
   // FORK(filter): over the files. ⌘F finds words in the open one, so here it is typing alone that filters.
   view.fileScroll = ScrollHandle.new();
-  view.filter = new Filter({ list: view.list, can: () => view.files.length > 0, top: () => view.fileScroll.scroll_to_item(0), finds: () => false, back: () => view.handle.focus() });
+  view.filter = new Filter({ mod: "astrolabe-diff", list: view.list, can: () => view.files.length > 0, top: () => view.fileScroll.scroll_to_item(0), finds: () => false, back: () => view.handle.focus() });
   view.find = findLines(view);
   return (text, cx) => view.filter.hear(text, cx) || view.find.hear(text, cx) || view.list.hear(text, cx);
 }

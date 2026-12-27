@@ -56,7 +56,7 @@ export function fileKeys(view, cx, ways) {
   view.find = new Find({ can: () => Boolean(view.file) && (view.markdown != null || Boolean(view.code)), code: () => view.code, back: () => view.handle.focus() });
   // FORK(filter): over the tree. With a file open ⌘F finds words in it, so there it is typing alone that filters.
   view.matchScroll = ScrollHandle.new(); // its own, so the tree is where it was when the filter goes
-  view.filter = new Filter({ list: view.list, can: () => view.treeDrawn, top: () => view.matchScroll.scroll_to_item(0), finds: () => !view.file, back: () => view.list.handle.focus(), typed: (cx) => look(view, cx) });
+  view.filter = new Filter({ mod: "files", list: view.list, can: () => view.treeDrawn, top: () => view.matchScroll.scroll_to_item(0), finds: () => !view.file, back: () => view.list.handle.focus(), typed: (cx) => look(view, cx) });
   return (text, cx) => view.filter.hear(text, cx) || view.find.hear(text, cx) || view.list.hear(text, cx);
 }
 

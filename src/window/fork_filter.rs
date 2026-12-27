@@ -88,7 +88,7 @@ export default class Probe extends View {
   init(_, cx) {
     this.box = InputState.new({}); this.opened = "";
     this.list = rows(cx, (id) => [open(() => { this.opened += id + " "; })]);
-    this.filter = new Filter({ list: this.list, can: () => true, top: () => {}, back: () => this.list.handle.focus() });
+    this.filter = new Filter({ mod: "probe", list: this.list, can: () => true, top: () => {}, back: () => this.list.handle.focus() });
     commands(cx, (text, cx) => this.filter.hear(text, cx) || this.list.hear(text, cx));
   }
   render() {

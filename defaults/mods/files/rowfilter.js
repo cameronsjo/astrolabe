@@ -2,11 +2,12 @@
 // working on the rows while it has the keyboard. The rules are in docs/fork/interactions.md § Filter. Every mod
 // that uses it keeps a byte-for-byte copy (scripts/fork/astrolabe-filter.test.ts holds the copies equal).
 //
-//   init(p, cx) { this.filter = new Filter({ list: this.list, can: () => this.drawn, back: () => this.list.handle.focus() });
+//   init(p, cx) { this.filter = new Filter({ mod: "files", list: this.list, can: () => this.drawn, back: () => this.list.handle.focus() });
 //                 commands(cx, (text, cx) => this.filter.hear(text, cx) || this.list.hear(text, cx)); }
 //   in render:  this.filter.keep(folder); this.filter.settle(ids) before the rows, the ids as they will be drawn;
 //               this.filter.bar(t, shown, all) over them; this.filter.area(el) around the pane.
 //
+// mod:     the mod's own name.
 // can():   whether the list is on screen now.
 // top():   scrolls the rows to the first, which new words pick.
 // finds(): whether ⌘F is the filter's now. Left out, it always is; a pane that also finds words says when.
@@ -23,9 +24,9 @@ import { RADIUS, TEXT, liftText, sink } from "./tokens.js";
 const SOON = 400; // a key read later than this was for something else
 const TRIES = 8; // Return waits this many times 50 ms for the rows of the words just typed
 
-// Whether a terminal is the focused pane, as when the list is in a side panel. No box opens there: one that goes
-// while someone types in it hands the keyboard, and the next letter, to that terminal, where an agent may be asking.
-const besideTerminal = () => { const at = focused()?.pane, pane = panes().find((p) => p.pane === at); return Boolean(pane?.terminal) && !pane.mod; };
+// Whether the list is in the focused pane of a tab, not in a side panel. A box that goes away while someone types in
+// it hands the keyboard to the focused pane: beside a panel that can be a terminal, where an agent may be asking.
+const inTab = (mod) => { const at = focused()?.pane; return Boolean(at) && panes().find((p) => p.pane === at)?.mod === mod; };
 
 export class Filter {
   constructor(on) {
@@ -41,10 +42,14 @@ export class Filter {
   // Takes what the app sent for the filter; false when it was something else.
   hear(text, cx) {
     // Return on the heels of a letter, before the box had the keyboard.
-    if (this.shown && this.words !== this.led && text.startsWith("row-open:")) { this.key("open", cx); return true; }
+    const [, pressed] = /^row-open:(\d+)$/.exec(text) ?? [];
+    if (pressed && this.shown && this.words !== this.led) {
+      if (Date.now() - Number(pressed) <= SOON) this.key("open", cx);
+      return true;
+    }
     const [, key, code, when] = /^(filter-([0-9a-f]+)|find):(\d+)$/.exec(text) ?? [];
     if (!key || (key === "find" && this.on.finds && !this.on.finds())) return false;
-    if (Date.now() - Number(when) <= SOON && this.on.can() && !besideTerminal()) this.open(code ? String.fromCodePoint(parseInt(code, 16)) : "", cx);
+    if (Date.now() - Number(when) <= SOON && this.on.can() && inTab(this.on.mod)) this.open(code ? String.fromCodePoint(parseInt(code, 16)) : "", cx);
     return true;
   }
 
