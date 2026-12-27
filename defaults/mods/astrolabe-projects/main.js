@@ -237,6 +237,7 @@ export default class Projects extends View {
     this.problem = null; // {text, since, toasted}
     this.sent = null;
     this.removed = new Map(); // name -> the entry a remove took out, for Undo
+    if (shared(UNDO_KEY)?.action?.startsWith?.("astrolabe-projects.")) setShared(UNDO_KEY, null); // an earlier copy's went with it
     this.order = []; // the names as they stood, removed ones included
     this.started = Date.now();
     this.noTabTicks = 0;

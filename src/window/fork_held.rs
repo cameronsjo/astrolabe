@@ -42,7 +42,7 @@ impl AppWindow {
         let tabs: Vec<String> = space.tabs.iter().map(|t| t.id.clone()).collect();
         let machine = space.machine.clone();
         let extra = self.labeled_for(&tabs);
-        self.fork_hold(Kind::Space, id, machine, extra, window, cx)
+        self.fork_hold(Kind::Space, id, machine, extra, false, window, cx)
     }
 
     /// A person's `tab.close` that no caller pre-confirmed: holds the tab (a
@@ -54,7 +54,8 @@ impl AppWindow {
         let Some(space) = self.model.space_of(id) else { return false };
         let machine = space.machine.clone();
         let extra = self.labeled_for(&[id.to_owned()]);
-        self.fork_hold(Kind::Tab, id, machine, extra, window, cx)
+        let quiet = a.get("quiet").and_then(Value::as_bool) == Some(true);
+        self.fork_hold(Kind::Tab, id, machine, extra, quiet, window, cx)
     }
 
     fn held_terminal(&self, address: &str) -> HeldTerminal {
@@ -69,13 +70,16 @@ impl AppWindow {
         HeldTerminal { address: address.to_owned(), space_label: label("herdr.space"), tab_label: label("herdr.tab"), program }
     }
 
-    /// Holds one space or tab and says so in a toast. False: the caller ends its terminals.
-    fn fork_hold(&mut self, kind: Kind, id: &str, machine: Option<String>, extra: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Holds one space or tab and says so in a toast, unless `quiet`. False: the caller ends its terminals.
+    #[allow(clippy::too_many_arguments)]
+    fn fork_hold(&mut self, kind: Kind, id: &str, machine: Option<String>, extra: Vec<String>, quiet: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.fork_hold_quiet(kind, id, machine, extra, false, cx) {
             Hold::No => false,
             Hold::Refused => true,
             Hold::Done(held, running) => {
-                self.fork_held_toast(&held, held_close::hold_setting(), running, window, cx);
+                if !quiet {
+                    self.fork_held_toast(&held, held_close::hold_setting(), running, window, cx);
+                }
                 self.fork_held_publish();
                 true
             }
@@ -488,6 +492,18 @@ mod tests {
         assert_eq!(kills(&calls), ["term-c", "term-d", "term-b"], "the hold ran out: its terminal is ended");
         assert_eq!(crate::fork::held_close::with_store(|s| (s.held.len(), false)), 0);
         assert!(crate::fork::held_close::load(&crate::fork::held_close::path()).held.is_empty(), "and it is gone from the file");
+        cx.run_until_parked();
+        view.update_in(cx, |this, window, cx| {
+            // A quiet close (a shell nobody used) is held as well, with no toast.
+            let toasts = this.overlays.iter().filter(|o| o.id.starts_with("held-toast:")).count();
+            let out = this.run_as("tab.close", json!({ "id": "t1", "quiet": true }), true, window, cx);
+            assert!(out.get("error").is_none(), "{out}");
+            assert!(this.model.pane_of("term-a").is_none());
+            assert_eq!(this.overlays.iter().filter(|o| o.id.starts_with("held-toast:")).count(), toasts);
+            assert_eq!(crate::fork::held_close::with_store(|s| (s.held.len(), false)), 1);
+            this.run_as("held.reopen", json!({}), true, window, cx);
+            assert_eq!(this.model.pane_of("term-a").as_deref(), Some("a"));
+        });
     }
 
     #[test]

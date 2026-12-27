@@ -221,7 +221,7 @@ export default class Agents extends View {
       }
     });
     cx.timer.every(30000, (cx) => cx.notify());
-    if (shared(UNDO_KEY)) setShared(UNDO_KEY, null); // FORK(undo-line): what an earlier launch could put back is gone
+    if (shared(UNDO_KEY)?.action?.startsWith?.("astrolabe-agents.")) setShared(UNDO_KEY, null); // FORK(undo-line): the moves an earlier copy could put back went with it
     // FORK(astrolabe-steps): only a theme that draws step lines reads them.
     this.stepsSeen = new Map();
     this.stepsBusy = false;

@@ -92,8 +92,8 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
 - If it can be put back, do it at once and offer Undo on its notice for 20 seconds. Don't ask first.
   Then the sidebar's foot keeps the last one for 10 minutes: "Removed lab · Undo". A mod offers its own
   with `setShared("astrolabe.undo", { label, action, until })`, and adds its command to `UNDOES` in
-  `astrolabe-agents/undo.js`.
-- If there is nothing to put back (a terminal nobody typed in), just do it: no notice, no Undo.
+  `astrolabe-agents/undo.js`. That command checks its own argument.
+- If there is nothing to put back (a terminal nobody typed in), just do it with no notice.
 - If it tells someone else (clearing a review item tells its session), wait 8 seconds before
   sending. Keep the wait in a background copy, so closing the pane doesn't lose it. Never delay an approval.
 - If it can't be put back, ask in place, name the thing, and put the verb on both buttons

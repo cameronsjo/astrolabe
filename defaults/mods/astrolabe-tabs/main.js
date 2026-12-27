@@ -12,7 +12,7 @@ import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "./cost.js";
 import { TEXT, RADIUS, lift, liftText, sink } from "./tokens.js";
 import { dash, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
 import { running } from "./idle.js";
-import { closeBlank, idleTerminal, unused } from "./blank.js"; // FORK(blank-shell)
+import { idleTerminal, unused } from "./blank.js"; // FORK(blank-shell)
 import { SCREEN_ICON_WIDTH, SCREEN_WIDTH, screenTabs } from "./screens.js";
 
 
@@ -45,7 +45,7 @@ function clippedEdges(offset, viewport, content, active = null) {
     right: offset + viewport < content - 1 && !under(offset + viewport - FADE_WIDTH, offset + viewport),
   };
 }
-// Closes a tab where nothing runs. A shell nobody used just goes; any other tab is held, with Undo.
+// Closes a tab where nothing runs. The tab is held; a shell nobody used goes without the notice.
 async function closeIdle(tab) {
   const only = () => { const own = panes().filter((p) => p.tab === tab); return own.length === 1 ? own[0].terminal : null; };
   const id = only(), t = idleTerminal(terminals(), id);
@@ -58,7 +58,7 @@ async function closeIdle(tab) {
   if (!panes().some((p) => p.tab === tab)) return;
   if (running(panes(), terminals(), tab)) return void run("tab.close", { id: tab });
   const blank = only() === id && idleTerminal(terminals(), id) !== null && unused(read, ps, t.pid);
-  run("tab.close", blank ? closeBlank(spaces(), tab) : { id: tab });
+  run("tab.close", blank ? { id: tab, quiet: true } : { id: tab });
 }
 // A color with its alpha set to zero: where the fade starts. Takes #rgb, #rrggbb or #rrggbbaa.
 const clear = (hex) => (/^#[0-9a-f]{3}$/i.test(hex) ? `#${[...hex.slice(1)].map((c) => c + c).join("")}` : hex.slice(0, 7)) + "00";

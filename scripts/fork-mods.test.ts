@@ -3180,10 +3180,9 @@ test("astrolabe-tabs: a tab's close asks when something is running, and closes a
   const closed = { calls: [["tab.close", { id: "t2" }]], asks: [] };
   expect(await press([idle])).toEqual(closed);
   expect(await press([], [tp("p1", "t2", { terminal: null, mod: "files" })])).toEqual(closed);
-  // A shell nobody typed in just goes; its space's last tab still gets the app's question. One with a job in its background is held.
+  // A shell nobody typed in is held too, with no notice: a cleared one looks the same. One with a job in its background says so.
   const screen = "~/code\n❯\n";
-  expect(await press([idle], [pane], 1, { screen })).toEqual({ calls: [["tab.close", { id: "t2", confirmed: true }]], asks: [] });
-  expect(await press([idle], [pane], 1, { screen, tabs: [{ id: "t2", name: "Other", active: true }] })).toEqual(closed);
+  expect(await press([idle], [pane], 1, { screen })).toEqual({ calls: [["tab.close", { id: "t2", quiet: true }]], asks: [] });
   expect(await press([idle], [pane], 1, { screen, ps: " 1\n 7\n" })).toEqual(closed);
   expect(await press([idle], [pane, tp("p2", "t2", { terminal: null, mod: "files" })], 1, { screen })).toEqual(closed);
   const copy = (mod: string) => readFile(new URL(`../defaults/mods/${mod}/blank.js`, import.meta.url), "utf8");
@@ -6108,11 +6107,10 @@ test("park-pane closes a shell nobody used, parks a used one without a notice, a
     expect(closed).toBe(1);
     return { calls, notes };
   };
-  const closes = { calls: [["tab.close", { id: "tb1", confirmed: true }]], notes: [] }, quiet = { calls: [["terminal.park", { terminal: "t1" }]], notes: [] };
+  const closes = { calls: [["tab.close", { id: "tb1", quiet: true }]], notes: [] }, quiet = { calls: [["terminal.park", { terminal: "t1" }]], notes: [] };
   const told = { ...quiet, notes: ["Parked zsh"] };
   expect(await go()).toEqual(closes);
-  // The space's last tab gets the app's own question; beside another pane only the pane goes.
-  expect((await go({ tabs: [{ id: "tb1" }] })).calls).toEqual([["tab.close", { id: "tb1" }]]);
+  // Beside another pane only the pane goes.
   expect((await go({ panes: [{ pane: "p2", tab: "tb1", mod: "files" }] })).calls).toEqual([["pane.close", { pane: "p1" }]]);
   expect(await go({ text: "Last login: Fri Dec 25 on ttys001\n❯\n" })).toEqual(closes);
   expect(await go({ text: "me@mac repo % \n" })).toEqual(closes);

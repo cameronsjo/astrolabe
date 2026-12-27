@@ -1,4 +1,4 @@
-// FORK(blank-shell): whether nobody used a shell, so closing it needs no notice and nothing to undo.
+// FORK(blank-shell): whether nobody used a shell, so closing it needs no notice.
 // Byte copies live in park-pane (⌘W) and astrolabe-tabs (a tab's ✕), since a mod can't import another's
 // code; scripts/fork-mods.test.ts pins them equal.
 
@@ -15,18 +15,12 @@ export function idleTerminal(all, id) {
 
 // Whether nobody used the shell: its text (`hc read`) is one prompt, one or two lines past the login line,
 // that ends in the prompt's sign with nothing typed after it, and it has no child (`ps`'s parent ids), such
-// as a job in the background. Any doubt: false. A cleared screen looks the same as a new one.
+// as a job in the background. Any doubt: false. A cleared screen looks the same as a new
+// one, so a tab closed on this word is still held (tab.close `quiet`), and can be brought back.
 const TYPED = /[$%#>❯➜λ»](\s+\S|[^\s$%#>❯➜λ»])/; // a command after a prompt's sign, with or without a space: `~ $ cd work`, `❯cd work`
 export function unused(read, ps, pid) {
   if (read?.code !== 0 || ps?.code !== 0) return false;
   const lines = read.stdout.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("Last login:"));
   const prompt = lines.length > 0 && lines.length <= 2 && /[$%#>❯➜λ»]$/.test(lines.at(-1)) && !lines.some((l) => TYPED.test(l));
   return prompt && !ps.stdout.split("\n").some((p) => Number(p) === pid);
-}
-
-// tab.close's arguments for `tab`, whose only pane holds a shell nobody used: `confirmed` ends it at once,
-// with no notice and no undo. A space's last tab still gets the app's own question, so it never confirms.
-export function closeBlank(sps, tab) {
-  const alone = (sps.find((s) => (s.tabs ?? []).some((c) => c.id === tab))?.tabs ?? []).length < 2;
-  return { id: tab, ...(alone ? {} : { confirmed: true }) };
 }

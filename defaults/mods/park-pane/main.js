@@ -25,7 +25,7 @@
 
 import { View, div } from "gpui-kit";
 import { run, props, closeOverlay, notify, panes, spaces, focused, terminals, checking, exec, hc } from "herdr";
-import { closeBlank, idleTerminal, unused } from "./blank.js"; // FORK(blank-shell)
+import { idleTerminal, unused } from "./blank.js"; // FORK(blank-shell)
 
 // The focused pane's terminal, if it is an unnamed shell at its prompt that nothing depends on.
 function idleShell() {
@@ -88,7 +88,7 @@ function parked({ terminal: t, label, quiet }, early = false) {
     title: early ? `Parking ${label}…` : `Parked ${label}`,
     ...(early ? { body: "Once its pane goes, Undo brings it back." } : {}),
     level: "info",
-    timeout: 8000,
+    timeout: 20_000, // docs/fork/interactions.md
     verb: "Undo",
     action: { name: "terminal.keep", args: { terminal: t, place: "tab" } },
   });
@@ -119,10 +119,10 @@ export default class ParkPane extends View {
     // The read took a moment: something may have started there, or another pane has the focus.
     const now = idleShell();
     if (now?.terminal === terminal && unused(read, ps, pid)) {
-      // pane.close on a tab's only pane holds the tab and says so, which an empty shell doesn't need.
+      // pane.close on a tab's only pane holds the tab and says so; an empty shell needs no notice.
       const tab = panes().find((p) => p.pane === pane)?.tab;
       const only = panes().filter((p) => p.tab === tab).length === 1;
-      if (only) return void run("tab.close", closeBlank(spaces(), tab));
+      if (only) return void run("tab.close", { id: tab, quiet: true });
       return void run("pane.close", { pane });
     }
     if (focused()?.pane !== pane) return;
