@@ -51,6 +51,9 @@ pub struct TrackedSession {
     /// The mode a session in plan mode had before, which its next child goes back to.
     #[serde(skip)]
     pub before_plan: Option<String>,
+    /// The running child said it is in plan mode, so a freer mode from it means the plan was approved.
+    #[serde(skip)]
+    pub planning: bool,
     /// Claude Code's effort, once it was changed from the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
@@ -87,6 +90,7 @@ impl TrackedSession {
             permission_mode: None,
             asked_mode: None,
             before_plan: None,
+            planning: false,
             effort: None,
             preset: None,
             state: SessionState::Starting,
@@ -530,6 +534,7 @@ impl SessionManager {
         // What the last child was asked for says nothing about what the next one may do.
         if matches!(event, Observed::Spawning | Observed::Gone) {
             s.asked_mode = None;
+            s.planning = false;
         }
         let next = next_state(s.state, event);
         if s.state != next {
@@ -599,6 +604,7 @@ impl SessionManager {
             return false;
         }
         s.asked_mode = None;
+        s.planning = false;
         self.set_settings(session_id, SessionSettings { permission_mode: Some(mode.into()), ..SessionSettings::default() })
     }
 
@@ -623,12 +629,19 @@ impl SessionManager {
         let Some(s) = self.sessions.get_mut(session_id) else {
             return false;
         };
+        let reported = new.permission_mode.clone();
         if new.permission_mode.is_some() && new.permission_mode == s.asked_mode {
             s.asked_mode = None;
         } else if freedom(new.permission_mode.as_deref()) > freedom(s.permission_mode.as_deref()) {
             // An approved plan ends plan mode for the next child too, in the mode from before it.
-            let planned = s.permission_mode.as_deref() == Some("plan");
-            new.permission_mode = planned.then(|| s.before_plan.clone().unwrap_or_else(|| "manual".into()));
+            // Never a freer mode than the child now runs in.
+            let planned = s.planning && s.permission_mode.as_deref() == Some("plan");
+            let before = s.before_plan.clone().unwrap_or_else(|| "manual".into());
+            let stricter = if freedom(Some(&before)) <= freedom(new.permission_mode.as_deref()) { Some(before) } else { new.permission_mode.take() };
+            new.permission_mode = if planned { stricter } else { None };
+        }
+        if let Some(mode) = &reported {
+            s.planning = mode == "plan";
         }
         self.set_settings(session_id, new)
     }
@@ -910,6 +923,8 @@ mod tests {
         m.ask_mode("cc-1", "acceptEdits");
         assert_eq!(says(&mut m, "acceptEdits").as_deref(), Some("acceptEdits"));
         m.ask_mode("cc-1", "plan");
+        assert_eq!(says(&mut m, "auto").as_deref(), Some("plan"), "a late answer from before the child planned");
+        assert_eq!(says(&mut m, "plan").as_deref(), Some("plan"));
         assert_eq!(says(&mut m, "auto").as_deref(), Some("acceptEdits"), "an approved plan goes back to the mode before it");
         m.ask_mode("cc-1", "manual");
 
