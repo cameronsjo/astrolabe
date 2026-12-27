@@ -8,6 +8,7 @@
 //! reason for the relay log.
 
 use crate::start_policy::{check_private_executable, read_private_file_strict};
+use astrolabe_protocol::StudyProfile;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -282,7 +283,7 @@ fn is_valid_port(port: &str) -> bool {
     !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
 }
 
-fn check_http_url(server: &str, raw: &str) -> Result<(), String> {
+fn check_http_url(server: &str, raw: &str) -> Result<String, String> {
     if raw.is_empty() || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(format!(
             "server {server:?}: URL is empty or contains whitespace/control characters"
@@ -344,7 +345,7 @@ fn check_http_url(server: &str, raw: &str) -> Result<(), String> {
             "server {server:?}: plaintext http:// is allowed only on loopback hosts"
         ));
     }
-    Ok(())
+    Ok(host.to_owned())
 }
 
 fn check_memory_bounds(text: &str, label: &str) -> Result<(), String> {
@@ -363,7 +364,7 @@ fn check_memory_bounds(text: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_server(spec: &McpServerSpec, euid: u32) -> Result<(), String> {
+fn validate_server(spec: &McpServerSpec, euid: u32, profile: StudyProfile) -> Result<(), String> {
     if !is_valid_server_name(&spec.name) {
         return Err(format!(
             "invalid MCP server name {:?} (must be 1..={MAX_SERVER_NAME_LEN} ASCII letters, digits, _ or -)",
@@ -379,6 +380,12 @@ fn validate_server(spec: &McpServerSpec, euid: u32) -> Result<(), String> {
                 ));
             }
         }
+    }
+    if profile == StudyProfile::Work && spec.tier == McpTier::Privileged {
+        return Err(format!(
+            "server {:?}: privileged tier is refused under work profile",
+            spec.name
+        ));
     }
     if spec.tier == McpTier::Privileged
         && spec
@@ -440,7 +447,13 @@ fn validate_server(spec: &McpServerSpec, euid: u32) -> Result<(), String> {
                     spec.name, spec.transport
                 )
             })?;
-            check_http_url(&spec.name, url)?;
+            let host = check_http_url(&spec.name, url)?;
+            if profile == StudyProfile::Work && !is_loopback_host(&host) {
+                return Err(format!(
+                    "server {:?}: non-loopback {:?} URL host {host:?} is refused under work profile",
+                    spec.name, spec.transport
+                ));
+            }
             check_headers(&spec.name, &spec.headers)?;
         }
     }
@@ -518,11 +531,11 @@ impl StudyAcpPolicy {
         Ok(())
     }
 
-    /// Validates every server definition and prompt configuration constraint.
-    pub fn validate(&self, euid: u32) -> Result<(), String> {
+    /// Validates every server definition and prompt configuration constraint under `profile`.
+    pub fn validate_for_profile(&self, euid: u32, profile: StudyProfile) -> Result<(), String> {
         let mut seen = HashSet::new();
         for server in &self.mcp_servers {
-            validate_server(server, euid)?;
+            validate_server(server, euid, profile)?;
             if !seen.insert(server.name.as_str()) {
                 return Err(format!("duplicate MCP server name {:?}", server.name));
             }
@@ -543,6 +556,12 @@ impl StudyAcpPolicy {
             }
         }
         self.validate_prompt_config(euid)
+    }
+
+    /// Validates every server definition and prompt configuration constraint under the active
+    /// [`StudyProfile`].
+    pub fn validate(&self, euid: u32) -> Result<(), String> {
+        self.validate_for_profile(euid, StudyProfile::from_env_or_compiled())
     }
 
     /// Returns the ACP v1 `mcpServers` entries allowed for `space`.
@@ -751,11 +770,15 @@ fn read_private_text_file(
     }
 }
 
-/// Loads and validates `<path>` (typically `<state dir>/acp-study.json`).
+/// Loads and validates `<path>` (typically `<state dir>/acp-study.json`) under `profile`.
 /// Missing file returns [`StudyAcpPolicy::default`] (default built-in connectors enabled) with
 /// no warning. Any refusal fails closed to [`StudyAcpPolicy::refused_closed`] (all built-in and
 /// external connectors disabled) and returns the warning reason.
-pub fn load_study_policy(path: &Path, euid: u32) -> (StudyAcpPolicy, Option<String>) {
+pub fn load_study_policy_for_profile(
+    path: &Path,
+    euid: u32,
+    profile: StudyProfile,
+) -> (StudyAcpPolicy, Option<String>) {
     let refuse = |why: String| {
         (
             StudyAcpPolicy::refused_closed(),
@@ -771,10 +794,15 @@ pub fn load_study_policy(path: &Path, euid: u32) -> (StudyAcpPolicy, Option<Stri
         Ok(p) => p,
         Err(e) => return refuse(format!("invalid JSON: {e}")),
     };
-    if let Err(e) = policy.validate(euid) {
+    if let Err(e) = policy.validate_for_profile(euid, profile) {
         return refuse(e);
     }
     (policy, None)
+}
+
+/// Loads and validates `<path>` under the active [`StudyProfile`].
+pub fn load_study_policy(path: &Path, euid: u32) -> (StudyAcpPolicy, Option<String>) {
+    load_study_policy_for_profile(path, euid, StudyProfile::from_env_or_compiled())
 }
 
 #[cfg(test)]
@@ -1259,6 +1287,67 @@ mod tests {
         let (refused, err) = load_study_policy(&policy_path, euid());
         assert!(err.is_some());
         assert!(refused.effective_builtin_connectors().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn work_profile_refuses_privileged_and_non_loopback_urls() {
+        let dir = temp_dir("work-profile");
+        let policy_path = dir.join(POLICY_FILE_NAME);
+        let write = |v: Value| {
+            std::fs::write(&policy_path, v.to_string()).unwrap();
+            std::fs::set_permissions(&policy_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+
+        let privileged = json!({
+            "mcp_servers": [{
+                "name": "priv",
+                "command": "echo",
+                "tier": "privileged",
+                "allowed_spaces": ["ops"]
+            }]
+        });
+        write(privileged);
+        assert!(load_study_policy_for_profile(&policy_path, euid(), StudyProfile::Home).1.is_none());
+        let (refused, err) = load_study_policy_for_profile(&policy_path, euid(), StudyProfile::Work);
+        assert!(err.unwrap().contains("work profile"));
+        assert!(refused.effective_builtin_connectors().is_empty());
+
+        for url in ["https://mcp.example.com/sse", "https://10.0.0.5:8443/mcp"] {
+            write(json!({
+                "mcp_servers": [{
+                    "name": "remote",
+                    "transport": "http",
+                    "url": url
+                }]
+            }));
+            assert!(load_study_policy_for_profile(&policy_path, euid(), StudyProfile::Home).1.is_none());
+            let (refused, err) =
+                load_study_policy_for_profile(&policy_path, euid(), StudyProfile::Work);
+            assert!(err.unwrap().contains("work profile"), "{url}");
+            assert!(refused.effective_builtin_connectors().is_empty());
+        }
+
+        for url in [
+            "http://127.0.0.1:8080/mcp",
+            "https://localhost/mcp",
+            "http://[::1]:9000/sse",
+        ] {
+            write(json!({
+                "mcp_servers": [{
+                    "name": "local",
+                    "transport": "http",
+                    "url": url
+                }]
+            }));
+            assert!(
+                load_study_policy_for_profile(&policy_path, euid(), StudyProfile::Work)
+                    .1
+                    .is_none(),
+                "{url}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

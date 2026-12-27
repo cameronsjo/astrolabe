@@ -1,15 +1,186 @@
 use std::collections::HashSet;
 use std::os::fd::AsRawFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use astrolabe_protocol::{ShownText, canonical_json_bytes, is_valid_node_id};
+use serde::{Deserialize, Serialize};
 
 /// The Astrolabe GUI bundle path below the account's passwd home directory. The
 /// executable keeps upstream's name, `Herdr`: installed apps' in-app updater looks for it.
+#[cfg(any(target_os = "macos", test))]
 const ASTROLABE_GUI_EXE_SUFFIX: &str = "Applications/Astrolabe.app/Contents/MacOS/Herdr";
 /// The same bundle once a build names its executable after the app. Accepted ahead of
 /// that build, so the installed relay does not refuse the first app that has it.
+#[cfg(any(target_os = "macos", test))]
 const RENAMED_GUI_EXE_SUFFIX: &str = "Applications/Astrolabe.app/Contents/MacOS/Astrolabe";
 /// Legacy Herdr Browser GUI bundle path kept during the Astrolabe rename transition.
+#[cfg(any(target_os = "macos", test))]
 const LEGACY_GUI_EXE_SUFFIX: &str = "Applications/Herdr Browser.app/Contents/MacOS/Herdr";
+/// Per-user Astrolabe GUI executable paths accepted on Linux.
+#[cfg(target_os = "linux")]
+const LINUX_GUI_EXE_SUFFIXES: &[&str] = &[
+    ".local/lib/astrolabe/astrolabe",
+    ".local/bin/astrolabe-gui",
+];
+
+/// File name storing enrolled remote desktop/mobile device records inside `state_dir`.
+pub const ENROLLED_DEVICES_FILE: &str = "enrolled-devices.json";
+/// Maximum size of [`ENROLLED_DEVICES_FILE`] in bytes.
+pub const MAX_ENROLLED_DEVICES_BYTES: usize = 64 * 1024;
+
+/// Role separating the local GUI peer from remotely enrolled desktop and mobile clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerRole {
+    LocalGui,
+    EnrolledDesktop,
+    EnrolledMobile,
+}
+
+impl PeerRole {
+    pub fn can_approve_or_deny(self) -> bool {
+        true
+    }
+
+    pub fn can_start_session(self) -> bool {
+        true
+    }
+
+    /// Only the local GUI may connect directly to `session.sock`.
+    pub fn can_connect_local_session_sock(self) -> bool {
+        matches!(self, Self::LocalGui)
+    }
+}
+
+/// Enrolled remote peer record loaded from `<state_dir>/enrolled-devices.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct EnrolledDeviceRecord {
+    pub device_id: String,
+    pub role: PeerRole,
+    pub public_key_hex: String,
+    pub enrolled_at_ms: u64,
+    pub revoked: bool,
+    pub boot_epoch: u64,
+}
+
+/// Strict registry of enrolled remote desktop/mobile peers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnrolledDeviceRegistry {
+    records: std::collections::BTreeMap<String, EnrolledDeviceRecord>,
+}
+
+impl EnrolledDeviceRegistry {
+    /// Loads `<state_dir>/enrolled-devices.json` strictly via `read_private_file_strict`.
+    /// Missing file returns an empty registry. Rejects `LocalGui` entries, invalid or
+    /// duplicate device IDs, malformed public key hex (outside 64..=130 ASCII hex chars or
+    /// odd length), symlinks, group/other-writable files, wrong owner uid, and invalid JSON.
+    pub fn load_strict(state_dir: &Path, euid: u32) -> Result<Self, String> {
+        let path = state_dir.join(ENROLLED_DEVICES_FILE);
+        let Some(bytes) =
+            crate::start_policy::read_private_file_strict(&path, euid, MAX_ENROLLED_DEVICES_BYTES)?
+        else {
+            return Ok(Self::default());
+        };
+        let list: Vec<EnrolledDeviceRecord> = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("{}: invalid JSON: {e}", path.display()))?;
+        let mut records = std::collections::BTreeMap::new();
+        for rec in list {
+            if rec.role == PeerRole::LocalGui {
+                return Err(format!(
+                    "{}: device {:?} must not declare local_gui role",
+                    path.display(),
+                    rec.device_id
+                ));
+            }
+            if !is_valid_node_id(&rec.device_id) {
+                return Err(format!(
+                    "{}: invalid device_id {:?}",
+                    path.display(),
+                    rec.device_id
+                ));
+            }
+            let key_len = rec.public_key_hex.len();
+            if !(64..=130).contains(&key_len)
+                || key_len % 2 != 0
+                || !rec.public_key_hex.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(format!(
+                    "{}: device {:?} has invalid publicKeyHex (expected even 64..=130 ASCII hex chars)",
+                    path.display(),
+                    rec.device_id
+                ));
+            }
+            if records.insert(rec.device_id.clone(), rec).is_some() {
+                return Err(format!(
+                    "{}: duplicate device_id in enrolled devices registry",
+                    path.display()
+                ));
+            }
+        }
+        Ok(Self { records })
+    }
+
+    /// Returns the enrolled record only if present, not revoked, and bound to `expected_boot_epoch`.
+    pub fn active_device(
+        &self,
+        device_id: &str,
+        expected_boot_epoch: u64,
+    ) -> Option<&EnrolledDeviceRecord> {
+        let rec = self.records.get(device_id)?;
+        (!rec.revoked && rec.boot_epoch == expected_boot_epoch).then_some(rec)
+    }
+
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+}
+
+/// Builds deterministic, domain-separated signing bytes binding an enrolled-device approval to
+/// `device_id`, `boot_epoch`, `approval_id`, `option_id`, and a `shown` v3 card (requiring
+/// `v == Some(3)` and `cwd.is_some()`).
+pub fn canonical_shown_v3_signing_bytes(
+    device_id: &str,
+    boot_epoch: u64,
+    approval_id: &str,
+    option_id: &str,
+    shown: &ShownText,
+) -> Result<Vec<u8>, String> {
+    if !is_valid_node_id(device_id) {
+        return Err(format!("invalid device_id {device_id:?}"));
+    }
+    if approval_id.is_empty() || option_id.is_empty() {
+        return Err("approval_id and option_id must not be empty".into());
+    }
+    if shown.v != Some(3) {
+        return Err("enrolled approval signing requires shown v3".into());
+    }
+    let Some(cwd) = shown.cwd.as_deref() else {
+        return Err("enrolled approval signing requires shown.cwd".into());
+    };
+    let payload = serde_json::json!({
+        "domain": "astrolabe-enrolled-approve-v1",
+        "deviceId": device_id,
+        "bootEpoch": boot_epoch,
+        "id": approval_id,
+        "optionId": option_id,
+        "shown": {
+            "v": 3,
+            "cwd": cwd,
+            "title": shown.title,
+            "detail": shown.detail,
+            "option_label": shown.option_label,
+            "session_id": shown.session_id,
+            "harness": shown.harness,
+            "kind": shown.kind,
+        }
+    });
+    Ok(canonical_json_bytes(&payload))
+}
 
 /// Reads the peer PID from a connected Unix domain socket on macOS (`LOCAL_PEERPID`).
 #[cfg(target_os = "macos")]
@@ -53,9 +224,9 @@ pub fn parent_pid(pid: u32) -> Option<u32> {
     Some(info.pbi_ppid)
 }
 
-/// Reads the peer PID from a connected Unix domain socket on Linux (`SO_PEERCRED`).
+/// Reads the peer credentials (`pid`, `uid`, `gid`) from a connected Unix socket on Linux.
 #[cfg(target_os = "linux")]
-pub fn peer_pid<T: AsRawFd>(stream: &T) -> std::io::Result<u32> {
+fn peer_ucred<T: AsRawFd>(stream: &T) -> std::io::Result<libc::ucred> {
     let mut cred = libc::ucred {
         pid: 0,
         uid: 0,
@@ -76,7 +247,13 @@ pub fn peer_pid<T: AsRawFd>(stream: &T) -> std::io::Result<u32> {
     if rc != 0 || cred.pid <= 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok(cred.pid as u32)
+    Ok(cred)
+}
+
+/// Reads the peer PID from a connected Unix domain socket on Linux (`SO_PEERCRED`).
+#[cfg(target_os = "linux")]
+pub fn peer_pid<T: AsRawFd>(stream: &T) -> std::io::Result<u32> {
+    Ok(peer_ucred(stream)?.pid as u32)
 }
 
 /// The parent of `pid` from `/proc/<pid>/stat` on Linux, or `None` when it can't be read.
@@ -84,6 +261,13 @@ pub fn peer_pid<T: AsRawFd>(stream: &T) -> std::io::Result<u32> {
 pub fn parent_pid(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     parse_stat_ppid(&stat)
+}
+
+/// The process start time (field 22) from `/proc/<pid>/stat` on Linux.
+#[cfg(target_os = "linux")]
+fn proc_starttime(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_stat_starttime(&stat)
 }
 
 /// The `ppid` field of a `/proc/<pid>/stat` line. The command name (field 2) is in
@@ -94,6 +278,68 @@ fn parse_stat_ppid(stat: &str) -> Option<u32> {
     // After the name: state, then ppid.
     let ppid: u32 = rest.split_whitespace().nth(1)?.parse().ok()?;
     (ppid != 0).then_some(ppid)
+}
+
+/// The `starttime` field (field 22, index 19 after the command name's closing `)`) of a
+/// `/proc/<pid>/stat` line. Zero and malformed values return `None`.
+#[cfg(any(target_os = "linux", test))]
+pub fn parse_stat_starttime(stat: &str) -> Option<u64> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace()
+        .nth(19)?
+        .parse::<u64>()
+        .ok()
+        .filter(|&t| t > 0)
+}
+
+/// Validates a Linux `(pid, uid, starttime_before, exe_link, starttime_after)` snapshot so a
+/// PID reuse between `SO_PEERCRED` and `/proc/<pid>/exe` fails closed.
+pub fn verify_linux_peer_snapshot(
+    pid: i32,
+    peer_uid: u32,
+    expected_uid: u32,
+    t0: Option<u64>,
+    exe_link: Result<&Path, &str>,
+    t1: Option<u64>,
+) -> Result<PeerIdentity, String> {
+    use std::os::unix::ffi::OsStrExt;
+
+    if pid <= 0 {
+        return Err(format!("invalid peer pid {pid}"));
+    }
+    if peer_uid != expected_uid {
+        return Err(format!(
+            "peer pid {pid} uid {peer_uid} does not match expected uid {expected_uid}"
+        ));
+    }
+    let t0 = t0
+        .filter(|&t| t > 0)
+        .ok_or_else(|| format!("peer pid {pid}: unreadable starttime before exe lookup"))?;
+    let exe = exe_link.map_err(|e| format!("peer pid {pid}: exe lookup failed: {e}"))?;
+    if !exe.is_absolute() {
+        return Err(format!(
+            "peer pid {pid}: exe path is not absolute: {}",
+            exe.display()
+        ));
+    }
+    if exe.as_os_str().as_bytes().ends_with(b" (deleted)") {
+        return Err(format!(
+            "peer pid {pid}: exe path points to a deleted binary: {}",
+            exe.display()
+        ));
+    }
+    let t1 = t1
+        .filter(|&t| t > 0)
+        .ok_or_else(|| format!("peer pid {pid}: unreadable starttime after exe lookup"))?;
+    if t0 != t1 {
+        return Err(format!(
+            "peer pid {pid}: starttime changed during exe lookup ({t0} != {t1})"
+        ));
+    }
+    Ok(PeerIdentity {
+        pid: pid as u32,
+        exe: exe.to_path_buf(),
+    })
 }
 
 /// The executable path of `pid` (`proc_pidpath`), or `None` when it can't be read. Display
@@ -164,11 +410,28 @@ impl ApproverPolicy {
     /// If the passwd lookup fails the list is empty and every approval is refused.
     pub fn herdr_gui() -> Self {
         let allowed_exes = match passwd_home_dir() {
-            Some(home) => vec![
-                home.join(ASTROLABE_GUI_EXE_SUFFIX),
-                home.join(RENAMED_GUI_EXE_SUFFIX),
-                home.join(LEGACY_GUI_EXE_SUFFIX),
-            ],
+            Some(home) => {
+                #[cfg(target_os = "macos")]
+                {
+                    vec![
+                        home.join(ASTROLABE_GUI_EXE_SUFFIX),
+                        home.join(RENAMED_GUI_EXE_SUFFIX),
+                        home.join(LEGACY_GUI_EXE_SUFFIX),
+                    ]
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    LINUX_GUI_EXE_SUFFIXES
+                        .iter()
+                        .map(|s| home.join(s))
+                        .collect()
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                {
+                    let _ = home;
+                    Vec::new()
+                }
+            }
             None => {
                 crate::relay_log!(
                     "[astrolabe-relay] passwd home lookup failed for uid {}; approver policy is empty, every approve/deny will be refused",
@@ -412,11 +675,65 @@ pub fn egress_peer<T: AsRawFd>(stream: &T) -> Result<EgressPeer, String> {
     })
 }
 
-/// Off macOS there is no audit token, so no peer can be identified and every approval is
-/// refused.
-#[cfg(not(target_os = "macos"))]
+/// Identifies a Linux Unix-socket peer using `SO_PEERCRED` plus a bracketed
+/// `(starttime, /proc/<pid>/exe, starttime)` check to reject PID reuse races.
+#[cfg(target_os = "linux")]
+pub fn peer_identity<T: AsRawFd>(stream: &T) -> Result<PeerIdentity, String> {
+    let cred = peer_ucred(stream).map_err(|e| format!("getsockopt(SO_PEERCRED) failed: {e}"))?;
+    let pid = cred.pid as u32;
+    let t0 = proc_starttime(pid);
+    let exe_res = std::fs::read_link(format!("/proc/{pid}/exe"));
+    let t1 = proc_starttime(pid);
+    match exe_res {
+        Ok(exe) => verify_linux_peer_snapshot(cred.pid, cred.uid, current_uid(), t0, Ok(&exe), t1),
+        Err(e) => {
+            let msg = e.to_string();
+            verify_linux_peer_snapshot(cred.pid, cred.uid, current_uid(), t0, Err(&msg), t1)
+        }
+    }
+}
+
+/// The process that connected to `egress.sock` on Linux, pinned by `(pid, starttime)`.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy)]
+pub struct EgressPeer {
+    pid: u32,
+    starttime: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl EgressPeer {
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn still_alive(&self) -> bool {
+        proc_starttime(self.pid) == Some(self.starttime)
+    }
+}
+
+/// Reads the egress peer's `(pid, starttime)` at accept on Linux, before any request byte.
+#[cfg(target_os = "linux")]
+pub fn egress_peer<T: AsRawFd>(stream: &T) -> Result<EgressPeer, String> {
+    let cred = peer_ucred(stream).map_err(|e| format!("getsockopt(SO_PEERCRED) failed: {e}"))?;
+    if cred.uid != current_uid() {
+        return Err(format!(
+            "egress peer pid {} uid {} != relay uid {}",
+            cred.pid,
+            cred.uid,
+            current_uid()
+        ));
+    }
+    let pid = cred.pid as u32;
+    let starttime =
+        proc_starttime(pid).ok_or_else(|| format!("peer pid {pid}: unreadable starttime"))?;
+    Ok(EgressPeer { pid, starttime })
+}
+
+/// Off macOS and Linux there is no supported peer attestation, so every approval is refused.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn peer_identity<T: AsRawFd>(_stream: &T) -> Result<PeerIdentity, String> {
-    Err("peer identity needs a macOS audit token; approvals are refused on this platform".into())
+    Err("peer identity is unsupported on this platform; approvals are refused".into())
 }
 
 /// The relay's sockets are the control on who may send operator requests (on Linux the only
@@ -625,19 +942,176 @@ mod tests {
     fn production_policy_is_only_the_per_user_gui_path() {
         let policy = ApproverPolicy::herdr_gui();
         let home = passwd_home_dir().expect("passwd home");
-        assert_eq!(
-            policy.allowed_exes(),
-            &[
-                home.join(ASTROLABE_GUI_EXE_SUFFIX),
-                home.join(RENAMED_GUI_EXE_SUFFIX),
-                home.join(LEGACY_GUI_EXE_SUFFIX)
-            ]
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(
+                policy.allowed_exes(),
+                &[
+                    home.join(ASTROLABE_GUI_EXE_SUFFIX),
+                    home.join(RENAMED_GUI_EXE_SUFFIX),
+                    home.join(LEGACY_GUI_EXE_SUFFIX)
+                ]
+            );
+            let system = peer("/Applications/Herdr Browser.app/Contents/MacOS/Herdr");
+            assert!(
+                decide_approver(&system, &policy).is_err(),
+                "the admin-writable /Applications copy must not approve"
+            );
+        }
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(
+                policy.allowed_exes(),
+                &[
+                    home.join(".local/lib/astrolabe/astrolabe"),
+                    home.join(".local/bin/astrolabe-gui"),
+                ]
+            );
+            let system = peer("/usr/bin/astrolabe");
+            assert!(decide_approver(&system, &policy).is_err());
+        }
+    }
+
+    #[test]
+    fn stat_starttime_and_linux_peer_snapshot_fail_closed() {
+        // Fields after `)`: state(3) ppid(4) ... starttime(22 = index 19).
+        let stat = "1234 (weird ) name) S 10 1234 1234 0 -1 4194304 100 0 0 0 1 2 3 4 20 0 1 0 98765 0 0";
+        assert_eq!(parse_stat_starttime(stat), Some(98765));
+        assert_eq!(parse_stat_starttime("1234 (x) S 1 2 3"), None);
+        let zero_start = "1234 (x) S 10 1234 1234 0 -1 4194304 100 0 0 0 1 2 3 4 20 0 1 0 0 0 0";
+        assert_eq!(parse_stat_starttime(zero_start), None);
+
+        let exe = Path::new("/home/op/.local/lib/astrolabe/astrolabe");
+        let ok = verify_linux_peer_snapshot(1234, 1000, 1000, Some(98765), Ok(exe), Some(98765))
+            .expect("valid snapshot");
+        assert_eq!(ok.pid, 1234);
+        assert_eq!(ok.exe, exe);
+
+        assert!(verify_linux_peer_snapshot(0, 1000, 1000, Some(1), Ok(exe), Some(1)).is_err());
+        assert!(verify_linux_peer_snapshot(1234, 1001, 1000, Some(1), Ok(exe), Some(1)).is_err());
+        assert!(verify_linux_peer_snapshot(1234, 1000, 1000, None, Ok(exe), Some(1)).is_err());
+        assert!(verify_linux_peer_snapshot(1234, 1000, 1000, Some(1), Err("ENOENT"), Some(1)).is_err());
+        assert!(verify_linux_peer_snapshot(1234, 1000, 1000, Some(1), Ok(Path::new("rel/bin")), Some(1)).is_err());
+        assert!(verify_linux_peer_snapshot(1234, 1000, 1000, Some(1), Ok(Path::new("/home/op/bin (deleted)")), Some(1)).is_err());
+        assert!(verify_linux_peer_snapshot(1234, 1000, 1000, Some(1), Ok(exe), Some(2)).is_err());
+    }
+
+    #[test]
+    fn peer_roles_and_enrolled_device_registry_enforce_strict_checks() {
+        assert!(PeerRole::LocalGui.can_approve_or_deny());
+        assert!(PeerRole::EnrolledDesktop.can_approve_or_deny());
+        assert!(PeerRole::EnrolledMobile.can_approve_or_deny());
+        assert!(PeerRole::LocalGui.can_start_session());
+        assert!(PeerRole::EnrolledDesktop.can_start_session());
+        assert!(PeerRole::EnrolledMobile.can_start_session());
+        assert!(PeerRole::LocalGui.can_connect_local_session_sock());
+        assert!(!PeerRole::EnrolledDesktop.can_connect_local_session_sock());
+        assert!(!PeerRole::EnrolledMobile.can_connect_local_session_sock());
+
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::start_policy::test_base()
+            .join(format!("astro-enrolled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let uid = unsafe { libc::geteuid() };
+
+        // Absent file returns empty registry.
+        assert!(EnrolledDeviceRegistry::load_strict(&dir, uid).unwrap().is_empty());
+
+        let file = dir.join(ENROLLED_DEVICES_FILE);
+        let key_hex = "ab".repeat(32);
+        let write = |content: &str| {
+            std::fs::write(&file, content).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        write(
+            &serde_json::json!([
+                {
+                    "deviceId": "phone-1",
+                    "role": "enrolled_mobile",
+                    "publicKeyHex": key_hex,
+                    "enrolledAtMs": 100,
+                    "revoked": false,
+                    "bootEpoch": 7
+                },
+                {
+                    "deviceId": "desk-revoked",
+                    "role": "enrolled_desktop",
+                    "publicKeyHex": key_hex,
+                    "enrolledAtMs": 101,
+                    "revoked": true,
+                    "bootEpoch": 7
+                }
+            ])
+            .to_string(),
         );
-        let system = peer("/Applications/Herdr Browser.app/Contents/MacOS/Herdr");
-        assert!(
-            decide_approver(&system, &policy).is_err(),
-            "the admin-writable /Applications copy must not approve"
-        );
+        let reg = EnrolledDeviceRegistry::load_strict(&dir, uid).unwrap();
+        assert_eq!(reg.len(), 2);
+        assert!(reg.active_device("phone-1", 7).is_some());
+        assert!(reg.active_device("phone-1", 8).is_none());
+        assert!(reg.active_device("desk-revoked", 7).is_none());
+
+        // Reject LocalGui role, dup ids, bad hex, group-writable, symlink.
+        for bad in [
+            serde_json::json!([{
+                "deviceId": "local-bad", "role": "local_gui", "publicKeyHex": key_hex,
+                "enrolledAtMs": 1, "revoked": false, "bootEpoch": 1
+            }])
+            .to_string(),
+            serde_json::json!([
+                {"deviceId": "dup", "role": "enrolled_mobile", "publicKeyHex": key_hex, "enrolledAtMs": 1, "revoked": false, "bootEpoch": 1},
+                {"deviceId": "dup", "role": "enrolled_desktop", "publicKeyHex": key_hex, "enrolledAtMs": 2, "revoked": false, "bootEpoch": 1}
+            ])
+            .to_string(),
+            serde_json::json!([{
+                "deviceId": "bad-hex", "role": "enrolled_mobile", "publicKeyHex": "zz",
+                "enrolledAtMs": 1, "revoked": false, "bootEpoch": 1
+            }])
+            .to_string(),
+            serde_json::json!([{
+                "deviceId": "odd-hex", "role": "enrolled_mobile", "publicKeyHex": "a".repeat(65),
+                "enrolledAtMs": 1, "revoked": false, "bootEpoch": 1
+            }])
+            .to_string(),
+        ] {
+            write(&bad);
+            assert!(EnrolledDeviceRegistry::load_strict(&dir, uid).is_err(), "{bad}");
+        }
+
+        write("[]");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o660)).unwrap();
+        assert!(EnrolledDeviceRegistry::load_strict(&dir, uid).is_err());
+
+        std::fs::remove_file(&file).unwrap();
+        let target = dir.join("other.json");
+        std::fs::write(&target, "[]").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, &file).unwrap();
+        assert!(EnrolledDeviceRegistry::load_strict(&dir, uid).is_err());
+
+        // Signing bytes require shown v3 with cwd and are deterministic.
+        let v2 = ShownText {
+            v: None,
+            title: "Bash".into(),
+            detail: "ls".into(),
+            option_label: "Allow once".into(),
+            session_id: "cc-1".into(),
+            harness: "claude-code".into(),
+            kind: "tool".into(),
+            cwd: None,
+        };
+        assert!(canonical_shown_v3_signing_bytes("phone-1", 7, "apr_1", "allow", &v2).is_err());
+        let v3_no_cwd = ShownText { v: Some(3), ..v2.clone() };
+        assert!(canonical_shown_v3_signing_bytes("phone-1", 7, "apr_1", "allow", &v3_no_cwd).is_err());
+        let v3 = ShownText { v: Some(3), cwd: Some("/w".into()), ..v2 };
+        let b1 = canonical_shown_v3_signing_bytes("phone-1", 7, "apr_1", "allow", &v3).unwrap();
+        let b2 = canonical_shown_v3_signing_bytes("phone-1", 7, "apr_1", "allow", &v3).unwrap();
+        assert_eq!(b1, b2);
+        let b3 = canonical_shown_v3_signing_bytes("phone-1", 8, "apr_1", "allow", &v3).unwrap();
+        assert_ne!(b1, b3);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(target_os = "macos")]
