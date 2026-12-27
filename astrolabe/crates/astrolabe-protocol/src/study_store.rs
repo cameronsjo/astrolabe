@@ -52,22 +52,34 @@ impl StudyProfile {
     /// Resolves the effective profile from the compiled default and optional runtime env vars.
     ///
     /// - Compiled [`Self::Work`] never downgrades.
-    /// - `work_build_env == Some("1")` forces [`Self::Work`].
+    /// - Any non-empty `work_build_env` other than `"0"` forces [`Self::Work`].
     /// - `profile_env` accepts `"home"` or `"work"` (ASCII case-insensitive, trimmed);
-    ///   any other non-empty value fails closed to [`Self::Work`].
+    ///   any other non-empty value (including whitespace-only strings) fails closed to
+    ///   [`Self::Work`].
     pub fn from_runtime_vars(
         compiled: Self,
         work_build_env: Option<&str>,
         profile_env: Option<&str>,
     ) -> Self {
-        if compiled == Self::Work || work_build_env.map(str::trim) == Some("1") {
+        if compiled == Self::Work {
             return Self::Work;
         }
-        match profile_env.map(str::trim).filter(|s| !s.is_empty()) {
-            None => Self::Home,
-            Some(v) if v.eq_ignore_ascii_case("home") => Self::Home,
-            Some(v) if v.eq_ignore_ascii_case("work") => Self::Work,
-            Some(_) => Self::Work,
+        if let Some(raw_build) = work_build_env
+            && !raw_build.is_empty()
+            && raw_build.trim() != "0"
+        {
+            return Self::Work;
+        }
+        match profile_env {
+            None | Some("") => Self::Home,
+            Some(raw) => {
+                let v = raw.trim();
+                if v.eq_ignore_ascii_case("home") {
+                    Self::Home
+                } else {
+                    Self::Work
+                }
+            }
         }
     }
 
@@ -289,8 +301,50 @@ impl StudyStore {
         Ok(())
     }
 
+    /// Removes `node_id` and cascade-removes all sessions, pending approvals, and Folios owned
+    /// by that node (along with their inverted-index tokens).
     pub fn remove_node(&mut self, node_id: &str) -> Option<NodeHealth> {
-        self.nodes.remove(node_id)
+        let removed = self.nodes.remove(node_id);
+        let session_keys: Vec<CompositeKey> = self
+            .sessions
+            .keys()
+            .filter(|k| k.node_id == node_id)
+            .cloned()
+            .collect();
+        for key in session_keys {
+            self.sessions.remove(&key);
+            self.remove_doc_index(&IndexDocKey {
+                kind: SearchDocKind::Session,
+                key,
+            });
+        }
+        let needs_keys: Vec<CompositeKey> = self
+            .needs_you
+            .keys()
+            .filter(|k| k.node_id == node_id)
+            .cloned()
+            .collect();
+        for key in needs_keys {
+            self.needs_you.remove(&key);
+            self.remove_doc_index(&IndexDocKey {
+                kind: SearchDocKind::NeedsYou,
+                key,
+            });
+        }
+        let folio_keys: Vec<CompositeKey> = self
+            .folios
+            .keys()
+            .filter(|k| k.node_id == node_id)
+            .cloned()
+            .collect();
+        for key in folio_keys {
+            self.folios.remove(&key);
+            self.remove_doc_index(&IndexDocKey {
+                kind: SearchDocKind::Folio,
+                key,
+            });
+        }
+        removed
     }
 
     pub fn upsert_session(
@@ -614,8 +668,47 @@ impl Outbox {
             queued_at_ms,
             status: OutboxStatus::Queued,
         };
-        self.entries.push(entry.clone());
-        Ok(entry)
+        self.entries.push(entry);
+        let projected_bytes = serde_json::to_vec_pretty(self)
+            .map_err(|e| format!("cannot serialize outbox: {e}"))?
+            .len();
+        if projected_bytes > OUTBOX_MAX_FILE_BYTES {
+            self.entries.pop();
+            self.next_seq = seq;
+            return Err(format!(
+                "outbox serialized size would exceed {OUTBOX_MAX_FILE_BYTES}-byte limit ({projected_bytes} bytes)"
+            ));
+        }
+        let added = self.entries.last().expect("pushed entry").clone();
+        Ok(added)
+    }
+
+    /// Removes the oldest settled (`Delivered` or `Cancelled`) entries so at most `keep_recent`
+    /// settled entries remain, while preserving monotonic `next_seq`.
+    ///
+    /// Note: callers relying on `(node_id, session_id, client_id)` idempotency must retain a
+    /// long enough `keep_recent` window for expected client retry lifetimes; pruned keys are no
+    /// longer deduplicated.
+    pub fn prune_settled(&mut self, keep_recent: usize) -> usize {
+        let settled_count = self
+            .entries
+            .iter()
+            .filter(|e| e.status != OutboxStatus::Queued)
+            .count();
+        let mut to_drop = settled_count.saturating_sub(keep_recent);
+        if to_drop == 0 {
+            return 0;
+        }
+        let before = self.entries.len();
+        self.entries.retain(|e| {
+            if e.status != OutboxStatus::Queued && to_drop > 0 {
+                to_drop -= 1;
+                false
+            } else {
+                true
+            }
+        });
+        before - self.entries.len()
     }
 
     /// Transitions a [`OutboxStatus::Queued`] entry to `status`. Returns `false` when not
@@ -632,6 +725,20 @@ impl Outbox {
         }
         entry.status = status;
         true
+    }
+
+    /// Validates all structural, uniqueness, size, profile, and monotonicity invariants.
+    pub fn validate_for_profile(&self, profile: StudyProfile) -> Result<(), String> {
+        self.validate()?;
+        for entry in &self.entries {
+            if !profile.allows_node_id(&entry.node_id) {
+                return Err(format!(
+                    "non-local outbox node_id {:?} is refused under work profile",
+                    entry.node_id
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Validates all structural, uniqueness, size, and monotonicity invariants.
@@ -681,11 +788,16 @@ impl Outbox {
         Ok(())
     }
 
-    /// Loads an outbox from `path`, refusing symlinks, wrong owner uid, group/other access
-    /// bits (`mode & 0o077 != 0`), oversized files, invalid JSON, or invariant violations.
-    /// Returns an empty [`Outbox`] when `path` does not exist.
+    /// Loads an outbox from `path`, refusing symlinks (leaf or any ancestor), wrong owner uid,
+    /// group/other-writable ancestors, group/other-accessible leaf (`mode & 0o077 != 0`),
+    /// oversized files, invalid JSON, disallowed `node_id`s for `profile`, or invariant
+    /// violations. Returns an empty [`Outbox`] when `path` does not exist.
     #[cfg(unix)]
-    pub fn load_strict(path: &Path, expected_uid: u32) -> Result<Self, String> {
+    pub fn load_strict(
+        path: &Path,
+        expected_uid: u32,
+        profile: StudyProfile,
+    ) -> Result<Self, String> {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
         if !path.is_absolute() {
@@ -702,6 +814,7 @@ impl Outbox {
                 path.display()
             ));
         }
+        check_private_ancestors(path, expected_uid)?;
         let mut opts = OpenOptions::new();
         opts.read(true)
             .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
@@ -756,18 +869,24 @@ impl Outbox {
         }
         let outbox: Self = serde_json::from_slice(&buf)
             .map_err(|e| format!("outbox {} invalid JSON: {e}", path.display()))?;
-        outbox.validate()?;
+        outbox.validate_for_profile(profile)?;
         Ok(outbox)
     }
 
     /// Atomically persists the outbox to `path` with mode `0600` (`O_NOFOLLOW`, `sync_all`,
-    /// rename). Refuses symlinked or non-private targets and non-private parent directories.
+    /// rename, parent-dir `sync_all`). Refuses disallowed `node_id`s for `profile`, symlinked or
+    /// non-private targets, and symlinked or non-private ancestor directories.
     #[cfg(unix)]
-    pub fn save_atomic(&self, path: &Path, expected_uid: u32) -> Result<(), String> {
+    pub fn save_atomic(
+        &self,
+        path: &Path,
+        expected_uid: u32,
+        profile: StudyProfile,
+    ) -> Result<(), String> {
         use std::io::Write;
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
-        self.validate()?;
+        self.validate_for_profile(profile)?;
         if !path.is_absolute() {
             return Err(format!("outbox path must be absolute: {}", path.display()));
         }
@@ -777,26 +896,14 @@ impl Outbox {
         let file_name = path
             .file_name()
             .ok_or_else(|| format!("outbox path has no file name: {}", path.display()))?;
+        check_private_ancestors(path, expected_uid)?;
         let parent_meta = fs::symlink_metadata(parent)
             .map_err(|e| format!("cannot inspect {}: {e}", parent.display()))?;
-        if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
-            return Err(format!(
-                "outbox parent {} must be a regular non-symlink directory",
-                parent.display()
-            ));
-        }
         if parent_meta.uid() != expected_uid {
             return Err(format!(
                 "outbox parent {} is owned by uid {}, expected {expected_uid}",
                 parent.display(),
                 parent_meta.uid()
-            ));
-        }
-        if parent_meta.mode() & 0o022 != 0 {
-            return Err(format!(
-                "outbox parent {} must not be group/other-writable (mode {:o})",
-                parent.display(),
-                parent_meta.mode() & 0o777
             ));
         }
         match fs::symlink_metadata(path) {
@@ -854,8 +961,44 @@ impl Outbox {
             let _ = fs::remove_file(&tmp);
             return Err(format!("cannot replace outbox {}: {e}", path.display()));
         }
+        fs::File::open(parent)
+            .and_then(|dir_file| dir_file.sync_all())
+            .map_err(|e| format!("cannot fsync outbox parent {}: {e}", parent.display()))?;
         Ok(())
     }
+}
+
+#[cfg(unix)]
+fn check_private_ancestors(target: &Path, expected_uid: u32) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("outbox path has no parent: {}", target.display()))?;
+    for dir in parent.ancestors() {
+        let meta = fs::symlink_metadata(dir)
+            .map_err(|e| format!("cannot inspect ancestor {}: {e}", dir.display()))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(format!(
+                "outbox ancestor {} must be a regular non-symlink directory",
+                dir.display()
+            ));
+        }
+        if meta.uid() != expected_uid && meta.uid() != 0 {
+            return Err(format!(
+                "outbox ancestor {} is owned by uid {}, expected {expected_uid} or root",
+                dir.display(),
+                meta.uid()
+            ));
+        }
+        if meta.mode() & 0o022 != 0 {
+            return Err(format!(
+                "outbox ancestor {} must not be group/other-writable (mode {:o})",
+                dir.display(),
+                meta.mode() & 0o777
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_vendor = "apple")]
@@ -869,16 +1012,21 @@ const UNIX_O_NOFOLLOW: i32 = 0o0_400_000;
 const UNIX_O_NOFOLLOW: i32 = 0o0_100_000;
 #[cfg(all(
     target_os = "linux",
-    not(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"))
+    any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
 ))]
-const UNIX_O_NOFOLLOW: i32 = 0o0_400_000;
-#[cfg(target_os = "linux")]
 const UNIX_O_NONBLOCK: i32 = 0o0_004_000;
 
-#[cfg(all(unix, not(any(target_vendor = "apple", target_os = "linux"))))]
-const UNIX_O_NOFOLLOW: i32 = 0;
-#[cfg(all(unix, not(any(target_vendor = "apple", target_os = "linux"))))]
-const UNIX_O_NONBLOCK: i32 = 0;
+#[cfg(all(
+    unix,
+    not(any(
+        target_vendor = "apple",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+        )
+    ))
+))]
+compile_error!("unsupported Unix target for Outbox O_NOFOLLOW/O_NONBLOCK constants");
 
 #[cfg(test)]
 mod tests {
@@ -938,6 +1086,18 @@ mod tests {
         );
         assert_eq!(
             StudyProfile::from_runtime_vars(StudyProfile::Home, Some("1"), Some("home")),
+            StudyProfile::Work
+        );
+        assert_eq!(
+            StudyProfile::from_runtime_vars(StudyProfile::Home, Some("true"), Some("home")),
+            StudyProfile::Work
+        );
+        assert_eq!(
+            StudyProfile::from_runtime_vars(StudyProfile::Home, Some("0"), Some("home")),
+            StudyProfile::Home
+        );
+        assert_eq!(
+            StudyProfile::from_runtime_vars(StudyProfile::Home, None, Some("   ")),
             StudyProfile::Work
         );
         assert_eq!(
@@ -1078,11 +1238,30 @@ mod tests {
         assert!(store.search("proof", 10).is_empty());
         assert_eq!(store.search("zebra", 10)[0].key.entity_id, "cc-1");
 
-        // Removing everything drops all tokens.
-        store.remove_session("local", "cc-1");
-        store.remove_session("compute-east", "cc-2");
-        store.remove_folio("compute-east", "folio-1");
-        store.remove_needs_you("local", "apr_9");
+        // Removing a node cascades its sessions, needs_you items, folios, and index tokens.
+        store
+            .upsert_node(
+                "local",
+                NodeHealth::Healthy {
+                    lease_expires_at_ms: 999,
+                },
+            )
+            .unwrap();
+        store
+            .upsert_node(
+                "compute-east",
+                NodeHealth::Healthy {
+                    lease_expires_at_ms: 999,
+                },
+            )
+            .unwrap();
+        assert!(store.remove_node("compute-east").is_some());
+        assert!(store.sessions().contains_key(&CompositeKey::new("local", "cc-1")));
+        assert!(!store.sessions().contains_key(&CompositeKey::new("compute-east", "cc-2")));
+        assert!(store.folios().is_empty());
+        assert!(store.search("blueprint", 10).is_empty());
+
+        store.remove_node("local");
         assert_eq!(store.inverted_token_count(), 0);
     }
 
@@ -1091,11 +1270,27 @@ mod tests {
     fn outbox_persists_monotonic_idempotent_and_refuses_symlinks_and_bad_mode() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-        let base = std::env::temp_dir().join(format!("astro-outbox-test-{}", std::process::id()));
+        let raw_tmp = std::env::temp_dir()
+            .canonicalize()
+            .unwrap_or_else(|_| std::env::temp_dir());
+        let base = raw_tmp.join(format!("astro-outbox-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
         fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
         let uid = fs::metadata(&base).unwrap().uid();
+        // Fall back to target/test-scratch if the OS temp dir has writable/symlink ancestors.
+        let (base, cleanup_base) = if check_private_ancestors(&base.join("outbox.json"), uid).is_ok() {
+            (base, true)
+        } else {
+            let _ = fs::remove_dir_all(&base);
+            let scratch = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/test-scratch")
+                .join(format!("astro-outbox-test-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&scratch);
+            fs::create_dir_all(&scratch).unwrap();
+            fs::set_permissions(&scratch, fs::Permissions::from_mode(0o700)).unwrap();
+            (scratch.canonicalize().unwrap(), true)
+        };
         let path = base.join("outbox.json");
 
         let mut box1 = Outbox::default();
@@ -1123,23 +1318,38 @@ mod tests {
         assert!(box1.mark_status(e1.seq, OutboxStatus::Delivered));
         assert!(!box1.mark_status(e1.seq, OutboxStatus::Cancelled));
 
-        box1.save_atomic(&path, uid).unwrap();
-        assert_eq!(fs::symlink_metadata(&path).unwrap().mode() & 0o777, 0o600);
-
-        let mut reloaded = Outbox::load_strict(&path, uid).unwrap();
-        assert_eq!(reloaded, box1);
-        let e2 = reloaded
+        // Add a second settled entry, prune to 1, and verify monotonic next_seq survives.
+        let e2 = box1
             .enqueue(StudyProfile::Home, "compute-east", "cc-2", "cid-1", "world", 200)
             .unwrap();
         assert_eq!(e2.seq, 2);
+        assert!(box1.mark_status(e2.seq, OutboxStatus::Cancelled));
+        assert_eq!(box1.prune_settled(1), 1);
+        assert_eq!(box1.entries.len(), 1);
+        assert_eq!(box1.entries[0].seq, 2);
+        assert_eq!(box1.next_seq, 3);
+
+        box1.save_atomic(&path, uid, StudyProfile::Home).unwrap();
+        assert_eq!(fs::symlink_metadata(&path).unwrap().mode() & 0o777, 0o600);
+
+        // Work profile refuses loading or saving non-local entries.
+        assert!(Outbox::load_strict(&path, uid, StudyProfile::Work).is_err());
+        assert!(box1.save_atomic(&path, uid, StudyProfile::Work).is_err());
+
+        let mut reloaded = Outbox::load_strict(&path, uid, StudyProfile::Home).unwrap();
+        assert_eq!(reloaded, box1);
+        let e3 = reloaded
+            .enqueue(StudyProfile::Home, "compute-east", "cc-3", "cid-1", "again", 300)
+            .unwrap();
+        assert_eq!(e3.seq, 3);
 
         // Wrong uid refused.
-        assert!(Outbox::load_strict(&path, uid + 1).is_err());
+        assert!(Outbox::load_strict(&path, uid + 1, StudyProfile::Home).is_err());
 
         // Group-readable file refused.
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
-        assert!(Outbox::load_strict(&path, uid).is_err());
-        assert!(reloaded.save_atomic(&path, uid).is_err());
+        assert!(Outbox::load_strict(&path, uid, StudyProfile::Home).is_err());
+        assert!(reloaded.save_atomic(&path, uid, StudyProfile::Home).is_err());
 
         // Symlink refused on both load and save.
         let outside = base.join("outside.json");
@@ -1147,8 +1357,8 @@ mod tests {
         fs::set_permissions(&outside, fs::Permissions::from_mode(0o600)).unwrap();
         let link = base.join("link.json");
         std::os::unix::fs::symlink(&outside, &link).unwrap();
-        assert!(Outbox::load_strict(&link, uid).is_err());
-        assert!(reloaded.save_atomic(&link, uid).is_err());
+        assert!(Outbox::load_strict(&link, uid, StudyProfile::Home).is_err());
+        assert!(reloaded.save_atomic(&link, uid, StudyProfile::Home).is_err());
 
         // Non-monotonic persisted file refused.
         let bad = base.join("bad.json");
@@ -1158,8 +1368,27 @@ mod tests {
         )
         .unwrap();
         fs::set_permissions(&bad, fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(Outbox::load_strict(&bad, uid).is_err());
+        assert!(Outbox::load_strict(&bad, uid, StudyProfile::Home).is_err());
 
-        let _ = fs::remove_dir_all(&base);
+        // Enqueue rejects entries that would push serialized JSON past OUTBOX_MAX_FILE_BYTES.
+        let mut cap_box = Outbox::default();
+        let big = "a".repeat(OUTBOX_MAX_TEXT_BYTES);
+        let mut hit_size_cap = false;
+        for i in 0..40 {
+            match cap_box.enqueue(StudyProfile::Home, "local", "cc-1", &format!("big-{i}"), &big, i) {
+                Ok(_) => {}
+                Err(e) => {
+                    assert!(e.contains("serialized size"), "{e}");
+                    hit_size_cap = true;
+                    break;
+                }
+            }
+        }
+        assert!(hit_size_cap, "expected serialized size cap before 40 x 64 KiB");
+        assert!(cap_box.save_atomic(&base.join("cap.json"), uid, StudyProfile::Home).is_ok());
+
+        if cleanup_base {
+            let _ = fs::remove_dir_all(&base);
+        }
     }
 }

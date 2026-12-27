@@ -71,12 +71,27 @@ pub struct EnrolledDeviceRegistry {
 }
 
 impl EnrolledDeviceRegistry {
-    /// Loads `<state_dir>/enrolled-devices.json` strictly via `read_private_file_strict`.
-    /// Missing file returns an empty registry. Rejects `LocalGui` entries, invalid or
-    /// duplicate device IDs, malformed public key hex (outside 64..=130 ASCII hex chars or
-    /// odd length), symlinks, group/other-writable files, wrong owner uid, and invalid JSON.
+    /// Loads `<state_dir>/enrolled-devices.json` strictly via `read_private_file_strict` plus
+    /// `0600` mode check. Missing file returns an empty registry. Rejects `LocalGui` entries,
+    /// invalid or duplicate device IDs, `bootEpoch == 0`, malformed or all-zero or duplicate
+    /// public key hex (outside 64..=130 ASCII hex chars or odd length), symlinks, non-`0600`
+    /// files, wrong owner uid, and invalid JSON.
     pub fn load_strict(state_dir: &Path, euid: u32) -> Result<Self, String> {
+        use std::os::unix::fs::MetadataExt;
         let path = state_dir.join(ENROLLED_DEVICES_FILE);
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(format!("{}: cannot inspect: {e}", path.display())),
+            Ok(meta) => {
+                if meta.mode() & 0o077 != 0 {
+                    return Err(format!(
+                        "{}: must be private (mode 0600), got {:o}",
+                        path.display(),
+                        meta.mode() & 0o777
+                    ));
+                }
+            }
+        }
         let Some(bytes) =
             crate::start_policy::read_private_file_strict(&path, euid, MAX_ENROLLED_DEVICES_BYTES)?
         else {
@@ -85,7 +100,8 @@ impl EnrolledDeviceRegistry {
         let list: Vec<EnrolledDeviceRecord> = serde_json::from_slice(&bytes)
             .map_err(|e| format!("{}: invalid JSON: {e}", path.display()))?;
         let mut records = std::collections::BTreeMap::new();
-        for rec in list {
+        let mut seen_keys = HashSet::new();
+        for mut rec in list {
             if rec.role == PeerRole::LocalGui {
                 return Err(format!(
                     "{}: device {:?} must not declare local_gui role",
@@ -100,6 +116,13 @@ impl EnrolledDeviceRegistry {
                     rec.device_id
                 ));
             }
+            if rec.boot_epoch == 0 {
+                return Err(format!(
+                    "{}: device {:?} must have bootEpoch >= 1",
+                    path.display(),
+                    rec.device_id
+                ));
+            }
             let key_len = rec.public_key_hex.len();
             if !(64..=130).contains(&key_len)
                 || key_len % 2 != 0
@@ -109,6 +132,20 @@ impl EnrolledDeviceRegistry {
                     "{}: device {:?} has invalid publicKeyHex (expected even 64..=130 ASCII hex chars)",
                     path.display(),
                     rec.device_id
+                ));
+            }
+            rec.public_key_hex.make_ascii_lowercase();
+            if rec.public_key_hex.bytes().all(|b| b == b'0') {
+                return Err(format!(
+                    "{}: device {:?} must not use an all-zero publicKeyHex",
+                    path.display(),
+                    rec.device_id
+                ));
+            }
+            if !seen_keys.insert(rec.public_key_hex.clone()) {
+                return Err(format!(
+                    "{}: duplicate publicKeyHex in enrolled devices registry",
+                    path.display()
                 ));
             }
             if records.insert(rec.device_id.clone(), rec).is_some() {
@@ -141,17 +178,24 @@ impl EnrolledDeviceRegistry {
 }
 
 /// Builds deterministic, domain-separated signing bytes binding an enrolled-device approval to
-/// `device_id`, `boot_epoch`, `approval_id`, `option_id`, and a `shown` v3 card (requiring
-/// `v == Some(3)` and `cwd.is_some()`).
+/// `target_node_id`, `device_id`, `boot_epoch`, `approval_id`, `option_id`, and a `shown` v3
+/// card (requiring `v == Some(3)` and `cwd.is_some()`).
 pub fn canonical_shown_v3_signing_bytes(
+    target_node_id: &str,
     device_id: &str,
     boot_epoch: u64,
     approval_id: &str,
     option_id: &str,
     shown: &ShownText,
 ) -> Result<Vec<u8>, String> {
+    if !is_valid_node_id(target_node_id) {
+        return Err(format!("invalid target_node_id {target_node_id:?}"));
+    }
     if !is_valid_node_id(device_id) {
         return Err(format!("invalid device_id {device_id:?}"));
+    }
+    if boot_epoch == 0 {
+        return Err("boot_epoch must be >= 1".into());
     }
     if approval_id.is_empty() || option_id.is_empty() {
         return Err("approval_id and option_id must not be empty".into());
@@ -164,6 +208,7 @@ pub fn canonical_shown_v3_signing_bytes(
     };
     let payload = serde_json::json!({
         "domain": "astrolabe-enrolled-approve-v1",
+        "nodeId": target_node_id,
         "deviceId": device_id,
         "bootEpoch": boot_epoch,
         "id": approval_id,
@@ -675,15 +720,63 @@ pub fn egress_peer<T: AsRawFd>(stream: &T) -> Result<EgressPeer, String> {
     })
 }
 
-/// Identifies a Linux Unix-socket peer using `SO_PEERCRED` plus a bracketed
-/// `(starttime, /proc/<pid>/exe, starttime)` check to reject PID reuse races.
+/// Obtains a kernel-pinned pidfd for the socket peer on Linux 6.5+ (`SO_PEERPIDFD`),
+/// eliminating PID reuse races between `connect()` and subsequent `/proc` inspection.
+#[cfg(target_os = "linux")]
+fn peer_pidfd<T: AsRawFd>(stream: &T) -> Result<std::os::fd::OwnedFd, String> {
+    use std::os::fd::FromRawFd;
+    let mut fd: libc::c_int = -1;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: `fd` is a valid c_int matching `len`, which SO_PEERPIDFD writes with a fresh fd.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERPIDFD,
+            (&mut fd as *mut libc::c_int).cast::<libc::c_void>(),
+            &mut len,
+        )
+    };
+    if rc != 0 || fd < 0 {
+        return Err(format!(
+            "getsockopt(SO_PEERPIDFD) failed (requires Linux 6.5+): {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: kernel just returned a new owned pidfd descriptor.
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
+}
+
+/// Returns `true` while the exact process pinned by `pidfd` has not exited.
+#[cfg(target_os = "linux")]
+fn pidfd_is_alive(pidfd: &std::os::fd::OwnedFd) -> bool {
+    let mut pfd = libc::pollfd {
+        fd: pidfd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `pfd` points to a single initialized pollfd struct with a live borrowed fd.
+    let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+    rc == 0
+}
+
+/// Identifies a Linux Unix-socket peer using `SO_PEERPIDFD` (Linux 6.5+) plus `SO_PEERCRED`
+/// and bracketed `(starttime, /proc/<pid>/exe, starttime)` checks to eliminate PID reuse races.
+/// Fails closed if `SO_PEERPIDFD` is unavailable.
 #[cfg(target_os = "linux")]
 pub fn peer_identity<T: AsRawFd>(stream: &T) -> Result<PeerIdentity, String> {
+    let pidfd = peer_pidfd(stream)?;
+    if !pidfd_is_alive(&pidfd) {
+        return Err("peer exited before identity check".into());
+    }
     let cred = peer_ucred(stream).map_err(|e| format!("getsockopt(SO_PEERCRED) failed: {e}"))?;
     let pid = cred.pid as u32;
     let t0 = proc_starttime(pid);
     let exe_res = std::fs::read_link(format!("/proc/{pid}/exe"));
     let t1 = proc_starttime(pid);
+    if !pidfd_is_alive(&pidfd) {
+        return Err(format!("peer pid {pid} exited during exe lookup"));
+    }
     match exe_res {
         Ok(exe) => verify_linux_peer_snapshot(cred.pid, cred.uid, current_uid(), t0, Ok(&exe), t1),
         Err(e) => {
@@ -693,12 +786,12 @@ pub fn peer_identity<T: AsRawFd>(stream: &T) -> Result<PeerIdentity, String> {
     }
 }
 
-/// The process that connected to `egress.sock` on Linux, pinned by `(pid, starttime)`.
+/// The process that connected to `egress.sock` on Linux, pinned by `SO_PEERPIDFD` (Linux 6.5+).
 #[cfg(target_os = "linux")]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct EgressPeer {
     pid: u32,
-    starttime: u64,
+    pidfd: std::sync::Arc<std::os::fd::OwnedFd>,
 }
 
 #[cfg(target_os = "linux")]
@@ -708,13 +801,15 @@ impl EgressPeer {
     }
 
     pub fn still_alive(&self) -> bool {
-        proc_starttime(self.pid) == Some(self.starttime)
+        pidfd_is_alive(&self.pidfd)
     }
 }
 
-/// Reads the egress peer's `(pid, starttime)` at accept on Linux, before any request byte.
+/// Reads the egress peer's `SO_PEERPIDFD` + `SO_PEERCRED` at accept on Linux, before any
+/// request byte. Fails closed on kernels lacking `SO_PEERPIDFD` (< 6.5).
 #[cfg(target_os = "linux")]
 pub fn egress_peer<T: AsRawFd>(stream: &T) -> Result<EgressPeer, String> {
+    let pidfd = peer_pidfd(stream)?;
     let cred = peer_ucred(stream).map_err(|e| format!("getsockopt(SO_PEERCRED) failed: {e}"))?;
     if cred.uid != current_uid() {
         return Err(format!(
@@ -724,10 +819,13 @@ pub fn egress_peer<T: AsRawFd>(stream: &T) -> Result<EgressPeer, String> {
             current_uid()
         ));
     }
-    let pid = cred.pid as u32;
-    let starttime =
-        proc_starttime(pid).ok_or_else(|| format!("peer pid {pid}: unreadable starttime"))?;
-    Ok(EgressPeer { pid, starttime })
+    if !pidfd_is_alive(&pidfd) {
+        return Err(format!("egress peer pid {} already exited", cred.pid));
+    }
+    Ok(EgressPeer {
+        pid: cred.pid as u32,
+        pidfd: std::sync::Arc::new(pidfd),
+    })
 }
 
 /// Off macOS and Linux there is no supported peer attestation, so every approval is refused.
@@ -1021,6 +1119,7 @@ mod tests {
 
         let file = dir.join(ENROLLED_DEVICES_FILE);
         let key_hex = "ab".repeat(32);
+        let key_hex_2 = "cd".repeat(32);
         let write = |content: &str| {
             std::fs::write(&file, content).unwrap();
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -1038,7 +1137,7 @@ mod tests {
                 {
                     "deviceId": "desk-revoked",
                     "role": "enrolled_desktop",
-                    "publicKeyHex": key_hex,
+                    "publicKeyHex": key_hex_2,
                     "enrolledAtMs": 101,
                     "revoked": true,
                     "bootEpoch": 7
@@ -1052,7 +1151,7 @@ mod tests {
         assert!(reg.active_device("phone-1", 8).is_none());
         assert!(reg.active_device("desk-revoked", 7).is_none());
 
-        // Reject LocalGui role, dup ids, bad hex, group-writable, symlink.
+        // Reject LocalGui role, dup ids, dup keys (case-insensitive), all-zero key, bootEpoch 0, bad hex, non-0600, symlink.
         for bad in [
             serde_json::json!([{
                 "deviceId": "local-bad", "role": "local_gui", "publicKeyHex": key_hex,
@@ -1061,8 +1160,23 @@ mod tests {
             .to_string(),
             serde_json::json!([
                 {"deviceId": "dup", "role": "enrolled_mobile", "publicKeyHex": key_hex, "enrolledAtMs": 1, "revoked": false, "bootEpoch": 1},
-                {"deviceId": "dup", "role": "enrolled_desktop", "publicKeyHex": key_hex, "enrolledAtMs": 2, "revoked": false, "bootEpoch": 1}
+                {"deviceId": "dup", "role": "enrolled_desktop", "publicKeyHex": key_hex_2, "enrolledAtMs": 2, "revoked": false, "bootEpoch": 1}
             ])
+            .to_string(),
+            serde_json::json!([
+                {"deviceId": "dev-a", "role": "enrolled_mobile", "publicKeyHex": key_hex, "enrolledAtMs": 1, "revoked": false, "bootEpoch": 1},
+                {"deviceId": "dev-b", "role": "enrolled_desktop", "publicKeyHex": key_hex.to_ascii_uppercase(), "enrolledAtMs": 2, "revoked": false, "bootEpoch": 1}
+            ])
+            .to_string(),
+            serde_json::json!([{
+                "deviceId": "zero-key", "role": "enrolled_mobile", "publicKeyHex": "0".repeat(64),
+                "enrolledAtMs": 1, "revoked": false, "bootEpoch": 1
+            }])
+            .to_string(),
+            serde_json::json!([{
+                "deviceId": "epoch-zero", "role": "enrolled_mobile", "publicKeyHex": key_hex,
+                "enrolledAtMs": 1, "revoked": false, "bootEpoch": 0
+            }])
             .to_string(),
             serde_json::json!([{
                 "deviceId": "bad-hex", "role": "enrolled_mobile", "publicKeyHex": "zz",
@@ -1080,7 +1194,7 @@ mod tests {
         }
 
         write("[]");
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o660)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
         assert!(EnrolledDeviceRegistry::load_strict(&dir, uid).is_err());
 
         std::fs::remove_file(&file).unwrap();
@@ -1090,7 +1204,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, &file).unwrap();
         assert!(EnrolledDeviceRegistry::load_strict(&dir, uid).is_err());
 
-        // Signing bytes require shown v3 with cwd and are deterministic.
+        // Signing bytes require shown v3 with cwd, target_node_id, and boot_epoch >= 1.
         let v2 = ShownText {
             v: None,
             title: "Bash".into(),
@@ -1101,15 +1215,19 @@ mod tests {
             kind: "tool".into(),
             cwd: None,
         };
-        assert!(canonical_shown_v3_signing_bytes("phone-1", 7, "apr_1", "allow", &v2).is_err());
+        assert!(canonical_shown_v3_signing_bytes("node-a", "phone-1", 7, "apr_1", "allow", &v2).is_err());
         let v3_no_cwd = ShownText { v: Some(3), ..v2.clone() };
-        assert!(canonical_shown_v3_signing_bytes("phone-1", 7, "apr_1", "allow", &v3_no_cwd).is_err());
+        assert!(canonical_shown_v3_signing_bytes("node-a", "phone-1", 7, "apr_1", "allow", &v3_no_cwd).is_err());
         let v3 = ShownText { v: Some(3), cwd: Some("/w".into()), ..v2 };
-        let b1 = canonical_shown_v3_signing_bytes("phone-1", 7, "apr_1", "allow", &v3).unwrap();
-        let b2 = canonical_shown_v3_signing_bytes("phone-1", 7, "apr_1", "allow", &v3).unwrap();
+        assert!(canonical_shown_v3_signing_bytes("../bad", "phone-1", 7, "apr_1", "allow", &v3).is_err());
+        assert!(canonical_shown_v3_signing_bytes("node-a", "phone-1", 0, "apr_1", "allow", &v3).is_err());
+        let b1 = canonical_shown_v3_signing_bytes("node-a", "phone-1", 7, "apr_1", "allow", &v3).unwrap();
+        let b2 = canonical_shown_v3_signing_bytes("node-a", "phone-1", 7, "apr_1", "allow", &v3).unwrap();
         assert_eq!(b1, b2);
-        let b3 = canonical_shown_v3_signing_bytes("phone-1", 8, "apr_1", "allow", &v3).unwrap();
+        let b3 = canonical_shown_v3_signing_bytes("node-a", "phone-1", 8, "apr_1", "allow", &v3).unwrap();
         assert_ne!(b1, b3);
+        let b_other_node = canonical_shown_v3_signing_bytes("node-b", "phone-1", 7, "apr_1", "allow", &v3).unwrap();
+        assert_ne!(b1, b_other_node);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

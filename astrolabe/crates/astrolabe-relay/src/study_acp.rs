@@ -574,24 +574,55 @@ impl StudyAcpPolicy {
 
     /// Same as [`Self::mcp_servers_for_session`], additionally injecting configured
     /// `builtin_connectors` backed by `ctl_bin` (`astrolabe-ctl mcp --role <role>`) when
-    /// `ctl_bin` is supplied.
+    /// `ctl_bin` is supplied, forwarding the active [`StudyProfile`] in `env`.
     pub fn mcp_servers_for_session_with_builtins(
         &self,
         space: Option<&str>,
         ctl_bin: Option<&Path>,
         state_dir: Option<&Path>,
     ) -> Vec<Value> {
+        self.mcp_servers_for_session_with_builtins_for_profile(
+            space,
+            ctl_bin,
+            state_dir,
+            StudyProfile::from_env_or_compiled(),
+        )
+    }
+
+    /// Same as [`Self::mcp_servers_for_session_with_builtins`], with an explicit
+    /// [`StudyProfile`] forwarded to built-in connectors so scrubbed agent environments still
+    /// enforce `Work`.
+    pub fn mcp_servers_for_session_with_builtins_for_profile(
+        &self,
+        space: Option<&str>,
+        ctl_bin: Option<&Path>,
+        state_dir: Option<&Path>,
+        profile: StudyProfile,
+    ) -> Vec<Value> {
         let mut out = Vec::new();
         if let Some(ctl) = ctl_bin {
             let cmd = ctl.to_string_lossy().into_owned();
-            let env: Vec<Value> = state_dir
-                .map(|dir| {
-                    vec![json!({
-                        "name": "ASTROLABE_STATE_DIR",
-                        "value": dir.to_string_lossy(),
-                    })]
-                })
-                .unwrap_or_default();
+            let mut env: Vec<Value> = Vec::new();
+            if let Some(dir) = state_dir {
+                env.push(json!({
+                    "name": "ASTROLABE_STATE_DIR",
+                    "value": dir.to_string_lossy(),
+                }));
+            }
+            let profile_val = match profile {
+                StudyProfile::Home => "home",
+                StudyProfile::Work => "work",
+            };
+            env.push(json!({
+                "name": "ASTROLABE_PROFILE",
+                "value": profile_val,
+            }));
+            if profile == StudyProfile::Work {
+                env.push(json!({
+                    "name": "ASTROLABE_WORK_BUILD",
+                    "value": "1",
+                }));
+            }
             for role in self.effective_builtin_connectors() {
                 out.push(json!({
                     "name": role.server_name(),
@@ -1348,6 +1379,16 @@ mod tests {
                 "{url}"
             );
         }
+
+        let work_injected = StudyAcpPolicy::default().mcp_servers_for_session_with_builtins_for_profile(
+            Some("desk"),
+            Some(Path::new("/usr/local/bin/astrolabe-ctl")),
+            Some(&dir),
+            StudyProfile::Work,
+        );
+        let env = work_injected[0]["env"].as_array().unwrap();
+        assert!(env.iter().any(|e| e["name"] == "ASTROLABE_PROFILE" && e["value"] == "work"));
+        assert!(env.iter().any(|e| e["name"] == "ASTROLABE_WORK_BUILD" && e["value"] == "1"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

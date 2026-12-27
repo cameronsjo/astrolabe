@@ -2440,7 +2440,7 @@ async fn requester_gone<R: tokio::io::AsyncRead + Unpin>(mut reader: R) {
 
 pub async fn handle_egress_conn(stream: UnixStream, state: SharedRelay) -> std::io::Result<()> {
     let peer = read_egress_peer(&stream);
-    let peer_pid = peer.map(|p| p.pid());
+    let peer_pid = peer.as_ref().map(|p| p.pid());
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     let deadline = lock(&state).egress_request_deadline;
