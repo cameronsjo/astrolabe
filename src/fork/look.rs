@@ -92,7 +92,8 @@ pub enum Icon {
     Puzzle,
 }
 
-/// An icon in one color. It doesn't take its parent's: in a button, give the button a `group` and the icon a `group_hover`.
+/// An icon in one color. It doesn't take its parent's. In a button, give the button a `group` and the icon an `id` and a `group_hover`
+/// (without the id gpui keeps no hover state, so nothing redraws).
 pub fn icon(icon: Icon, size: gpui::Pixels, color: Hsla) -> gpui::Svg {
     let data: &'static [u8] = match icon {
         Icon::ArrowUp => include_bytes!("icons/arrow-up.svg"),

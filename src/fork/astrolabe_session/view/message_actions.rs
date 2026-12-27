@@ -32,6 +32,8 @@ impl SessionView {
         row = match copy_block {
             Some(block_index) => row.child(
                 div()
+                    // The id is what makes gpui redraw when the pointer enters the message.
+                    .id(ElementId::Name(format!("as-copy-show-{block_id}").into()))
                     .opacity(if copied { 1. } else { 0. })
                     .group_hover(group.clone(), |s| s.opacity(1.))
                     .child(
