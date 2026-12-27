@@ -19,7 +19,7 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { props, run, openOverlay, layout, terminals, spaces, browsers, shared, settings } from "herdr";
+import { props, run, openOverlay, layout, panes, terminals, spaces, browsers, shared, settings } from "herdr";
 import BrowserBar from "./browser.js";
 import { look, namedSteps, needsPill, spaceHue, statusMark, stepLine } from "./parts.js";
 
@@ -28,8 +28,14 @@ export function browserBar(p, cx) {
   return (props() ?? p)?.terminal == null ? new BrowserBar(cx) : null;
 }
 
-/** What the first row keeps free at its end for the pane's grip (src/window/pane_drag.rs), px. */
-const GRIP_ROOM = 48;
+/** What a header keeps free at its end, px, `bare` with nothing there. On the astrolabe layout the
+ *  window draws the fill button there when the tab has other panes (src/window/fork_fill.rs), with
+ *  the count while the pane fills the tab, and at the end of two rows (`rows`) the grip beside it
+ *  (src/window/pane_drag.rs). */
+export function endRoom(p, bare, rows = false) {
+  if (!stillMarks() || panes().filter((o) => o.tab === p.tab).length < 2) return bare;
+  return p.zoomed ? 92 : rows && p.movable ? 76 : 42;
+}
 
 // The astrolabe layout's: two rows, what is open and then the bar. The window gives it the height
 // (`HEAD_ROWS` in src/window/fork_browser.rs: 36 and 40 px) and puts the grip at the end of the first row.
@@ -41,7 +47,7 @@ function browserRows(view, t, p, cx) {
     .size_full()
     .bg(t.background)
     .on_click(() => run("pane.focus", { pane }))
-    .child(h_flex().id(`pane-tabs-${pane}`).h(36).flex_none().pl(8).pr(p.movable ? GRIP_ROOM : 8).gap(4).items_center().bg(t.chrome ?? t.surface)
+    .child(h_flex().id(`pane-tabs-${pane}`).h(36).flex_none().pl(8).pr(endRoom(p, 8, true)).gap(4).items_center().bg(t.chrome ?? t.surface)
       .child(view.bar.strip.render(t, p.pages ?? [], [view.bar.newPage(t, pane, b)].filter(Boolean)))
       .children(takeOver(t, p))) // FORK(astrolabe-head)
     .child(h_flex().id(`pane-tools-${pane}`).flex_1().min_h(0).px(8).items_center().text_size(12.5).border_b_1().border_color(t.border)
