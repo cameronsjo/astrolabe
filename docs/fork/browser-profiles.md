@@ -35,7 +35,8 @@ its "New tab" adds `beside: true`, which keeps the page and opens the other as
 a page right of it in the same pane. "New profile…" runs `browser.new_profile`, which adds the
 name to `settings.json` and leaves every other entry as it was.
 A profile shows as its letter (`badge.js`, one file and its copies): in the bar,
-the menu, Settings, and on each page tab that isn't in Personal.
+the menu, Settings, and on each page tab that isn't in Personal. The bar shows the
+letter alone; the name is in its tooltip and its menu.
 
 ## Settings
 
