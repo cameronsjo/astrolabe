@@ -250,7 +250,7 @@ async function pane(scene: Scene) {
   const view = new Diff();
   const hears = (env.diffKeys as any)(view, { focus_handle: () => ({}) }); // some tests draw it without init()
   const tasks: Promise<unknown>[] = [];
-  const cx = { notify() {}, spawn: (f: (cx: any) => Promise<unknown>) => { tasks.push(f(cx)); }, stop_propagation() {}, focus_handle: () => ({ focus() {} }), timer: { every() {} } };
+  const cx = { notify() {}, spawn: (f: (cx: any) => Promise<unknown>) => { tasks.push(f(cx)); }, stop_propagation() {}, sleep: async () => {}, focus_handle: () => ({ focus() {} }), timer: { every() {} } };
   const settle = async () => { while (tasks.length) await tasks.shift(); };
   return { view, cx, calls, settle, sharedState, hears };
 }
@@ -1386,7 +1386,7 @@ test("astrolabe-diff: ⌘F looks in the open file's lines, scrolls to one and ma
   expect(hear(`find:${Date.now()}`, p.cx)).toBe(true); expect(p.view.find.shown).toBe(false); // no lines yet
   p.view.open = "src/a.ts"; p.view.setLines(["@@ -1 +1 @@ total", "-let total = 1;", "+let sum = total + total;"]);
   p.view.find.input = box; p.view.find.shown = true;
-  box.text = "TOTAL"; p.view.find.typed(p.cx);
+  box.text = "TOTAL"; p.view.find.typed(p.cx); await p.settle();
   expect([p.view.find.says(), went]).toEqual(["1 / 4", [[0, "center"]]]);
   p.view.find.step(-1, p.cx);
   expect([p.view.find.says(), went.at(-1), p.view.found]).toEqual(["4 / 4", [2, "center"], { line: 2, column: 18 }]);

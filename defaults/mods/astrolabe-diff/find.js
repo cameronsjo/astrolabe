@@ -11,7 +11,8 @@
 // go(offset, cx), top(): for a pane that scrolls its TextView itself: go there, and the offset it is scrolled to.
 // lines(): for a pane that draws its own lines, { of, lines }: what they are of, and the same array for as long
 //   as they are the same. pieces(line, t) then says how to draw one, and an offset is its line times WIDE plus
-//   the column: that is what go() gets and top() answers.
+//   the column: that is what go() gets and top() answers. parts is the most pieces a line is in: each is drawn
+//   up to a pixel wider than its letters, so the lines need that much more room.
 // back(cx): gives the keyboard to the pane when the bar closes. An editor gets it by itself.
 //
 // The app sends "find:<when>" to a pane that has this file (src/window/fork_find.rs). Return goes to the next
@@ -24,6 +25,7 @@ import { RADIUS, STATE, TEXT, liftText, sink } from "./tokens.js";
 const SOON = 400; // a key read later than this was for something else
 const DRAWN = 60; // the places marked on each side of the current one
 const MOST = 1000; // the places looked for, as a TextView does
+const SLICE = 50_000; // the characters readied at a time
 export const WIDE = 2 ** 20;
 const NONE = Object.freeze({ places: [], more: false });
 
@@ -79,6 +81,7 @@ export class Find {
     }
     if (!this.shown) {
       this.shown = true;
+      if (this.on.lines) this.key = this.on.lines().of; // so this place holds
       this.from = this.on.top ? this.on.top() : this.scrolled;
       if (this.words) this.look(cx);
     }
@@ -134,18 +137,44 @@ export class Find {
     this.at = this.count() ? Math.max(0, places.findIndex((p, i) => i % 2 === 0 && p >= this.from) / 2) : -1;
   }
 
-  // Looks in the pane's own lines, when they or the words are others than last time. cx: goes to what is found.
+  // Looks in the pane's own lines, when they or the words are others than last time. New lines are readied a
+  // slice at a time: a big file takes longer than a draw or a key may.
   lines(cx) {
     const { of, lines } = this.on.lines();
-    if (lines !== this.read || this.answered !== this.words) {
-      if (of !== this.key) { this.key = of; if (!cx) this.from = 0; }
-      if (lines !== this.read) { this.read = lines; this.small = lines.map(plain); }
+    if (of !== this.key) { this.key = of; this.from = 0; }
+    if (lines !== this.read) {
+      this.read = lines; this.small = null; this.answered = undefined; this.found = NONE; this.at = -1; this.parts = 0;
+      cx.spawn(async (cx) => {
+        const small = [];
+        let some = 0;
+        await cx.sleep(0); // after this draw
+        for (const line of lines) {
+          small.push(plain(line));
+          if ((some += line.length) < SLICE) continue;
+          some = 0;
+          await cx.sleep(0);
+          if (this.read !== lines) return;
+        }
+        this.small = small;
+        this.search(cx);
+      });
+    } else if (this.small) this.search(cx);
+  }
+
+  search(cx) {
+    if (this.answered !== this.words) {
       this.answered = this.words;
       const { places, more } = placesIn(this.small, plain(this.words));
       this.take(places, more);
+      this.parts = 0;
+      for (let i = 0, first = 0; i < places.length; i += 2) {
+        if (Math.floor(places[i] / WIDE) !== Math.floor(places[first] / WIDE)) first = i;
+        this.parts = Math.max(this.parts, i - first + 3);
+      }
     }
-    if (cx && this.shown) this.show(cx);
+    if (this.eager && this.shown) this.show(cx);
     this.eager = false;
+    cx.notify();
   }
 
   // A line's text as it is drawn: [part, its color or null], in order; null when nothing in it is marked.
@@ -208,7 +237,7 @@ export class Find {
   // What holds the text, with the bar over its top right corner. Escape in it closes the bar.
   area(el, t, cx) {
     if (!this.shown || !this.on.can()) return el;
-    if (this.on.lines) this.lines();
+    if (this.on.lines && this.on.lines().lines !== this.read) this.lines(cx);
     const editor = this.editor(), before = this.asked;
     if (editor !== before) { // another file or view, with the bar still open
       this.asked = editor; this.told = null;

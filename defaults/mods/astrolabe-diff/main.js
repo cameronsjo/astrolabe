@@ -703,7 +703,7 @@ export default class Diff extends View {
     const modeLabel = (m) => m.key === "whole" && !this.pr ? "Whole branch" : m.label;
     const commit = this.mode === "commits" ? this.commits?.[this.commitIndex] : null;
     const drawnLines = div().flex_1().min_h(0).relative().pt(12).font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
-      .child(sideways(this, div().id("diff-x").size_full().overflow_x_scrollbar(), div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + this.gutter(size) + 40)).h_full()
+      .child(sideways(this, div().id("diff-x").size_full().overflow_x_scrollbar(), div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + this.gutter(size) + 40) + (this.find.shown ? this.find.parts ?? 0 : 0)).h_full()
           .child(v_virtual_list("diff-rows", this.rows.length, rowHeight(size), (i) => `${this.rowsGen}:${i}`,
             (range) => this.rows.slice(range.start, range.end).map((row, k) => this.diffRow(row, t, size, range.start + k, row.number !== undefined && noted.has(`${row.side}:${row.number}`))))
             .on_item_click((key, cx) => this.clickRow(key, cx)).on_item_secondary_click((key, _e, cx) => this.list.press(key, cx)).track_scroll(this.lineScroll).size_full()), ({ line, column }) => 4 + this.gutter(size) + 12 + displayWidth((this.rows[line]?.text ?? "").slice(0, column)) * size * 0.6))
