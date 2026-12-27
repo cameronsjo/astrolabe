@@ -1,11 +1,13 @@
 // FORK(text-menu): the right-click menu and the keys of the Diff pane: the open file's lines, and the menu of
-// the files beside them (rowkeys.js). A line is "<rowsGen>:<index>", as its list names it, a file "file:<path>".
+// the files beside them and of the pull request (rowkeys.js). A line is "<rowsGen>:<index>", as its list names it, a file "file:<path>".
 
 import { VirtualListScrollHandle } from "gpui-base";
 import { run } from "herdr";
+import { githubUrl } from "./review.js";
 import { LINE, copy, item, open, rows } from "./rowkeys.js";
 
 const FILE = "file:";
+const PR = "pr";
 const full = (view, path) => `${view.root}/${path}`;
 
 // The file in a Files pane beside this one, at a line. It shows the disk's copy, so there is a line only when
@@ -32,12 +34,19 @@ const fileItems = (view, path) => [
   copy("Copy full path", full(view, path), { long: true, exact: true }),
 ];
 
+const prItems = (view) => {
+  const url = githubUrl(view.pr?.url);
+  return url ? [open(() => view.openOnGithub(), "Open on GitHub"), LINE, copy("Copy link", url)] : [];
+};
+
+// The pane's top row, which names the pull request on review.
+export const prRow = (view, t, el) => view.list.row(t, PR, el, { keys: false, out: null });
 export const fileRow = (view, t, path, el) => view.list.row(t, FILE + path, el, { keys: false });
 
 // In init(): the rows, and what hears their keys.
 export function diffKeys(view, cx) {
   view.lineScroll = VirtualListScrollHandle.new();
-  view.list = rows(cx, (id) => (id.startsWith(FILE) ? fileItems(view, id.slice(FILE.length)) : lineItems(view, id)),
+  view.list = rows(cx, (id) => (id === PR ? prItems(view) : id.startsWith(FILE) ? fileItems(view, id.slice(FILE.length)) : lineItems(view, id)),
     { moved: (id) => view.lineScroll.scroll_to_item(Number(id.split(":")[1]), "center") });
   return (text, cx) => view.list.hear(text, cx);
 }

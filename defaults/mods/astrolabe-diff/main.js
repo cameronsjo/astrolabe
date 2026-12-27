@@ -11,7 +11,7 @@ import { action, actions, commands, failure, plain, pulse, waiting } from "./act
 import { TEXT, RADIUS, lift, sink, quiet, reaches } from "./tokens.js";
 import { headRow, paneName, segments, toolRow } from "./toolbar.js";
 import { checkWords, diffLook, noteBox } from "./difflook.js";
-import { diffKeys, fileRow, startRows } from "./diffrows.js";
+import { diffKeys, fileRow, prRow, startRows } from "./diffrows.js";
 import { look, spaceHue } from "./parts.js";
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
@@ -733,7 +733,7 @@ export default class Diff extends View {
     const said = (cut) => subtitle(this.pr && { ...this.pr, head: cut(this.pr.head) }, cut(this.branch), this.base, this.repo);
     // The two rows at the top: what is on review, then the ways to look at it and what to do with it.
     const rows = [
-      headRow(t, "diff-head").children(paneName(t, "Diff", title(this.pr, this.branch), said(shortBranch), said((name) => name))),
+      prRow(this, t, headRow(t, "diff-head").children(paneName(t, "Diff", title(this.pr, this.branch), said(shortBranch), said((name) => name)))),
       toolRow(t, "diff-bar").child(segments(t, "diff-modes", MODES.map((m) => ({ id: `mode-${m.key}`, label: modeLabel(m), on: this.mode === m.key, press: (cx) => this.setMode(m.key, cx) }))))
         .child(div().flex_1())
         .when(Boolean(githubUrl(this.pr?.url)), (e) => e.child(plain(t, "open-github", "GitHub", () => this.openOnGithub(), true, true).tooltip("Open on GitHub")))

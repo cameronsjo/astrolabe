@@ -21,7 +21,7 @@ async function lookModule(env: Record<string, unknown>) {
 async function rowsModule(env: Record<string, unknown>) {
   const [keys, own] = await Promise.all(["rowkeys.js", "diffrows.js"].map(async (f) => inlineTokens(await readFile(new URL(f, dir), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "")));
   const all: Record<string, unknown> = { ...env, rowSpot: env.div, copyId: () => 1, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
-  return new Function(...Object.keys(all), `${keys}\n${own}; return { diffKeys, fileRow, startRows };`)(...Object.values(all));
+  return new Function(...Object.keys(all), `${keys}\n${own}; return { diffKeys, fileRow, prRow, startRows };`)(...Object.values(all));
 }
 const SHA_A = "a".repeat(40), SHA_B = "b".repeat(40), SHA_C = "c".repeat(40);
 
@@ -190,7 +190,7 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   expect(drawn).not.toMatch(/\bimport\s*\(|\b(?:run|exec|hc|fetch)\(/);
   // A row's menu and keys open a file beside, and nothing else.
   const rows = code(await readFile(new URL("diffrows.js", dir), "utf8"));
-  expect((rows.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.trim())).toEqual(['import { VirtualListScrollHandle } from "gpui-base";', 'import { run } from "herdr";', 'import { LINE, copy, item, open, rows } from "./rowkeys.js";']);
+  expect((rows.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.trim())).toEqual(['import { VirtualListScrollHandle } from "gpui-base";', 'import { run } from "herdr";', 'import { githubUrl } from "./review.js";', 'import { LINE, copy, item, open, rows } from "./rowkeys.js";']);
   expect([...rows.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1])).toEqual(["pane.split"]);
   expect(rows).not.toMatch(/\bimport\s*\(|\b(?:exec|hc|send|fetch|merge)\(/);
   expect(code(await readFile(new URL("stops.js", dir), "utf8"))).not.toMatch(/\bimport\b/);
@@ -1357,6 +1357,9 @@ test("astrolabe-diff: a line's menu and keys note, open and copy it, and old lin
   expect(names(`${gen}:2`)).toEqual(["Add a note", "Open file here", "-", "Copy line", "Copy path and line"]);
   expect(names(`${gen}:0`)).toEqual([]);
   expect(names("file:src/a.ts")).toEqual(["Open", "Open file beside", "-", "Copy path", "Copy full path"]);
+  expect(names("pr")).toEqual(["Open on GitHub", "-", "Copy link"]);
+  p.view.pr = null;
+  expect(names("pr")).toEqual([]);
   p.view.list.at = null;
   press("down"); press("copy"); press("down"); press("down"); press("copy"); press("long");
   expect(copied).toEqual(["keep", "new", "src/a.ts:9"]);

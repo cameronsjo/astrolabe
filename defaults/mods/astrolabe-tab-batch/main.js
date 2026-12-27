@@ -103,7 +103,7 @@ export function endWords(batch, sps, ags, name = null, pns = [], holdS = 0) {
   return { title: one ? `End ${name ?? batch[0].name}?` : `End ${plural(batch.length, "tab")}?`, body: `${stops}${shut}${undo}`, keep: one ? "Keep it" : "Keep them", end: one ? "End it" : "End them" };
 }
 
-// The menu: { label, icon, act, note, rule, danger, more }. An item that can't run isn't listed (the
+// The menu: { label, act, note, rule, danger, more }. An item that can't run isn't listed (the
 // popup is as tall as its items). `rule`: a line above it; `more`: it opens a list in this popup.
 // picked: the batch is the sidebar's picks; pane: a lone agent's row has a pane menu too; mac: the
 // ⌘ key's name fits.
@@ -116,19 +116,20 @@ export function menuItems(batch, sps, ags, { picked = false, pane = false, mac =
   const errs = dismissable(batch, ags).length;
   const ends = [inside.length ? plural(inside.length, "agent") : "", emptied ? plural(emptied, "space") : ""].filter(Boolean).join(", ");
   return [
-    one && { label: "Rename…", icon: "square-pen", act: "rename" },
+    one && { label: "Rename…", act: "rename" },
     inside.length > 0 && (pinned
-      ? { label: one ? "Unpin" : "Unpin all", icon: "pin-off", act: "unpin" }
-      : { label: one ? "Pin to top" : "Pin all to top", icon: "pin", act: "pin" }),
+      ? { label: one ? "Unpin" : "Unpin all", act: "unpin" }
+      : { label: one ? "Pin to top" : "Pin all to top", act: "pin" }),
     picked
-      ? { label: "Clear picks", icon: "minus", act: "unpick" }
-      : { label: "Pick", icon: "check", act: "pick", note: mac ? "⌘-click" : null },
-    { label: "Move to new space…", icon: "folder-plus", act: "move-new", rule: true },
-    targetsOf(batch, sps).length > 0 && { label: "Move to space", icon: "layers", act: "move-space", more: true },
-    { label: "Put away", icon: "archive", act: "settle", note: inside.length ? "still running" : null, rule: true },
-    errs > 0 && { label: errs === 1 ? "Dismiss error" : "Dismiss errors", icon: "circle-check", act: "dismiss", note: errs > 1 ? String(errs) : null },
-    one && pane && { label: "Pane actions…", icon: "terminal", act: "pane" },
-    { label: one ? "Close tab…" : `Close ${plural(batch.length, "tab")}…`, icon: "x", act: "close", note: ends ? `ends ${ends}` : null, rule: true, danger: true },
+      ? { label: "Clear picks", act: "unpick" }
+      : { label: "Pick", act: "pick", note: mac ? "⌘-click" : null },
+    one && { label: "Copy name", act: "copy-name", note: mac ? "⌘C" : "Ctrl C" },
+    { label: "Move to new space…", act: "move-new", rule: true },
+    targetsOf(batch, sps).length > 0 && { label: "Move to space", act: "move-space", more: true },
+    { label: "Put away", act: "settle", note: inside.length ? "still running" : null, rule: true },
+    errs > 0 && { label: errs === 1 ? "Dismiss error" : "Dismiss errors", act: "dismiss", note: errs > 1 ? String(errs) : null },
+    one && pane && { label: "Pane actions…", act: "pane" },
+    { label: one ? "Close tab…" : `Close ${plural(batch.length, "tab")}…`, act: "close", note: ends ? `ends ${ends}` : null, rule: true, danger: true },
   ].filter(Boolean);
 }
 
@@ -262,6 +263,11 @@ export default class TabBatch extends View {
       run(`astrolabe-agents.rename:${this.ids[0]}`, {});
       return;
     }
+    if (item.act === "copy-name") {
+      const [tab] = this.batch();
+      if (tab) cx.write_to_clipboard((this.name ?? tab.name).replace(/\p{Cc}/gu, ""));
+      return this.leave();
+    }
     if (item.act === "pick" || item.act === "unpick") {
       const picks = batchOf(shared(PICKS_KEY), spaces(), []);
       const mine = this.batch();
@@ -301,7 +307,7 @@ export default class TabBatch extends View {
   items() {
     const batch = this.batch();
     if (this.listing) {
-      return [{ label: "Move to space", icon: "chevron-left", act: "back" }, ...targetsOf(batch, spaces()).map((s, i) => ({ label: s.name || "Untitled", icon: "layers", act: "move-to", id: s.id, note: plural((s.tabs ?? []).length, "tab"), rule: i === 0 }))];
+      return [{ label: "Move to space", act: "back" }, ...targetsOf(batch, spaces()).map((s, i) => ({ label: s.name || "Untitled", act: "move-to", id: s.id, note: plural((s.tabs ?? []).length, "tab"), rule: i === 0 }))];
     }
     const picks = shared(PICKS_KEY);
     const picked = Array.isArray(picks) && batch.length > 0 && batch.every((b) => picks.includes(b.id));
@@ -368,6 +374,7 @@ export default class TabBatch extends View {
           if (e.is_held) return; // a held key would arm and close in one press
           this.pickMenu(list[this.at], cx);
         }
+        else if (e.key === "c" && (e.modifiers?.platform || e.modifiers?.control)) this.pickMenu(list.find((it) => it.act === "copy-name"), cx);
         else if (e.key === "right" && list[this.at]?.more) this.pickMenu(list[this.at], cx);
         else if (e.key === "left" && this.listing && !this.busy) this.back(cx);
         else if (e.key === "escape") {
@@ -406,7 +413,7 @@ export default class TabBatch extends View {
               if ((e?.click_count ?? 1) > 1) return;
               this.pickMenu(it, cx);
             })
-            .child(svg(`mods/workspace-chrome/${it.icon}.svg`).size(14).flex_none().text_color(it.danger ? t.blocked : t.muted))
+            .when(it.act === "back", (el) => el.child(svg("mods/workspace-chrome/chevron-left.svg").size(11).flex_none().text_color(t.dim)))
             .child(div().flex_1().truncate().child(hot ? "Press again to close" : this.busy && it.act === "back" ? "Moving…" : it.label))
             .when(Boolean(it.note), (el) => el.child(div().flex_none().text_color(it.danger ? t.blocked : t.dim).child(it.note)))
             .when(it.more === true, (el) => el.child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim))));
