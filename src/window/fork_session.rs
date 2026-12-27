@@ -6,6 +6,29 @@
 //! `src/window.rs` carries only one-line `FORK(astrolabe-session)` call sites.
 
 use super::*;
+use crate::fork::astrolabe::StartSessionRequest;
+
+thread_local! {
+    /// The start the person was last asked to allow a folder for, with the question's key. Any mod
+    /// can open the palette with a question of its own; only the app's carries the key, and what
+    /// starts is kept here, so nothing the question sends back can change it.
+    static ASKED: std::cell::RefCell<Option<(String, StartSessionRequest)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Notes the question about to be asked for `req`, and gives what the palette needs to ask it
+/// (`defaults/frame/palette/allow.js`).
+fn ask_to_allow(key: String, req: StartSessionRequest, folder: String) -> Value {
+    let ask = json!({ "key": key, "harness": req.harness, "folder": folder });
+    let req = StartSessionRequest { allow_folder: Some(folder), ..req };
+    ASKED.with(|a| *a.borrow_mut() = Some((key, req)));
+    ask
+}
+
+/// The start that the question with this key was about, once.
+fn allowed_start(key: &Value) -> Option<StartSessionRequest> {
+    ASKED.with(|a| a.borrow_mut().take_if(|(k, _)| key == k.as_str())).map(|(_, req)| req)
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum FlipOutcome {
@@ -188,9 +211,18 @@ impl AppWindow {
         #[cfg(not(unix))]
         let home_dir: Option<std::path::PathBuf> = None;
 
-        let (mut req, requested_space) = match validate_start_call(person, a, home_dir.as_deref()) {
-            Ok(parsed) => parsed,
-            Err(msg) => return self.fail(msg),
+        // `allow_folder` is the key of the question the person just said Allow to.
+        let answer = a.get("allow_folder").filter(|key| person && !key.is_null());
+        let (mut req, requested_space) = if let Some(key) = answer {
+            match allowed_start(key) {
+                Some(req) => (req.clone(), req.space),
+                None => return self.fail("session.start: nobody was asked to allow this folder; start the chat again"),
+            }
+        } else {
+            match validate_start_call(person, a, home_dir.as_deref()) {
+                Ok(parsed) => parsed,
+                Err(msg) => return self.fail(msg),
+            }
         };
 
         let space_id = match requested_space
@@ -222,9 +254,10 @@ impl AppWindow {
         })));
 
         cx.spawn_in(window, async move |this, cx| {
+            let sent = req.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { crate::fork::astrolabe::start_session(&req) })
+                .spawn(async move { crate::fork::astrolabe::start_session(&sent) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.draining {
@@ -254,33 +287,48 @@ impl AppWindow {
                             }
                         }
                     }
-                    Err(msg) => {
-                        tracing::warn!("session.start failed: {msg}");
-                        match crate::fork::astrolabe::split_hint(&msg) {
-                            // The relay said what to do next: the reason on the first line,
-                            // the next step under it.
-                            (reason, Some(hint)) => {
-                                // Relay text, escaped as the approval card escapes it.
-                                let shown = |t: &str| crate::fork::astrolabe_card::visible(t, false);
-                                let spec = json!({"kind":"toast", "notification":{
-                                    "title": format!("Chat not started: {}", shown(reason)),
-                                    "body": format!("{}{}", crate::fork::astrolabe::HINT_PREFIX, shown(hint)),
-                                    "level": "error",
-                                }});
-                                this.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
-                            }
-                            (_, None) => this.command_error(
-                                "session.start",
-                                &crate::fork::astrolabe_card::visible(&msg, false),
-                                window,
-                                cx,
-                            ),
-                        }
-                    }
+                    Err(err) => this.session_not_started(req, err, window, cx),
                 }
             });
         })
         .detach();
+    }
+
+    /// Asks to allow the folder when that is all the relay wants; shows why otherwise.
+    fn session_not_started(
+        &mut self,
+        req: StartSessionRequest,
+        err: crate::fork::astrolabe::StartError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Not over an open palette: a Return meant for it would answer the question.
+        if let Some(folder) = err.not_allowed
+            && !self.overlays.iter().any(|o| o.id == "palette")
+        {
+            tracing::info!("session.start: asking to allow chats in a new folder");
+            let spec = json!({
+                "mod": "frame-palette", "kind": "popup", "at": "top", "offset": 60, "width": 620,
+                "props": { "allow": ask_to_allow(self.model.fresh_id("allow"), req, folder) },
+            });
+            return self.open_overlay("palette".into(), spec, window, cx);
+        }
+        let msg = err.text;
+        tracing::warn!("session.start failed: {msg}");
+        // Relay text, escaped as the approval card escapes it.
+        let shown = |t: &str| crate::fork::astrolabe_card::visible(t, false);
+        match crate::fork::astrolabe::split_hint(&msg) {
+            // The relay said what to do next: the reason on the first line, the next step under it.
+            (reason, Some(hint)) => {
+                let spec = json!({"kind":"toast", "notification":{
+                    "title": format!("Chat not started: {}", shown(reason)),
+                    "body": format!("{}{}", crate::fork::astrolabe::HINT_PREFIX, shown(hint)),
+                    "level": "error",
+                }});
+                self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
+            }
+            (_, None) => self.command_error("session.start", &shown(&msg), window, cx),
+        }
     }
 }
 
@@ -354,6 +402,7 @@ fn parse_start_args(
         model,
         permission_mode,
         preset,
+        allow_folder: None, // only the person's answer to a question sets it
     };
     crate::fork::astrolabe::validate_start_request(&req)
         .map_err(|e| format!("session.start: {e}"))?;
@@ -860,6 +909,18 @@ mod tests {
             )
             .is_err()
         );
+        // The app's own question is the only way to an `allow_folder`, once, whatever comes with it.
+        let sent = json!({ "harness": "pi", "folder": work, "allow_folder": work });
+        assert_eq!(super::parse_start_args(&sent, Some(home)).unwrap().0.allow_folder, None);
+        let ask = super::ask_to_allow("allow1".into(), req.clone(), work.clone());
+        assert_eq!(ask["folder"], json!(work));
+        for wrong in [json!(work), json!(""), json!(true)] {
+            assert_eq!(super::allowed_start(&wrong), None, "{wrong}");
+        }
+        let allowed = super::StartSessionRequest { allow_folder: Some(work.clone()), ..req };
+        assert_eq!(super::allowed_start(&ask["key"]), Some(allowed));
+        assert_eq!(super::allowed_start(&ask["key"]), None, "once");
+
         // `~//etc` must never discard `home` via Path::join.
         let tilde_err = super::parse_start_args(
             &json!({ "harness": "claude-code", "folder": "~//etc" }),
@@ -936,5 +997,33 @@ mod tests {
             }
             other => panic!("expected astrolabe-session mod pane, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_folder_to_allow_opens_the_question_unless_the_palette_is_open() {
+        crate::window::fork_mods::tests::in_own_process("window::fork_session::tests", "asks_to_allow");
+    }
+
+    #[gpui::test]
+    fn asks_to_allow(cx: &mut gpui::TestAppContext) {
+        if !crate::window::fork_mods::tests::running_alone("asks_to_allow") {
+            return;
+        }
+        let folder = std::env::temp_dir().to_string_lossy().into_owned(); // absolute on every system
+        let layout = json!({ "id": "context", "type": "block", "content": { "tab": "active" } });
+        let (view, cx) = crate::window::tests::open_window(cx, "unused", "", layout);
+        let (req, _) = super::parse_start_args(&json!({ "harness": "pi", "folder": folder }), None).unwrap();
+        let err = crate::fork::astrolabe::StartError { text: "not allowed".into(), not_allowed: Some(folder) };
+        let asked = || super::ASKED.with(|a| a.borrow().as_ref().map(|(key, _)| key.clone()));
+        view.update_in(cx, |this, window, cx| {
+            this.session_not_started(req.clone(), err.clone(), window, cx);
+            assert_eq!(this.overlays.iter().filter(|o| o.id == "palette").count(), 1, "the question");
+            let key = asked();
+            assert!(key.is_some());
+            // Asked again while it, or the palette, is open: only the message.
+            this.session_not_started(req, err, window, cx);
+            assert_eq!(this.overlays.iter().filter(|o| o.id == "palette").count(), 1);
+            assert_eq!(asked(), key, "the open question still stands");
+        });
     }
 }

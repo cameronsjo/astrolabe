@@ -321,6 +321,9 @@ page](browser-dev.md#agents-drive-a-page-agent-access) in
     through R1. Tracked as a follow-up: the palette in its own runtime. A
     test pins today's behavior
     (`known_gap_a_builtin_replaced_by_a_mod_borrows_the_palettes_grant`).
+    The same gap reaches `session.start`, and so the key of a real "Allow
+    chats in ...?" question (`defaults/frame/palette/allow.js`): such a mod
+    could allow a folder for chats without a click.
   - (R3, also left) The palette itself (Herdr's own code). A race: a
     process swapping the files during a load can win between Herdr's check
     and the engine's read, and because the engine stamps only a file's size,

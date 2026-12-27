@@ -152,6 +152,9 @@ pub struct RelayState {
     pub events_tx: EventBus,
     pub default_cwd: PathBuf,
     pub allowed_roots: Vec<PathBuf>,
+    /// Folders the person allowed in the app, resolved (`allowed-folders.json`).
+    pub allowed_folders: Vec<PathBuf>,
+    allowed_folders_file: PathBuf,
     approval_wake: Arc<Notify>,
     pool_wake: Arc<Notify>,
     /// Test seam: see [`PreSpawnBarrier`]. Absent from release builds.
@@ -492,6 +495,18 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
             }
         }
     }
+    let allowed_folders_file = config
+        .state_dir
+        .join(crate::start_policy::ALLOWED_FOLDERS_FILE);
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let (allowed_folders, folders_problem) =
+        crate::start_policy::load_allowed_roots(&allowed_folders_file, unsafe { libc::geteuid() });
+    if let Some(problem) = folders_problem {
+        crate::relay_log!(
+            "[astrolabe-relay] allowed-folders refused; no folder allowed in the app counts. Reason: {}",
+            log_text(&problem)
+        );
+    }
     // Rows an earlier relay registered: their grant lists are unknown until respawned here.
     let network = NetworkLedger::new(
         sessions.list().into_iter().map(|s| s.session_id),
@@ -523,6 +538,8 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         events_tx,
         default_cwd: config.default_cwd,
         allowed_roots: config.allowed_roots,
+        allowed_folders,
+        allowed_folders_file,
         approval_wake: Arc::new(Notify::new()),
         pool_wake: Arc::new(Notify::new()),
         #[cfg(any(test, feature = "test-seams"))]
@@ -1415,18 +1432,18 @@ pub async fn handoff_to_ui(
         st.write_state_file();
     }
     if eager_resume {
-        let (default_cwd, allowed_roots) = {
+        let (default_cwd, allowed_roots, allowed_folders) = {
             let st = lock(state);
-            (st.default_cwd.clone(), st.allowed_roots.clone())
+            (st.default_cwd.clone(), st.allowed_roots.clone(), st.allowed_folders.clone())
         };
         // SAFETY: geteuid has no preconditions and cannot fail.
         let euid = unsafe { libc::geteuid() };
         if let Err(e) =
-            crate::start_policy::check_folder(&sess.cwd, &default_cwd, &allowed_roots, euid)
+            crate::start_policy::check_folder(&sess.cwd, &default_cwd, &allowed_roots, &allowed_folders, euid)
         {
             crate::relay_log!(
                 "[astrolabe-relay] handoff_to_ui respawn refused by folder policy. SessionId: {session_id}, Reason: {}",
-                log_text(&e)
+                log_text(&e.message)
             );
             {
                 let mut st = lock(state);
@@ -1999,16 +2016,19 @@ async fn dispatch_client_command(
     // Re-check folder policy whenever respawning an existing registered session so a changed
     // allowed-roots file, symlink swap, or loosened permission cannot slip past start_policy.
     if is_respawn && let Some(sid) = &spawning {
-        let allowed_roots = lock(state).allowed_roots.clone();
+        let (allowed_roots, allowed_folders) = {
+            let st = lock(state);
+            (st.allowed_roots.clone(), st.allowed_folders.clone())
+        };
         // SAFETY: geteuid has no preconditions and cannot fail.
         let euid = unsafe { libc::geteuid() };
         if let Err(e) =
-            crate::start_policy::check_folder(&cwd, &default_cwd, &allowed_roots, euid)
+            crate::start_policy::check_folder(&cwd, &default_cwd, &allowed_roots, &allowed_folders, euid)
         {
             let msg = format!("respawn refused by folder policy: {e}");
             crate::relay_log!(
                 "[astrolabe-relay] respawn refused by folder policy: {}. SessionId: {sid}",
-                log_text(&e)
+                log_text(&e.message)
             );
             {
                 let mut st = lock(state);
@@ -3419,6 +3439,7 @@ async fn handle_other_request(
             permission_mode,
             preset,
             worktree,
+            allow_folder,
         } => {
             let req = NewSession {
                 harness,
@@ -3428,6 +3449,7 @@ async fn handle_other_request(
                 permission_mode,
                 preset,
                 worktree,
+                allow_folder,
             };
             match session_new(state, req).await {
                 Ok(data) => OperatorResponse {
@@ -3436,7 +3458,7 @@ async fn handle_other_request(
                     error: None,
                     ..Default::default()
                 },
-                Err(e) => refusal(e.code, e.message),
+                Err(e) => OperatorResponse::failed(e.code, e.message, e.data),
             }
         }
         other => handle_sync_request(&mut lock(state), peer, other),
@@ -3487,6 +3509,8 @@ pub struct NewSession {
     pub permission_mode: Option<String>,
     pub preset: Option<String>,
     pub worktree: bool,
+    /// The resolved folder the person allowed for chats, as the refusal named it.
+    pub allow_folder: Option<String>,
 }
 
 fn non_empty(v: Option<String>) -> Option<String> {
@@ -3534,9 +3558,9 @@ pub async fn session_new(
             crate::acp::resolve_preset_on_path(preset.as_deref()).map_err(refused)?;
         }
     }
-    let (default_cwd, allowed_roots) = {
+    let (default_cwd, allowed_roots, allowed_folders) = {
         let st = lock(state);
-        (st.default_cwd.clone(), st.allowed_roots.clone())
+        (st.default_cwd.clone(), st.allowed_roots.clone(), st.allowed_folders.clone())
     };
     // An absent or blank folder means the default; any other value is checked as sent.
     let requested = match req.folder {
@@ -3545,8 +3569,48 @@ pub async fn session_new(
     };
     // SAFETY: geteuid has no preconditions and cannot fail.
     let euid = unsafe { libc::geteuid() };
-    let cwd = crate::start_policy::check_folder(&requested, &default_cwd, &allowed_roots, euid)
-        .map_err(refused)?;
+    let cwd = match crate::start_policy::check_folder(
+        &requested,
+        &default_cwd,
+        &allowed_roots,
+        &allowed_folders,
+        euid,
+    ) {
+        Ok(cwd) => cwd,
+        Err(e) => match e.could_allow {
+            // The person allowed exactly the folder this resolves to now, so a link moved
+            // since they were asked allows nothing.
+            Some(folder) if req.allow_folder.as_deref().is_some_and(|a| std::path::Path::new(a) == folder) => {
+                // Written without the state lock: no fsync runs under it.
+                let file = lock(state).allowed_folders_file.clone();
+                let folders = crate::start_policy::allow_folder(&file, &folder, euid)
+                    .map_err(refused)?;
+                {
+                    let mut st = lock(state);
+                    for f in folders {
+                        if !st.allowed_folders.contains(&f) {
+                            st.allowed_folders.push(f);
+                        }
+                    }
+                }
+                crate::relay_log!(
+                    "[astrolabe-relay] the operator allowed a folder for chats. Folder: {}",
+                    log_text(&folder.display().to_string())
+                );
+                folder
+            }
+            Some(folder) => {
+                return Err(RelayError {
+                    data: Some(serde_json::json!({ "folder": folder })),
+                    ..RelayError::new(
+                        ErrorCode::FolderNotAllowed,
+                        format!("session_new: {}", e.message),
+                    )
+                });
+            }
+            None => return Err(refused(e.message)),
+        },
+    };
 
     let (session_id, tracked) = {
         let mut st = lock(state);
@@ -4615,6 +4679,7 @@ mod tests {
                 permission_mode: None,
                 preset: Some("codex-acp".into()),
                 worktree: false,
+                allow_folder: None,
             },
         )
         .await

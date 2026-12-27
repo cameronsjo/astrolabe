@@ -213,6 +213,7 @@ fn new_session(harness: HarnessKind, folder: &Path) -> relay::NewSession {
         permission_mode: None,
         preset: None,
         worktree: false,
+        allow_folder: None,
     }
 }
 
@@ -416,7 +417,14 @@ async fn session_new_refuses_bad_requests_without_registering() {
         .await
         .unwrap_err();
     assert!(err.message.contains("not inside an allowed root"), "{err}");
-    assert_eq!(err.code, ErrorCode::StartRefused);
+    assert_eq!(err.code, ErrorCode::FolderNotAllowed);
+    assert_eq!(err.data, Some(serde_json::json!({ "folder": outside })));
+    // Allowing some other folder allows nothing.
+    let mut elsewhere = new_session(HarnessKind::Pi, &outside);
+    elsewhere.allow_folder = Some(dir.display().to_string());
+    let err = relay::session_new(&state, elsewhere).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::FolderNotAllowed);
+    assert!(!dir.join("allowed-folders.json").exists());
     let _ = fs::remove_dir_all(&outside);
 
     // A folder another user can write.
@@ -483,6 +491,32 @@ async fn operator_session_ops_refuse_an_invalid_session_id_escaped() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A folder outside the roots starts once the person allows it, and is asked about only once:
+/// the next start, and a relay started later, take it without `allow_folder`.
+#[tokio::test]
+async fn a_folder_allowed_in_the_app_starts_and_stays_allowed() {
+    let dir = scratch("new-allow");
+    let outside = scratch("new-allow-outside");
+    let harness = fake_harness(&dir, &[]);
+    let state = start(&dir, &harness);
+    let refused = relay::session_new(&state, new_session(HarnessKind::Pi, &outside))
+        .await
+        .unwrap_err();
+    let named = refused.data.unwrap()["folder"].as_str().unwrap().to_owned();
+    let mut allowed = new_session(HarnessKind::Pi, &outside);
+    allowed.allow_folder = Some(named);
+    let data = relay::session_new(&state, allowed).await.unwrap();
+    assert_eq!(data["cwd"], serde_json::json!(outside));
+    relay::session_new(&state, new_session(HarnessKind::Pi, &outside)).await.unwrap();
+    relay::shutdown(&state).await;
+    drop(state);
+    let state = start(&dir, &harness);
+    relay::session_new(&state, new_session(HarnessKind::Pi, &outside)).await.unwrap();
+    relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&outside);
+}
+
 /// `session_new` over `operator.sock` is gated like Approve: only the exact herdr-app GUI
 /// executable may start a session. `astrolabe-ctl`, any other executable, and an
 /// unidentified peer (always the case off macOS) are refused by name, with nothing registered.
@@ -502,6 +536,7 @@ async fn session_new_on_the_operator_socket_is_gated_like_approve() {
         permission_mode: None,
         preset: None,
         worktree: false,
+        allow_folder: None,
     };
     let refused = [
         Ok(PeerIdentity {
