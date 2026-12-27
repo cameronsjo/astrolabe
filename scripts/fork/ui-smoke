@@ -535,6 +535,12 @@ sleep "$settle"
 sleep "$settle"
 step palette-chats - key Tab
 close_overlays
+# "chat" lists the open folders; Return lists who to chat with in the first one.
+setup app.palette
+sleep "$settle"
+step palette-chat-folders - type chat
+step palette-chat-agents - key Return
+close_overlays
 for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"extra $i\"]}"; done
 step tab-overflow                                                              # the last tab shown: a fade on the left, "N tabs"
 # CAM-2811: a tab in the middle of the overflowing row, so both ends fade.
