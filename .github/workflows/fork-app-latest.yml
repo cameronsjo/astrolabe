@@ -50,4 +50,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          # FORK(mac-queue): on a busy day the build that just finished is more
+          # than the default 10 commits behind master.
+          HERDR_APP_LATEST_SCAN: 30
         run: scripts/fork/app-latest

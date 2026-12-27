@@ -1401,6 +1401,19 @@ Changed 2026-12-12. `fork-mac-build` and `scripts/fork/daily-update`'s local fal
 
 Changed 2026-12-12. A release reaches the in-app updater's feed (`app-latest`, `scripts/fork/app-latest`) and `daily-update` only when `ci.yml`, `fork-browser.yml` and `fork-mac-build.yml` all succeeded on that master commit. All three cancelled a running master run when the next merge landed, so on a busy day no commit got all three and the feed stalled. Now, on master, `ci.yml`, `fork-browser.yml`, `fork-astrolabe.yml` (the relay, which `daily-update` installs) and `fork-mac-build.yml`'s compile, relay and sign jobs use one concurrency group per commit (`github.sha`). `cancel-in-progress: false` alone isn't enough: GitHub keeps one queued run per group and cancels the older queued one. Pull requests still cancel superseded runs. Signing can now run for two commits at once, in the order their builds finish. Publish keeps its per-branch group, so publishes run one at a time; three publishes queued inside one publish's few minutes would still drop the middle one, and the feed takes the next commit instead. `app-latest` refuses a version that isn't newer (the version carries fork-mac-build's run number), so a late publish can't roll the feed back. Seam: the `group` line in upstream's `ci.yml`, marked `FORK(release)`.
 
+## A newer master commit replaces builds still in line (`FORK(mac-queue)`)
+
+Added 2026-12-27. Every merge puts up to five jobs in line for a macOS machine (the app build, the relay build, signing, and the macOS legs of `ci.yml` and `fork-browser.yml`), and one group per commit (above) means none of them ever leaves the line. On a day with a merge every few minutes the newest commit waited behind every commit before it: 59 runs were in line, 45 of them for `master`, and no new build came out for over an hour.
+
+- `.github/workflows/fork-mac-queue.yml` runs `scripts/fork/drop-waiting-builds` on each push to `master`. It cancels runs of `ci.yml`, `fork-browser.yml` and `fork-mac-build.yml` for older commits when no macOS job of that commit has started.
+- **Merges can't starve it.** A commit with a macOS job under way is kept whole, all three workflows, so it still ends as a build. When no commit is under way, the oldest one waiting is kept too.
+- **One decision for the three workflows, not a concurrency group in each.** Each group would keep a different commit, and `app-latest` ships only a commit that has all three: the stall fixed on 2026-12-12.
+- `fork-astrolabe.yml` is never cancelled. A commit that leaves the relay alone ships on the newest relay run before it, and a cancelled one would hold it back.
+- A run you start again by hand is kept. `scripts/fork/drop-waiting-builds --dry-run` prints what it would do (needs `REPO` and a `gh` login).
+- Cost: a skipped-over commit has no build of its own to go back to, and its Linux and Windows tests on `master` may be cut short. They passed on the PR.
+- `fork-app-latest.yml` now looks 30 commits back (was 10), because the build that finishes can be further behind than that.
+- Tests: `scripts/fork/mac-queue.test.ts`. Seam: the `FORK(release)` comment in `ci.yml`.
+
 ## PRs don't wait on macOS (`FORK(ci-macos)`)
 
 Added 2026-12-26, Cameron's choice. A macOS machine on GitHub's free runners often took 10 to 20 minutes to start, and `ci.yml`'s macOS leg finished last in 21 of 22 runs, about 11 minutes after the other platforms, so most of a PR's wait was that queue. Now a PR runs its macOS tests in jobs that no required check waits for: `macOS tests` in `fork-browser.yml` (`ci.yml`'s macOS leg, with its cache, commands and tests, then the browser-webkit tests when `changes` says they can be affected, on one machine instead of two) and `fork-mods macOS (doesn't block the PR)` in `fork-mods.yml` (that leg's steps on the same `macos-latest` image, when its filter says so).

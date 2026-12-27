@@ -14,7 +14,8 @@ permissions:
   contents: read
 
 # A newer push cancels older runs on a PR.
-# FORK(release): on master each commit gets its own group, so every run finishes:
+# FORK(release): on master each commit gets its own group, so no push cancels a run by itself
+# (scripts/fork/drop-waiting-builds drops the ones still waiting for a macOS machine):
 # the update feed (scripts/fork/app-latest) needs a passed run on the commit it ships.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
