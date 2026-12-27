@@ -1043,10 +1043,10 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 settings,
             } => {
                 let mut st = lock(&state);
-                if is_current_child(&st, &session_id, generation, false) {
-                    if st.sessions.child_settings(&session_id, settings) {
-                        st.write_state_file();
-                    }
+                if is_current_child(&st, &session_id, generation, false)
+                    && st.sessions.child_settings(&session_id, settings)
+                {
+                    st.write_state_file();
                 }
             }
             RuntimeNotice::Identity {
@@ -1055,10 +1055,10 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 identity,
             } => {
                 let mut st = lock(&state);
-                if is_current_child(&st, &session_id, generation, false) {
-                    if st.sessions.set_identity(&session_id, identity) {
-                        st.write_state_file();
-                    }
+                if is_current_child(&st, &session_id, generation, false)
+                    && st.sessions.set_identity(&session_id, identity)
+                {
+                    st.write_state_file();
                 }
             }
         }
