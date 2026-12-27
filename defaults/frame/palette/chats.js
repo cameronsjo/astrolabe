@@ -1,9 +1,10 @@
-// FORK(palette-chats): "Chat with…" in the palette. Tab on a project of this computer lists the
-// agents it can chat with, each with who decides when it asks. tidy.js draws the rows.
+// FORK(palette-chats): who to chat with. Return on a folder under "Start a chat in", or Tab on a
+// project of this computer, lists the agents, each with who decides when it asks. tidy.js draws them.
 //
 // Every row starts with `session.start`, so it is built here from fixed names and the project's own
-// record, checked again each time the list is made. Nothing in shared state names a program or a
-// mode: the list of installed agents only picks among PRESETS.
+// record, checked again each time the list is made, or from the folder of the row that was picked.
+// Nothing in shared state names a program or a mode: the list of installed agents only picks among
+// PRESETS.
 
 import { shared } from "herdr";
 import { extraChatStartRows, PROJECT_WORDS, projectStarts, text } from "./fork.js";
@@ -27,7 +28,25 @@ function studyAgents(found) {
   };
 }
 
+const short = (model) => (model?.length > 24 ? `${model.slice(0, 23)}…` : model);
 const chatRow = (args, head, title, meta) => ({ name: "session.start", args, id: `session.start:${JSON.stringify(args)}`, title, meta: meta.replace(/^./, (c) => c.toUpperCase()), head });
+
+const words = (harness, mode) => PROJECT_WORDS[harness].modes[mode] ?? PROJECT_WORDS[harness].unrestricted;
+
+// The careful starts in `folder`, leaving out the harness the project starts itself (`mine`).
+const carefulRows = (folder, mine) => CAREFUL.filter(([, relay]) => relay !== mine).map(([harness, relay, mode]) =>
+  chatRow({ harness: relay, folder, permission_mode: mode }, "Chat", PROJECT_WORDS[harness].label, words(harness, mode)));
+
+// The relay asks only what an agent's own rules send to it, so the row never says "asks first". Pi
+// has no such rules: its adapter runs what it likes.
+const studyRows = (folder, here) => here.map(([preset, name]) =>
+  chatRow({ harness: "acp", folder, preset }, "Study chat: can use Folio and open panes", name, preset === "pi-acp" ? PROJECT_WORDS.pi.unrestricted : "asks when it decides to"));
+
+// The chats of a folder with no project: { rows, missing }. `study`: only the ones that can use Folio.
+export function chatsIn(folder, found, study) {
+  const { here, missing } = studyAgents(found);
+  return { rows: [...(study ? [] : carefulRows(folder)), ...studyRows(folder, here)], missing };
+}
 
 // The chats of the project whose row has `key`: { rows, missing }, or null when no project of this
 // computer has it (any more). `found` is shared "astrolabe.acp_presets" as it was when the list
@@ -40,16 +59,9 @@ export function chatsWith(key, found) {
     const one = { projects: [p] }, own = [...projectStarts(one, "astrolabe"), ...extraChatStartRows(one, "astrolabe")].filter((e) => e.project.key === key);
     if (!own.length) continue;
     const mine = own.find((e) => e.name === "session.start" && e.args.harness !== "acp");
-    const words = (harness, mode) => PROJECT_WORDS[harness].modes[mode] ?? PROJECT_WORDS[harness].unrestricted;
-    const rows = mine ? [chatRow(mine.args, "Chat", PROJECT_WORDS[p.harness].label, [words(p.harness, p.mode), text(mine.args.model, 24)].filter(Boolean).join(" · "))] : [];
-    for (const [harness, relay, mode] of CAREFUL) {
-      if (mine?.args.harness === relay) continue;
-      rows.push(chatRow({ harness: relay, folder: p.folder, permission_mode: mode }, "Chat", PROJECT_WORDS[harness].label, words(harness, mode)));
-    }
+    const rows = mine ? [chatRow(mine.args, "Chat", PROJECT_WORDS[p.harness].label, [words(p.harness, p.mode), short(text(mine.args.model, 80))].filter(Boolean).join(" · "))] : [];
     const { here, missing } = studyAgents(found);
-    // The relay asks only what an agent's own rules send to it, so the row never says "asks first". Pi
-    // has no such rules: its adapter runs what it likes.
-    for (const [preset, name] of here) rows.push(chatRow({ harness: "acp", folder: p.folder, preset }, "Study chat: can use Folio and open panes", name, preset === "pi-acp" ? PROJECT_WORDS.pi.unrestricted : "asks when it decides to"));
+    rows.push(...carefulRows(p.folder, mine?.args.harness), ...studyRows(p.folder, here));
     return { rows, missing };
   }
   return null;

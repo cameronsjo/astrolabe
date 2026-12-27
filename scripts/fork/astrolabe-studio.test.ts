@@ -101,13 +101,64 @@ test("board: removing a part takes its wires; removing a box leaves what it held
   expect(B.remove(sample(), "l1").links.map((l: any) => l.id)).toEqual(["l2", "l3"]);
 });
 
-test("plan: wires run straight ahead, over the top going back, and over a part in the way", () => {
-  const b = sample(), way = (id: string, board = b) => P.wires(board).find((w: any) => w.link.id === id);
-  expect(way("l1").steps).toEqual([["M", 111, 218], ["L", 189, 218]]);
-  const top = Math.min(...way("l3").steps.map((s: any) => s.at(-1)));
-  expect(top).toBe(218 - 36 - 36);
-  const over = B.addLink(b, "idea", "merge", seeded()).board;
-  expect(P.wires(over).at(-1).steps.length).toBe(6);
+test("plan: wires run ahead, side by side when they go both ways, and around a part in the way", () => {
+  const b = sample(), way = (id: string, board = b) => P.wires(board).find((w: any) => w.link.id === id), ys = (w: any) => w.steps.flatMap((s: any) => s.slice(1).filter((_v: any, i: number) => i % 2));
+  expect([way("l1").steps[0][1], way("l1").steps.at(-1).at(-2)].map(Math.round)).toEqual([111, 189]); // from edge to edge
+  expect(way("l1").mid[1]).not.toBe(way("l3").mid[1]);
+  expect(way("l3").steps[0][1]).toBeGreaterThan(way("l3").steps.at(-1).at(-2)); // back, not over the top
+  const over = way("over", { ...b, links: [{ id: "over", from: "idea", to: "merge" }] });
+  expect(Math.min(...ys(over))).toBeLessThan(218 - P.PART.half); // clear of the part between
+  // Once worked out they are kept, and a drag moves only what it holds.
+  expect(P.wires(b)[0]).toBe(P.wires(b)[0]);
+  const held = P.wires(b, { ids: new Set(["idea"]), dx: 0, dy: -40 }).find((w: any) => w.link.id === "l1");
+  expect(held.steps[0][2]).toBeLessThan(way("l1").steps[0][2]);
+});
+
+test("plan: tidying lays the board out once, keeps every part in its box, and clears the box's name", () => {
+  const node = (id: string, x: number, y: number, more = {}) => ({ id, kind: "step", label: id, state: "idle", x, y, ...more });
+  const board = { ...sample(), nodes: [node("box", 1, 0, { w: 4, h: 3 }), node("a", 3, 2), node("b", 1, 0), node("out", 0, 4)], links: [{ id: "1", from: "a", to: "b" }, { id: "2", from: "b", to: "out" }] };
+  const made = P.tidied(board, null, 900, 600), at = (id: string) => P.placeOf(made.board.nodes.find((n: any) => n.id === id));
+  expect(core.within(made.board, "box").sort()).toEqual(["a", "b"]);
+  expect(at("a").x).toBeLessThan(at("b").x);
+  expect(at("b").x).toBeLessThan(at("out").x);
+  expect(at("a").y - P.PART.half).toBeGreaterThan(at("box").y + P.BOX_HEAD);
+  expect(P.tidied(made.board, null, 900, 600).board).toBe(made.board);
+  expect(board.nodes[1]).toEqual(node("a", 3, 2)); // the board it was given stays as it was
+  // Picked parts move about their own middle, and nothing else does.
+  const some = P.tidied(board, ["box"], 900, 600).board;
+  expect(some.nodes.find((n: any) => n.id === "out")).toEqual(board.nodes[3]);
+  expect(P.tidied(board, ["a"], 900, 600).board).toBe(board);
+});
+
+test("plan: parts picked in two boxes are tidied each in their own", () => {
+  const node = (id: string, x: number, y: number, more = {}) => ({ id, kind: "step", label: id, state: "idle", x, y, ...more });
+  const board = { ...sample(), nodes: [node("A", 0, 0, { w: 8, h: 8 }), node("a1", 3, 3), node("a2", 1, 6), node("B", 20, 0, { w: 8, h: 8 }), node("b1", 23, 4)], links: [{ id: "1", from: "a1", to: "b1" }, { id: "2", from: "a1", to: "a2" }] };
+  const made = P.tidied(board, ["a1", "a2", "b1"], 900, 600).board;
+  expect([core.within(made, "A").sort(), core.within(made, "B")]).toEqual([["a1", "a2"], ["b1"]]);
+  expect(made).not.toBe(board);
+  expect(made.nodes[4]).toEqual(board.nodes[4]); // alone in its box
+  expect(P.tidied(board, ["a1", "b1"], 900, 600)).toEqual({ error: "apart" });
+  // A box that has to give way a little doesn't stop the other, nor move it.
+  const tight = { ...board, nodes: [node("A", 0, 0, { w: 4, h: 5 }), node("a0", 0, 0), node("a1", 2, 0), node("B", 6, 0, { w: 4, h: 3 }), node("b0", 9, 1), node("b1", 7, 2), node("b2", 9, 0)], links: [["a0", "a1"], ["b0", "b1"], ["b1", "b2"]].map(([from, to]) => ({ id: from, from, to })) };
+  const only = (ids: string[]) => P.tidied(tight, ids, 900, 600).board.nodes.filter((n: any) => ids.includes(n.id));
+  expect(only(["a0", "a1", "b0", "b1", "b2"])).toEqual([...only(["a0", "a1"]), ...only(["b0", "b1", "b2"])]);
+});
+
+test("plan: bending one wire on a busy board leaves the others as they were drawn", () => {
+  const nodes = Array.from({ length: 60 }, (_v, i) => ({ id: `n${i}`, kind: "step", label: "x", state: "idle", x: i % 10, y: Math.floor(i / 10) })), links = Array.from({ length: 59 }, (_v, i) => ({ id: `l${i}`, from: `n${i}`, to: `n${i + 1}` }));
+  const board = { ...sample(), nodes, links }, before = P.wires(board), after = P.wires({ ...board, links: links.map((l, i) => (i === 3 ? { ...l, bend: 4 } : l)) }, null, board);
+  expect(after).toHaveLength(59);
+  expect(after.filter((w: any, i: number) => w !== before[i]).map((w: any) => w.link.id)).toEqual(["l3"]);
+  const held = P.wires(board, { ids: new Set(["n5"]), dx: 9, dy: 0 });
+  expect(held.filter((w: any, i: number) => w !== before[i]).map((w: any) => w.link.id)).toEqual(["l4", "l5"]);
+});
+
+test("plan: a pulled wire's middle goes the way of the hand", () => {
+  for (const [from, to] of [[[0, 3], [5, 0]], [[0, 0], [1, 4]], [[0, 0], [4, 1]]]) for (const route of ["curved", "straight", "elbow"]) for (const bend of [0, 2]) {
+    const nodes = [from, to].map(([x, y], i) => ({ id: `n${i}`, kind: "step", label: "x", state: "idle", x, y })), way = (b: number) => P.wires({ ...sample(), nodes, links: [{ id: "l", from: "n0", to: "n1", route, bend: b || undefined }] })[0];
+    const w = way(bend), next = way(P.bendBy(w, 80, 80, 8)), moved = [0, 1].map((i) => Math.round(next.mid[i] - w.mid[i]));
+    expect(moved).toEqual(w.axis === "x" ? [75, 0] : w.axis === "y" ? [0, 78] : [0, 0]);
+  }
 });
 
 test("plan: a press finds the port, the part, the wire and the box's heading, in that order", () => {
@@ -115,7 +166,7 @@ test("plan: a press finds the port, the part, the wire and the box's heading, in
   expect(at(75, 218)).toBe("part idea");
   expect(at(114, 218)).toBe("part idea");
   expect(at(114, 218, { showPort: new Set(["idea"]) })).toBe("port idea");
-  expect(at(150, 222)).toBe("wire l1");
+  expect(at(150, 208)).toBe("wire l1");
   expect(at(60, 50)).toBe("box loop");
   expect(at(150, 100)).toBeNull(); // inside the box: the board pans
   expect(at(296, 312, { showPort: new Set(["loop"]) })).toBe("grip loop");
@@ -313,6 +364,17 @@ test("pane: the keys walk the parts, move one and let go", async () => {
   expect((await p.file()).nodes.find((n: any) => n.id === "idea").y).toBe(3);
   p.key("escape"); expect(p.view.sel).toBeNull();
   p.key("shift-tab"); expect(p.view.sel).toBe("idea");
+});
+
+test("pane: T tidies the whole board as one edit, and says so when there is nothing to do", async () => {
+  const p = await pane();
+  const before = p.view.board;
+  p.key("t"); expect(p.view.board).not.toBe(before);
+  const tidy = p.view.board;
+  p.key("t"); expect(p.view.board).toBe(tidy); expect(p.view.said.text).toBe("Already tidy.");
+  p.key("cmd-z"); expect(p.view.board).toEqual(before); expect(p.view.said).toBeNull();
+  const back = p.view.board;
+  p.view.gesture = { type: "pan" }; p.key("t"); expect(p.view.board).toBe(back); // not under a held part
 });
 
 test("pane: a double-click on an empty spot asks for a part there; a press let go outside does nothing", async () => {

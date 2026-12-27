@@ -5132,7 +5132,7 @@ test("astrolabe-agents main.js: Quit to update runs app.update, What's new runs 
 test("astrolabe-agents: each file uses only its allowed imports, commands and shared keys", async () => {
   const { readdir } = await import("node:fs/promises");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
-  expect((await readdir(dir)).sort()).toEqual(["drag.js", "fork.js", "held.js", "logo.svg", "main.js", "mod.json", "parts.js", "star.svg", "steps.js", "tokens.js", "tree.js", "trouble.js", "undo.js", "update.js"]);
+  expect((await readdir(dir)).sort()).toEqual(["drag.js", "fork.js", "held.js", "logo.svg", "main.js", "mod.json", "parts.js", "star.svg", "steps.js", "terminals.js", "tokens.js", "tree.js", "trouble.js", "undo.js", "update.js"]);
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const read = async (f: string) => code(await readFile(new URL(f, dir), "utf8"));
   const [main, tree, fork, trouble, update] = await Promise.all(["main.js", "tree.js", "fork.js", "trouble.js", "update.js"].map(read));
@@ -5157,7 +5157,9 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(imports(await read("undo.js")).map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "./tokens.js"]);
   // main.js: these sources, and from herdr only these names.
   const sources = imports(main).map((i) => i.match(/"([^"]+)";$/)?.[1]);
-  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js", "./tokens.js", "./parts.js", "./update.js", "./drag.js", "./steps.js", "./held.js", "./undo.js"]);
+  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js", "./tokens.js", "./parts.js", "./update.js", "./drag.js", "./steps.js", "./held.js", "./undo.js", "./terminals.js"]);
+  // FORK(terminal-rows): terminals.js is pure too.
+  expect(imports(await read("terminals.js"))).toEqual([]);
   // FORK(tab-batch): drag.js moves tabs between spaces and says so, nothing more.
   const drag = await read("drag.js");
   expect(herdrNames(drag).sort()).toEqual(["notify", "run", "setShared", "settings", "shared", "spaces"]);
@@ -5477,7 +5479,8 @@ test("no shipped mod execs astrolabe-ctl to approve or deny, or talks to operato
   expect(files.length).toBeGreaterThan(30);
   const bad: string[] = [];
   for (const f of files) {
-    const source = await readFile(new URL(String(f), root), "utf8");
+    // Folio's Connect page tells the person this, beside the command it runs.
+    const source = (await readFile(new URL(String(f), root), "utf8")).replace("It can’t run commands or approve anything through it.", "");
     if (source.includes("operator.sock")) bad.push(`${f}: names operator.sock`);
     if (/exec\w*\(\s*["'`]astrolabe-ctl["'`][\s\S]{0,200}?["'`](approve|deny)["'`]/.test(source)) bad.push(`${f}: execs astrolabe-ctl approve/deny`);
     if (/astrolabe-ctl/.test(source) && /\b(approve|deny)\b/.test(source)) bad.push(`${f}: names astrolabe-ctl and the word approve/deny`);
