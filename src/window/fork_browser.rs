@@ -62,6 +62,8 @@ pub(super) struct ForkBrowser {
     /// Whether the Astrolabe review modal was open in this window at the
     /// last render: a change syncs the keyboard (`fork_astrolabe_layer`).
     modal_open: bool,
+    /// FORK(text-menu): the slot of the terminal view whose menu opened last.
+    pub(super) pressed_terminal: Option<String>,
     /// Inline `Cmd+F` browser find-bar state.
     find_state: FindBarState,
     /// Shared GPUI input state for the inline `Cmd+F` browser find bar.
@@ -94,6 +96,7 @@ impl ForkBrowser {
             taken_checked: None,
             prototype_edited: prototype_edited(),
             modal_open: false,
+            pressed_terminal: None,
             find_state: FindBarState::default(),
             find_input: None,
             #[cfg(all(target_os = "macos", feature = "browser-pane"))]

@@ -180,9 +180,6 @@ export default class Menu extends View {
     const it = items(props())[i];
     if (!it || it[3]) return;
     closeOverlay(props()?.overlay);
-    // The pane pressed gets the keyboard, so what was pasted, selected or searched is where typing goes.
-    const pane = props()?.target?.pane;
-    if (panes().some((p) => p.pane === pane) && ["terminal.paste", "terminal.select_all", "terminal.search"].includes(it[1])) run("pane.focus", { pane });
     if (it[1] === "move-pane") openOverlay({ mod: "move-pane", kind: "dialog", width: 520, height: 420, props: it[2] });
     else run(it[1], it[2]);
   }

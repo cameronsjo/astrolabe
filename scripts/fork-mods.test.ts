@@ -5278,9 +5278,10 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
     terminals: () => [{ address: "t1", labels: { "astrolabe.session": "sess_1" }, parent: "t0", program: { agent: true } }, { address: "t0", labels: {}, name: "lead" }],
     panes: () => [{ pane: "p1" }],
     props: () => current, theme: () => ({}), keys: () => [], window: () => ({ platform: "linux" }),
-    closeOverlay() {}, openOverlay() {}, run() {},
+    closeOverlay() {}, openOverlay() {}, run: (...args: unknown[]) => { ran.push(args); },
     svg: element, h_flex: element, v_flex: element,
   };
+  const ran: unknown[] = [];
   let current: unknown = null;
   // load() passes a bare `div` stand-in; render needs the element chain.
   const source = inlineTokens((await readFile(new URL("../defaults/mods/astrolabe-menu/main.js", import.meta.url), "utf8")).replace(/\r\n/g, "\n"))
@@ -5312,6 +5313,20 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
   expect(drawn[0].px).toBe(14 * 31 + 3 * 9 + 8);
   // A sidebar row's has Dismiss, and no Copy or Paste. astrolabe-agents opens it at 378.
   expect(drawn[1].px).toBe(11 * 31 + 3 * 9 + 8);
+  // Keys pass over Copy, which is off with nothing selected, and a click on it runs nothing.
+  current = cases[0];
+  const keyed = new Menu();
+  keyed.init({}, { focus_handle: () => ({ focus() {} }) });
+  const press = (key: string) => keyed.render({}).node.handlers.on_key_down({ key }, { notify() {} });
+  expect(keyed.at).toBe(1);
+  press("up");
+  expect(keyed.at).toBe(13);
+  press("down");
+  expect(keyed.at).toBe(1);
+  keyed.choose(0, {});
+  expect(ran).toEqual([]);
+  press("enter");
+  expect(ran).toEqual([["terminal.paste", { terminal: "t1" }]]);
   // It is the tallest; the global menu has eight items and two rules.
   expect(Math.max(...drawn.map((d) => d.px))).toBe(drawn[0].px);
   expect(drawn[4].px).toBe(8 * 31 + 2 * 9 + 8);

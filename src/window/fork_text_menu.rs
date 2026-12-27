@@ -107,14 +107,27 @@ impl AppWindow {
         entries
     }
 
-    /// The terminal a copy, paste or search is for: the one named, which is never swapped
-    /// for the focused one when it isn't shown, or the focused one when none is.
-    pub(super) fn fork_terminal_for(&self, args: &Value, window: &Window, cx: &App) -> Option<Entity<TerminalView>> {
-        match args.get("terminal") {
-            Some(Value::String(address)) => self.shown_terminal_view(address, window, cx).ok(),
-            Some(_) => None,
-            None => self.focused_terminal(window, cx).map(|t| t.view.clone()),
+    /// The view a copy, paste, select all or search is for: of the terminal named, else the
+    /// focused one, or none. One named that isn't shown is an error, never the focused one, so
+    /// a paste can't land in another agent.
+    ///
+    /// A terminal can be on screen twice (a peek over its own pane), so its menu's command goes
+    /// to the view that was pressed, which also gets the keyboard, as a click on it does.
+    pub(super) fn fork_terminal_for(&mut self, name: &str, args: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Option<Entity<TerminalView>>, String> {
+        let address = match args.get("terminal") {
+            None | Some(Value::Null) => return Ok(self.focused_terminal(window, cx).map(|t| t.view.clone())),
+            Some(Value::String(address)) => address,
+            Some(_) => return Err(format!("{name} terminal must be a terminal address")),
+        };
+        let pressed = person.then(|| self.fork.pressed_terminal.take()).flatten().and_then(|slot| self.terms.get(&slot)).filter(|t| t.address == *address);
+        let Some((view, focus)) = pressed.map(|t| (t.view.clone(), t.focus.clone())) else {
+            return self.shown_terminal_view(address, window, cx).map(Some);
+        };
+        if name != "terminal.copy" {
+            self.focused_block = None;
+            focus.focus(window, cx);
         }
+        Ok(Some(view))
     }
 
     /// A link's own items: a web page opens beside or in the person's browser, under the
@@ -199,6 +212,29 @@ mod tests {
         }
         assert_eq!(shown_host("example.org"), "example.org");
         assert_eq!(shown_host("www.a-bank-you-trust.com.evil.example"), format!("…{}", &"www.a-bank-you-trust.com.evil.example"[11..]));
+    }
+
+    #[test]
+    fn a_named_terminal_never_becomes_the_focused_one() {
+        crate::window::fork_mods::tests::in_own_process("window::fork_text_menu::tests", "named_terminal");
+    }
+
+    #[gpui::test]
+    fn named_terminal(cx: &mut gpui::TestAppContext) {
+        if !crate::window::fork_mods::tests::running_alone("named_terminal") {
+            return;
+        }
+        let layout = serde_json::json!({ "id": "root", "type": "row", "children": [] });
+        let (view, cx) = crate::window::tests::open_window(cx, "unused", "export default () => null;", layout);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                let mut ask = |args: serde_json::Value| this.fork_terminal_for("terminal.paste", &args, true, window, cx).map(|view| view.is_some());
+                assert_eq!(ask(serde_json::json!({})), Ok(false));
+                assert_eq!(ask(serde_json::json!({ "terminal": null })), Ok(false), "null is the same as leaving it out");
+                assert!(ask(serde_json::json!({ "terminal": "gone" })).is_err());
+                assert!(ask(serde_json::json!({ "terminal": 7 })).is_err());
+            })
+        });
     }
 
     #[test]
