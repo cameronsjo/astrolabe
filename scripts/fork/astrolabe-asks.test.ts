@@ -1118,6 +1118,25 @@ test("Home's rows have a menu, and a key never answers, ends or clears", async (
   expect(did.splice(0)).toEqual(["ask"]);
 });
 
+test("a row that came back while you were away goes to its agent from its menu", async () => {
+  const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
+  const [keys, own] = await Promise.all(["rowkeys.js", "tray.js"].map(async (f) => strip(await readFile(here(`mods/astrolabe-asks/${f}`), "utf8"))));
+  const el: any = new Proxy(() => el, { get: () => el });
+  const ran: any[] = [];
+  const env: any = { div: () => el, h_flex: () => el, TEXT: {}, RADIUS: {}, rowSpot: () => null, statusMark: () => el, lift: () => el, sink: el,
+    copyId: () => 1, look: () => null, shared: () => null, setShared() {}, agents: () => [{ pane: "p1" }], run: (c: string, a: any) => ran.push([c, a]), ...R };
+  const { shortAge } = await import("../../defaults/mods/astrolabe-asks/parked.js");
+  env.shortAge = shortAge;
+  const Tray = new Function(...Object.keys(env), `const { LINE, copy, item: entry, open: first, rows: rowKeys } = (() => { ${keys}; return { LINE, copy, item, open, rows }; })(); ${own}; return Tray;`)(...Object.values(env));
+  const tray = Object.assign(Object.create(Tray.prototype), { rows: [], list: { at: null }, onHome: true, view: { closePanel() {} }, items: () => ({ hot: [], rest: [], later: [], changed: [] }), section: () => el, link: () => el, menued: () => el });
+  const line = { address: "t1", pane: "p1", name: "auth-fix", status: "done", text: "Finished.", at: 1 };
+  tray.needs({}, { data: null, relay: { approvals: [], read: true }, recap: { leftAt: 0, backAt: 1, spend: null, lines: [line] } });
+  const items = tray.rows[0].menu();
+  expect(items.map((i: any) => i.label)).toEqual(["Go to agent", "Copy name"]);
+  items[0].run({});
+  expect(ran).toEqual([["pane.focus", { pane: "p1" }]]);
+});
+
 // The list moves for an approval, so an answer being typed gives up the keys: Enter must not send what is out of sight.
 test("Home goes to its top for a new approval or when asked for, and takes the keys from an answer being typed", async () => {
   const store: Record<string, any> = {}, went: number[] = [];
