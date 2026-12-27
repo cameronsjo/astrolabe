@@ -48,7 +48,7 @@ const DIR = "astrolabe";
 const FILE = "projects.json";
 const SHIPPED = ["projects.schema.json", "projects.sample.json"];
 const STACK = "work-main";
-// Whether the person closed Home's tab (astrolabe-tabs/screens.js reads it). Launch lands on Home, so it opens then.
+// Whether the person closed Home's tab (astrolabe-tabs/screens.js reads it). Kept over a restart.
 const HOME_CLOSED = "astrolabe-projects.home_closed";
 // The first look waits this long after start (as outside-agents), which also
 // keeps a window still loading its spaces from flashing first-open.
@@ -241,8 +241,7 @@ export default class Projects extends View {
     this.order = []; // the names as they stood, removed ones included
     this.started = Date.now();
     this.noTabTicks = 0;
-    setShared(HOME_CLOSED, false);
-    this.held = undefined; // the focus the home view was held at (undefined: not looked yet; null: let go)
+    this.held = null; // the focus the home view was held at (null: let go, so launch lands on the tabs)
     this.pending = null; // {wanted, at, tries}: moves that may not have taken yet
     cx.spawn(async () => {
       for (;;) {
@@ -447,23 +446,23 @@ export default class Projects extends View {
   // The stack follows the tabs: main once any space has one, first-open after two looks with none.
   stackTick() {
     const stack = astrolabeStack(layout());
-    if (!stack || Date.now() - this.started < START_MS) {
+    // The first looks can miss tabs still loading, so only Home waits them out. Tabs already there show
+    // at once: the app restores the view it quit on, which can be Home.
+    if (!stack || (Date.now() - this.started < START_MS && !anyTab(spaces() ?? []))) {
       this.noTabTicks = 0;
-      // Home is where launch lands: a window that starts on another layout never holds it.
-      if (!stack && Date.now() - this.started >= START_MS && this.held === undefined) this.held = null;
       return;
     }
     const local = (machines() ?? []).find((m) => m.name == null);
     if (local && local.layout !== "ready") return;
     const tab = anyTab(spaces() ?? []);
     this.noTabTicks = tab ? 0 : this.noTabTicks + 1;
-    // Launch lands on home (CAM-2799); it stays until the focused pane or tab changes (a click in
-    // the sidebar, a new tab) or a home button lets go.
-    // No focus yet (a restart, an overlay open): wait for one rather than hold an empty one.
+    // Launch lands on the tab that was shown last. Home opens only when asked for, and stays until the
+    // focused pane or tab changes (a click in the sidebar, a new tab) or a home button lets go.
+    // No focus yet (an overlay open): wait for one rather than hold an empty one.
     const f = focused();
     const at = f && (f.tab || f.pane) ? focusKey(f) : null;
     if (at !== null) {
-      if (this.held === undefined || this.held === HOLD_NEXT) this.held = at;
+      if (this.held === HOLD_NEXT) this.held = at;
       else if (this.held !== null && this.held !== at) this.held = null;
     }
     const want = wantedChild(tab, this.noTabTicks, this.held !== null);

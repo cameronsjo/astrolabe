@@ -1346,7 +1346,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   tab there, with the thought from shared `astrolabe.capture.handoff` (`{terminal, thought,
   at}`, under 30 s old, used once, `<check>` its digest) as the first message after fixed words.
   The box shows the project, harness and mode before Enter.
-  `astrolabe-projects.home` shows the astrolabe layout's Home (where launch lands: what needs you, what can wait, what is parked, then the projects; `astrolabe-asks` draws it; it stays until
+  `astrolabe-projects.home` shows the astrolabe layout's Home (what needs you, what can wait, what is parked, then the projects; `astrolabe-asks` draws it; it stays until
   the focus moves or `astrolabe-projects.main` lets go; the focus it waits on is the one at the
   background copy's next look, within half a second). Home is a tab at the start of the tab row: `astrolabe-projects.home_close`
   (its ✕, and `tab.close` from its key while Home is in front) takes it off the row and shows the tabs, `astrolabe-projects.home`
