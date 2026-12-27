@@ -1,12 +1,11 @@
 // A browser pane's header (sheet-pane's, drawn through fork.js, for a pane with PaneInfo.browser):
 // back, forward, reload, the profile (FORK(browser-profiles)), the address, zoom, the viewport, open in the default
 // browser, copy as markdown, DevTools. Only commands any mod may run. The address is what
-// browsers() gives: scheme and host only, so the field shows and copies the
-// host, never a page's path or query (CAM-2398). While nobody edits it, the
+// browsers() gives: scheme and host only (CAM-2398). While nobody edits it, the
 // field is not drawn and an `address` slot (nativeView) takes its place, where
-// the window paints the page's whole address: this mod never holds that text
-// (CAM-2531). A click on the slot draws the field and gives it the keyboard,
-// so the address reads once (herdr-app#224, #228). With no page yet, or a
+// the window paints the page's whole address (CAM-2531). A click on the slot
+// draws the field with that whole address in it, from browserAddress(), and
+// gives it the keyboard; the text goes again when the field closes. So the address reads once (herdr-app#224, #228). With no page yet, or a
 // held query, the field stays. Whichever shows keeps ADDRESS_MIN, so the held
 // note, zoom and the rest clip first; `browser.copy_url` (cmd-shift-c, the palette)
 // copies the whole address, and this bar never runs it. Enter opens a clear url, searches plain
@@ -22,7 +21,7 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, InputState, Input } from "gpui-base";
-import { browsers, layout, nextCommand, run, openOverlay, settings, shared } from "herdr";
+import { browserAddress, browsers, layout, nextCommand, run, openOverlay, settings, shared } from "herdr";
 import { nativeView } from "herdr-native";
 import { badge, profilesOf } from "./badge.js";
 import Strip from "./strip.js";
@@ -148,6 +147,7 @@ export default class BrowserBar {
     this.opening = false; // the slot was clicked: the field is drawn and about to take the keyboard
     this.focused = false;
     this.shown = null; // the url the field holds while nobody edits it
+    this.whole = null; // the page's whole address, from when the field opened until it closes
     this.narrow = true; // narrower than NARROW when last measured; unmeasured counts as narrow
     this.measured = false;
     this.input.on("focus", (_e, cx) => {
@@ -156,7 +156,7 @@ export default class BrowserBar {
       this.input.set_selected_range({ start: 0, end: this.input.value().length });
       cx.notify();
     });
-    this.input.on("blur", (_e, cx) => { this.editing = false; this.opening = false; this.shown = null; cx.notify(); });
+    this.input.on("blur", (_e, cx) => { this.editing = false; this.opening = false; this.shown = this.whole = null; cx.notify(); });
     this.input.on("submit", (_e, cx) => { this.go(); cx.notify(); });
     // The person's typing ends a hold; a value set back to the held text doesn't.
     this.input.on("change", (_e, cx) => {
@@ -182,7 +182,7 @@ export default class BrowserBar {
   }
 
   go() {
-    const d = decide(this.input.value(), this.url);
+    const d = decide(this.input.value(), this.whole ?? this.url);
     if (d.held) {
       // Not sent anywhere: the field keeps the text and the keyboard; the note says so.
       this.held = { search: d.held, text: this.input.value(), at: this.url };
@@ -212,6 +212,11 @@ export default class BrowserBar {
   // it once it is in the tree. When clicking an unfocused pane's address, select the pane first and
   // wait briefly so pane.focus finishes before the input takes the keyboard (herdr-app#244).
   open(cx, selectPane = false) {
+    // Already being typed in, or holding a query: that text stays.
+    if (!this.editing && !this.held && this.url) {
+      this.whole = browserAddress(this.browser);
+      if (this.whole) this.input.set_value(this.whole);
+    }
     this.opening = true;
     if (selectPane && this.pane) run("pane.focus", { pane: this.pane });
     cx.notify();
@@ -222,7 +227,7 @@ export default class BrowserBar {
     if (e.key !== "escape" || !this.editing) return;
     cx.stop_propagation();
     this.held = null;
-    this.input.set_value(this.url);
+    this.input.set_value(this.whole ?? this.url);
     this.leave();
   }
 
@@ -230,9 +235,9 @@ export default class BrowserBar {
   // A held query keeps the field until the page moves off the address it was held on.
   follow(url, cx) {
     if (this.held && !stillHeld(this.held, url)) this.held = null;
-    if (this.held || this.editing || this.shown === url) return;
+    if (this.held || this.editing || this.opening || this.shown === url) return;
     this.shown = url;
-    cx.timer.after(0, () => { if (!this.editing && this.shown === url) this.input.set_value(url); });
+    cx.timer.after(0, () => { if (!this.editing && !this.opening && this.shown === url) this.input.set_value(url); });
   }
 
   button(t, id, icon, command, on, args = {}) {
@@ -375,7 +380,7 @@ export default class BrowserBar {
   // goes. A blank one takes the keyboard to the address, as a new page is for typing one.
   turned(cx) {
     this.opening = false;
-    this.held = this.shown = null;
+    this.held = this.shown = this.whole = null;
     if (this.url || !this.focused) {
       this.editing = false;
     } else if (this.editing) {

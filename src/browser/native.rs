@@ -483,6 +483,7 @@ impl Browsers {
                 tracing::info!("{}", super::access_line(false, id, Source::Close));
             }
             engine::close(id);
+            super::address::forget(id);
             view::set_keep_drawing(id, false);
             view::remove(id);
             super::element::forget(id);
@@ -775,7 +776,8 @@ impl Browsers {
 
     /// A page's whole url, from Herdr's own record, for the three Rust-only
     /// uses that need it (CAM-2531): `browser.copy_url`, the address the
-    /// window paints, and the same page opened in another profile. Never handed to a mod, the socket or a log;
+    /// window paints (and gives the bar's box, `address::for_bar`), and the same page opened in another profile.
+    /// Never handed to another mod, the socket or a log;
     /// `page_url_has_three_callers` pins the callers.
     pub fn page_url(&self, browser: &str) -> Option<String> {
         self.registry.get(browser).map(|e| e.page.url.clone())

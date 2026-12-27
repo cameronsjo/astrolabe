@@ -1675,7 +1675,8 @@ impl AppWindow {
     /// painted by the window after the bar's mod, into the spot the bar's
     /// `nativeView("address", id)` reports (`element::spot`, inside this
     /// header). The text comes from Herdr's own record (`page_url`) and goes
-    /// only to the screen: `address::painted_text` gives the host while a
+    /// to the screen, and to the bar's own mod when the person opens the box
+    /// (`address::for_bar`): `address::painted_text` gives the host while a
     /// shot renders. None for a pane whose block isn't this window's browser.
     pub(super) fn fork_header_address(&self, n: &Node) -> Option<AnyElement> {
         let b = n.content().and_then(block::block_ref)?;
@@ -1684,6 +1685,7 @@ impl AppWindow {
         }
         let url = self.fork.browsers.page_url(b.browser).filter(|u| !u.is_empty())?;
         let browser = b.browser.to_owned();
+        crate::browser::address::in_header(&browser, &url);
         // Accessibility clients get the host alone (CAM-2562), never the
         // whole address the canvas paints.
         let label = crate::browser::address::a11y_host_label(&url);
@@ -1697,7 +1699,11 @@ impl AppWindow {
                 .child(
                     canvas(|_, _, _| {}, move |header, _, window, cx| {
                         if let Some(spot) = crate::browser::element::spot(crate::browser::element::Kind::Address, &browser, header) {
+                            crate::browser::address::box_closed(&browser);
                             paint_address(&browser, &url, spot, window, cx);
+                        } else if crate::browser::address::cover_box(&browser) {
+                            // A shot goes to any control client: the open box, which holds the whole address, is not in it.
+                            window.paint_quad(gpui::fill(header, c("background")));
                         }
                     })
                     .absolute()
