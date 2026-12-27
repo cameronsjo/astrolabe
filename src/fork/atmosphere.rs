@@ -10,7 +10,10 @@
 //!
 //! Frame discipline:
 //! - Zero background timers or redraws when idle (`BOUTS` empty).
-//! - Zero background redraws while the window is unfocused.
+//! - Unfocused start requests skip inserting a bout cleanly (`"unfocused": true`,
+//!   zero frames), while a bout already visible when the window loses focus
+//!   completes its `350 ms` exit sweep so no frozen particles remain on screen,
+//!   then schedules zero background redraws while unfocused.
 //! - Typing any key in the window (`clearsOnTyping`) or losing window focus
 //!   transitions every active bout in that window into a `350 ms` thinning
 //!   lateral sweep fade-out (`EXIT_MS = 350`, `EXIT_ACROSS = 0.5`) that drops
@@ -892,6 +895,7 @@ fn is_model_pane(model: &Model, pane: &str) -> bool {
 /// Pure model-checked command execution so unit tests and `AppWindow::dispatch` run one path.
 pub(crate) fn apply_request(
     window_id: WindowId,
+    window_active: bool,
     args: &Value,
     focused_pane: Option<String>,
     model: &Model,
@@ -941,6 +945,19 @@ pub(crate) fn apply_request(
                     removed,
                 ));
             }
+            if !window_active {
+                let removed = clear_pane(window_id, &target);
+                return Ok((
+                    json!({
+                        "ok": true,
+                        "pane": target,
+                        "preset": preset.as_str(),
+                        "seconds": seconds,
+                        "unfocused": true,
+                    }),
+                    removed,
+                ));
+            }
             let seq = SEQ.with(|s| {
                 let next = s.get().wrapping_add(1);
                 s.set(next);
@@ -973,7 +990,14 @@ pub(crate) fn run_command<V: 'static>(
     cx: &mut Context<V>,
 ) -> Result<Value, String> {
     let win_id = window.window_handle().window_id();
-    let (reply, changed) = apply_request(win_id, args, focused_pane, model, clock_now())?;
+    let (reply, changed) = apply_request(
+        win_id,
+        window.is_window_active(),
+        args,
+        focused_pane,
+        model,
+        clock_now(),
+    )?;
     if changed {
         cx.notify();
     }
@@ -1011,7 +1035,7 @@ pub fn begin_exit_window_at(window_id: WindowId, now: Instant) -> bool {
 }
 
 /// Steps and prunes active bouts in `window_id` at `now`. When `window_active` is false, active
-/// bouts transition into the `350 ms` exit state and no animation frames are scheduled.
+/// bouts transition into the `350 ms` exit state and drop out once finished.
 pub fn step_window_at(window_id: WindowId, window_active: bool, now: Instant) -> usize {
     if is_reduced_motion() {
         clear_window(window_id);
@@ -1062,8 +1086,8 @@ pub(crate) fn observe_window<V: 'static>(window: &mut Window, cx: &mut Context<V
         }
     });
     cx.observe_window_activation(window, move |_, window, _| {
-        if !window.is_window_active() {
-            begin_exit_window_at(win_id, clock_now());
+        if !window.is_window_active() && begin_exit_window_at(win_id, clock_now()) {
+            window.refresh();
         }
     })
     .detach();
@@ -1141,7 +1165,7 @@ fn paint_pane(window_id: WindowId, pane: &str, bounds: Bounds<Pixels>, window: &
     }
     let now = clock_now();
     let mut drawn = Vec::new();
-    let preset = BOUTS.with_borrow_mut(|map| {
+    let state = BOUTS.with_borrow_mut(|map| {
         let key = (window_id, pane.to_owned());
         let Some(bout) = map.get(&key) else {
             return None;
@@ -1151,10 +1175,11 @@ fn paint_pane(window_id: WindowId, pane: &str, bounds: Bounds<Pixels>, window: &
             return None;
         }
         let preset = bout.preset;
+        let exiting = bout.exit_started_at.is_some();
         bout.sample(now, &mut drawn);
-        Some(preset)
+        Some((preset, exiting))
     });
-    let Some(preset) = preset else {
+    let Some((preset, exiting)) = state else {
         return;
     };
 
@@ -1174,8 +1199,9 @@ fn paint_pane(window_id: WindowId, pane: &str, bounds: Bounds<Pixels>, window: &
         paint_particle(window, point(px(cx_px), px(cy_px)), r, rgb, p.alpha, p.rotation, p.shape);
     }
 
-    // Schedule the next frame ONLY while a visible pane's bout is live in a focused window.
-    if window.is_window_active() {
+    // Schedule the next frame while a visible pane's bout is live in a focused window, OR while
+    // finishing a bounded 350 ms exit sweep so focus loss wipes the framebuffer clean before stopping.
+    if window.is_window_active() || exiting {
         window.request_animation_frame();
     }
 }
@@ -1450,7 +1476,7 @@ mod tests {
         let win = WindowId::from(7);
         let t0 = Instant::now();
 
-        apply_request(win, &json!({ "preset": "shimmer" }), model.focused_pane(), &model, t0).unwrap();
+        apply_request(win, true, &json!({ "preset": "shimmer" }), model.focused_pane(), &model, t0).unwrap();
         assert_eq!(active_count(win), 1);
 
         let mut initial = Vec::new();
@@ -1486,33 +1512,39 @@ mod tests {
         let t0 = Instant::now();
 
         // Start on focused pane p1 and explicit pane p2.
-        apply_request(win, &json!({ "preset": "embers" }), model.focused_pane(), &model, t0).unwrap();
-        apply_request(win, &json!({ "preset": "frost", "pane": "p2" }), model.focused_pane(), &model, t0).unwrap();
+        apply_request(win, true, &json!({ "preset": "embers" }), model.focused_pane(), &model, t0).unwrap();
+        apply_request(win, true, &json!({ "preset": "frost", "pane": "p2" }), model.focused_pane(), &model, t0).unwrap();
         assert_eq!(active_count(win), 2);
 
         // `"off"` without `pane` clears focused pane p1, leaving p2 active.
-        let (reply, changed) = apply_request(win, &json!({ "preset": "off" }), model.focused_pane(), &model, t0).unwrap();
+        let (reply, changed) = apply_request(win, true, &json!({ "preset": "off" }), model.focused_pane(), &model, t0).unwrap();
         assert!(changed);
         assert_eq!(reply["pane"], "p1");
         assert_eq!(active_count(win), 1);
 
         // Re-light p1, then `"off"` with `"pane": "all"` clears the whole window.
-        apply_request(win, &json!({ "preset": "snow" }), model.focused_pane(), &model, t0).unwrap();
+        apply_request(win, true, &json!({ "preset": "snow" }), model.focused_pane(), &model, t0).unwrap();
         assert_eq!(active_count(win), 2);
-        let (reply, changed) = apply_request(win, &json!({ "preset": "off", "pane": "all" }), model.focused_pane(), &model, t0).unwrap();
+        let (reply, changed) = apply_request(win, true, &json!({ "preset": "off", "pane": "all" }), model.focused_pane(), &model, t0).unwrap();
         assert!(changed);
         assert_eq!(reply["cleared"], 2);
         assert_eq!(active_count(win), 0);
 
         // Unknown target pane is cleanly rejected.
-        assert!(apply_request(win, &json!({ "preset": "embers", "pane": "missing" }), model.focused_pane(), &model, t0).is_err());
-        assert!(apply_request(win, &json!({ "preset": "off", "pane": "missing" }), model.focused_pane(), &model, t0).is_err());
+        assert!(apply_request(win, true, &json!({ "preset": "embers", "pane": "missing" }), model.focused_pane(), &model, t0).is_err());
+        assert!(apply_request(win, true, &json!({ "preset": "off", "pane": "missing" }), model.focused_pane(), &model, t0).is_err());
+
+        // Unfocused window skips inserting a new bout cleanly.
+        let (reply, changed) = apply_request(win, false, &json!({ "preset": "embers" }), model.focused_pane(), &model, t0).unwrap();
+        assert!(!changed);
+        assert_eq!(reply["unfocused"], true);
+        assert_eq!(active_count(win), 0);
 
         // Reduced motion skips particle insertion cleanly and clears any prior bout on that pane.
-        apply_request(win, &json!({ "preset": "embers" }), model.focused_pane(), &model, t0).unwrap();
+        apply_request(win, true, &json!({ "preset": "embers" }), model.focused_pane(), &model, t0).unwrap();
         assert_eq!(active_count(win), 1);
         with_reduce_motion(true, || {
-            let (reply, _) = apply_request(win, &json!({ "preset": "shimmer" }), model.focused_pane(), &model, t0).unwrap();
+            let (reply, _) = apply_request(win, true, &json!({ "preset": "shimmer" }), model.focused_pane(), &model, t0).unwrap();
             assert_eq!(reply["reduced_motion"], true);
             assert_eq!(active_count(win), 0);
         });
@@ -1612,23 +1644,41 @@ mod tests {
             });
         });
 
-        // 5. Unfocused window transitions to exit and schedules zero background animation frames.
+        // 5. Focus loss sweeps visible particles clear over 350ms to an empty framebuffer, then
+        //    schedules zero background animation frames (and unfocused start requests no-op).
         CLOCK_OFFSET.with(|c| c.set(Duration::ZERO));
         view.update_in(cx, |this, window, cx| {
             run_command(&json!({ "preset": "frost" }), this.model.focused_pane(), &this.model, window, cx).unwrap();
         });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
         cx.deactivate_window();
+        CLOCK_OFFSET.with(|c| c.set(Duration::from_millis(180)));
         cx.update(|window, cx| {
             assert!(!window.is_window_active());
-            // Deliver any callback queued while the window was still active before deactivation,
-            // then draw the unfocused frame and verify zero further frames are requested.
             let _ = window.simulate_next_frame(cx);
             window.draw(cx).clear(cx);
             assert!(
                 BOUTS.with_borrow(|m| m.get(&(win_id, "p1".into())).is_some_and(|b| b.exit_started_at.is_some())),
-                "focus loss transitions active bout into 350ms exit state"
+                "focus loss transitions active bout into 350ms exit sweep"
             );
-            assert_eq!(window.simulate_next_frame(cx), 0, "unfocused window must schedule 0 frames");
+        });
+        CLOCK_OFFSET.with(|c| c.set(Duration::from_millis(400)));
+        cx.update(|window, cx| {
+            assert!(window.simulate_next_frame(cx) >= 1, "unfocused exit sweep animates until clear");
+            window.draw(cx).clear(cx);
+            assert_eq!(active_count(win_id), 0, "focus-loss sweep prunes bout at >= 350ms");
+            assert_eq!(window.simulate_next_frame(cx), 0, "zero frames scheduled once unfocused sweep finishes");
+        });
+        view.update_in(cx, |this, window, cx| {
+            let out = run_command(&json!({ "preset": "embers" }), this.model.focused_pane(), &this.model, window, cx).unwrap();
+            assert_eq!(out["unfocused"], true);
+            assert_eq!(active_count(win_id), 0);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(window.simulate_next_frame(cx), 0, "unfocused start request must schedule 0 frames");
         });
         let _ = WindowOptions::default();
     }
