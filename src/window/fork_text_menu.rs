@@ -11,17 +11,27 @@ use super::*;
 use crate::fork::text_menu::{self, Entry, Item, Offer, offered};
 
 /// The host a web link goes to, or `None` for anything a person couldn't check by it:
-/// another scheme, a sign-in part (`https://bank.com@evil.com`), a blank, or a host
-/// that isn't plain ASCII.
+/// another scheme, a sign-in part (`https://bank.com@evil.com`), a blank, a host that
+/// isn't plain ASCII, or an address macOS and a browser read differently: a backslash, or
+/// a port that isn't a number (`defaults/mods/browser-links/rules.js` refuses the same).
 fn web_host(url: &str) -> Option<&str> {
     let (scheme, rest) = url.split_once("://")?;
     let web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
-    let host = rest.split(['/', '\\', '?', '#']).next()?;
-    let plain = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'));
-    (web && plain && !url.contains(|c: char| c.is_whitespace() || c.is_control())).then_some(host)
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let (host, port) = match authority.rfind(':') {
+        Some(at) if !authority.ends_with(']') => (&authority[..at], &authority[at + 1..]),
+        _ => (authority, ""),
+    };
+    let six = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    let plain = match six {
+        Some(six) => six.chars().all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.')),
+        None => host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')),
+    };
+    let clear = !host.is_empty() && plain && port.chars().all(|c| c.is_ascii_digit());
+    (web && clear && !url.contains(|c: char| c == '\\' || c.is_whitespace() || c.is_control())).then_some(host)
 }
 
-/// The most of a host the menu fits; a longer one keeps its end, which says whose it is.
+/// The most of a host the menu shows; a longer one keeps its end, which says whose it is.
 const HOST_SHOWN: usize = 26;
 
 fn shown_host(host: &str) -> String {
@@ -93,7 +103,7 @@ impl AppWindow {
         } else {
             out.push(Item::new("Open", move |window, cx| link.follow(at, window, cx)).into());
         }
-        out.push(Item::new("Copy link", move |_, cx| copy_text(url.to_string(), cx)).into());
+        out.push(Item::new("Copy link", move |_, cx| copy_text(url.replace(char::is_control, ""), cx)).into());
         out
     }
 
@@ -103,8 +113,9 @@ impl AppWindow {
     fn pane_offers(&self, at: Point<Pixels>) -> Vec<Offer> {
         let bounds = self.bounds.borrow();
         let under = |slot: &String| bounds.get(slot).is_some_and(|b| b.contains(&at));
+        // Overlays are above floats, and floats come after the panes they cover.
         let over = self.overlays.iter().rev().map(|o| &o.slot).find(|slot| under(slot)).cloned();
-        let Some(slot) = over.or_else(|| self.visible().1.into_iter().map(|(slot, _)| slot).find(under)) else {
+        let Some(slot) = over.or_else(|| self.visible().1.into_iter().rev().map(|(slot, _)| slot).find(under)) else {
             return Vec::new();
         };
         let Some((copy, found)) = self.copies.get(&slot).and_then(|copy| Some((copy, self.view_mod(&copy.inst.name)?))) else {
@@ -153,9 +164,9 @@ mod tests {
 
     #[test]
     fn a_web_link_shows_the_host_it_goes_to() {
-        assert_eq!(web_host("HTTPS://example.org:8080/a?b"), Some("example.org:8080"));
-        assert_eq!(web_host("https://evil.com\\@example.org"), Some("evil.com"));
-        for no in ["notes/plan.md", "javascript:alert(1)", "file:///etc/passwd", "https://", "https://bank.com@evil.com/", "https://a.com/x y", "https://\u{430}pple.com"] {
+        assert_eq!(web_host("HTTPS://example.org:8080/a?b"), Some("example.org"));
+        assert_eq!(web_host("http://[::1]:80/"), Some("[::1]"));
+        for no in ["https://bank.com\\@evil.com/", "https://evil.test:x.bank.com/", "notes/plan.md", "javascript:alert(1)", "file:///etc/passwd", "https://", "https://bank.com@evil.com/", "https://a.com/x y", "https://\u{430}pple.com"] {
             assert_eq!(web_host(no), None, "{no}");
         }
         assert_eq!(shown_host("example.org"), "example.org");

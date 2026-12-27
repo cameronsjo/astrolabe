@@ -225,9 +225,20 @@ fn edit(letter: &str, window: &mut Window, cx: &mut App) {
 fn edit_letter(id: &str) -> Option<&'static str> {
     match id {
         "terminal.copy" => Some("c"),
-        "terminal.paste" => Some("v"),
+        "terminal.paste" | "terminal.paste_image" => Some("v"),
         "terminal.select_all" => Some("a"),
         _ => None,
+    }
+}
+
+/// Any command but an edit one closes the menu, then runs where the keyboard was.
+fn command(id: &str, window: &mut Window, cx: &mut App) {
+    match edit_letter(id) {
+        Some(letter) => edit(letter, window, cx),
+        None => {
+            close(window, cx);
+            cx.propagate();
+        }
     }
 }
 
@@ -269,18 +280,8 @@ pub fn layer(window: &mut Window) -> Option<AnyElement> {
         .key_context("TextMenu")
         .on_key_down(key)
         // The keymap and the Mac's Edit menu send commands, which come before a key does.
-        .on_action(|a: &herdr_shell::action::ShellAction, window, cx| match edit_letter(a.id()) {
-            Some(letter) => edit(letter, window, cx),
-            // Any other command closes the menu and runs where the keyboard was.
-            None => {
-                close(window, cx);
-                cx.propagate();
-            }
-        })
-        .on_action(|_: &crate::keys::CommandBinding, window, cx| {
-            close(window, cx);
-            cx.propagate();
-        })
+        .on_action(|a: &herdr_shell::action::ShellAction, window, cx| command(a.id(), window, cx))
+        .on_action(|a: &crate::keys::CommandBinding, window, cx| command(&a.command().map(|(name, _)| name).unwrap_or_default(), window, cx))
         .on_action(|_: &Undo, window, cx| edit("z", window, cx))
         .on_action(|_: &Cut, window, cx| edit("x", window, cx))
         .occlude()
@@ -316,7 +317,7 @@ pub fn layer(window: &mut Window) -> Option<AnyElement> {
 fn row(ix: usize, entry: Entry, on: bool) -> AnyElement {
     let item = match entry {
         Entry::Item(item) => item,
-        Entry::Note(text) => return div().px(z(8.)).py(z(4.)).flex_none().truncate().text_color(color("dim")).child(text).into_any_element(),
+        Entry::Note(text) => return div().px(z(8.)).py(z(4.)).flex_none().text_color(color("dim")).child(text).into_any_element(),
         Entry::Line => return div().mx(z(8.)).my(z(4.)).h(px(1.)).flex_none().bg(color("border")).into_any_element(),
     };
     let enabled = item.enabled;
