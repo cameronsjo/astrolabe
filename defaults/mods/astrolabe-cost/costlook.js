@@ -8,7 +8,8 @@ import { h_flex, v_flex } from "gpui-base";
 import { DASH, PACE_WARN, money, percent } from "./cost.js";
 import { mix, polar, strokes } from "./draw.js";
 import { HEADLINE, look, spaceHue, star } from "./parts.js";
-import { TEXT, RADIUS, brighten, dimMore, widthFits } from "./tokens.js";
+import { plain } from "./actions.js";
+import { TEXT, RADIUS, lift, sink, widthFits } from "./tokens.js";
 import { hourMarks, windowOf, windowWords } from "./window.js";
 
 const { arc, disc } = strokes(PathBuilder);
@@ -57,11 +58,16 @@ export function windowDial(t, limit, now, size) {
       .child(div().text_size(TEXT.meta).text_color(t.foreground).child(pct === null ? "no limit reported" : "used of this window")));
 }
 
+// The agents that report nothing, in a line under the rows.
+//   quiet: { words, label, press(cx) }.
+export const quietRow = (t, { words, label, press }) => h_flex().id("cost-quiet").min_h(38).gap(8).items_center().text_size(TEXT.meta).text_color(t.dim)
+  .child(div().min_w(0).child(words)).child(plain(t, "cost-quiet-show", label, (_e, cx) => press(cx), true, true).text_color(t.foreground));
+
 // The whole pane.
 //   width: the pane's, in layout px. fits: widthFits of COST_CUTS. limit: cost.js pace. rows: main.js sessions. spend, yesterday, line: dollars or null. input: the
-//   daily line's field, typing: whether it has the keyboard. colors: shared "space.colors". go(pane): a click on an agent's name.
+//   daily line's field, typing: whether it has the keyboard. colors: shared "space.colors". go(pane): a click on an agent's row. quiet: main.js's quietLine.
 //   history: main.js's drawHistory, across the pane under everything else.
-export function costLook(t, { width, fits = widthFits(width, COST_CUTS), now, limit, rows, spend, yesterday, line, input, typing, colors, go, history }) {
+export function costLook(t, { width, fits = widthFits(width, COST_CUTS), now, limit, rows, spend, yesterday, line, input, typing, colors, go, quiet, history }) {
   const { wide } = fits, roomy = wide ? fits.roomyWide : fits.roomy, pad = costPad(fits);
   const size = wide ? 400 : Math.max(200, Math.min(360, width - pad * 2));
   const at = windowOf(limit, now);
@@ -77,25 +83,23 @@ export function costLook(t, { width, fits = widthFits(width, COST_CUTS), now, li
   const over = line !== null && spend !== null && spend >= line;
   const bar = (id, part, color, h) => div().id(id).flex_1().h(h).rounded(RADIUS.pill).bg(t.border)
     .child(div().h(h).rounded(RADIUS.pill).bg(color).w(`${Math.max(0, Math.min(100, part))}%`));
+  // Today's sum is in the pane's top row (main.js).
   const head = v_flex()
-    .child(h_flex().gap(16).items_end().min_w(0)
-      .child(div().id("cost-today").flex_1().min_w(0).pb(4).truncate().font_family(HEADLINE.face).text_size(HEADLINE.size).line_height(`${HEADLINE.line}px`).child(spend === null ? "No spend reported" : `${money(spend)} today`))
-      .when(yesterday !== null, (el) => el.child(div().flex_none().pb(8).text_color(t.dim).child(`Yesterday ${money(yesterday)}`))))
-    .when(line !== null, (el) => el.child(h_flex().pt(12).child(bar("cost-spend-bar", ((spend ?? 0) / line) * 100, over ? t.blocked : t.working, 8))))
-    .child(h_flex().pt(8).gap(8).items_center().justify_end().text_color(t.dim).child("Warn me at")
+    .when(line !== null, (el) => el.child(h_flex().px(8).pb(4).child(bar("cost-spend-bar", ((spend ?? 0) / line) * 100, over ? t.blocked : t.working, 8))))
+    .child(h_flex().px(8).gap(8).items_center().text_color(t.dim).child(div().flex_1().min_w(0).truncate().child(yesterday === null ? "" : `Yesterday ${money(yesterday)}`)).child("Warn me at")
       .child(h_flex().h(30).w(76).px(8).gap(2).items_center().rounded(RADIUS.control).border_1().border_color(typing ? t.ring : t.input).text_color(t.foreground).child("$").child(div().flex_1().min_w(0).child(input))));
 
   const right = (w, child) => div().w(w).flex_none().flex().justify_end().child(child);
-  const names = h_flex().h(30).gap(12).items_center().text_color(t.dim)
+  const names = h_flex().h(30).px(8).gap(12).items_center().text_color(t.dim)
     .child(div().flex_1().min_w(90).child("Agent")).when(roomy, (el) => el.child(div().w(92).flex_none().child("Runs on")))
     .child(div().w("36%").min_w(110).flex_shrink(1).child("Context used")).child(right(64, "Today")).when(roomy, (el) => el.child(right(56, "Helpers")));
   const helpers = (n) => `${n} helper${n === 1 ? "" : "s"}`;
   const row = (r) => {
     const full = r.context !== null && r.context >= PACE_WARN;
-    return h_flex().id(`cost-row-${r.address}`).min_h(38).py(roomy ? 0 : 8).gap(12).items_center().border_t(1).border_color(t.border)
+    return h_flex().id(`cost-row-${r.address}`).min_h(38).px(8).py(roomy ? 0 : 8).gap(12).items_center().rounded(RADIUS.control)
+      .when(Boolean(r.pane), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(() => go(r.pane)))
       .child(v_flex().flex_1().min_w(90)
-        .child(div().id(`cost-name-${r.address}`).truncate().font_medium().text_color(t.foreground)
-          .when(Boolean(r.pane), (el) => el.cursor_pointer().hover(brighten(t)).active(dimMore).on_click(() => go(r.pane))).child(r.name))
+        .child(div().id(`cost-name-${r.address}`).truncate().font_medium().text_color(t.foreground).child(r.name))
         .when(!roomy, (el) => el.child(div().truncate().text_size(TEXT.meta).text_color(t.dim).child([r.harness, r.helpers > 0 && helpers(r.helpers)].filter(Boolean).join(" · ")))))
       .when(roomy, (el) => el.child(div().w(92).flex_none().truncate().text_color(t.dim).child(r.harness)))
       .child(h_flex().w("36%").min_w(110).flex_shrink(1).gap(12).items_center()
@@ -107,9 +111,10 @@ export function costLook(t, { width, fits = widthFits(width, COST_CUTS), now, li
   const numbers = v_flex().min_w(0).when(wide, (el) => el.flex_1()).when(!wide, (el) => el.w_full())
     .child(head)
     .child(v_flex().pt(16).child(names).children(rows.map(row))
-      .when(rows.length === 0, (el) => el.child(div().id("cost-empty").py(12).border_t(1).border_color(t.border).text_color(t.dim).child("No agents running."))));
+      .children(quiet ? [quietRow(t, quiet).px(8)] : [])
+      .when(rows.length === 0 && !quiet, (el) => el.child(div().id("cost-empty").px(8).py(12).text_color(t.dim).child("No agents running."))));
 
-  return v_flex().id("cost-pane").size_full().bg(t.background).text_size(TEXT.body).text_color(t.foreground).overflow_y_scrollbar()
+  return v_flex().id("cost-pane").flex_1().min_h(0).bg(t.background).text_size(TEXT.body).text_color(t.foreground).overflow_y_scrollbar()
     .child((wide ? h_flex().items_start().gap(48) : v_flex().items_center().gap(24)).w_full().px(pad).pt(24).pb(24).child(left).child(numbers))
     .when(Boolean(history), (el) => el.child(history));
 }

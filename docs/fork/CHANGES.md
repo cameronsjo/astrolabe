@@ -1637,3 +1637,7 @@ Added 2026-12-27. The astrolabe sidebar listed agents only, so a plain shell cou
 
 - Both draw from `tokens.js` (four text sizes, two radii, the 4 px grid, the shared hover and press) and are held to it by `astrolabe-tokens.test.ts`. Decisions' "Recommended" is a line under the option's name, so it no longer runs off a narrow pane; its picks are drawn circles and squares in the text color; a compare card no longer asks its own question under the card's; the buttons read "Skip" and "Next question".
 - No colored bar down the left of a card in Decisions, Guard Range or Skill X-ray.
+
+## Usage lists the agents with numbers
+
+- The pane is named "Usage", as its button is, and has the shared top row (`toolbar.js`, so it joins `OWN_HEAD`) with today's sum in it. An agent that reports neither context nor spend is not a row of dashes: those are one line, "The other agents report no usage", with "Show them". A click anywhere on a row goes to its pane.

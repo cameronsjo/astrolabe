@@ -13,7 +13,7 @@ export function contextBadge(t, p) {
   if (!text) return null;
   return div().id(`ph-context-${p.pane}`).flex_none().px(8).h(18).flex().items_center().rounded(4)
     .bg(t.blocked).text_size(11).font_semibold().text_color(t.accent_foreground ?? t.background)
-    .cursor_pointer().tooltip("Context window nearly full: open Cost and limits")
+    .cursor_pointer().tooltip("Context window nearly full: open Usage")
     .on_click((_e, cx) => { cx.stop_propagation(); run("astrolabe-cost.open"); })
     .child(text);
 }

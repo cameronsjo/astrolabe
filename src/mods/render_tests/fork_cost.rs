@@ -51,10 +51,10 @@ fn the_cost_pane_shows_spend_pace_context_and_a_row_per_session(cx: &mut TestApp
 fn the_cost_pane_shows_dashes_when_no_harness_reports(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-cost", json!({"view":"pane"}), 268, "", |_| {});
-    for want in ["\"No harness reports a rate limit.\"", "\"No harness reports context.\"", "cost-row-t1"] {
+    for want in ["\"No harness reports a rate limit.\"", "\"No harness reports context.\"", "\"Usage\"", "\"No spend reported\"", "report no usage\"", "\"Show them\""] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
-    for gone in ["\"0%\"", "\"$0.00\"", "Yesterday"] {
+    for gone in ["cost-row-t1", "\"0%\"", "\"$0.00\"", "Yesterday"] {
         assert!(!tree.contains(gone), "{gone}: {tree}");
     }
 }
