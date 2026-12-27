@@ -86,6 +86,7 @@ async function loadDocClass(overrides: {
   const herdr = {
     props: () => overrides.props ?? {},
     home: () => "/h",
+    appHome: () => "/app",
     readTextFile: overrides.readTextFile ?? (async () => null),
     writeTextFile: overrides.writeTextFile ?? (async () => null),
     watchFolder: () => new Promise(() => {}),
@@ -152,7 +153,7 @@ async function loadDocClass(overrides: {
 
 // A Doc pane on `text`, tied to an agent that takes messages. `disk.text` is the file; `reload`
 // reads it again.
-async function docOn(text: string, exec?: (cmd: string, args: string[], opts?: any) => Promise<any>, storage?: Map<string, string>) {
+async function docOn(text: string, exec?: (cmd: string, args: string[], opts?: any) => Promise<any>, files: Record<string, string> = {}) {
   // An element that takes any call; `click` runs the last on_click under it.
   const el = (): any => {
     let click: any = null; const kids: any[] = [];
@@ -163,8 +164,9 @@ async function docOn(text: string, exec?: (cmd: string, args: string[], opts?: a
   };
   const sent: string[][] = [], disk = { text };
   const d = await loadDocClass({
-    props: { file: "/r/a.md", agent: "t1" }, readTextFile: async () => disk.text, ui: { div: el, h_flex: el, v_flex: el },
-    ...(exec ? { exec } : {}), ...(storage ? { storage } : {}), hc: async (args) => { sent.push(args); return { code: 0, stdout: "", stderr: "" }; }, agents: () => [{ address: "t1", name: "Pi", status: "idle" }],
+    props: { file: "/r/a.md", agent: "t1" }, readTextFile: async (f: string) => f.startsWith("/app/") ? files[f] ?? null : disk.text, ui: { div: el, h_flex: el, v_flex: el },
+    writeTextFile: async (f: string, next: string, was?: string | null) => { if (f.startsWith("/app/") && (files[f] ?? null) !== was) throw new Error("changed"); files[f] = next; return null; },
+    ...(exec ? { exec } : {}), hc: async (args) => { sent.push(args); return { code: 0, stdout: "", stderr: "" }; }, agents: () => [{ address: "t1", name: "Pi", status: "idle" }],
   });
   d.view.init({}, d.cx); await d.settle();
   const pick = (words: string) => { const start = d.view.view.indexOf(words); d.view.selected({ text: words, range: { start, end: start + words.length } }, d.cx); d.view.selected(null, d.cx); };
@@ -302,18 +304,25 @@ test("Claude's picks are asked for once, only on a press, and a failed ask keeps
 });
 
 test("Claude's picks are still there after a restart, without asking again", async () => {
-  const text = "# T\n\nOne is first. Two is the point.\n", storage = new Map<string, string>(); let asks = 0;
-  const exec = async (cmd: string) => cmd === "claude" ? (asks++, { code: 0, stdout: "1*: 2 1", stderr: "" }) : { code: 1, stdout: "", stderr: "" };
-  const before = await docOn(text, exec, storage);
+  const text = "# T\n\nOne is first. Two is the point.\n\nMore here. The rest.\n", files: Record<string, string> = {}; let asks = 0;
+  const exec = async (cmd: string) => cmd === "claude" ? (asks++, { code: 0, stdout: "1*: 2 1\n2: 2 1", stderr: "" }) : { code: 1, stdout: "", stderr: "" };
+  const before = await docOn(text, exec, files);
   before.view.zoom(3, before.cx); before.view.choose(true, before.cx); await before.settle();
-  const after = await docOn(text, exec, storage);
+  const after = await docOn(text, exec, files); // its own module, so nothing in memory
   after.view.zoom(3, after.cx);
   expect(after.view.view).toContain("One is first."); // first sentences until asked for
+  // An agent is in the middle of a rewrite: that paragraph waits, and has its pick again once the words are back.
+  await after.reload(text.replace("More here.", "More now."));
   after.view.choose(true, after.cx); await after.settle();
-  expect([asks, after.view.view.includes("Two is the point."), after.view.uncovered]).toEqual([1, true, false]);
-  // Only so many docs are kept: the one asked about longest ago goes.
-  for (let i = 0; i < 40; i++) { after.view.file = `/r/${i}.md`; after.view.choose(true, after.cx); await after.settle(); }
-  expect([JSON.parse(storage.get("picks")!).length, [...storage.keys()].filter((k) => k.startsWith("picks:")).length, storage.has(`picks:${before.view.docKey()}`)]).toEqual([40, 40, false]);
+  expect([asks, after.view.view.includes("Two is the point."), after.view.uncovered]).toEqual([1, true, true]);
+  await after.reload(text);
+  expect([asks, after.view.view.includes("The rest."), after.view.uncovered]).toEqual([1, true, false]);
+  // Pick again asks, and a file that can't be read or fits nothing does too.
+  after.view.choose(true, after.cx, true); await after.settle(); expect(asks).toBe(2);
+  files["/app/astrolabe/doc-picks.json"] = "{";
+  const other = await docOn(text, exec, files);
+  other.view.zoom(3, other.cx); other.view.choose(true, other.cx); await other.settle();
+  expect([asks, other.view.claude, files["/app/astrolabe/doc-picks.json"].length > 20]).toEqual([3, true, true]);
 });
 
 test("a message that didn't go keeps its words, says why, and Try again sends what the box says now", async () => {

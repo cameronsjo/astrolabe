@@ -9,7 +9,7 @@
 // (review.js).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popover, ScrollHandle } from "gpui-base";
-import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared, spaces } from "herdr";
+import { props, home, appHome, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared, spaces } from "herdr";
 import {
   outline, sameHeading, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, placeTab, dropTab, journalsOf, withJournal, forReading,
@@ -20,7 +20,7 @@ import { LEVELS, SAYS, fold, foldTarget, readingTime, samePlace, withoutFolds } 
 import { toHtml } from "./html.js";
 import { BODY, CHAT_KEY, LOOK_KEY, OPTIONS, STEP_KEY, STYLES, activeWordColors, answered, chatText, columnWidth, lookOf, codeColors, sizeCommand, stepSize, styleOf, textBox, textParts, tint, toggleKind, wordColors } from "./look.js";
 import { STOCK_PHRASES } from "./phrases.js";
-import { PICKS_ARGV, keepPicks, keptPicks, parsePicks, picksCover, picksInput } from "./picks.js";
+import { PICKS_ARGV, keptPicks, parseKept, parsePicks, picksCover, picksFile, picksFit, picksInput, withPicks } from "./picks.js";
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
 import { Marks, OtherTabs } from "./marks.js";
 import { Picker } from "./picker.js";
@@ -33,18 +33,25 @@ import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quie
 
 const LIMIT = 400000;
 const cutOff = (text) => (text.length > LIMIT ? text.slice(0, LIMIT) + "\n\n… (file truncated)" : text);
-const PICKS_TIMEOUT = 180000, PICKED_DOCS = 40;
-const picked = new Map(); // Claude's picks by doc, for every Doc pane. They are also kept on disk, newest last:
-const PICKED_KEY = "picks"; // the docs with picks kept, each under `picks:<doc>`
-function savePicks(key, picks) {
+const PICKS_TIMEOUT = 180000, PICKED_DOCS = 20;
+const picked = new Map(); // Claude's picks by doc, for every Doc pane until the app restarts; picksFile has them after that
+function hold(key, picks) {
+  picked.delete(key); picked.set(key, picks);
+  if (picked.size > PICKED_DOCS) picked.delete(picked.keys().next().value);
+}
+// The picks an earlier run of the app got for doc `key`, or null.
+async function earlierPicks(key) {
   try {
-    const text = keepPicks(picks);
-    let docs = JSON.parse(localStorage.getItem(PICKED_KEY) ?? "[]");
-    docs = (Array.isArray(docs) ? docs : []).filter((k) => typeof k === "string" && k !== key);
-    if (text) { localStorage.setItem(`picks:${key}`, text); docs.push(key); } else localStorage.removeItem(`picks:${key}`);
-    while (docs.length > PICKED_DOCS) localStorage.removeItem(`picks:${docs.shift()}`);
-    localStorage.setItem(PICKED_KEY, JSON.stringify(docs));
-  } catch { /* no room: the picks last until the app restarts */ }
+    const had = parseKept(await readTextFile(picksFile(appHome()))).find((d) => d.key === key);
+    return had ? keptPicks(had.rows) : null;
+  } catch { return null; }
+}
+// Another pane may write the file meanwhile: it is read again. Picks that can't be kept last until the app restarts.
+async function keepPicks(key, picks) {
+  const file = picksFile(appHome());
+  for (let tries = 0; tries < 3; tries++) {
+    try { const now = await readTextFile(file); await writeTextFile(file, withPicks(parseKept(now), key, picks), now); return; } catch { /* again */ }
+  }
 }
 // Split (editor and drawing side by side) needs about 360 px for each half.
 const SPLIT_W = 720;
@@ -113,7 +120,7 @@ export default class Doc extends View {
     this.claude = false; this.choosing = new Map(); // a fold keeps Claude's picks; the docs Claude is reading, and whether to show its picks when it is done
     this.reading = null; // when the shown doc began to load
     // What the pane runs for the person (actions.js). Claude's picks are one per doc.
-    this.picksFor = actions({ id: "doc-picks", label: "Claude's picks", doing: "Claude is reading", limit: PICKS_TIMEOUT, stopped: "Nothing was picked.", failed: "Claude didn't pick.", run: (go, key) => this.askPicks(go, key) });
+    this.picksFor = actions({ id: "doc-picks", label: "Claude's picks", doing: "Claude is reading", limit: PICKS_TIMEOUT, stopped: "Nothing was picked.", failed: "Claude didn't pick.", run: (go, key, again) => this.askPicks(go, key, again) });
     this.pdfText = action({ id: "doc-pdf-extract", label: "Extract text here", doing: "Extracting", limit: 60000, stopped: "Nothing was extracted.", run: (go, options) => this.readPdfText(go, options) });
     const sent = { alone: true, doing: "Sending", done: "Sent", limit: 60000, stopped: "Nothing was sent.", failed: "Not sent.", run: (go, ...message) => this.deliverNow(go, ...message) };
     // One per doc, so what failed for one doc is never tried again on another.
@@ -663,27 +670,15 @@ export default class Doc extends View {
   folds() { return this.mode === "Read" && Boolean(this.file) && !isEpub(this.file) && !isPdf(this.file) && !this.review?.holds(this.file); }
 
   docKey() { return JSON.stringify([this.on ?? null, this.file]); }
-  picks() { return this.claude ? this.pickedFor(this.docKey()) : null; }
-  // The shown doc's picks, from this run or an earlier one.
-  pickedFor(key) {
-    if (!picked.has(key) && typeof this.whole === "string") {
-      const kept = keptPicks(localStorage.getItem(`picks:${key}`), this.whole);
-      if (kept) this.hold(key, kept);
-    }
-    return picked.get(key) ?? null;
-  }
-  hold(key, picks) {
-    picked.delete(key); picked.set(key, picks);
-    if (picked.size > PICKED_DOCS) picked.delete(picked.keys().next().value);
-  }
+  picks() { return this.claude ? picked.get(this.docKey()) ?? null : null; }
 
   // First sentences or Claude's. Claude reads the doc only when asked here, and once: its picks are
-  // kept until `again`. The doc can change meanwhile; a paragraph it no longer has is just not found.
+  // kept, across a restart too, until `again`. The doc can change meanwhile; a paragraph it no longer has is just not found.
   choose(claude, cx, again = false) {
     const key = this.docKey(), doc = this.whole;
     const show = (cx) => { this.preview(this.previewed, cx); cx.notify(); };
     if (this.choosing.has(key)) this.choosing.set(key, claude); // the last press wins when the answer lands
-    if (!claude || (!again && this.pickedFor(key))) {
+    if (!claude || (picked.has(key) && !again)) {
       const asked = this.picksFor.of(key);
       if (asked.state === "failed" || asked.state === "stopped") { asked.drop(); cx.notify(); }
       this.claude = claude;
@@ -693,20 +688,25 @@ export default class Doc extends View {
     if (this.picksFor.of(key).busy()) return;
     if (!picksInput(doc)) { this.status = { level: "info", text: "This doc is too long for Claude's picks, or has nothing to choose from." }; cx.notify(); return; }
     this.status = null;
-    this.picksFor.of(key).start(cx, key);
+    this.picksFor.of(key).start(cx, key, again);
   }
 
   // Asks Claude about the doc as it is now, and shows its picks unless First ones was pressed since.
-  async askPicks(go, key) {
+  async askPicks(go, key, again) {
     const doc = this.whole, input = this.docKey() === key ? picksInput(doc) : null;
     if (!input) throw failure("This doc is too long for Claude's picks, or has nothing to choose from.");
     this.choosing.set(key, true);
     let wanted;
     try {
-      const r = await go.must(PICKS_ARGV[0], PICKS_ARGV.slice(1), { cwd: home(), stdin: input }, "Claude didn't pick.");
-      const picks = parsePicks(r.stdout, doc);
-      if (!picks?.size) throw failure("Claude's answer named no sentences.", clean(r.stdout));
-      this.hold(key, picks); savePicks(key, picks);
+      const kept = again ? null : await earlierPicks(key);
+      if (kept && picksFit(kept, doc)) hold(key, kept);
+      else {
+        const r = await go.must(PICKS_ARGV[0], PICKS_ARGV.slice(1), { cwd: home(), stdin: input }, "Claude didn't pick.");
+        const picks = parsePicks(r.stdout, doc);
+        if (!picks?.size) throw failure("Claude's answer named no sentences.", clean(r.stdout));
+        hold(key, picks);
+        await keepPicks(key, picks);
+      }
     } finally {
       wanted = this.choosing.get(key);
       this.choosing.delete(key);

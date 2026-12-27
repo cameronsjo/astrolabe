@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 
 const mods = new URL("../../defaults/mods/astrolabe-doc/", import.meta.url);
 const { fold, paragraphs, withoutFolds } = await import(new URL("fold.js", mods).href);
-const { PICKS_ARGV, PICKS_LIMIT, keepPicks, keptPicks, parsePicks, picksCover, picksInput } = await import(new URL("picks.js", mods).href);
+const { PICKS_ARGV, PICKS_LIMIT, keptPicks, parseKept, parsePicks, picksCover, picksFit, picksInput, withPicks } = await import(new URL("picks.js", mods).href);
 const DOC = "# Plan\n\nWe looked at logs. It took a week. The disk is full.\n\n- Short one\n- Try this. Then that works.\n\n## Next\n\nSome setup. More.\n\nDelete old logs `every day. ok`. Done.\n\n> Quoted here. The quoted point.\n";
 const at = (level: number, picks: any) => fold(DOC, level, new Set(), picks).text.replace(/ ?\[\u2060[^\]]*\]\([^)]*\)/g, "").replaceAll("\u2060", "");
 
@@ -73,15 +73,33 @@ test("with any picks no level writes or loses a word", async () => {
   }
 });
 
-test("kept picks come back the same, fit only paragraphs that haven't changed, and hold none of the doc's sentences", () => {
-  const picks = parsePicks("1*: 3 1 | disk is full\n3: 2\n4: 1\n5*: 1 2 | old logs\n6: 2", DOC), kept = keepPicks(picks)!;
-  for (const level of [2, 3, 4]) expect(at(level, keptPicks(kept, DOC))).toBe(at(level, picks));
-  expect(picksCover(keptPicks(kept, DOC), DOC)).toBe(true);
-  expect(kept).not.toContain("took a week");
-  const changed = keptPicks(kept, DOC.replace("It took a week.", "It took a day."));
-  expect([changed.size, [...changed.keys()].some((k: string) => k.includes("a day"))]).toEqual([picks.size - 1, false]);
-  // What isn't ours, or is damaged, picks nothing.
-  const [key] = JSON.parse(kept)[0], p = "[[" + JSON.stringify(key);
-  for (const bad of [null, "", "{", "7", "[null,3]", `${p},[0,1]]]`, `${p},[0,1,3]]]`, `${p},[0,0,1]]]`, `${p},["map",1,2]]]`]) expect(keptPicks(bad, DOC)).toBe(null);
-  expect(keptPicks(`${p},0,["not in the doc",5]]]`, DOC).values().next().value).toEqual({ order: [0, 1, 2], bold: [], point: false });
+test("kept picks draw the same after a restart, and a changed paragraph has none until its words are back", () => {
+  const picks = parsePicks("1*: 3 1 | disk is full\n3: 2\n4: 1\n5*: 1 2 | old logs\n6: 2", DOC), json = withPicks([], "a", picks);
+  const kept = keptPicks(parseKept(json)[0].rows);
+  for (const level of [2, 3, 4]) expect(at(level, kept)).toBe(at(level, picks));
+  expect([picksCover(kept, DOC), picksFit(kept, DOC), json.includes("took a week")]).toEqual([true, true, false]);
+  const changed = DOC.replace("It took a week.", "It took a day.");
+  expect([picksCover(kept, changed), picksFit(kept, changed), picksFit(kept, "Other words. Here.")]).toEqual([false, true, false]);
+  expect(picksCover(kept, DOC)).toBe(true);
+  // A row that is damaged, or isn't for these sentences, picks nothing.
+  const [id] = parseKept(json)[0].rows[0], key = "We looked at logs. It took a week. The disk is full.";
+  for (const order of [[0, 1], [0, 1, 3], [0, 0, 1], ["map", 1, 2], "012", null]) expect(keptPicks([null, 7, [id, order]]).has(key)).toBe(false);
+  expect(keptPicks([[id, 0, ["not in the doc", 5]]]).get(key)).toEqual({ order: [0, 1, 2], bold: [], point: false });
+});
+
+test("the file of kept picks survives damage, and drops the docs asked about longest ago", () => {
+  for (const bad of [null, "", "{", "7", '{"docs":3}', '{"docs":[null,{"key":1,"rows":[]},{"key":"a"}]}']) expect(parseKept(bad)).toEqual([]);
+  const picks = parsePicks("1: 2 1", DOC);
+  let docs: any[] = [];
+  for (let i = 0; i < 205; i++) docs = parseKept(withPicks(docs, `d${i}`, picks));
+  docs = parseKept(withPicks(docs, "d10", picks));
+  expect([docs.length, docs[0].key, docs.at(-1).key]).toEqual([200, "d5", "d10"]);
+  // A few long docs fill it before that many do. The longest one Claude reads fits, twice over nearly.
+  const long = Array.from({ length: 5000 }, (_v, i) => `A${i}. B.`).join("\n\n"), many = parsePicks(Array.from({ length: 5000 }, (_v, i) => `${i + 1}: 2 1`).join("\n"), long);
+  expect(picksInput(long)).not.toBeNull();
+  docs = parseKept(withPicks(docs, "long", many));
+  expect([docs.length, docs[0].key]).toEqual([200, "d6"]);
+  const json = withPicks(docs, "longer", many);
+  docs = parseKept(json);
+  expect([docs.at(-1).key, docs.at(-1).rows.length, docs.length < 200, json.length <= 300000]).toEqual(["longer", 5000, true, true]);
 });
