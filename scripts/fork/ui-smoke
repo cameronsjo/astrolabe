@@ -757,6 +757,31 @@ step astrolabe-dark-files - click 330 260                                       
 setup tab.close
 step astrolabe-dark-queue tab.new "{\"mod\":\"astrolabe-queue\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"  # FORK(astrolabe-queue): each task on its track
 setup tab.close
+# FORK(astrolabe-range): old sessions and stand-in guards; the replay asks about 142 commands before the shot.
+cp "$fixtures/cadence-hooks" "$root/bin/"
+python3 "$fixtures/range.py" "$user/.claude" "$alpha"
+setup tab.new "{\"mod\":\"astrolabe-range\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"
+sleep 9
+step astrolabe-dark-range                                                          # the stop that looks most like a mistake
+setup tab.close
+# FORK(astrolabe-xray): a made-up project of skills, opened on the line the most places copy.
+python3 "$fixtures/xray.py" "$user/Projects/desk"
+setup tab.new "{\"mod\":\"astrolabe-xray\",\"props\":{\"bare\":true,\"folder\":\"$user/Projects/desk\",\"skill\":\"wrap-up\"}}"
+sleep 3
+step astrolabe-dark-xray
+# The line in hand, typed over: its two copies fall behind.
+pointer_or_sandbox click 560 360 >/dev/null 2>&1 || true
+sleep 1
+"$sandbox" key a Control_L >/dev/null 2>&1 || true
+step xray-behind - type "Small jobs get a short plan before the pull request. Bigger jobs need a plan the person has read."
+step xray-updated - click 976 383                                               # Update to match
+step xray-saved - click 1217 103                                                # Save: both files, then it looks again
+desk=$user/Projects/desk/plugins/desk/skills
+if [[ $(grep -l "get a short plan before the pull request" "$desk/wrap-up/SKILL.md" "$desk/size-the-job/SKILL.md" 2>/dev/null | wc -l) -ne 2 ]]; then
+  failed=$((failed + 1)); printf 'xray save\tdid not write both files\t\n' >>"$out/steps.tsv"
+fi
+python3 "$fixtures/xray.py" "$user/Projects/desk"                               # as it was, for the later shots
+setup tab.close
 step astrolabe-dark-studio tab.new '{"mod":"astrolabe-studio","props":{"bare":true}}'  # FORK(astrolabe-studio): a board of parts and wires
 setup tab.close
 step astrolabe-dark-studio-wires tab.new '{"mod":"astrolabe-studio","props":{"bare":true,"board":"studio-looks"}}'  # FORK(astrolabe-studio): every way a wire is drawn
@@ -790,6 +815,13 @@ narrow narrow-queue "{\"direction\":\"right\",\"mod\":\"astrolabe-queue\",\"prop
 setup pane.close
 narrow narrow-studio '{"direction":"right","mod":"astrolabe-studio","props":{"bare":true}}'
 setup pane.close
+setup pane.split "{\"direction\":\"right\",\"mod\":\"astrolabe-range\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"
+setup pane.resize '{"direction":"right","px":180}'
+sleep 9
+step narrow-range
+setup pane.close
+narrow narrow-xray "{\"direction\":\"right\",\"mod\":\"astrolabe-xray\",\"props\":{\"bare\":true,\"folder\":\"$user/Projects/desk\",\"skill\":\"wrap-up\"}}"
+setup pane.close
 narrow narrow-folio "$(pane_mod astrolabe-folio)"
 step narrow-folio-open - click 1100 155                                          # the brief, in the shelf's place
 setup pane.close
@@ -797,6 +829,14 @@ step astrolabe-dark-guide tab.new '{"mod":"astrolabe-guide"}'                   
 appearance light
 setup app.theme '{"name":"astrolabe-light"}'
 step astrolabe-light-guide
+setup tab.new "{\"mod\":\"astrolabe-range\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"
+sleep 9
+step astrolabe-light-range
+setup tab.close
+setup tab.new "{\"mod\":\"astrolabe-xray\",\"props\":{\"bare\":true,\"folder\":\"$user/Projects/desk\",\"skill\":\"wrap-up\"}}"
+sleep 3
+step astrolabe-light-xray
+setup tab.close
 setup tab.close
 appearance dark
 setup app.theme '{"name":"astrolabe-dark"}'
