@@ -228,6 +228,36 @@ export function placeAll(board, places, { near = false } = {}) {
   return near && first.error ? nearest(first, FINE, at) : first;
 }
 
+// Tidies the picked nodes, or with `ids` null the whole board. `plan(nodes)` says where they go, counted from its own
+// corner (core-tidy.js planTidy): { w, h, spots }. What is picked stays around its own middle, and in its own box when
+// the picked ones sit in several; a whole board keeps its top left corner. One box without room doesn't hold up the rest.
+// { error: "apart" } when no two of the picked ones sit together.
+export function tidyUp(board, ids, plan) {
+  const on = ids && new Set([...ids].flatMap((id) => [id, ...within(board, id)])), { parent } = nesting(board.nodes), hold = (id) => id !== undefined && (!on || on.has(id));
+  const groups = new Map();
+  let made = null, refused = null;
+  for (const n of board.nodes) {
+    if (!cells(n) || !hold(n.id)) continue;
+    let top = n.id;
+    while (hold(parent.get(top))) top = parent.get(top);
+    const host = parent.get(top) ?? null;
+    if (!groups.has(host)) groups.set(host, []);
+    groups.get(host).push({ id: n.id, ...quarters(n), w: span(n.w), h: span(n.h), box: isBox(n), inside: top === n.id ? null : parent.get(n.id), name: Array.from(String(n.label ?? "")).length });
+  }
+  for (const nodes of groups.values()) {
+    if (nodes.length < 2) continue;
+    const to = plan(nodes), top = nodes.filter((n) => n.inside === null);
+    const [x, y] = [["x", "w"], ["y", "h"]].map(([axis, size]) => {
+      const lo = Math.min(...top.map((n) => n[axis])), hi = Math.max(...top.map((n) => n[axis] + n[size] * FINE));
+      return on && top.length > 1 ? Math.round((lo + hi - to[size]) / (2 * FINE)) * FINE : Math.floor(lo / FINE) * FINE;
+    });
+    const put = placeAll(made ?? board, new Map([...to.spots].map(([id, p]) => [id, { ...p, x: x + p.x, y: y + p.y }])), { near: on !== null });
+    if (put.error) refused ??= put; else made = put.board;
+  }
+  if (refused && (made ?? board) === board) return refused;
+  return made || groups.size < 2 ? { board: made ?? board } : { error: "apart" };
+}
+
 // Lines nodes up. "row", "column": in one line, none on another, the first staying. "across", "down": equal
 // gaps, the outermost staying. "center-x", "center-y": their middles above each other, or side by side.
 // "inside": in the middle of the box that holds them, or for one box, what it holds in the middle of it.
