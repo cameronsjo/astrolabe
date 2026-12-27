@@ -131,14 +131,8 @@ export const remove = (board, id) => (board.nodes.some((n) => n.id === id)
   ? { ...board, nodes: board.nodes.filter((n) => n.id !== id), links: board.links.filter((l) => l.from !== id && l.to !== id) }
   : { ...board, links: board.links.filter((l) => l.id !== id) });
 
-// Moves nodes together by quarter cells, a box with everything in it. The same board when they can't go there.
-export const moveAll = (board, ids, qx, qy) => core.moveAll(board, ids, qx, qy).board ?? board;
-
-// Moves a node by whole cells.
-export const move = (board, id, dx, dy) => moveAll(board, [id], dx * FINE, dy * FINE);
-
-// Lines nodes up: see core-board.js for what `how` can be. The same board when they can't.
-export const arrange = (board, ids, how) => core.arrange(board, ids, how).board ?? board;
+// Why an edit was refused, when that can't be seen on the board.
+export const refusal = (made) => (made.error === "partial-overlap" ? "A box can't cut across another box, so nothing changed." : null);
 
 // A node of another kind, its wires and place kept. A name nobody typed is its kind's, so it goes along.
 export function setKind(board, id, part, extra = []) {
@@ -166,13 +160,19 @@ export function pasteParts(board, raw, at = null, random = Math.random) {
   return { error: "There is no room for them near there." };
 }
 
-// A node over w by h cells: 1 to 12 each way. A box shrunk onto a part it held moves beside it. The same board
-// when it would cut across another box.
-export function resize(board, id, w, h) {
+// A node over w by h cells, 1 to 12 each way: { board } or { error }. A box shrunk onto a part it held moves beside it.
+export function sized(board, id, w, h) {
   const n = board.nodes.find((node) => node.id === id), fit = (v) => Math.max(1, Math.min(LIMITS.span, Math.round(v)));
   const made = core.resize(board, id, fit(w), fit(h));
-  if (made.error !== "occupied-cell" || fit(w) * fit(h) > 1) return made.board ?? board;
-  return setNode(board, id, { w: 1, h: 1, ...freeCell(board, n.x, n.y) });
+  if (made.error !== "occupied-cell" || fit(w) * fit(h) > 1) return made;
+  return { board: setNode(board, id, { w: 1, h: 1, ...freeCell(board, n.x, n.y) }) };
+}
+export const resize = (board, id, w, h) => sized(board, id, w, h).board ?? board;
+
+// A part made into a box: 3 by 2 cells, or as much of that as the box it is in has room for.
+export function boxed(board, id) {
+  const tries = [[3, 2], [2, 2], [3, 1], [2, 1], [1, 2]].map(([w, h]) => sized(board, id, w, h));
+  return tries.find((made) => made.board) ?? tries[0];
 }
 
 // How many parts have no place on the grid, so aren't drawn.

@@ -13,6 +13,7 @@ const LIFT = 36, BEND = 16; // a wire that goes back runs this far over the part
 const LANE = 10; // and each further one over the same parts this much higher
 const FAN = 11, FAN_MOST = 28; // wires on one side of a part end this far apart, and this far from its middle at most
 export const STEP = { x: CELL.w / FINE, y: CELL.h / FINE }; // a quarter cell
+const TOUCH = 3; // two parts in one cell, one above the other, may overlap by this much at the edge
 const PULL = 0.75; // a part let go this near a whole cell, in quarters, lands on it
 
 // A node's place. Parts: { x, y } is the middle of the picture. Boxes: the frame. `shift`: { ids, dx, dy }
@@ -42,7 +43,7 @@ export function snap(node, dx, dy, whole = false) {
 // the straight line.
 function sides(a, b, between) {
   if (b.l > a.r && !between) return ["r", "l"];
-  if (Math.abs(a.x - b.x) < CELL.w / 2 && (b.t > a.b || a.t > b.b)) return b.t > a.b ? ["b", "t"] : ["t", "b"];
+  if (Math.abs(a.x - b.x) < CELL.w / 2 && (b.t > a.b - TOUCH || a.t > b.b - TOUCH)) return b.t > a.t ? ["b", "t"] : ["t", "b"];
   return ["t", "t"];
 }
 

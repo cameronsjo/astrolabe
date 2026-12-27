@@ -89,6 +89,9 @@ function spotOf(n) {
 // parts shifted far enough apart in one cell don't touch.
 const clashes = (a, b) => sameCells(a, b) && !(area(a) === 1 && (Math.abs(a.dy - b.dy) >= CARD_TALL || Math.abs(a.dx - b.dx) >= CARD_WIDE));
 
+// Two boxes that share cells without one being inside the other.
+const crosses = (a, b) => area(a) > 1 && area(b) > 1 && meet(a, b) && !covers(a, b) && !covers(b, a);
+
 // Which box each node sits in (the smallest that covers it), what each box holds in reading order, and the
 // boxes that cut across each other: { rects, parent, contains, crossing }, crossing a set of "id\nid".
 export function nesting(nodes) {
@@ -103,7 +106,7 @@ export function nesting(nodes) {
     if (!contains.has(box.id)) contains.set(box.id, []);
     contains.get(box.id).push(n.id);
   }
-  boxes.forEach((a, i) => { for (const b of boxes.slice(i + 1)) if (meet(a, b) && !covers(a, b) && !covers(b, a)) crossing.add([a.id, b.id].sort(byCodePoint).join("\n")); });
+  boxes.forEach((a, i) => { for (const b of boxes.slice(i + 1)) if (crosses(a, b)) crossing.add([a.id, b.id].sort(byCodePoint).join("\n")); });
   return { rects, parent, contains, crossing };
 }
 
@@ -127,17 +130,21 @@ export function freeCell(board, x, y) {
 
 // ---- moving ----
 
-// Whether the changed nodes can be where they are now: null, or why not. What was wrong before doesn't count.
+// Whether the changed nodes can be where they are now: null, or why not. Two that were in each other's way before
+// don't count, so a board that came that way can still be edited.
 function trouble(before, after, changed) {
+  const was = new Map(before.filter((n) => changed.has(n.id)).map((n) => [n.id, spotOf(n)])), old = (o) => was.get(o.id) ?? o;
   const spots = after.filter((n) => !changed.has(n.id)).flatMap((n) => spotOf(n) ?? []);
+  let cut = null;
   for (const n of after) {
     const spot = changed.has(n.id) && spotOf(n);
     if (!spot) continue;
-    if (spots.some((o) => clashes(o, spot))) return { error: "occupied-cell", x: spot.x, y: spot.y };
+    const mine = old(spot);
+    if (spots.some((o) => clashes(o, spot) && !clashes(old(o), mine))) return { error: "occupied-cell", x: spot.x, y: spot.y };
+    if (spots.some((o) => crosses(o, spot) && !crosses(old(o), mine))) cut = { error: "partial-overlap" };
     spots.push(spot);
   }
-  const was = nesting(before).crossing;
-  return [...nesting(after).crossing].some((pair) => !was.has(pair)) ? { error: "partial-overlap" } : null;
+  return cut;
 }
 
 // Puts nodes at places in quarter cells: `places` is id → { x, y, w?, h? }, w and h in cells for a box that also
