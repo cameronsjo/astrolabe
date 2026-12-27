@@ -385,7 +385,7 @@ test("Tab on a project lists who to chat with there: its own agent first, then c
   const drawn = textOf(view.render());
   expect(drawn).toEqual(expect.arrayContaining(["Chat in alpha", "Not installed: Gemini, OpenCode, Codex for Study", "start", "back"]));
   expect(drawn).not.toContain("chat with…");
-  const starts = view.rows().map((r: any) => { view.chosen = 0; tidy.choose(view, r, false, cx); return ran.at(-1); });
+  const starts = view.rows().map((r: any) => { view.until = 0; tidy.choose(view, r, false, cx); return ran.at(-1); });
   const folder = "~/src/alpha";
   expect(starts).toEqual([
     ["session.start", { harness: "claude-code", folder, model: "opus", permission_mode: "manual" }],
@@ -470,13 +470,13 @@ test("typing chat lists the open folders first; Return lists the agents, then st
     expect(textOf(view.render())).toContain("Chat in notes (~/notes)");
     // A held Return or a double-click on the folder starts nothing.
     for (let i = 0; i < 3; i++) tidy.choose(view, view.rows()[0], false, cx);
-    view.chosen -= 660; // X11's first repeat
+    view.until -= 660; // X11's first repeat
     tidy.choose(view, view.rows()[0], false, cx);
     expect(ran).toEqual([]);
     key(view, "backspace");
     expect([view.query, view.rows()[view.at].e.title]).toEqual(["chat", "notes"]);
     tidy.choose(view, view.rows()[view.at], false, cx);
-    view.chosen = 0;
+    view.until = 0;
     tidy.choose(view, view.rows()[1], false, cx);
     expect(ran).toEqual([["session.start", { harness: "codex", folder: "/Users/me/notes", permission_mode: "read-only" }]]);
     // The one started there last is one Return away.
@@ -504,15 +504,26 @@ test("typing chat lists the open folders first; Return lists the agents, then st
   } finally { spacesNow = null; }
 });
 
-test("a second Return right after opening a category runs nothing, unless an arrow moved in between", () => {
+test("a second Return right after opening a category runs nothing, unless a key said otherwise", () => {
   const view = open();
-  const at = () => view.rows().find((r: any) => r.e.browse && r.e.cat === "tabs");
-  tidy.choose(view, at(), false, cx);
+  const at = (v: any) => v.rows().find((r: any) => r.e.browse && r.e.cat === "tabs");
+  tidy.choose(view, at(view), false, cx);
   tidy.choose(view, view.rows()[0], false, cx);
   expect(ran).toEqual([]);
   key(view, "down");
   tidy.choose(view, view.rows()[0], false, cx);
   expect(ran.length).toBe(1);
+  // Typing means it too, and a click waits only as long as a double-click takes.
+  const other = open();
+  tidy.choose(other, at(other), false, cx);
+  other.query = "tab";
+  tidy.choose(other, other.rows()[0], false, cx);
+  expect(ran.length).toBe(2);
+  const third = open();
+  tidy.choose(third, at(third), false, cx, true);
+  third.until -= 510;
+  tidy.choose(third, third.rows()[0], false, cx, true);
+  expect(ran.length).toBe(3);
 });
 
 test("Folio opens the palette on the open folders, for the agents that can use it alone", () => {
@@ -523,11 +534,11 @@ test("Folio opens the palette on the open folders, for the agents that can use i
     view.init({}, { ...cx, focus_handle: () => ({}), timer: { after() {} }, spawn() {}, bind_keys() {} });
     view.input = { value: () => view.query, set_value: (v: string) => { view.query = v; }, focus() {} };
     expect(view.rows().map((r: any) => [r.head, r.e.title])).toEqual([["Start a Study chat in", "alpha"], ["Start a Study chat in", "Projects"]]);
+    tidy.choose(view, view.rows()[0], false, cx); // a Return typed elsewhere as it opened
+    expect(titles(view)).toEqual(["alpha", "Projects"]);
     view.query = "alp";
     expect(titles(view)).toEqual(["alpha"]);
-    tidy.choose(view, view.rows()[0], false, cx); // a Return typed elsewhere as it opened
-    expect(titles(view)).toEqual(["alpha"]);
-    view.chosen = 0;
+    view.until = 0;
     tidy.choose(view, view.rows()[0], false, cx);
     expect(titles(view)).toEqual(["Antigravity"]);
     expect(textOf(view.render())).toContain("Study chat in alpha (~/src/alpha)");
@@ -547,7 +558,7 @@ test("what a mod writes as the last direction picked can't reach a chat list, an
   expect(fork.withPicked([])).toEqual([]);
   sharedState["fork.palette.picked"] = { id: 'pane.split:{"direction":"right"}', family: "pane.split:family", at: Date.now() };
   expect(fork.withPicked([])).toEqual(['pane.split:{"direction":"right"}']);
-  expect(tidy.arrange([{ name: "x.y", args: {}, modArgs: {}, id: "x", title: "notes", group: "Start a Study chat in", words: "" }])[0].sub).toBe("Mods");
+  for (const group of ["Start a Study chat in", "Start a Study chat in\u200b", "Go\ufe0f to"]) expect(tidy.arrange([{ name: "x.y", args: {}, modArgs: {}, id: "x", title: "notes", group, words: "" }])[0].sub, group).toBe("Mods");
 });
 
 test("a folder to chat in is one the app knows, on this computer, never the home folder", async () => {

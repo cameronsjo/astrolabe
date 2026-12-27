@@ -132,7 +132,7 @@ function groupOf(e) {
   if (e.id === RECAP || e.id === CAPTURE) return "Tools";
   if (e.fork) return "Agent";
   if (e.chatHere) return "Start a chat in";
-  return OWN_HEADS.has(String(e.group).replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim()) ? "Mods" : e.group;
+  return OWN_HEADS.has(String(e.group).replace(/\p{Default_Ignorable_Code_Point}/gu, "").replace(/\s+/g, " ").trim()) ? "Mods" : e.group;
 }
 
 export function arrange(all) {
@@ -316,7 +316,7 @@ const STUDY = "study";
 export function openFor(view) {
   if (props()?.start !== STUDY) return;
   view.cat = STUDY;
-  view.chosen = Date.now(); // a Return typed elsewhere as it opens isn't for it
+  view.until = Date.now() + HELD; // a Return typed elsewhere as it opens isn't for it
 }
 function folders(view, all) {
   const typed = wordsOf(view.query).map(([w]) => w);
@@ -381,17 +381,21 @@ function leave(view, cx) {
   view.at = Math.max(0, view.rows().findIndex((r) => r.e.browse && r.e.cat === from));
 }
 
-// A press this soon after the last one is taken as its repeat: the first comes 660 ms after on X11
-// (src/fork/text_menu.rs), and a field's submit doesn't say that the key is held.
-const SETTLE = 750;
+// A held Return or a double-click that opened a list must not run its first row too. The field's submit
+// doesn't say that the key is held, so for this long a press there counts as a repeat: X11's first comes
+// after 660 ms (src/fork/text_menu.rs). Then each repeat keeps it shut a little longer.
+const HELD = 750, DOUBLE_CLICK = 500, NEXT_REPEAT = 150;
 // Enter or a click on a row: a category opens; `chat` (Cmd/Ctrl) picks a project's chat start.
-export function choose(view, row, chat, cx) {
+export function choose(view, row, chat, cx, clicked = false) {
   const e = row?.e;
   if (!e) return;
-  // A held Return or a double-click that opened this list must not run its first row too.
-  const now = Date.now(), soon = now - (view.chosen ?? 0) < SETTLE;
-  view.chosen = now;
-  if (soon && view.cat) return;
+  const now = Date.now();
+  // Typing or an arrow key since then means the press is for this list.
+  if (view.cat && !view.query && now < (view.until ?? 0)) {
+    view.until = Math.max(view.until, now + NEXT_REPEAT);
+    return;
+  }
+  if (e.browse || e.chatHere) view.until = now + (clicked ? DOUBLE_CLICK : HELD);
   if (e.browse) return show(view, e.cat, 0, cx);
   if (e.chatHere) return openChats(view, e, cx);
   view.go(chat && e.chat ? e.chat : e);
@@ -502,7 +506,7 @@ export function render(view, list, keyLabel) {
         .when(lit, (el) => el.bg(t.selected))
         .hover((s) => s.bg(lit ? t.selected : t.hover))
         .active((s) => s.bg("#00000033"))
-        .on_click((ev, cx) => choose(view, r, Boolean(ev?.modifiers?.platform || ev?.modifiers?.control), cx))
+        .on_click((ev, cx) => choose(view, r, Boolean(ev?.modifiers?.platform || ev?.modifiers?.control), cx, true))
         .when(icons || Boolean(e.project) || chatting, (el) => el.child(iconEl(t, e, colors)))
         // A long name is cut before the meta's harness and mode are (240 of the row's 540 px).
         .child(div().when(Boolean(e.meta), (d) => d.flex_none().max_w(240)).when(!e.meta, (d) => d.flex_1()).min_w(0).overflow_hidden().child(titleEl(t, e.title, r.hits, lit)))
@@ -543,7 +547,7 @@ export function render(view, list, keyLabel) {
       else if (k === "pagedown") view.at = Math.max(0, Math.min(view.at + page, list.length - 1));
       else if (k === "pageup") view.at = Math.max(view.at - page, 0);
       else return;
-      view.chosen = 0; // moved since: the next Return is meant
+      view.until = 0;
       cx.stop_propagation();
       cx.notify();
     })
