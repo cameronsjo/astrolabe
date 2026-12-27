@@ -602,7 +602,7 @@ export default class Decisions extends View {
         return h_flex().id(`${d.id}:tab:${o.id}`).flex_1().min_w(0).px(8).py(8).gap(8).items_center().rounded(RADIUS.card).border_1()
           .border_color(i === at ? t.foreground : t.border).bg(on ? t.selected : t.raised).cursor_pointer()
           .hover(lift(t)).active(sink).on_click((_e, cx) => { this.tab.set(d.id, i); cx.notify(); })
-          .child(this.picked(t, on))
+          .when(on, (el) => el.child(this.picked(t, true))) // a tab only shows its answer: an empty circle would say it picks
           .child(div().flex_1().min_w(0).truncate().font_medium().child(o.label))
           // Narrow, the tab keeps its label and letter; the word count shows only when there's room.
           .child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(`${o.recommended ? "Recommended · " : ""}${this.wide ? `${stat(i, true)} · ` : ""}${letter(i)}`));
