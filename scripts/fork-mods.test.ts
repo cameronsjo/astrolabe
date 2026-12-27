@@ -2419,10 +2419,48 @@ test("browser bar: the opened field holds the whole address, to edit or copy", a
   h.bar.open(h.cx);
   expect(h.bar.input.value()).toBe("half typed");
   h.fire("blur");
+  // A page change while the box opens doesn't put the host over the address.
+  h.draw();
+  h.byId["pb-addr-p1"].handlers.on_mouse_down({}, h.cx);
+  h.page.url = "https://moved.test";
+  h.draw();
+  expect(h.bar.input.value()).toBe(whole);
+  h.fire("focus");
+  // Held and left: Esc on it still has the whole address to go back to.
+  h.bar.input.set_value("madeupKey0000000000000000Q");
+  h.fire("submit");
+  h.fire("blur");
+  h.draw();
+  h.fire("focus");
+  h.byId["pb-url-p1"].handlers.on_key_down({ key: "escape" }, h.cx);
+  expect(h.bar.input.value()).toBe(whole);
+  h.fire("blur");
+  h.draw();
+  expect([h.bar.whole, h.bar.input.value()]).toEqual([null, "https://moved.test"]);
+  h.page.url = "https://example.test";
+  h.draw();
   // With no whole address to be had, the host as before.
   h.page.whole = null;
   click();
   expect(h.bar.input.value()).toBe("https://example.test");
+});
+
+// The next page must never start with the last one's address in its box: Enter would open it.
+test("browser bar: another page's box starts empty, whether the last one was open or not", async () => {
+  for (const state of ["closed", "opening", "editing", "blurred"]) {
+    const h = await barHarness();
+    h.page.whole = "https://example.test/reset?token=T";
+    h.draw(false, { focused: true });
+    if (state !== "closed") h.byId["pb-addr-p1"].handlers.on_mouse_down({}, h.cx);
+    if (state === "editing" || state === "blurred") h.fire("focus");
+    if (state === "blurred") h.fire("blur");
+    Object.assign(h.page, { browser: "b2", url: "about:blank", whole: null });
+    h.draw(false, { browser: "b2", focused: true });
+    expect([state, h.bar.whole, h.bar.input.value()]).toEqual([state, null, ""]);
+    if (state !== "editing") h.fire("focus");
+    h.fire("submit");
+    expect(h.navigates()).toEqual([]);
+  }
 });
 
 // CAM-2531: while the field is edited the address slot stays in the bar at zero width, so the

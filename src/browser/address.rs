@@ -21,7 +21,7 @@ thread_local! {
     static SHOWN: RefCell<BTreeSet<String>> = RefCell::default();
     /// Browsers whose address was painted while [`FOR_SHOT`] was set.
     static FOR_SHOT_PAINTED: RefCell<BTreeSet<String>> = RefCell::default();
-    /// The address each browser's header last drew ([`address_text`]).
+    /// The url each browser's header last drew, if a box can hold it.
     static IN_HEADER: RefCell<BTreeMap<String, String>> = RefCell::default();
     /// Browsers whose address box may hold the whole address: the bar was given
     /// it and the painted address isn't back yet.
@@ -37,8 +37,10 @@ const BOX_MAX: usize = 16 * 1024;
 /// `browser`'s header draws `url` this frame: what [`for_bar`] answers with.
 pub fn in_header(browser: &str, url: &str) {
     IN_HEADER.with_borrow_mut(|m| {
-        if m.get(browser).is_none_or(|had| *had != address_text(url)) {
-            m.insert(browser.to_owned(), address_text(url));
+        if url.len() > BOX_MAX {
+            m.remove(browser);
+        } else if m.get(browser).is_none_or(|had| had != url) {
+            m.insert(browser.to_owned(), url.to_owned());
         }
     });
 }
@@ -51,13 +53,16 @@ pub fn forget(browser: &str) {
 
 /// `herdr`'s `browserAddress(browser)`: the whole address, as the header paints
 /// it, for the bar's mod to put in the box the person opened. None for any other
-/// mod, a browser no header shows, or an address too long for a box; the bar
-/// then falls back to the host `browsers()` gives.
+/// mod, a browser no header shows, an address too long for a box, or one that is
+/// painted with escapes (Enter would open the escaped spelling); the bar then falls back to the host `browsers()` gives.
 pub fn for_bar(caller: &str, browser: &str) -> Option<String> {
     if caller != BAR_MOD {
         return None;
     }
-    let text = IN_HEADER.with_borrow(|m| m.get(browser).filter(|t| t.len() <= BOX_MAX).cloned())?;
+    let text = IN_HEADER.with_borrow(|m| m.get(browser).map(|url| without_userinfo(url)))?;
+    if super::log_escaped(&text) != text {
+        return None;
+    }
     IN_BOX.with_borrow_mut(|b| b.insert(browser.to_owned()));
     Some(text)
 }
@@ -67,10 +72,12 @@ pub fn box_closed(browser: &str) {
     IN_BOX.with_borrow_mut(|b| b.remove(browser));
 }
 
-/// Whether a shot being taken must cover `browser`'s header: its box may show
-/// the whole address, which a shot never does.
-pub fn cover_box(browser: &str) -> bool {
-    FOR_SHOT.get() && IN_BOX.with_borrow(|b| b.contains(browser))
+/// Whether a shot being taken must cover a header that has a box in place of its
+/// painted address: some box may show a whole address, which a shot never does.
+/// Not by browser: for a moment after a page switch the box still holds the last
+/// page's.
+pub fn cover_box() -> bool {
+    FOR_SHOT.get() && IN_BOX.with_borrow(|b| !b.is_empty())
 }
 
 /// What a page's address looks like in the header: the whole url, with
@@ -347,6 +354,8 @@ mod tests {
         assert_eq!(for_bar("sheet-pane", "b1").as_deref(), Some("https://site.test/next"));
         in_header("b1", &format!("data:text/html,{}", "x".repeat(BOX_MAX)));
         assert_eq!(for_bar("sheet-pane", "b1"), None, "too long for a box");
+        in_header("b1", "https://site.test/\u{202e}x");
+        assert_eq!(for_bar("sheet-pane", "b1"), None, "painted with escapes");
         forget("b1");
         assert_eq!(for_bar("sheet-pane", "b1"), None);
     }
@@ -356,11 +365,11 @@ mod tests {
         reset();
         in_header("b1", "https://site.test/x?token=1");
         for_bar("sheet-pane", "b1");
-        assert!(!cover_box("b1"), "the person sees their own box");
+        assert!(!cover_box(), "the person sees their own box");
         let flag = ForShot::set();
-        assert!(cover_box("b1") && !cover_box("b2"));
+        assert!(cover_box());
         box_closed("b1");
-        assert!(!cover_box("b1"), "the painted address is back, as its host");
+        assert!(!cover_box(), "the painted address is back, as its host");
         drop(flag);
     }
 

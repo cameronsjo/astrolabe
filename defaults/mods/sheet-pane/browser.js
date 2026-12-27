@@ -96,6 +96,8 @@ export function decide(text, shown) {
   const s = text.trim();
   if (!s || s === shown) return { leave: true };
   const search = "https://duckduckgo.com/?q=" + encodeURIComponent(s);
+  // A space typed into an address's path or query is part of it, never a search.
+  if (/^https?:\/\/[^\s/?#]+[/?#]/i.test(s)) return { open: s.replace(/\s/g, encodeURIComponent) };
   const words = () => (plainWords(s) ? { search } : { held: search });
   if (/\s/.test(s)) return words();
   if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(s)) return /^(https?:\/\/|about:blank$)/i.test(s) ? { open: s } : { held: search };
@@ -156,7 +158,7 @@ export default class BrowserBar {
       this.input.set_selected_range({ start: 0, end: this.input.value().length });
       cx.notify();
     });
-    this.input.on("blur", (_e, cx) => { this.editing = false; this.opening = false; this.shown = this.whole = null; cx.notify(); });
+    this.input.on("blur", (_e, cx) => { this.editing = false; this.opening = false; this.shown = null; if (!this.held) this.whole = null; cx.notify(); });
     this.input.on("submit", (_e, cx) => { this.go(); cx.notify(); });
     // The person's typing ends a hold; a value set back to the held text doesn't.
     this.input.on("change", (_e, cx) => {
@@ -204,7 +206,7 @@ export default class BrowserBar {
 
   // The keyboard goes back to the page; the field shows the page's address again.
   leave() {
-    this.shown = null;
+    this.shown = this.whole = null;
     run("pane.focus", { pane: this.pane });
   }
 
@@ -234,10 +236,10 @@ export default class BrowserBar {
   // The field follows the page while nobody edits it (set after render: state can't change during it).
   // A held query keeps the field until the page moves off the address it was held on.
   follow(url, cx) {
-    if (this.held && !stillHeld(this.held, url)) this.held = null;
-    if (this.held || this.editing || this.opening || this.shown === url) return;
+    if (this.held && !stillHeld(this.held, url)) { this.held = null; if (!this.editing) this.whole = null; }
+    if (this.held || this.editing || this.whole || this.shown === url) return;
     this.shown = url;
-    cx.timer.after(0, () => { if (!this.editing && !this.opening && this.shown === url) this.input.set_value(url); });
+    cx.timer.after(0, () => { if (!this.editing && !this.whole && this.shown === url) this.input.set_value(url); });
   }
 
   button(t, id, icon, command, on, args = {}) {
@@ -454,7 +456,7 @@ export default class BrowserBar {
       // (a missing one would leave it painting the last spot over the field).
       .child(div().id(`pb-addr-${pane}`).h(rows ? 26 : 22).relative()
         .when(field, (el) => el.w(0).min_w(0).flex_none())
-        // In the field's place: its floor, and a click that opens the field (the host, CAM-2398).
+        // In the field's place: its floor, and a click that opens the field.
         .when(!field, (el) => el.flex_1().min_w(ADDRESS_MIN).mx(4).cursor_text()
           .when(rows, (s) => s.rounded(6).bg(t.chrome ?? t.raised))
           .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.open(cx, !p.focused); }))

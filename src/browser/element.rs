@@ -11,7 +11,8 @@
 //! `browser-prototype` mod (`defaults/mods/browser-prototype/`) draws; and
 //! `address`, the spot in a browser pane's header bar where the window paints
 //! that page's whole address (CAM-2531, `AppWindow::fork_header_address`), so
-//! no mod ever holds the address text. The app still owns everything else about the page: whether it opens
+//! no mod holds the address text but the bar's own, while its box is open
+//! (`address::for_bar`). The app still owns everything else about the page: whether it opens
 //! (`registry`), which block owns it, who has the keyboard (`keyboard_page`),
 //! and agent access.
 //!

@@ -1701,9 +1701,10 @@ impl AppWindow {
                         if let Some(spot) = crate::browser::element::spot(crate::browser::element::Kind::Address, &browser, header) {
                             crate::browser::address::box_closed(&browser);
                             paint_address(&browser, &url, spot, window, cx);
-                        } else if crate::browser::address::cover_box(&browser) {
+                        } else if crate::browser::address::cover_box() {
                             // A shot goes to any control client: the open box, which holds the whole address, is not in it.
-                            window.paint_quad(gpui::fill(header, c("background")));
+                            // Opaque, whatever the theme's background is: the box is drawn below.
+                            window.paint_quad(gpui::fill(header, Hsla { a: 1.0, ..c("background") }));
                         }
                     })
                     .absolute()
@@ -2509,6 +2510,19 @@ mod window_tests {
         for unlabelled in [".aria_value(", ".aria_description(", ".accessibility_id(", ".aria_placeholder("] {
             assert!(!body.contains(unlabelled), "{unlabelled} would publish more than the host");
         }
+    }
+
+    /// A shot covers an open address box, with nothing showing through.
+    #[test]
+    fn a_shot_covers_the_open_box_with_an_opaque_header() {
+        let source = include_str!("fork_browser.rs").replace("\r\n", "\n");
+        let start = source.find("fn fork_header_address(").unwrap();
+        let body = &source[start..start + source[start..].find("\n    }\n").unwrap()];
+        let at = |s: &str| body.find(s).unwrap_or_else(|| panic!("{s}"));
+        let (spot, closed, painted) = (at("if let Some(spot)"), at("address::box_closed(&browser)"), at("paint_address("));
+        let (covers, quad) = (at("} else if crate::browser::address::cover_box()"), at("fill(header, Hsla { a: 1.0,"));
+        assert!(spot < closed && closed < painted && painted < covers && covers < quad);
+        assert!(at(".child(\n") < spot, "drawn by the header's own element, after the bar");
     }
 
     /// `Browsers::page_url` hands out a page's whole url, so its callers are
