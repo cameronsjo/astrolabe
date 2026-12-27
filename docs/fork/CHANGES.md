@@ -1561,6 +1561,16 @@ Added 2026-12-27. ⌘F searches the text of the focused Doc, Files, Diff or Chat
 - A `TextView` gets `find_words(words)` and `on_find(handler)` (`crates/herdr-shell/src/fork_text_scroll.rs`, vendor patch B34): the places of the words in what is drawn, as offsets of its Markdown, at most 1,000. An `EditorState` gets `find(words, step)` (`crates/herdr-shell/src/fork_editor_find.rs`), on gpui-base's own editor search; it folds case for plain letters only, so "ü" doesn't find "Ü" in a code file.
 - Seams: `src/window.rs` (the module, the key, one line of `terminal.search`), `src/window/fork_stop.rs`, `crates/herdr-shell/src/{lib,materialize,typings}.rs` (`materialize` also counts a view's highlights in one walk, so many places in a long doc stay cheap to draw), `crates/herdr-shell/src/engine/quickjs/{mod,entity_api}.rs`, `defaults/mods/files/main.js` (its open file is drawn through `filerows.js`), `api/gpui-kit.d.ts` (generated).
 
+## Typing filters a list (`FORK(filter)`)
+
+Added 2026-12-27. A letter typed on the Files, Diff or Queue pane filters its list. The rules are in `docs/fork/interactions.md` (Filter).
+
+- `src/window/fork_filter.rs` sends the letter to the focused pane as `filter-<code point>:<ms>` when its mod ships `filter.js` and no text box has the keyboard; `fork_find.rs` sends ⌘F there too. Letters that arrive before the box has the keyboard are added to it, so none is lost.
+- `defaults/mods/*/filter.js`, byte-equal copies of `files`', draws the box, marks the words and hands ↑, ↓ and Return to `rowkeys.js`.
+- Files looks through `git ls-files` (`files/everyfile.js`): tracked and untracked, without what git ignores, at most 50,000 files, 500 drawn. Outside a repo it looks through the folders the tree has read: walking a home folder is slow and makes a Mac ask for permission. Only under a theme with the look's colors, as the tree's row keys are.
+- Diff filters its files by path and Queue its tasks by number and title. In Files and Diff with a file open, ⌘F stays Find's.
+- Seams: `src/window.rs` (the module and the key), `src/window/fork_stop.rs`.
+
 ## Closing says less, Undo stays longer (`FORK(blank-shell)`, `FORK(undo-line)`)
 
 - **A shell nobody used closes with no notice (`FORK(blank-shell)`).** Since a closed tab is held with an Undo toast (`FORK(held-close)`), ⌘W on an empty tab said "keeps running for 10 min" about nothing: `park-pane` closed the pane, and a tab's only pane closes the tab. Now `park-pane` and a tab's ✕ (`astrolabe-tabs`) both ask `blank.js` whether the shell's screen shows one bare prompt and it has no child, and if so pass `tab.close` the new `quiet: true`: the tab is held as before, with no toast. It is still held because a shell cleared with `clear` looks the same. A space's last tab still gets the app's own question. `blank.js` is `park-pane`'s old check moved to its own file, a byte copy in each mod.

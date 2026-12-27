@@ -148,13 +148,25 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
 - Typing goes to the first place on screen or below. Return goes to the next, ⇧Return to the one before, round the
   ends. Escape closes it and the keyboard goes back to the pane. ⌘F again picks the words, to type others.
 - What is found is what is drawn: a link's address or a heading's `#` is not. Case never matters.
-- In a pane that shows one file of many, such as Files and Diff, it searches the open one.
+- In a pane that shows one file of many, such as Files and Diff, it searches the open one. Typing filters the list.
 - In a Chat it searches your messages and the agent's, not its steps. The app draws that bar itself
   (`astrolabe_session/view/find.rs`): keep the two alike. With nothing on screen or below, it goes to the nearest above.
-- A pane whose mod has no `find.js` doesn't take ⌘F.
+- A pane whose mod has neither `find.js` nor `filter.js` doesn't take ⌘F.
+
+## Filter
+
+- Typing on a pane's list filters it, with nothing to press first; so does ⌘F where there is no open text to find
+  words in. The box is `filter.js`'s (canonical in `files`, a byte-for-byte copy in each other mod that uses it):
+  don't draw another. Having the file is what makes a pane take letters, so a list with one-letter keys of its own can't use it.
+- The box stands over the rows and says how many are left ("3 of 12"). The words are marked in each row. Case never matters.
+- New words pick the first row. ↑, ↓ and Return go on working the rows from the box. Opening one keeps the filter.
+- Escape or ✕ brings every row back, and the keyboard goes to the pane. Another folder turns it off. It is never saved.
+- It hides rows only. Counts and buttons that are about all of them (Diff's Merge, Queue's Start next) don't change.
+- Files looks in every folder, opened or not, for names git doesn't ignore; a match in the name goes before one in its folder.
 
 ## The keyboard
 
+- In a pane with a filter, a letter starts it (Filter, above).
 - In a pane with rows, ↑ and ↓ move an outline over them, Return opens one, ⌘C copies it and ⌃Return opens its
   menu. They work once the pane is focused, with nothing to click first. A text box keeps every key while it is
   typed in, and Return is the button's while Tab's ring is on one.

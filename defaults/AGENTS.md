@@ -1250,6 +1250,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 - `"text_menu": [{ "label": "Add a comment", "command": "comment" }]` in `mod.json` adds up to four items to the right-click menu over the mod's selectable text; the pane pressed gets the command from `nextCommand()`. <!-- FORK(text-menu) -->
 - A right press that nothing in a pane takes opens the pane's menu (Split, Zoom, Close). A mod with its own use for it calls `cx.stop_propagation()`, opens its menu within 30 ms, or sets `"pane_menu": false` in `mod.json`. <!-- FORK(text-menu) -->
 - Find (Cmd-F, Ctrl-F off a Mac) reaches the focused pane as `find:<ms>` from `nextCommand()` when its mod folder has a `find.js`; copy the one in `astrolabe-doc`, which draws the bar. `TextView`: `.find_words(words)` and `.on_find((found, cx) => …)`; `EditorState`: `find(words, step?)`. <!-- FORK(find) -->
+- A letter typed on the focused pane, in no text box, reaches it as `filter-<code point>:<ms>` from `nextCommand()` when its mod folder has a `filter.js`, and so does Cmd-F; copy the one in `files`, which draws the box over the rows of `rowkeys.js`. <!-- FORK(filter) -->
 - `"palette"` in `mod.json` adds entries each time the command palette opens.
   For example, `"palette": [{ "title": "TUI sessions", "command": "mod.open", "args": { "name": "tui-sessions" }, "words": "agents" }]`.
   Use an app command with its required arguments in `args`, or this mod's own

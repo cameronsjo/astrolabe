@@ -2,8 +2,9 @@
 
 import { ScrollHandle } from "gpui-base";
 import { agents, run } from "herdr";
+import { Filter } from "./filter.js";
 import { LINE, copy, item, open, rows } from "./rowkeys.js";
-import { HARNESS_LABEL, agentFor } from "./queue.js";
+import { HARNESS_LABEL, agentFor, ordered } from "./queue.js";
 
 // A task's items. Return opens the issue, or what stands for it; it never starts an agent.
 export function taskItems(view, id) {
@@ -34,5 +35,14 @@ export function queueKeys(view, cx) {
   view.scroll = ScrollHandle.new();
   view.places = new Map(); // task id -> its place in the scroll
   view.list = rows(cx, (id) => taskItems(view, id), { moved: (id) => view.scroll.scroll_to_item(view.places.get(id) ?? 0) });
-  return (text, cx) => view.list.hear(text, cx);
+  view.filter = new Filter({ list: view.list, can: () => view.tasks !== null, back: () => view.list.handle.focus() }); // FORK(filter)
+  return (text, cx) => view.filter.hear(text, cx) || view.list.hear(text, cx);
+}
+
+// FORK(filter): the tasks to draw, in order, and the filter's box over them.
+export function taskRows(view, t) {
+  const { filter, tasks, only } = view, all = ordered(tasks, only);
+  const shown = filter.words ? all.filter((task) => filter.has(`${task.id} ${task.title}`)) : all;
+  filter.settle(shown.map((task) => task.id));
+  return { shown, bar: filter.shown ? [filter.bar(t, shown.length, all.length)] : [] };
 }

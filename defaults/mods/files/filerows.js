@@ -3,6 +3,8 @@
 import { ScrollHandle, TextView } from "gpui-base";
 import { exec, focused, notify, panes, run, shared, window } from "herdr";
 import { Find } from "./find.js";
+import { Filter } from "./filter.js";
+import { look } from "./everyfile.js";
 import { LINE, copy, item, open, rows } from "./rowkeys.js";
 
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
@@ -52,7 +54,9 @@ export function fileKeys(view, cx, ways) {
   // FORK(find): in the open file. A code file gets the keyboard back from the bar; drawn markdown can only hand it to the box around it.
   view.handle = cx.focus_handle();
   view.find = new Find({ can: () => Boolean(view.file) && (view.markdown != null || Boolean(view.code)), code: () => view.code, back: () => view.handle.focus() });
-  return (text, cx) => view.find.hear(text, cx) || view.list.hear(text, cx);
+  // FORK(filter): over the tree. With a file open ⌘F finds words in it, so there it is typing alone that filters.
+  view.filter = new Filter({ list: view.list, can: () => view.treeDrawn, finds: () => !view.file, back: () => view.list.handle.focus(), typed: (cx) => look(view, cx) });
+  return (text, cx) => view.filter.hear(text, cx) || view.find.hear(text, cx) || view.list.hear(text, cx);
 }
 
 // FORK(find): the open file, under any theme: `el` holds what is drawn, and Find's bar lies over it.

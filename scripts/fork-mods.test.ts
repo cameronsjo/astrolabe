@@ -7726,7 +7726,7 @@ test("astrolabe-queue: the pane reaches the app only through its allowed imports
   expect(look).not.toMatch(/\bimport\(|\b(run|exec|shared|fetch)\(/);
   // A row's menu and keys open a page beside; starting an agent goes through the pane's own hand().
   const rows = code(await read("queuerows.js"));
-  expect([...rows.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]).sort()).toEqual(["./queue.js", "./rowkeys.js", "gpui-base", "herdr"]);
+  expect([...rows.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]).sort()).toEqual(["./filter.js", "./queue.js", "./rowkeys.js", "gpui-base", "herdr"]);
   expect([...rows.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1])).toEqual(["browser.open"]);
   expect(rows).not.toMatch(/\bimport\(|\b(exec|fetch)\(/);
   const herdr = main.match(/import\s*\{([^}]*)\}\s*from\s*"herdr"/)![1].split(",").map((s) => s.trim()).filter(Boolean).sort();

@@ -17,6 +17,7 @@ mod fork_mods; // FORK(background-mods): fork mods with no block of their own
 mod fork_notify; // FORK(app-notify): system notifications posted from the CLI
 mod fork_pane_title; // FORK(mod-pane-title): manifest title fallback & per-copy setPaneTitle
 pub(crate) mod fork_session; // FORK(astrolabe-session): flipping a pane between terminal and native session view
+mod fork_filter; // FORK(filter): typing filters a pane's list
 mod fork_find; // FORK(find): ⌘F in a pane that shows text
 mod fork_home; // FORK(astrolabe-home): ⌘W closes Home, not the tab behind it
 mod fork_rows; // FORK(text-menu): the rows of a pane: their menu and keys
@@ -868,6 +869,7 @@ impl AppWindow {
         w.fork_tab_keys(window, cx); // FORK(astrolabe-actions)
         w.fork_row_keys(window, cx); // FORK(text-menu)
         w.fork_find_key(window, cx); // FORK(find)
+        w.fork_filter_keys(window, cx); // FORK(filter)
         crate::fork::atmosphere::observe_window(window, cx); // FORK(atmosphere)
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while let Ok(req) = requests.recv().await {

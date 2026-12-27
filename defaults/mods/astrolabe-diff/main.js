@@ -745,28 +745,29 @@ export default class Diff extends View {
       const width = (this.width ?? 720) / (settings().zoom || 1);
       const beside = reaches(width, BESIDE_W, this.beside);
       if (this.width) this.beside = beside; // a guess before the first layout is no answer to hold to
-      return v_flex().id("astrolabe-diff").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).track_focus(this.handle)
+      return this.filter.area(v_flex().id("astrolabe-diff")).size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).track_focus(this.handle)
         .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
         .child(diffLook(t, {
           rows,
           commits: (this.commits ?? []).map((c) => ({ sha: c.sha, parents: c.parents, subject: visible(c.subject) })), capped: (this.commits?.length ?? 0) >= MAX_COMMITS, lastLook: this.lastLookKnown === false ? null : this.lastLook, picked: this.mode === "commits" ? this.commitIndex : null,
           width, beside, hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0], onCommit: (i, cx) => this.pickCommit(i, cx),
-          files: this.files, totals: `+${add} -${del}`, path: this.open, onFile: (path, cx) => this.pick(path, cx), fileRow: (path, el) => fileRow(this, t, path, el), mono: settings().font_family ?? "JetBrains Mono", show: visible, minCode: DIFF_MIN,
+          filter: this.filter, shown: this.shownFiles, scroll: this.fileScroll, files: this.files, totals: `+${add} -${del}`, path: this.open, onFile: (path, cx) => this.pick(path, cx), fileRow: (path, el) => fileRow(this, t, path, el), mono: settings().font_family ?? "JetBrains Mono", show: visible, minCode: DIFF_MIN,
           code, notes: noteList, bar,
         }));
     }
-    return v_flex().id("astrolabe-diff").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
+    return this.filter.area(v_flex().id("astrolabe-diff")).size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
       .track_focus(this.handle)
       .children(rows)
       .child(h_flex().flex_1().min_h(0)
         .child(v_flex().id("diff-nav").w(NAV_W).min_w(NAV_MIN).flex_shrink(1).h_full().p(12).gap(4).border_r(1).border_color(t.border).text_size(TEXT.meta)
+          .children(this.filter.shown ? [this.filter.bar(t, this.shownFiles.length, this.files.length)] : [])
           .child(div().mb(4).text_color(t.muted).child(`${this.files.length} ${this.files.length === 1 ? "file" : "files"} · +${add} -${del}`))
           .child(div().flex_1().min_h(0).relative()
-            .child(v_flex().id("diff-files").absolute().inset_0().overflow_y_scroll().gap(2).children(this.files.map((f) =>
+            .child(v_flex().id("diff-files").absolute().inset_0().overflow_y_scroll().track_scroll(this.fileScroll).gap(2).children(this.filter.words && !this.shownFiles.length ? [this.filter.none(t, "name")] : []).children(this.shownFiles.map((f) =>
               fileRow(this, t, f.path, h_flex().id(`file-${f.path}`)).px(8).py(4).gap(8).rounded(RADIUS.control).border_1().border_color("#00000000").cursor_pointer().font_family(settings().font_family ?? "JetBrains Mono")
                 .when(this.open === f.path, (e) => e.bg(t.selected).border_color(faintAccent(t)).font_medium()).hover(lift(t)).active(sink)
                 .on_click((_e, cx) => this.pick(f.path, cx)).tooltip(visible(f.path))
-                .child(div().flex_1().min_w(0).truncate().child(visible(f.path)))
+                .child(div().flex_1().min_w(0).child(this.filter.text(t, visible(f.path))))
                 .child(div().flex_none().text_color(t.muted).child(f.binary ? "bin" : `+${f.add} -${f.del}`)))))
             .child(Scrollbar.vertical("diff-files").absolute().inset_0()))
           .when(this.mode === "commits" && (this.commits?.length ?? 0) > 0, (e) => e.child(h_flex().mt(4).gap(8).items_center()

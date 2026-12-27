@@ -442,6 +442,8 @@ sleep 1
 step diff-note - key Return
 setup pane.close
 step files-pane pane.split "$(pane_mod files)"
+"$sandbox" type "re" >/dev/null 2>&1 || true                                     # filters the tree
+step files-filter - key Down
 setup pane.close
 step queue-pane pane.split "$(pane_mod astrolabe-queue)"                        # 10
 setup pane.close

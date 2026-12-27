@@ -4,8 +4,9 @@
 import { div } from "gpui-kit";
 import { ScrollHandle, VirtualListScrollHandle } from "gpui-base";
 import { run } from "herdr";
-import { githubUrl } from "./review.js";
+import { githubUrl, visible } from "./review.js";
 import { Find, WIDE } from "./find.js";
+import { Filter } from "./filter.js";
 import { LINE, copy, item, open, rows } from "./rowkeys.js";
 
 const FILE = "file:";
@@ -49,9 +50,12 @@ export const fileRow = (view, t, path, el) => view.list.row(t, FILE + path, el, 
 export function diffKeys(view, cx) {
   view.lineScroll = VirtualListScrollHandle.new();
   view.list = rows(cx, (id) => (id === PR ? prItems(view) : id.startsWith(FILE) ? fileItems(view, id.slice(FILE.length)) : lineItems(view, id)),
-    { moved: (id) => view.lineScroll.scroll_to_item(Number(id.split(":")[1]), "center") });
+    { moved: (id, place) => (id.startsWith(FILE) ? view.fileScroll.scroll_to_item(place) : view.lineScroll.scroll_to_item(Number(id.split(":")[1]), "center")) });
+  // FORK(filter): over the files. ⌘F finds words in the open one, so here it is typing alone that filters.
+  view.fileScroll = ScrollHandle.new();
+  view.filter = new Filter({ list: view.list, can: () => view.files.length > 0, finds: () => false, back: () => view.handle.focus() });
   view.find = findLines(view);
-  return (text, cx) => view.find.hear(text, cx) || view.list.hear(text, cx);
+  return (text, cx) => view.filter.hear(text, cx) || view.find.hear(text, cx) || view.list.hear(text, cx);
 }
 
 // FORK(find): in the open file's lines, as they are drawn.
@@ -86,8 +90,18 @@ export function sideways(view, el, wide, left) {
     .when(Boolean(at), (e) => e.child(div().absolute().top(0).left(Math.max(0, left(at) - 60)).w(440).h(1)));
 }
 
-// In every render, first: the lines the keys go over are the ones a note can be on.
+// In every render, first: the lines the keys go over are the ones a note can be on, or, while the files are filtered, those files.
 export function startRows(view) {
+  const { filter } = view, place = `${view.on ?? ""} ${view.root ?? ""}`;
+  filter.keep(place);
+  view.shownFiles = filter.words ? view.files.filter((f) => filter.has(visible(f.path))) : view.files;
+  if (filter.words) {
+    const ids = view.shownFiles.map((f) => FILE + f.path);
+    view.list.start(`${place} files`);
+    filter.settle(ids);
+    view.list.hold(ids);
+    return;
+  }
   view.list.start(`${view.on ?? ""} ${view.root ?? ""} ${view.rowsGen ?? 0}`);
   if (!view.lineIds || view.lineIds.gen !== view.rowsGen) view.lineIds = { gen: view.rowsGen, ids: view.rows.flatMap((row, i) => (row.number === undefined ? [] : [`${view.rowsGen}:${i}`])) };
   view.list.hold(view.lineIds.ids);
