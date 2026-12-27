@@ -8,12 +8,13 @@
 //   "Quit". Scattered letters count only when no word does ("Closest matches").
 // - A project is one row: Enter starts it in a terminal, Cmd/Ctrl+Enter as a chat. Its
 //   right side is the grant's harness and mode first, so a long folder is what gets cut.
-// - Tab on a project of this computer lists who to chat with there (chats.js).
+// - "Start a chat in": the open spaces' folders. Return lists who to chat with there (chats.js), as
+//   Tab does on a project of this computer. Folio opens the palette on that list alone.
 
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
-import { settings, shared, spaces, theme, window as win } from "herdr";
-import { chatsWith } from "./chats.js";
+import { props, settings, shared, spaces, theme, window as win } from "herdr";
+import { chatsIn, chatsWith } from "./chats.js";
 
 export const on = () => shared("layout") === "astrolabe";
 
@@ -47,7 +48,7 @@ export const CATEGORIES = [
 // here (a mod's own) joins "Agents and tools" under its own heading.
 const GROUPS = {
   Tab: ["tabs", ICONS.tabs], Pane: ["tabs", ICONS.pane], Space: ["tabs", ICONS.folder],
-  Agent: ["agents", ICONS.agents], Tools: ["agents", ICONS.tools], Mods: ["agents", ICONS.tools],
+  Agent: ["agents", ICONS.agents], "Start a chat in": ["agents", ICONS.chat], Tools: ["agents", ICONS.tools], Mods: ["agents", ICONS.tools],
   Browser: ["web", ICONS.web], Terminal: ["web", ICONS.terminal],
   Layout: ["look", ICONS.look], Theme: ["look", ICONS.look],
   App: ["app", ICONS.app], Window: ["app", ICONS.app],
@@ -117,18 +118,19 @@ const capital = (s) => s.replace(/^./u, (c) => c.toUpperCase());
 // `id`, `name` and `args` never change, so Recent and what runs stay the same.
 function dress(e, title, sub, more = "") {
   const [cat, icon] = Object.hasOwn(GROUPS, sub) ? GROUPS[sub] : ["agents", ICONS.tools];
-  const own = e.fork === "handoff" ? ICONS.hand : e.fork === "move" ? ICONS.move : e.id === CAPTURE ? ICONS.capture : e.chatHere ? ICONS.chat : icon;
+  const own = e.fork === "handoff" ? ICONS.hand : e.fork === "move" ? ICONS.move : e.id === CAPTURE ? ICONS.capture : icon;
   // The old title stays findable; the app's long descriptions don't, once a name says it.
   return { ...e, title, sub, cat, icon: own, words: `${title === e.title ? "" : e.title} ${more || e.words || ""}` };
 }
 
-const OWN_HEADS = new Set(["Mod", "Mods", "This agent", "Go to", "Go to, by task", "Start an agent in", "Start an agent in, by harness, mode or folder", "Do", "Closest matches", "Recent", "Browse", "Chat", "Study chat: can use Folio and open panes"]);
+const OWN_HEADS = new Set(["Mod", "Mods", "This agent", "Go to", "Go to, by task", "Start an agent in", "Start an agent in, by harness, mode or folder", "Start a chat in", "Do", "Closest matches", "Recent", "Browse", "Chat", "Study chat: can use Folio and open panes"]);
 
 // The group a row not named above belongs to. fork.js's own rows carry `fork`; a mod can
 // write any group text, so "Go to" or "This agent" from one is just a mod's row.
 function groupOf(e) {
   if (e.id === RECAP || e.id === CAPTURE) return "Tools";
   if (e.fork) return "Agent";
+  if (e.chatHere) return "Start a chat in";
   return OWN_HEADS.has(e.group) ? "Mods" : e.group;
 }
 
@@ -222,7 +224,8 @@ const runs = (at) => at.reduce((out, i) => {
 
 // Where an entry, or any chat started in a project's folder, is in Recent; Infinity when it isn't.
 function recency(view, e) {
-  const chat = e.project?.here ? `"folder":${JSON.stringify(e.project.root)}` : null;
+  const folder = e.chatHere?.folder ?? (e.project?.here ? e.project.root : null);
+  const chat = folder ? `"folder":${JSON.stringify(folder)}` : null;
   const at = [view.recent.indexOf(e.id), chat ? view.recent.findIndex((id) => id.startsWith("session.start:") && id.includes(chat)) : -1].filter((i) => i >= 0);
   return at.length ? Math.min(...at) : Infinity;
 }
@@ -235,9 +238,9 @@ function home(view, all) {
   const starts = projects(all).map((e, i) => ({ e, i, at: recency(view, e) })).sort((a, b) => (a.at === b.at ? a.i - b.i : a.at - b.at)).map((x) => x.e);
   const browse = CATEGORIES.filter((c) => (c.cat === "projects" ? starts.length > PROJECTS_MAX : true)).map((c) => ({ ...c, id: `category:${c.cat}`, browse: true }));
   const under = (head) => (e) => ({ e, head });
-  // FORK(palette-chats): with no project to start in, a chat where you are.
-  if (!starts.length) starts.push(...list.filter((e) => e.chatHere && !recent.includes(e)));
-  return [...recent.map(under("Recent")), ...mine.map(under("This agent")), ...starts.slice(0, PROJECTS_MAX).map(under("Start an agent in")), ...browse.map(under("Browse"))];
+  // FORK(palette-chats): with no project to start in, a chat in an open folder.
+  const folders = starts.length ? [] : list.filter((e) => e.chatHere);
+  return [...recent.map(under("Recent")), ...mine.map(under("This agent")), ...starts.slice(0, PROJECTS_MAX).map(under("Start an agent in")), ...folders.slice(0, PROJECTS_MAX).map(under("Start a chat in")), ...browse.map(under("Browse"))];
 }
 
 function category(all, cat) {
@@ -273,24 +276,39 @@ function search(view, all, fuzzy) {
   const section = (head, keep) => found.filter(keep).map((r) => ({ e: r.e, head, hits: r.hits, tag: tagOf(r.e) }));
   const session = (r) => Boolean(r.e.agent);
   const project = (r) => Boolean(r.e.project);
+  // FORK(palette-chats): "chat" asks for these, so they come first; "harbor" finds that space's agents first.
+  const folders = section("Start a chat in", (r) => Boolean(r.e.chatHere)).map((r) => ({ ...r, tag: "" }));
+  const asked = typed.some((w) => w.length > 2 && "chat".startsWith(w));
   return [
+    ...(asked ? folders : []),
     ...section("Go to", (r) => session(r) && r.tier < 2),
     ...section("Start an agent in", (r) => project(r) && r.tier < 2),
-    ...section("Do", (r) => !session(r) && !project(r)),
+    ...(asked ? [] : folders),
+    ...section("Do", (r) => !session(r) && !project(r) && !r.e.chatHere),
     ...section("Go to, by task", (r) => session(r) && r.tier === 2),
     ...section("Start an agent in, by harness, mode or folder", (r) => project(r) && r.tier === 2),
   ];
 }
 
-// FORK(palette-chats): the agents to chat with in the project `view.with`, narrowed by name.
+// FORK(palette-chats): the agents to chat with in the project or folder `view.with`, narrowed by name.
+const agentsFor = ({ key, folder, study, found }) => (key ? chatsWith(key, found) : chatsIn(folder, found, study));
 const lastChat = (view, list) => Math.min(...list.map((e) => view.recent.indexOf(e.id)).filter((i) => i >= 0));
 function chats(view) {
-  const list = chatsWith(view.with.key, view.with.found)?.rows ?? [], last = lastChat(view, list), typed = wordsOf(view.query).map(([w]) => w);
+  const list = agentsFor(view.with)?.rows ?? [], last = lastChat(view, list), typed = wordsOf(view.query).map(([w]) => w);
   return list.map((e) => ({ e: { ...e, icon: ICONS.chat, beside: true }, head: e.head, hits: typed.length ? hitsIn(typed, e.title) : [], tag: view.recent.indexOf(e.id) === last ? "Last used" : "" })).filter((r) => r.hits);
+}
+
+// The folders alone, by name or folder: Folio's "Start a Study chat" opens the palette on this.
+const STUDY = "study";
+export const forStudy = () => props()?.start === STUDY;
+function folders(view, all) {
+  const typed = wordsOf(view.query).map(([w]) => w);
+  return arrange(all).filter((e) => e.chatHere).map((e) => ({ e, head: "Start a Study chat in", ...match(typed, { title: e.title, words: e.meta }) })).filter((r) => r.hits);
 }
 
 export function rows(view, all, fuzzy) {
   if (view.cat === CHATS) return chats(view);
+  if (view.cat === STUDY) return folders(view, all);
   if (view.query.trim()) return search(view, all, fuzzy);
   return view.cat ? category(all, view.cat) : home(view, all);
 }
@@ -307,15 +325,16 @@ function show(view, cat, at, cx) {
   cx.notify();
 }
 
-// FORK(palette-chats): Tab. A row of a project on another machine has no chats, so it stays put.
+// FORK(palette-chats): Tab, or Return on a folder. A row of a project on another machine has no chats, so it stays put.
 const CHATS = "chats";
-const canChat = (e) => Boolean(e?.project?.here);
+const canChat = (e) => Boolean(e?.project?.here || e?.chatHere);
 function openChats(view, e, cx) {
   if (!canChat(e)) return;
   const back = { cat: view.cat, query: view.query };
+  const found = shared("astrolabe.acp_presets");
   // The folder is said when the row said it.
-  const folder = e.project.folder && e.meta.endsWith(e.project.folder) ? e.project.folder : null;
-  view.with = { key: e.project.key, name: e.project.name, folder, found: shared("astrolabe.acp_presets"), back };
+  view.with = e.chatHere ? { id: e.id, name: e.title, folder: e.chatHere.folder, study: view.cat === STUDY, found, back }
+    : { id: e.id, key: e.project.key, name: e.project.name, says: e.project.folder && e.meta.endsWith(e.project.folder) ? e.project.folder : null, found, back };
   show(view, CHATS, 0, cx);
   // The agent started here last is one Return away.
   view.at = Math.max(0, chats(view).findIndex((r) => r.tag));
@@ -333,11 +352,11 @@ export function bindTab(cx) {
 function leave(view, cx) {
   const from = view.cat;
   if (from === CHATS) {
-    const { key, back } = view.with;
+    const { id, key, back } = view.with;
     show(view, back.cat, 0, cx);
     view.query = back.query;
     view.input.set_value(back.query);
-    view.at = Math.max(0, view.rows().findIndex((r) => r.e.project?.key === key));
+    view.at = Math.max(0, view.rows().findIndex((r) => (key ? r.e.project?.key === key : r.e.id === id)));
     return;
   }
   show(view, null, 0, cx);
@@ -349,6 +368,7 @@ export function choose(view, row, chat, cx) {
   const e = row?.e;
   if (!e) return;
   if (e.browse) return show(view, e.cat, 0, cx);
+  if (e.chatHere) return openChats(view, e, cx);
   view.go(chat && e.chat ? e.chat : e);
 }
 
@@ -424,7 +444,7 @@ export function render(view, list, keyLabel) {
     y += (head ? HEAD_H : 0) + ROW_H;
   });
   // FORK(palette-chats): the agents this computer lacks, under the ones it has.
-  const missing = view.cat === CHATS && !view.query.trim() ? chatsWith(view.with.key, view.with.found)?.missing ?? [] : [];
+  const missing = view.cat === CHATS && !view.query.trim() ? agentsFor(view.with)?.missing ?? [] : [];
   const note = y;
   if (missing.length) y += HEAD_H;
   const high = listHeight(LIST_MAX, globalThis.window.viewport_size().height, settings().zoom);
@@ -473,9 +493,9 @@ export function render(view, list, keyLabel) {
 
   const here = list[view.at]?.e;
   const mac = win()?.platform === "macos";
-  const inside = chatting ? { title: `Chat in ${view.with.name}${view.with.folder ? ` (${view.with.folder})` : ""}` } : CATEGORIES.find((c) => c.cat === view.cat);
-  const does = !here ? null : chatting ? "start" : here.browse ? "open" : here.project ? (here.chatOnly ? "start as a chat" : "start in a terminal") : here.agent ? "go to it" : "run";
-  const hints = [does && ["↵", does], here?.chat && [mac ? "⌘↵" : "Ctrl ↵", "start as a chat"], canChat(here) && ["Tab", "chat with…"], inside && !view.query && ["⌫", "back"], ["Esc", "close"]].filter(Boolean);
+  const inside = chatting ? { title: `${view.with.study ? "Study chat" : "Chat"} in ${view.with.name}${view.with.says ? ` (${view.with.says})` : ""}` } : view.cat === STUDY ? { title: "Study chat" } : CATEGORIES.find((c) => c.cat === view.cat);
+  const does = !here ? null : chatting ? "start" : here.browse ? "open" : here.chatHere ? "choose an agent" : here.project ? (here.chatOnly ? "start as a chat" : "start in a terminal") : here.agent ? "go to it" : "run";
+  const hints = [does && ["↵", does], here?.chat && [mac ? "⌘↵" : "Ctrl ↵", "start as a chat"], canChat(here) && !here.chatHere && ["Tab", "chat with…"], inside && !view.query && ["⌫", "back"], ["Esc", "close"]].filter(Boolean);
 
   return v_flex()
     .id("palette")
@@ -521,7 +541,7 @@ export function render(view, list, keyLabel) {
               cx.notify();
             })
             .children(drawn)
-        : div().h(high).flex_none().px(10).py(16).text_size(13).text_color(t.dim).child(chatting && !view.query ? "This project can't start a chat now." : `Nothing matches "${view.query}".`),
+        : div().h(high).flex_none().px(10).py(16).text_size(13).text_color(t.dim).child(chatting && !view.query ? (view.with.study ? `No agent here can use Folio yet. Install one of: ${missing.join(", ")}.` : "This project can't start a chat now.") : view.cat === STUDY && !view.query ? "No folder of this computer is open." : `Nothing matches "${view.query}".`),
     )
     .child(
       h_flex().flex_none().mt(4).pt(10).px(10).gap(16).border_t_1().border_color(t.border).text_size(12).text_color(t.dim)

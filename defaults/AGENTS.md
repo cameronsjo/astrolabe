@@ -1518,6 +1518,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   command palette lists one row per project under "Start an agent in": Enter starts it in a
   terminal, Cmd+Enter (Ctrl+Enter off macOS) as a chat where the harness allows one. Tab lists the
   agents to chat with in a project of this computer, the installed ACP ones among them.
+  Typing "chat" lists the open spaces' folders under "Start a chat in"; Enter there lists the agents.
 - Extra environment variables for one agent (macOS and Linux): put `env` first in its
   argv, `tab.new {argv: ["env", "API_MODE=dev", "claude"]}`. Values show in the terminal's
   argv (`hc ls`), so keep secrets out.

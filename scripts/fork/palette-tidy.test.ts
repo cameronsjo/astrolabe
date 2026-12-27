@@ -441,27 +441,70 @@ test("chats are only for a project of this computer that is still as it was chec
   }
 });
 
-test("typing chat always finds a way to start one where you are, project or not", async () => {
-  spacesNow = () => [{ id: "s1", name: "alpha", active: true, folder: "/Users/me/src/alpha", machine: null, tabs: [] }];
-  const here = (e: any) => e.title.startsWith("Start a chat in");
+test("typing chat lists the open folders first; Return lists the agents, then starts the one picked", async () => {
+  spacesNow = () => [
+    { id: "s2", name: "beta", folder: "/Users/me/notes", machine: null, tabs: [] },
+    { id: "s1", name: "alpha", active: true, folder: "/Users/me/src/alpha", machine: null, tabs: [] },
+    { id: "s3", name: "far", folder: "/srv/far", machine: "box", tabs: [] },
+  ];
+  const rowsOf = (view: any) => view.rows().filter((r: any) => r.e.chatHere).map((r: any) => [r.head, r.e.title, r.e.meta]);
+  const folders = [["Start a chat in", "alpha", "~/src/alpha"], ["Start a chat in", "notes", "~/notes"], ["Start a chat in", "Projects", "~/Projects"]];
   try {
-    sharedState["astrolabe.projects"] = { projects: [] };
-    const found = open("chat").rows();
-    expect(found.slice(0, 2).map((r: any) => [r.head, r.e.title, r.e.meta])).toEqual([
-      ["Do", "Start a chat in alpha", "Claude Code · asks first · ~/src/alpha"],
-      ["Do", "Start a chat in Projects", "Claude Code · asks first · ~/Projects"],
+    for (const list of [[], [project("beta")]]) {
+      sharedState["astrolabe.projects"] = { projects: list };
+      const view = open("chat");
+      expect(view.rows().slice(0, 3).map((r: any) => [r.head, r.e.title, r.e.meta])).toEqual(folders);
+      expect(rowsOf(open("notes"))).toEqual([folders[1]]);
+      // With nothing typed they stand in for the projects, and give way to them.
+      expect(rowsOf(open())).toEqual(list.length ? [] : folders);
+    }
+    const view = open("chat");
+    view.at = 1;
+    expect(textOf(view.render())).toContain("choose an agent");
+    tidy.choose(view, view.rows()[1], false, cx);
+    expect(ran).toEqual([]);
+    expect(view.rows().map((r: any) => [r.head, r.e.title, r.e.meta])).toEqual([
+      ["Chat", "Claude Code", "Asks first"], ["Chat", "Codex", "Read-only"],
+      ["Study chat: can use Folio and open panes", "Antigravity", "Asks when it decides to"],
     ]);
-    tidy.choose(open(), found[0], false, cx);
-    expect(ran.at(-1)).toEqual(["session.start", { harness: "claude-code", folder: "/Users/me/src/alpha", permission_mode: "manual" }]);
-    // With nothing typed they stand in for the projects, and give way to them.
-    expect(open().rows().map((r: any) => r.e).filter(here).length).toBe(2);
-    sharedState["astrolabe.projects"] = { projects: [project("beta")] };
-    expect(open().rows().map((r: any) => r.e).filter(here)).toEqual([]);
-    expect(open("chat").rows()[0].e.title).toBe("Start a chat in alpha");
+    expect(textOf(view.render())).toContain("Chat in notes");
+    key(view, "backspace");
+    expect([view.query, view.rows()[view.at].e.title]).toEqual(["chat", "notes"]);
+    tidy.choose(view, view.rows()[view.at], false, cx);
+    tidy.choose(view, view.rows()[1], false, cx);
+    expect(ran).toEqual([["session.start", { harness: "codex", folder: "/Users/me/notes", permission_mode: "read-only" }]]);
+    // The one started there last is one Return away.
+    const again = open("chat", [`session.start:${JSON.stringify(ran[0][1])}`]);
+    tidy.choose(again, again.rows().find((r: any) => r.e.title === "notes"), false, cx);
+    expect(again.rows()[again.at].e.title).toBe("Codex");
     sharedState.layout = "main";
     expect(fork.entries([], "chat", []).some((e: any) => e.chatHere)).toBe(false);
   } finally { spacesNow = null; }
-  const folders = (folder: any, more = {}) => fork.chatHereRows([{ id: "s1", active: true, folder, machine: null, ...more }]).map((e: any) => e.args.folder);
+});
+
+test("Folio opens the palette on the open folders, for the agents that can use it alone", () => {
+  spacesNow = () => [{ id: "s1", name: "alpha", active: true, folder: "/Users/me/src/alpha", machine: null, tabs: [] }];
+  asking = { start: "study" };
+  try {
+    const view = new Palette();
+    view.init({}, { ...cx, focus_handle: () => ({}), timer: { after() {} }, spawn() {}, bind_keys() {} });
+    view.input = { value: () => view.query, set_value: (v: string) => { view.query = v; }, focus() {} };
+    expect(view.rows().map((r: any) => [r.head, r.e.title])).toEqual([["Start a Study chat in", "alpha"], ["Start a Study chat in", "Projects"]]);
+    view.query = "alp";
+    expect(titles(view)).toEqual(["alpha"]);
+    tidy.choose(view, view.rows()[0], false, cx);
+    expect(titles(view)).toEqual(["Antigravity"]);
+    expect(textOf(view.render())).toContain("Study chat in alpha");
+    // None here: it says which would do.
+    view.with.found = { installed: [] };
+    expect(textOf(view.render()).join(" ")).toContain("No agent here can use Folio yet. Install one of: Antigravity, ");
+    key(view, "backspace");
+    expect(view.rows()[0].head).toBe("Start a Study chat in");
+  } finally { spacesNow = null; asking = {}; }
+});
+
+test("a folder to chat in is one the app knows, on this computer, never the home folder", async () => {
+  const folders = (folder: any, more = {}) => fork.chatHereRows([{ id: "s1", active: true, folder, machine: null, ...more }]).map((e: any) => e.chatHere.folder);
   expect(folders("/w/deep")).toEqual(["/w/deep", "~/Projects"]);
   for (const f of ["", "~", "/", "/Users/me", "/home/me/", "/w/\u202edeep", "/w/a\nb", "relative", "--flag", "/w/a/..", "/w/../b", null] as any[]) expect([f, folders(f)]).toEqual([f, ["~/Projects"]]);
   expect(folders("/Users/me/Projects/")).toEqual(["/Users/me/Projects/"]); // the same folder once
@@ -469,8 +512,8 @@ test("typing chat always finds a way to start one where you are, project or not"
   expect(fork.chatHereRows([])).toEqual([]);
   expect(fork.chatHereRows([{ active: true, folder: "/Users/Shared/Projects", machine: null }]).length).toBe(2); // not this person's home
   // A long folder keeps its end, the part the drawn line would cut.
-  const long = fork.chatHereRows([{ active: true, folder: "/Users/me/work/one/two/three/four/five/six/alpha", machine: null }])[0].meta;
-  expect(long).toMatch(/ · ….*\/five\/six\/alpha$/);
+  const long = fork.chatHereRows([{ active: true, folder: "/Users/me/work/one/two/three/four/five/six/seven/alpha", machine: null }])[0].meta;
+  expect(long).toMatch(/^….*\/six\/seven\/alpha$/);
   expect(await read("astrolabe/crates/astrolabe-relay/src/relay.rs")).toContain(`default_cwd: home.join("${fork.RELAY_FOLDER.slice(2)}")`);
 });
 
