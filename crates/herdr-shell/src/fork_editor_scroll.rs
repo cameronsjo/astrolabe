@@ -23,7 +23,7 @@ mod tests {
     struct Code(Entity<EditorState>);
     impl Render for Code {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(Editor::new(&self.0).size_full())
+            div().size_full().child(Editor::new(&self.0))
         }
     }
 

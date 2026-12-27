@@ -1596,6 +1596,18 @@ Added 2026-12-27. The rules are in `docs/fork/interactions.md` (Several rows at 
 - One seam in `src/window.rs`: the root tells `text_menu.rs` when a key is let go, so a Return still down from "Mention in Chat" never sends the message. The other changed lines in an upstream file are two commands' text in `src/commands.rs`, on the fork's own rows.
 - Needs you and Parked on Home take picks too (`astrolabe-asks/tray.js`), each list by itself; an approval is never picked with others. `parked-end`'s `end`, `undo`, `forget` and `unforget` take several ids with commas between, with one notice and one Undo. Several with one that can't come back ask one question first. `agent.dismiss` takes several and `undo` (`src/window/fork_attention.rs`).
 
+## Files opens a folder as you left it (`FORK(files-remember)`)
+
+Added 2026-12-27. `defaults/mods/files/remember.js`.
+
+- A folder's open folders, its open file and how far down both were scrolled come back, after a restart too. They are kept under the shared key `files.places` by machine and folder: the 40 folders used last, 100 open folders in each. Names of folders and files only, and no filter.
+- It is written once what is on screen has stood still for half a second, and only when it changed. What is gone is skipped: a kept file is read before it is shown, and an open folder its parent no longer lists is closed, where it was an error over the whole tree.
+- A pane opened on a file (`props().file`) keeps to that file and writes nothing.
+- `EditorState.scroll_y(y?)` is new in the mod API (`crates/herdr-shell/src/fork_editor_scroll.rs`), since a code file's scroll could not be read.
+- The tree keeps the last whole row in sight, not a number of pixels: a scroll area can only be told to show a row.
+- Seams: `defaults/mods/files/main.js` (two lines), and the method's registration in `crates/herdr-shell` (`lib.rs`, `typings.rs`, `engine/quickjs/mod.rs`, `engine/quickjs/entity_api.rs`).
+- Pins: `scripts/fork/astrolabe-files.test.ts`.
+
 ## Closing says less, Undo stays longer (`FORK(blank-shell)`, `FORK(undo-line)`)
 
 - **A shell nobody used closes with no notice (`FORK(blank-shell)`).** Since a closed tab is held with an Undo toast (`FORK(held-close)`), ⌘W on an empty tab said "keeps running for 10 min" about nothing: `park-pane` closed the pane, and a tab's only pane closes the tab. Now `park-pane` and a tab's ✕ (`astrolabe-tabs`) both ask `blank.js` whether the shell's screen shows one bare prompt and it has no child, and if so pass `tab.close` the new `quiet: true`: the tab is held as before, with no toast. It is still held because a shell cleared with `clear` looks the same. A space's last tab still gets the app's own question. `blank.js` is `park-pane`'s old check moved to its own file, a byte copy in each mod.
