@@ -8055,12 +8055,10 @@ test("astrolabe-trouble: offline lists remote machines whose layout is unavailab
 
 test("astrolabe-trouble: restart rebuilds only an argv the app's own start made, never a bypass", async () => {
   const { resumeArgv } = await troubleMod();
-  const wrap = (cmd: string[], sh = "/bin/zsh", flag = "-lc", script = '"$@"; exec "$0" -li') => [sh, flag, script, sh, ...cmd];
+  const wrap = (cmd: string[], sh = "/bin/zsh", flag = "-lic", script = '"$@"; exec "$0" -li') => [sh, flag, script, sh, ...cmd];
   expect(resumeArgv(wrap(["command", "claude", "--model", "opus[1m]", "--permission-mode", "manual"]))).toEqual({ argv: ["command", "claude", "--model", "opus[1m]", "--permission-mode", "manual", "--continue"] });
-  expect(resumeArgv(wrap(["command", "claude", "--permission-mode", "manual"], "/bin/zsh", "-lic"))).toEqual({ argv: ["command", "claude", "--permission-mode", "manual", "--continue"] });
   // The first message (task) is not sent again.
   expect(resumeArgv(wrap(["command", "claude", "--permission-mode", "plan", "fix the login bug; rm -rf ~"]))).toEqual({ argv: ["command", "claude", "--permission-mode", "plan", "--continue"] });
-  expect(resumeArgv(wrap(["command", "claude", "--permission-mode", "acceptEdits"], "/usr/bin/fish", "-c", "command $argv[2..]; exec $argv[1] -i"))).toEqual({ argv: ["command", "claude", "--permission-mode", "acceptEdits", "--continue"] });
   expect(resumeArgv(wrap(["command", "claude", "--permission-mode", "acceptEdits"], "/usr/bin/fish", "-ic", "command $argv[2..]; exec $argv[1] -i"))).toEqual({ argv: ["command", "claude", "--permission-mode", "acceptEdits", "--continue"] });
   // Refused: bypass, an unknown flag, two modes, no mode, a second positional, a model that is a flag, no `command`.
   for (const cmd of [

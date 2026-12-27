@@ -51,11 +51,15 @@ fn needs_caller_info(command: &str, args: &Value) -> bool {
     let has_str = |key: &str| args.get(key).and_then(Value::as_str).is_some();
     match action {
         "tab.new" => !has_str("space"),
-        "pane.split" | "browser.open" => !has_str("pane"),
+        "pane.split" | "pane.atmosphere" => !has_str("pane"),
+        "browser.open" => {
+            !has_str("pane")
+                || (args.get("place").and_then(Value::as_str) == Some("tab")
+                    && args.get("focus").is_none_or(Value::is_null))
+        }
         "terminal.open" | "terminal.keep" => !has_str("space") && !has_str("pane"),
         "browser.open_link" => true,
         "browser.page_to_tab" => args.get("focus").is_none_or(Value::is_null),
-        "pane.atmosphere" => !has_str("pane") && args.get("preset").and_then(Value::as_str) != Some("off"),
         _ => false,
     }
 }
@@ -412,7 +416,13 @@ mod tests {
 
         assert!(needs_caller_info("browser.open", &json!({ "url": "https://example.com" })));
         assert!(!needs_caller_info("browser.open", &json!({ "url": "https://example.com", "pane": "p1" })));
+        assert!(needs_caller_info("browser.open", &json!({ "url": "https://example.com", "pane": "p1", "place": "tab" })));
+        assert!(!needs_caller_info("browser.open", &json!({ "url": "https://example.com", "pane": "p1", "place": "tab", "focus": false })));
         assert!(needs_caller_info("browser.open_link", &json!({ "url": "https://example.com" })));
+
+        assert!(needs_caller_info("pane.atmosphere", &json!({ "preset": "shimmer" })));
+        assert!(needs_caller_info("pane.atmosphere", &json!({ "preset": "off" })));
+        assert!(!needs_caller_info("pane.atmosphere", &json!({ "preset": "off", "pane": "p1" })));
 
         for non_placement in [
             "app.notify",
@@ -495,6 +505,8 @@ mod tests {
             &["do", "tab.new", "--space", "s1", "--name", "work"][..],
             &["do", "pane.split", "--direction", "right", "--pane", "p1"][..],
             &["do", "browser.open", "--url", "about:blank", "--pane", "p1"][..],
+            &["do", "browser.open", "--url", "about:blank", "--pane", "p1", "--place", "tab", "--focus", "false"][..],
+            &["do", "pane.atmosphere", "--preset", "off", "--pane", "p1"][..],
         ] {
             let msg = run_do(skipped);
             assert!(msg.get("caller").is_none(), "expected no caller on {skipped:?}: {msg}");
@@ -509,10 +521,12 @@ mod tests {
             &["do", "terminal.open"][..],
             &["do", "terminal.keep", "--terminal", "t2"][..],
             &["do", "browser.open", "--url", "about:blank"][..],
+            &["do", "browser.open", "--url", "about:blank", "--pane", "p1", "--place", "tab"][..],
+            &["do", "pane.atmosphere", "--preset", "off"][..],
         ] {
             let msg = run_do(placed);
             assert_eq!(msg.get("caller"), Some(&expected_caller), "expected caller on {placed:?}: {msg}");
         }
-        assert_eq!(std::fs::read_to_string(&log_file).unwrap().lines().count(), 5);
+        assert_eq!(std::fs::read_to_string(&log_file).unwrap().lines().count(), 7);
     }
 }

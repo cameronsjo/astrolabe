@@ -207,7 +207,7 @@ pub(super) mod tests {
     fn a_project_start_keeps_command_as_its_own_word() {
         let cmd: Vec<String> = ["command", "claude", "--permission-mode", "manual"].map(String::from).to_vec();
         let local = crate::window::unix_agent_argv("/bin/zsh".into(), cmd.clone(), true);
-        assert_eq!(local, ["/bin/zsh", "-lc", "\"$@\"; exec \"$0\" -li", "/bin/zsh", "command", "claude", "--permission-mode", "manual"]);
+        assert_eq!(local, ["/bin/zsh", "-lic", "\"$@\"; exec \"$0\" -li", "/bin/zsh", "command", "claude", "--permission-mode", "manual"]);
         let remote = crate::remote_shell::launch(cmd.clone());
         assert_eq!(remote[remote.len() - cmd.len()..], cmd[..], "the far side gets the words as they are: {remote:?}");
     }
