@@ -74,7 +74,7 @@ class Rows {
   start(source = "") {
     if (source !== this.source) { this.at = this.menu = this.from = this.lone = null; this.shown = false; this.picked.clear(); }
     this.taking = this.picks();
-    if (this.drawn.size) this.picked = new Set(this.taking); // one no longer drawn is let go: nobody sees it
+    if (this.order().length) this.picked = new Set(this.taking); // one no longer drawn is let go: nobody sees it
     this.ids = [];
     this.drawn = new Set();
     this.source = source;

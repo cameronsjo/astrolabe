@@ -43,11 +43,13 @@ export class Tray {
     this.onHome = onHome;
     this.unfolded = false; // Home's Parked list is shown
     this.open = undefined; // the open row's key; null: the person closed it; undefined: the first one
-    this.list = rowKeys(cx, (id) => this.rows.find((r) => r.key === id)?.menu(), { moved: (id, _i, cx) => this.moved(id, cx) }); // FORK(text-menu)
+    this.list = rowKeys(cx, (id) => this.rowOf(id)?.menu(), { moved: (id, _i, cx) => this.moved(id, cx), // FORK(text-menu)
+      group: (ids) => this.several(ids), kin: (id) => this.rowOf(id)?.kin ?? null, focus: () => this.handle.focus(), // FORK(row-picks)
+      refuse: () => notify({ title: "Approvals are answered one by one", level: "info" }) });
     this.over = null; // the parked row under the pointer
-    this.asking = null; // the parked row whose End asks first ("*": all idle shells)
+    this.asking = null; // the parked row whose End asks first ("*": all idle shells, a list: the picked ones)
     this.since = Date.now();
-    this.rows = []; // the tab's rows as last drawn, for the keys and the menu: { key, i, menu() → its items }
+    this.rows = []; // the tab's rows as last drawn, for the keys and the menu: { key, i, menu() → its items, kin: its list }
     this.approved = null; // the approvals Home last drew, so a new one is brought into view
     this.wantsKeys = false; // a person just asked for Home: it takes the keys, as the tray does
     this.first = null; // the open row's question, to read once it is drawn
@@ -68,9 +70,38 @@ export class Tray {
 
   moved(id, cx) {
     this.asking = null;
-    const row = this.rows.find((r) => r.key === id);
+    const row = this.rowOf(id);
     if (row) this.view.rowsAt.scroll_to_item(row.i);
     cx.notify();
+  }
+
+  rowOf(id) { return this.rows.find((r) => r.key === id); }
+
+  // FORK(row-picks): a row's click. Taking rows in or out gives the list the keyboard, for what is done with them next.
+  click(id, go) {
+    const click = this.list.click(id, go);
+    return (e, cx) => { if (this.list.taker(e)) this.handle.focus(); click(e, cx); };
+  }
+
+  picked(id) { return this.list.picked.has(id); }
+
+  // FORK(row-picks): the items of several rows of one list.
+  several(ids) {
+    const rows = ids.map((id) => this.rowOf(id)).filter(Boolean), n = rows.length, all = (key) => rows.every((r) => r[key]);
+    const noun = rows.every((r) => r.noun === rows[0].noun) ? rows[0].noun : "title";
+    const names = copy(`Copy ${n} ${noun}s`, rows.map((r) => r.text).join("\n"), { lines: true });
+    if (rows[0].kin !== "parked") return [names, ...(all("dismiss") ? [LINE, entry(`Dismiss ${n}`, (cx) => this.dismiss(rows.map((r) => r.dismiss), cx))] : [])];
+    const parked = rows.map((r) => r.parked), sessions = parked.filter((r) => r.ended);
+    return [first((cx) => { this.list.letGo(cx); this.back(parked); }, `Bring back ${n}`), names, LINE,
+      !sessions.length ? entry(parked.some((r) => endAsk(r)) ? `End ${n}…` : `End ${n}`, (cx) => this.endAll(parked, cx), { ends: true })
+        : sessions.length === n && entry(`Forget ${n}`, (cx) => { this.list.letGo(cx); run(`parked-end.forget:${ids.join(",")}`); }, { ends: true })];
+  }
+
+  dismiss(terminals, cx) {
+    const terminal = terminals.join(",");
+    this.list.letGo(cx);
+    run("agent.dismiss", { terminal });
+    notify({ title: `Dismissed ${terminals.length}`, level: "info", timeout: 20_000, verb: "Undo", action: { name: "agent.dismiss", args: { terminal, undo: true } } });
   }
 
   // FORK(text-menu): a right press on a row's line opens its menu. The list takes the keyboard, which a press on
@@ -201,6 +232,7 @@ export class Tray {
   key(e, cx) {
     if (!this.handle.is_focused()) return; // the answer box has the keys while it is typed in
     if (e.key !== "escape") return;
+    if (!this.asking && this.list.letGo(cx)) return void cx.stop_propagation(); // FORK(row-picks)
     if (!this.asking) return this.onHome ? undefined : this.view.closePanel();
     this.asking = null;
     cx.stop_propagation();
@@ -249,9 +281,11 @@ export class Tray {
     // FORK(text-menu): the row's menu: where its button goes first, then its words. `act`: { label, click? }.
     const goes = (act, label = act.label) => ({ ...first((cx) => act.click(null, cx), label), off: !act.click });
     const link = (r) => r.open?.kind === "pr" && copy("Copy link", r.open.url, { long: true });
+    const noun = (r) => (r.open?.kind === "ask" || (r.kind === "agent" && !["error", "attention"].includes(r.reason)) ? "question" : r.kind === "agent" ? "message" : "title");
     const plain = (r, hot) => ({
+      noun: noun(r), text: r.title, kin: r.kind === "agent" && r.reason === "permission" ? null : "needs", dismiss: r.kind === "agent" ? dismissable(r) : null, // FORK(row-picks)
       menu: (i) => [r.open?.kind === "ask" ? first((cx) => this.pick(i, cx), this.shown === r.key ? "Close" : "Answer") : goes(view.rowAction(r), r.open?.kind === "pane" ? "Go to agent" : undefined),
-        copy(r.open?.kind === "ask" || (r.kind === "agent" && !["error", "attention"].includes(r.reason)) ? "Copy question" : r.kind === "agent" ? "Copy message" : "Copy title", r.title), link(r),
+        copy(`Copy ${noun(r)}`, r.title), link(r),
         ...(r.kind === "agent" && dismissable(r) ? [LINE, entry("Dismiss", () => run("agent.dismiss", { terminal: dismissable(r) }))] : [])],
       key: r.key, hot, title: r.title.replace(/\.$/, ""), sub: r.who ?? r.detail, wait: age(r.at),
       ...(r.open?.kind === "ask" ? { question: r } : { acts: () => [this.verb(t, `asks-open-${r.key}`, view.rowAction(r), hot && r.reason === "permission" ? "go" : "main")] }),
@@ -275,7 +309,7 @@ export class Tray {
         ...open.filter((r) => r.blocking).map(review),
         ...relay.forms.map((f) => ({ menu: () => [goes(view.formAct(f)), copy("Copy title", f.title)], key: `form-${f.id}`, hot: true, title: f.title, sub: "a form from the relay", wait: "", acts: () => [this.verb(t, `asks-open-form-${f.id}`, view.formAct(f), "main")] })),
         // Counted as one that waits: an approval may be in the file that can't be read.
-        ...(relay.unreadable ? [{ menu: () => [first(() => run("astrolabe-needs-you.refresh", {}), "Read again")], key: "relay-unreadable", hot: true, title: "The relay's state could not be read", sub: "an approval may be waiting that is not listed here", wait: "", acts: () => [this.button(t, "asks-open-relay-unreadable", "Read again", () => run("astrolabe-needs-you.refresh", {}), "main")] }] : []),
+        ...(relay.unreadable ? [{ menu: () => [first(() => run("astrolabe-needs-you.refresh", {}), "Read again")], key: "relay-unreadable", kin: null, hot: true, title: "The relay's state could not be read", sub: "an approval may be waiting that is not listed here", wait: "", acts: () => [this.button(t, "asks-open-relay-unreadable", "Read again", () => run("astrolabe-needs-you.refresh", {}), "main")] }] : []),
         ...waiting.map((r) => plain(r, true)),
         ...blocking.filter(here).map((r) => plain(r, true)),
       ],
@@ -296,9 +330,10 @@ export class Tray {
     return v_flex().id(`asks-${i.key}`).flex_none().min_w(0).rounded(RADIUS.card).border_1().border_color(card ? (at ? t.foreground : own?.needs ?? t.accent) : at ? t.border : "#00000000")
       .when(card, (el) => el.mb(8).bg(t.surface))
       .when(open && !card, (el) => el.bg(t.hover))
+      .when(this.picked(i.key), (el) => el.bg(t.selected))
       .child(this.menued(t, i.key, this.head(t, { ...i, open, end: i.chip ?? i.wait, mark: i.hot ? mark(own ? star(own.needs) : div().size(8).rounded(RADIUS.pill).bg(t.accent)) : spot(t.dim) })
         .cursor_pointer().when(!open, (el) => el.hover(lift(t)).active(sink))
-        .on_click((_e, cx) => this.pick(i, cx))))
+        .on_click(this.click(i.key, (_e, cx) => this.pick(i, cx)))))
       .when(Boolean(body) && !empty, (el) => el.child(div().pl(32).pr(8).pt(4).pb(12).min_w(0)
         .child(Array.isArray(body) ? h_flex().gap(8).items_center().flex_wrap().children(body) : body)));
   }
@@ -320,7 +355,7 @@ export class Tray {
 
     const out = [];
     const add = (el) => { out.push(el); };
-    const addItem = (i) => { this.rows.push({ key: i.key, i: above + out.length, menu: () => i.menu(i) }); add(this.item(t, i)); };
+    const addItem = (i) => { this.rows.push({ kin: "needs", noun: "title", text: i.title, ...i, i: above + out.length, menu: () => i.menu(i) }); add(this.item(t, i)); };
     const notes = data ? sourceNotes(data.sources, data.failure) : [];
     const note = (id, says) => div().id(id).flex_none().px(8).py(4).text_size(TEXT.meta).text_color(t.dim).child(says);
 
@@ -345,10 +380,11 @@ export class Tray {
         this.link(t, "asks-read", "Clear", () => setShared("astrolabe.recap", null))));
       for (const l of lines) {
         const go = l.pane ? () => { this.view.closePanel(); if (agents().some((a) => a.pane === l.pane)) run("pane.focus", { pane: l.pane }); } : null;
-        if (go) this.rows.push({ key: `away-${l.address}`, i: above + out.length, menu: () => [first(go, "Go to agent"), copy("Copy name", l.name)] });
+        if (go) this.rows.push({ key: `away-${l.address}`, kin: "away", noun: "name", text: l.name, i: above + out.length, menu: () => [first(go, "Go to agent"), copy("Copy name", l.name)] });
         add(this.menued(t, `away-${l.address}`, h_flex().id(`asks-recap-${l.address}`).flex_none().h(32).px(8).gap(8).items_center().rounded(RADIUS.card)
           .border_1().border_color(this.at === `away-${l.address}` ? t.border : "#00000000")
-          .when(Boolean(go), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(go))
+          .when(Boolean(go), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(this.click(`away-${l.address}`, go)))
+          .when(this.picked(`away-${l.address}`), (el) => el.bg(t.selected))
           .child(l.status === "gone" ? spot(t.blocked) : mark(statusMark(t, { status: l.status, address: `away-${l.address}` }, { compact: true })))
           .child(div().flex_none().max_w(240).truncate().child(l.name))
           .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(l.text.replace(/\.$/, "").toLowerCase()))
@@ -390,13 +426,15 @@ export class Tray {
     const cant = shared("parked-end.cant");
     const refused = cant && cant.at >= this.since ? cant : null;
     // A question whose row went is not asked again.
-    if (this.asking && !(this.asking === "*" ? many : running.some((r) => r.id === this.asking))) this.asking = null;
+    const asked = Array.isArray(this.asking) ? running.filter((r) => this.asking.includes(r.id)) : [];
+    if (this.asking && !(this.asking === "*" ? many : asked.length ? this.list.taking.join() === asked.map((r) => r.id).join() : running.some((r) => r.id === this.asking))) this.asking = null;
     const meta = (r) => (r.ended ? endedAgo(r.ended, now) : r.status === "working" ? "working"
       : r.status === "blocked" ? "needs you" : endsIn(clocks[r.id], r.status ? limits.agent : limits.shell, now) ?? "");
 
     const out = [];
     const add = (r) => {
-      this.rows.push({ key: r.id, i: above + out.length, menu: () => [first(() => this.back(r), "Bring back"), copy("Copy name", r.title), LINE,
+      if (asked[0] === r && this.asking) out.push(this.endThese(t, asked));
+      this.rows.push({ key: r.id, kin: "parked", noun: "name", text: r.title, parked: r, i: above + out.length, menu: () => [first(() => this.back(r), "Bring back"), copy("Copy name", r.title), LINE,
         r.ended ? entry("Forget", () => run(`parked-end.forget:${r.id}`), { ends: true }) : entry(endAsk(r) ? "End…" : "End", (cx) => this.end(r, cx), { ends: true })] });
       const why = refusal(refused, r.id, terminals());
       out.push(why || this.asking === r.id ? this.confirm(t, r, why) : this.row(t, r, meta(r)));
@@ -419,20 +457,42 @@ export class Tray {
 
   row(t, r, meta) {
     const on = this.over === r.id || this.at === r.id;
+    const several = this.picked(r.id) && this.list.picked.size > 1; // its own buttons would act on it alone
     const m = r.ended ? mark(div().size(8).rounded(RADIUS.pill).border_1().border_dashed().border_color(t.dim))
       : r.status === "working" || r.status === "blocked" ? mark(statusMark(t, { status: r.status, address: r.id }, { compact: true })) : spot(t.dim);
     const buttons = () => h_flex().flex_none().gap(8)
       .child(this.button(t, `pk-back-${r.id}`, "Bring back", () => this.back(r)))
       .child(r.ended ? this.button(t, `pk-forget-${r.id}`, "Forget", () => run(`parked-end.forget:${r.id}`))
         : this.button(t, `pk-end-${r.id}`, "End", (_e, cx) => this.end(r, cx)));
-    return this.menued(t, r.id, this.head(t, { key: r.id, mark: m, title: r.title, sub: r.sub, end: on ? buttons() : meta }))
+    return this.menued(t, r.id, this.head(t, { key: r.id, mark: m, title: r.title, sub: r.sub, end: on && !several ? buttons() : meta }))
       .border_1().border_color(this.at === r.id ? t.border : "#00000000").cursor_pointer().hover(lift(t)).active(sink)
+      .when(this.picked(r.id), (el) => el.bg(t.selected))
       .on_hover((over, cx) => {
         if (over) this.over = r.id;
         else if (this.over === r.id) this.over = null;
         cx.notify();
       })
-      .on_click(() => this.back(r));
+      .on_click(this.click(r.id, () => this.back(r)));
+  }
+
+  // FORK(row-picks): the question over the picked ones, when some can't come back.
+  endThese(t, rows) {
+    const lost = rows.filter((r) => endAsk(r)).length;
+    return this.ask(t, "picked", { title: `End ${rows.length}?`, says: lost === rows.length ? "They can't be brought back." : `${lost} of them can't be brought back.` }, "End them", "Keep them", () => {
+      const agents = rows.filter((r) => r.status).map((r) => r.id);
+      this.list.picked.clear();
+      if (agents.length) run(`parked-end.end:${agents.join(",")}`);
+      for (const r of rows) if (!r.status) run("terminal.kill", { terminal: r.id });
+    }, () => {});
+  }
+
+  endAll(rows, cx) {
+    if (rows.some((r) => endAsk(r))) this.asking = rows.map((r) => r.id);
+    else {
+      this.list.letGo(cx);
+      run(`parked-end.end:${rows.map((r) => r.id).join(",")}`);
+    }
+    cx.notify();
   }
 
   // `why`: parked-end just said this agent can't come back, so End it means for good.
@@ -461,14 +521,15 @@ export class Tray {
   }
 
   // Back in a tab of the space shown, or of one on this computer: terminal.keep takes no other.
-  back(r) {
-    if (r.ended) run(`parked-end.restore:${r.id}`);
-    else {
+  back(rows) {
+    const ended = [rows].flat().filter((r) => r.ended), running = [rows].flat().filter((r) => !r.ended);
+    for (const r of ended) run(`parked-end.restore:${r.id}`);
+    if (running.length) {
       const all = spaces(), shown = all.find((s) => s.id === focused()?.space);
       const here = shown && !shown.machine ? shown : all.find((s) => !s.machine);
       if (!here) return void notify({ title: "Parked", body: "No space on this computer to open it in: open one, then try again.", level: "warning" });
       if (here !== shown) run("space.select", { id: here.id });
-      run("terminal.keep", { terminal: r.id, place: "tab" });
+      for (const r of running) run("terminal.keep", { terminal: r.id, place: "tab" });
     }
     this.view.closePanel();
   }

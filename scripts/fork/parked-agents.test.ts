@@ -125,12 +125,13 @@ test("parked agents: a record goes when its session runs again, and a second pre
   expect(bringBack(ended, [agent()], S, 60_000)).toMatchObject({ act: "show", terminal: "t1" }); // the end was refused
   expect(bringBack([], [], S, 0).act).toBe("none");
   expect(commandOf(`restore:${S}`)).toEqual({ action: "restore", session: S });
-  expect(commandOf("end:t9")).toEqual({ action: "end", terminal: "t9" });
-  expect(commandOf("undo:t9")).toEqual({ action: "undo", terminal: "t9" });
-  expect(commandOf(`unforget:${S}`)).toEqual({ action: "unforget", session: S });
+  expect(commandOf("end:t9")).toEqual({ action: "end", ids: ["t9"] });
+  expect(commandOf("end:t9,t8,t9")).toEqual({ action: "end", ids: ["t9", "t8"] });
+  expect(commandOf("undo:t9")).toEqual({ action: "undo", ids: ["t9"] });
+  expect(commandOf(`unforget:${S}`)).toEqual({ action: "unforget", ids: [S] });
   expect(commandOf("sweep")).toEqual({ action: "sweep", by: null });
   expect(commandOf("sweep:1700000000000")).toEqual({ action: "sweep", by: 1700000000000 });
-  for (const bad of ["sweep:t1", "sweep:", "restore:x", `restore:${S};rm`, "end:vps/t9", "kill:t9", null]) expect(commandOf(bad)).toBeNull();
+  for (const bad of ["sweep:t1", "sweep:", "restore:x", `restore:${S};rm`, "end:vps/t9", "kill:t9", "end:t9,", "end:t9,vps/t8", "end:", `forget:${S},x`, null]) expect(commandOf(bad)).toBeNull();
 });
 
 function app(over: any = {}) {
@@ -297,6 +298,29 @@ test("parked agents: End by hand waits for Undo, and one that can't come back is
   w.panes = [{ pane: "p1", terminal: "t1" }];
   wake(); await end;
   expect([w.runs, w.store[ENDED], w.store["parked-end.ending"]]).toEqual([[], [], {}]);
+});
+
+test("parked agents: several end with one notice and one Undo, and the ones that can't come back stay", async () => {
+  const other = "1b9d3f52-1111-4222-8333-444455556666";
+  const second = agent({ address: "t2", pid: 11, labels: { transcript_path: path.replace(S, other) }, foreground: { pid: 21, argv: ["claude"], cwd: "/h/code/my.app" } });
+  const w = app({ all: [agent(), second, agent({ address: "t3", report: { app: "codex" } })] });
+  w.env.exec = async () => w.look; // any session's
+  const [v] = await views(w);
+  let wake = () => {};
+  const cx = { sleep: () => new Promise<void>((r) => { wake = r; }) };
+  const end = v.endNow(["t1", "t2", "t3"], cx);
+  await Bun.sleep(0);
+  expect(w.notes).toMatchObject([{ title: "Kept 1 that couldn't be brought back" }, { title: "Ended 2 agents", verb: "Undo", action: { name: "parked-end.undo:t1,t2" } }]);
+  expect([w.store[ENDED].length, w.store["parked-end.cant"]]).toEqual([2, undefined]);
+  v.undo("t1");
+  wake(); await end;
+  expect(w.runs).toEqual([["terminal.kill", { terminal: "t2" }]]);
+  // Forgotten together, and back together.
+  w.store[ENDED] = [S, other].map((session) => ({ ...comeback(agent()).record, session, at: 7 }));
+  v.forget([S, other]);
+  expect([w.store[ENDED], w.notes.at(-1).title, w.notes.at(-1).action.name]).toEqual([[], "Forgot 2 agents", `parked-end.unforget:${S},${other}`]);
+  v.unforget([S, other]);
+  expect(w.store[ENDED]).toHaveLength(2);
 });
 
 test("parked agents: Forget can be undone, and End all ends the idle shells alone", async () => {

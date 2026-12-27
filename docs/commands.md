@@ -790,11 +790,12 @@ Close the person's tabs together, after a dialog of a mod's own asked them: `ids
 
 ## `agent.dismiss`
 
-Put away an agent's error, or the note that it stopped waiting on you, so it leaves Needs you for Idle; an error in a later turn needs you again. Approvals and questions are answered in the agent.
+Put away an agent's error, or the note that it stopped waiting on you, so it leaves Needs you for Idle; an error in a later turn needs you again. `terminal` may name several, with commas between. `undo` brings back what was put away last, while the agent is still in that turn. Approvals and questions are answered in the agent.
 
 | Argument | Required |
 |---|---|
 | `terminal` | yes |
+| `undo` | no |
 
 ## `agent.focus`
 

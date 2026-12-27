@@ -191,12 +191,15 @@ export function bringBack(ended, all, session, now) {
 }
 
 // `end:<terminal>`, `undo:<terminal>`, `restore:<session>`, `forget:<session>`, `unforget:<session>` and
-// `sweep` or `sweep:<ms>` → { action, session | terminal | by }, else null.
+// `sweep` or `sweep:<ms>` → { action, ids | session | by }, else null. FORK(row-picks): end, undo, forget and
+// unforget take several, with commas between.
+const TERMINAL = /^[A-Za-z0-9_-]{1,64}$/;
 export function commandOf(text) {
   const sweep = /^sweep(?::(\d{1,15}))?$/.exec(String(text ?? ""));
   if (sweep) return { action: "sweep", by: sweep[1] ? Number(sweep[1]) : null };
-  const end = /^(end|undo):([A-Za-z0-9_-]{1,64})$/.exec(String(text ?? ""));
-  if (end) return { action: end[1], terminal: end[2] };
-  const m = /^(restore|forget|unforget):([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(String(text ?? ""));
-  return m ? { action: m[1], session: m[2] } : null;
+  const [, action, rest] = /^([a-z]+):(.+)$/.exec(String(text ?? "")) ?? [];
+  const session = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+  if (action === "restore") return session.test(rest) ? { action, session: rest } : null;
+  const one = { end: TERMINAL, undo: TERMINAL, forget: session, unforget: session }[action], ids = one ? [...new Set(rest.split(","))] : [];
+  return ids.length && ids.every((id) => one.test(id)) ? { action, ids } : null;
 }
