@@ -286,6 +286,15 @@ Brought up to date with `master` on 2026-12-26 (merge of `origin/master` into th
 
 A second master merge the same day took in the Needs you and Parked redesign: the sidebar's Parked row and `parkedCount` are gone (master's), the Held line stays in the foot under the update line, and Home's new Parked list (`tray.js` `home()`) also passes `fork.held`.
 
+## Guard Range (`FORK(astrolabe-range)`)
+
+Added 2026-12-27. The `astrolabe-range` mod replays an old Claude Code session against the Cadence guards as they are set up today ([guard-range.md](guard-range.md)). It opens from the palette; the tab row has eight chips already, so it adds none.
+
+- `replay.js` holds a Python 3 program (stdlib only, run with `python3 -I -c`, as the EPUB reader is). It lists the sessions under `~/.claude/projects` and asks `cadence-hooks group` about each Bash command, with the hooks of the plugins that are on. It runs no command from a session, and points `CADENCE_METRICS_DIR` and `CADENCE_MARKER_DIR` at a temporary folder. Guards that read live state (`LIVE`) are left out and named in the pane.
+- `range.js` has the rules and the plain words per guard; `main.js` draws. Calls and the fix list go to `<app home>/astrolabe/range/`.
+- Seam: `astrolabe-range` in `OWN_HEAD` (`src/window/fork_browser.rs`, a fork file).
+- Pins: `scripts/fork/astrolabe-range.test.ts`, which runs the replay against `ui-smoke-fixtures/cadence-hooks`, a stand-in; `ui-smoke` steps `astrolabe-dark-range`, `astrolabe-light-range`, `narrow-range`.
+
 ## Study Folio shelf, `astrolabe-ctl mcp`, and ACP project starts (`FORK(astrolabe-folio)`, `CAM-3631`)
 
 Added 2026-12-25 (part of `CAM-3627`, `CAM-3631`, `CAM-3673`). Adds the `study-folio` and `study-panes` stdio MCP servers inside `astrolabe-ctl` (`astrolabe-ctl mcp --role <folio|panes>`), `builtin_connectors` support in `acp-study.json`, optional `SessionEntry.node_id` / `LOCAL_NODE_ID` in `astrolabe-protocol`, `opt("preset")` on `session.start` (`src/commands.rs`, `defaults/AGENTS.md`, `defaults/COMMANDS.md`, `docs/commands.md`), Chat-only `"acp"` support in `astrolabe-projects` (`projects.js`, `projects.schema.json`, `defaults/frame/palette/fork.js`), and the `astrolabe-folio` shelf mod + `chip_folio` tab toggle (`defaults/mods/astrolabe-folio/`, `defaults/mods/astrolabe-tabs/toggles.js`, `defaults/layouts/astrolabe.json`).

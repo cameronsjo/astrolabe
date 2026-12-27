@@ -5584,8 +5584,8 @@ test("no Astrolabe mod has worktree code", async () => {
   // Control: the same read and pattern find upstream's worktree mod.
   expect(await code("worktree/main.js")).toMatch(worktree);
   const bad: string[] = [];
-  // A worktree is also a part someone can draw on a Studio board: a name, not code.
-  for (const f of files) if (worktree.test((await code(f)).replace("worktree:Worktree,", ""))) bad.push(f);
+  // A worktree is also a part someone can draw on a Studio board, and in the names of three Cadence guards (astrolabe-range): a name, not code.
+  for (const f of files) if (worktree.test((await code(f)).replace("worktree:Worktree,", "").replace(/(?:enforce|warn-subagent)-worktree|warn-worktree-location/g, ""))) bad.push(f);
   expect(bad).toEqual([]);
 });
 

@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+# FORK(astrolabe-range): a stand-in for Cadence's guards, for the smoke run and the bun tests. It
+# answers `group <namespace>/<hook>...` the way cadence-hooks does: the payload on stdin, words on
+# stderr with exit 2 for a stop, JSON on stdout for a tip, and a row per guard in
+# $CADENCE_METRICS_DIR/denials.jsonl. The rules here are toys.
+import json, os, re, sys
+
+RULES = {
+    "cadence/git-safety": [(r"git reset --hard", "deny", "reset-hard"), (r"git push --force\b.*\bmain\b", "deny", "force-push-protected")],
+    "cadence/prevent-secret-leaks": [(r"cat \.env(?![.\w])", "deny", None)],
+    "guardrails/guard-container-rm": [(r"docker rm (?:-f )?\S+", "deny", None)],
+    "guardrails/warn-pr-issue-link": [(r"gh pr create(?!.*(?:Closes|Fixes) #)", "nudge", None)],
+}
+names = sys.argv[2:] if sys.argv[1:2] == ["group"] else []
+payload = json.load(sys.stdin)
+command, stops, tips = payload["tool_input"]["command"], [], []
+for name in names:
+    for pattern, decision, rule in RULES.get(name, []):
+        m = re.search(pattern, command)
+        hook = name.split("/")[1]
+        if m and hook == "guard-container-rm":
+            # It asks once: the same command again goes through.
+            note = os.path.join(os.environ["CADENCE_MARKER_DIR"], "confirm-" + re.sub(r"\W", "-", command))
+            if os.path.exists(note):
+                continue
+            open(note, "w").close()
+        if m:
+            with open(os.path.join(os.environ["CADENCE_METRICS_DIR"], "denials.jsonl"), "a") as f:
+                f.write(json.dumps({"hook": hook, "decision": decision, "rule": rule, "sessionId": payload["session_id"]}) + "\n")
+            text = f"{hook}: this is a stand-in's answer\nFound: `{m.group(0)}`\nFix: try it another way"
+            (stops if decision == "deny" else tips).append(text)
+            break
+if stops:
+    sys.stderr.write("\n\n".join(stops + tips) + "\n\nIf this fired in error: say so\n")
+    sys.exit(2)
+if tips:
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "\n\n".join(tips)}}))

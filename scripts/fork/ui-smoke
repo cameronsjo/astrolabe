@@ -739,6 +739,13 @@ step astrolabe-dark-files - click 330 260                                       
 setup tab.close
 step astrolabe-dark-queue tab.new "{\"mod\":\"astrolabe-queue\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"  # FORK(astrolabe-queue): each task on its track
 setup tab.close
+# FORK(astrolabe-range): old sessions and stand-in guards; the replay asks about 142 commands before the shot.
+cp "$fixtures/cadence-hooks" "$root/bin/"
+python3 "$fixtures/range.py" "$user/.claude" "$alpha"
+setup tab.new "{\"mod\":\"astrolabe-range\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"
+sleep 9
+step astrolabe-dark-range                                                          # the stop that looks most like a mistake
+setup tab.close
 step astrolabe-dark-studio tab.new '{"mod":"astrolabe-studio","props":{"bare":true}}'  # FORK(astrolabe-studio): a board of parts and wires
 setup tab.close
 step astrolabe-dark-studio-wires tab.new '{"mod":"astrolabe-studio","props":{"bare":true,"board":"studio-looks"}}'  # FORK(astrolabe-studio): every way a wire is drawn
@@ -769,6 +776,11 @@ narrow narrow-queue "{\"direction\":\"right\",\"mod\":\"astrolabe-queue\",\"prop
 setup pane.close
 narrow narrow-studio '{"direction":"right","mod":"astrolabe-studio","props":{"bare":true}}'
 setup pane.close
+setup pane.split "{\"direction\":\"right\",\"mod\":\"astrolabe-range\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"
+setup pane.resize '{"direction":"right","px":180}'
+sleep 9
+step narrow-range
+setup pane.close
 narrow narrow-folio "$(pane_mod astrolabe-folio)"
 step narrow-folio-open - click 1100 155                                          # the brief, in the shelf's place
 setup pane.close
@@ -776,6 +788,10 @@ step astrolabe-dark-guide tab.new '{"mod":"astrolabe-guide"}'                   
 appearance light
 setup app.theme '{"name":"astrolabe-light"}'
 step astrolabe-light-guide
+setup tab.new "{\"mod\":\"astrolabe-range\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"
+sleep 9
+step astrolabe-light-range
+setup tab.close
 setup tab.close
 appearance dark
 setup app.theme '{"name":"astrolabe-dark"}'
