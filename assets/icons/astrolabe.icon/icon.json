@@ -13,21 +13,7 @@
           "glass": true,
           "image-name": "frame.svg",
           "name": "Frame"
-        }
-      ],
-      "lighting": "individual",
-      "name": "Frame",
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.5
-      },
-      "translucency": {
-        "enabled": false,
-        "value": 0.5
-      }
-    },
-    {
-      "layers": [
+        },
         {
           "glass": true,
           "image-name": "front-rings.svg",
@@ -35,7 +21,7 @@
         }
       ],
       "lighting": "individual",
-      "name": "Front rings",
+      "name": "Front",
       "shadow": {
         "kind": "neutral",
         "opacity": 0.5
@@ -70,11 +56,6 @@
           "glass": true,
           "image-name": "back-rings.svg",
           "name": "Back rings"
-        },
-        {
-          "glass": false,
-          "image-name": "sky.svg",
-          "name": "Sky"
         }
       ],
       "lighting": "individual",
@@ -83,6 +64,26 @@
         "kind": "neutral",
         "opacity": 0.5
       },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "sky.svg",
+          "name": "Sky"
+        }
+      ],
+      "lighting": "individual",
+      "name": "Sky",
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false,
       "translucency": {
         "enabled": false,
         "value": 0.5
