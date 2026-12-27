@@ -193,12 +193,13 @@ pub(super) fn render_output_box(text: &str, is_error: bool) -> gpui::Div {
     let dim = crate::settings::color("dim");
     let blocked = crate::settings::color("blocked");
     // Cap inline preview length so 50KB bash output never creates a giant layout box.
+    let text = strip_invisible(text);
     let preview: String = if text.len() > 4096 {
         let mut s: String = text.chars().take(2048).collect();
         s.push_str("\n… (truncated)");
         s
     } else {
-        text.to_owned()
+        text
     };
     code_box()
         .text_size(tokens::text::META)

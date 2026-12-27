@@ -3797,6 +3797,11 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
+            // FORK(drag-files)
+            .child({
+                let address = self.address.clone();
+                crate::fork::drop_hint::drop_hint("drop-hint", move |paths| drag_paths::drop_says(paths, &address), window, cx)
+            })
             .when(show_fit, |d| {
                 use crate::settings::color;
                 d.child(

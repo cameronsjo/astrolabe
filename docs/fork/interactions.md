@@ -139,6 +139,18 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
 - The menu is a second way in, so nothing is only there. Web pages keep the Mac's own menu, and a terminal
   program that asked for right-clicks still gets them.
 
+## Several rows at once
+
+- A list whose rows can be worked on together gives `rowkeys.js` a `group`. ⌘-click takes a row in or out, ⇧-click
+  and ⇧↑ ⇧↓ take all between, ⌘A takes the list. A plain click, an arrow key or new filter words let go of them, and so does
+  Escape, before it does anything else. Picked rows have the selected color; the outline stays on the one the keys are on.
+  A row that is no longer drawn (its folder closed) is let go too.
+- The menu then holds only what works for every picked row, with their number in the words ("Copy 3 paths"). The keys
+  follow it. A right-click on a row beside them picks that one alone.
+- Picks stay in one list, and in what is on screen. A row that must be answered by itself is never picked with others, and says so.
+- What ends or puts away several at once has one Undo for all of them.
+- Dragging a picked row drags all of them, up to 50.
+
 ## Find
 
 - ⌘F opens Find in the focused pane, and so does "Find…" in the menu over its text. The bar is `find.js`'s
@@ -149,15 +161,39 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
 - Typing goes to the first place on screen or below. Return goes to the next, ⇧Return to the one before, round the
   ends. Escape closes it and the keyboard goes back to the pane. ⌘F again picks the words, to type others.
 - What is found is what is drawn: a link's address or a heading's `#` is not. Case never matters.
-- In a pane that shows one file of many, such as Files and Diff, it searches the open one.
+- In a pane that shows one file of many, such as Files and Diff, it searches the open one. Typing filters the list.
 - In a Chat it searches your messages and the agent's, not its steps. The app draws that bar itself
   (`astrolabe_session/view/find.rs`): keep the two alike. With nothing on screen or below, it goes to the nearest above.
-- A pane whose mod has no `find.js` doesn't take ⌘F.
+- A pane whose mod has neither `find.js` nor `rowfilter.js` doesn't take ⌘F.
+
+## Filter
+
+- Typing on a pane's list filters it, with nothing to press first; so does ⌘F where there is no open text to find
+  words in. The box is `rowfilter.js`'s (canonical in `files`, a byte-for-byte copy in each other mod that uses it):
+  don't draw another. Having the file is what makes a pane take letters, so a list with one-letter keys of its own can't use it.
+- The box stands over the rows and says how many are left ("3 of 12"). The words are marked in each row. Case never matters.
+- New words pick the first row. ↑, ↓ and Return go on working the rows from the box. Opening one keeps the filter. Return waits for the rows of the words typed, and never reaches a terminal it opens.
+- Escape or ✕ brings every row back, and the keyboard goes to the pane. Another folder turns it off. It is never saved.
+- It opens in a pane of a tab only. A box that goes away while someone types hands the next letter to the focused pane, and beside
+  a side panel that can be a terminal.
+- It hides rows only. Counts and buttons that are about all of them (Diff's Merge, Queue's Start next) don't change.
+- Files looks in every folder, opened or not, for names git doesn't ignore; a match in the name goes before one in its folder.
+
+## Drag
+
+- A row that is a file or a folder on disk can be dragged: `drag_paths([full path], { on })` on it. Files and Diff do.
+- Every pane that takes files says so while they are held, in words that name what will happen ("Mention it in your
+  message"), and the one under the pointer stands out. A native pane draws that with `src/fork/drop_hint.rs`.
+- A drop types an `@` mention at the cursor in Chat, a quoted path in a terminal. No message is sent, and Return is never pressed.
+  A terminal on another machine gets a copy of the file first, and its hint says so.
+- Where a menu offers the same ("Mention in Chat", "Put path in the terminal"), `rowplaces.js` says which pane: the last one used in this tab, or the only one.
+- A pane that can't take them says nothing: Chat with another machine's files, or a name with a quote mark or a character that hides.
 
 ## The keyboard
 
+- In a pane with a filter, a letter starts it (Filter, above).
 - In a pane with rows, ↑ and ↓ move an outline over them, Return opens one, ⌘C copies it and ⌃Return opens its
-  menu. They work once the pane is focused, with nothing to click first. A text box keeps every key while it is
+  menu. ⇧↑, ⇧↓ and ⌘A pick several where the list allows it (Several rows at once, above). They work once the pane is focused, with nothing to click first. A text box keeps every key while it is
   typed in, and Return is the button's while Tab's ring is on one.
 - Tab and Shift-Tab move a ring over the focused pane's buttons, in the order they are drawn, round
   and round. Return or Space presses the one with the ring. The ring is the text color; gold only ever
