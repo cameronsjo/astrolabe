@@ -178,7 +178,7 @@ test("limits warn once per window and step, and the daily line once per day", as
 test("astrolabe-cost uses only its allowed imports, commands and shared keys", async () => {
   const code = (await read("astrolabe-cost/main.js")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const imports = code.match(/^\s*import\b[^;]*;/gm) ?? [];
-  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./cost.js", "./costlook.js", "./history.js", "./parts.js", "./tokens.js"]);
+  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./cost.js", "./actions.js", "./costlook.js", "./history.js", "./parts.js", "./toolbar.js", "./tokens.js"]);
   expect(`${code.match(/\bimport\s*\*|\bimport\s*\(|^\s*export\b[^;\n]*\bfrom\b/m)?.[0] ?? "none"}`).toBe("none");
   const herdr = [...code.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
   expect(herdr).toEqual(["agents", "checking", "focused", "nextCommand", "notify", "panes", "props", "run", "setShared", "settings", "shared", "spendHistory", "spendScan", "terminals", "theme"]);
@@ -323,7 +323,7 @@ async function drawLook(over: Record<string, unknown> = {}) {
   const { el, path } = kit();
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
   const src = strip(await read("astrolabe-cost/tokens.js")) + strip(await read("astrolabe-cost/parts.js")) + strip(await read("astrolabe-cost/costlook.js"));
-  const env = { ...cost, ...W, ...Draw, div: el, h_flex: el, v_flex: el, image: el, svg: el, PathBuilder: { fill: path, stroke: path }, Background: { linear_gradient: () => "gradient" } };
+  const env = { ...cost, ...W, ...Draw, plain: (_t: any, id: string, label: string, press: unknown) => el().id(id).on_click(press).child(label), div: el, h_flex: el, v_flex: el, image: el, svg: el, PathBuilder: { fill: path, stroke: path }, Background: { linear_gradient: () => "gradient" } };
   (globalThis as any).window = { ...(globalThis as any).window, paint_path: () => el() };
   const { costLook } = new Function(...Object.keys(env), `${src}\nreturn { costLook };`)(...Object.values(env));
   const t = JSON.parse(await readFile(new URL("../../defaults/themes/astrolabe-dark.json", import.meta.url), "utf8")).colors;
@@ -338,13 +338,29 @@ async function drawLook(over: Record<string, unknown> = {}) {
   const byId = (id: string) => all(view).find((n) => n.calls.some((c: any[]) => c[0] === "id" && c[1] === id));
   return { words, byId, went, t };
 }
-test("the Usage pane: the window, today's spend and a row per agent; a name goes to its pane", async () => {
+test("the Usage pane: the window, today's spend and a row per agent; a row goes to its pane", async () => {
   const { words, byId, went, t } = await drawLook();
-  for (const w of ["38%", "used of this window", "Usage, 38% · Claude Code", "Time, 54%", "$18.40 today", "Yesterday $31.20", "Runs on", "agent t1", "Codex", "81%", "$1.50", "1", "–"]) expect(words).toContain(w);
-  byId("cost-name-t1").calls.find((c: any[]) => c[0] === "on_click")[1]();
+  for (const w of ["38%", "used of this window", "Usage, 38% · Claude Code", "Time, 54%", "Yesterday $31.20", "Runs on", "agent t1", "Codex", "81%", "$1.50", "1", "–"]) expect(words).toContain(w);
+  byId("cost-row-t1").calls.find((c: any[]) => c[0] === "on_click")[1]();
   expect(went).toEqual(["p-t1"]);
   const fill = byId("cost-ctx-t1").calls.find((c: any[]) => c[0] === "child")[1].calls.find((c: any[]) => c[0] === "bg")[1];
   expect(fill).toBe(t.blocked); // past 80 %
+});
+test("the Usage pane: agents that report nothing are one line, until asked for", async () => {
+  const { quietLine } = await loadMain(["quietLine"]);
+  const rows = [["a", null, null], ["b", 40, null], ["c", null, 0], ["d", null, null]].map(([name, context, spend]) => ({ name, context, spend }));
+  const say = (rows: any[], all = false) => { const q = quietLine(rows, all); return [q.rows.map((r: any) => r.name).join(""), q.words, q.label]; };
+  expect(say(rows)).toEqual(["bc", "The other agents report no usage", "Show them"]); // $0 is a number
+  expect(say(rows, true)).toEqual(["bcad", "The other agents report no usage", "Hide them"]);
+  expect(say(rows.slice(0, 2))).toEqual(["b", "The other agent reports no usage", "Show it"]);
+  expect(say([rows[0]])).toEqual(["", "Your agent reports no usage", "Show it"]);
+  expect(say([rows[1]])).toEqual(["b", null, undefined]);
+  let shown = 0;
+  const { words, byId } = await drawLook({ rows: [], quiet: { words: "Your agents report no usage", label: "Show them", press: () => shown++ } });
+  expect(words).toContain("Your agents report no usage");
+  expect(words).not.toContain("No agents running.");
+  byId("cost-quiet-show").calls.find((c: any[]) => c[0] === "on_click")[1]();
+  expect(shown).toBe(1);
 });
 test("the Usage pane: the dial fits a pane of 260 px, with shallower sides", async () => {
   const width = (v: any) => v.byId("cost-dial").calls.find((c: any[]) => c[0] === "w")[1];
@@ -358,7 +374,7 @@ test("the Usage pane: a narrow one moves the program and helpers under the name;
   expect(narrow).toContain("Codex · 1 helper");
   expect(narrow).not.toContain("Runs on");
   const none = await drawLook({ limit: null, spend: null, yesterday: null, line: null, rows: [] });
-  for (const w of ["–", "no limit reported", "No spend reported", "No agents running."]) expect(none.words).toContain(w);
+  for (const w of ["–", "no limit reported", "No agents running."]) expect(none.words).toContain(w);
   expect(none.byId("cost-spend-bar")).toBeUndefined();
   expect(none.words.some((w) => /^(0%|\$0\.00)/.test(w))).toBe(false);
 });

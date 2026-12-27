@@ -18,12 +18,14 @@ import {
   DASH, LEDGER_KEY, LINE_KEY, PACE_WARN, WINDOW_MS, advance, clock, contextOf, dailyLine, money, pace, paceStep, percent,
   runsOutAt, sameLedger, sessionToday, spentToday, spentYesterday,
 } from "./cost.js";
-import { COST_CUTS, costLook, costPad } from "./costlook.js";
+import { commands } from "./actions.js";
+import { COST_CUTS, costLook, costPad, quietRow } from "./costlook.js";
 import { BY, HISTORY_KEY, PROGRESS_MS, RANGES, SCAN_MS, SCAN_SOON_MS, SCAN_START_MS, historyNote, historyRow, missingNote, readingNote, transcripts } from "./history.js";
 import { look } from "./parts.js";
-import { TEXT, RADIUS, sink, widthFits } from "./tokens.js";
+import { headRow, paneName } from "./toolbar.js";
+import { TEXT, RADIUS, lift, sink, widthFits } from "./tokens.js";
 
-export const PANE_NAME = "Cost and limits";
+export const PANE_NAME = "Usage";
 // Spend and pace move slowly; the background copy is never drawn, so it polls.
 const TICK_MS = 5000;
 const PANE_MS = 30000;
@@ -69,6 +71,16 @@ export function sessions(agentList, terminalList, ledger, now) {
         helpers: helpers(a.address),
       };
     });
+}
+
+// The rows with a number first, and the line for the rest: most agents report nothing, and a row of
+// dashes for each says it many times. `all`: the person asked to see them.
+export function quietLine(rows, all) {
+  const says = rows.filter((r) => r.context !== null || r.spend !== null);
+  const n = rows.length - says.length;
+  if (!n) return { rows, words: null };
+  const who = says.length ? (n === 1 ? "The other agent reports" : "The other agents report") : n === 1 ? "Your agent reports" : "Your agents report";
+  return { rows: all ? [...says, ...rows.filter((r) => !says.includes(r))] : says, words: `${who} no usage`, label: `${all ? "Hide" : "Show"} ${n === 1 ? "it" : "them"}` };
 }
 
 // The warnings a tick should post: the pace past PACE_WARN at most once per step in each
@@ -120,7 +132,10 @@ export default class Cost extends View {
     if (checking()) return;
     // The pane redraws as time passes, not only when a value changes: the dial tells the time.
     // The history's ranges end now, so its sums are asked for again too.
-    if (this.role === "pane") return void cx.timer.every(PANE_MS, (cx) => { this.asked = null; cx.notify(); });
+    if (this.role === "pane") commands(cx); // Tab reaches its buttons from the start
+    if (this.role === "pane") {
+      return void cx.timer.every(PANE_MS, (cx) => { this.asked = null; cx.notify(); });
+    }
     cx.spawn(async (cx) => {
       for (;;) {
         const c = String(await nextCommand()).split(":")[0];
@@ -215,18 +230,22 @@ export default class Cost extends View {
     const line = dailyLine(shared(LINE_KEY));
     const limit = pace(all, now);
     const out = runsOutAt(limit, now);
-    const rows = sessions(agents(), all, ledger, now);
-    const fullest = rows.filter((r) => r.context !== null).sort((a, b) => b.context - a.context)[0] ?? null;
+    const running = sessions(agents(), all, ledger, now);
+    const fullest = running.filter((r) => r.context !== null).sort((a, b) => b.context - a.context)[0] ?? null;
     const yesterday = spentYesterday(ledger, now);
+
+    // Fullest context first under the look: that is the agent to look at.
+    const list = quietLine(look(t) ? [...running].sort((a, b) => (b.context ?? -1) - (a.context ?? -1)) : running, this.all);
+    const rows = list.rows;
+    const quiet = list.words && { words: list.words, label: list.label, press: (cx) => { this.all = !this.all; cx.notify(); } };
+    const top = headRow(t, "cost-title").children(paneName(t, PANE_NAME, spend === null ? "No spend reported" : `${money(spend)} today`));
 
     if (look(t)) {
       const width = (this.width ?? 720) / (settings().zoom || 1);
       const fits = widthFits(width, COST_CUTS, this.fits);
       if (this.width) this.fits = fits; // a guess before the first layout is no answer to hold to
-      // Fullest context first: that is the agent to look at.
-      const sorted = [...rows].sort((a, b) => (b.context ?? -1) - (a.context ?? -1));
-      return div().size_full().on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
-        .child(costLook(t, { width, fits, now, limit, rows: sorted, spend, yesterday, line, input: Input.new(this.line).h(22).bg(t.background).text_color(t.foreground), typing: this.typing, colors: shared("space.colors"), go: (pane) => run("pane.focus", { pane }), history: this.drawHistory(t, costPad(fits)) }));
+      return v_flex().size_full().on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
+        .child(top).child(costLook(t, { width, fits, now, limit, rows, quiet, spend, yesterday, line, input: Input.new(this.line).h(22).bg(t.background).text_color(t.foreground), typing: this.typing, colors: shared("space.colors"), go: (pane) => run("pane.focus", { pane }), history: this.drawHistory(t, costPad(fits)) }));
     }
 
     const warn = (pct) => (pct !== null && pct >= PACE_WARN ? t.blocked : t.accent);
@@ -261,9 +280,8 @@ export default class Cost extends View {
     const head = grid(h_flex().id("cost-head").border_t(1).text_size(TEXT.meta).text_color(t.dim))
       .child(cell(140, "Session")).child(cell(110, "Harness")).child(div().flex_1().min_w(60).truncate().child("Context used")).child(cell(90, "Today")).child(cell(90, "Helpers"));
     const row = (r) => grid(h_flex().id(`cost-row-${r.address}`))
-      .child(div().id(`cost-name-${r.address}`).w(140).min_w(70).flex_shrink(1).truncate().font_semibold().text_color(t.foreground)
-        .when(Boolean(r.pane), (el) => el.cursor_pointer().on_click(() => run("pane.focus", { pane: r.pane })))
-        .child(r.name))
+      .when(Boolean(r.pane), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(() => run("pane.focus", { pane: r.pane })))
+      .child(div().id(`cost-name-${r.address}`).w(140).min_w(70).flex_shrink(1).truncate().font_semibold().text_color(t.foreground).child(r.name))
       .child(cell(110, r.harness))
       .child(h_flex().flex_1().min_w(0).gap(12).items_center()
         .child(r.context === null ? div().text_color(t.dim).child(DASH) : track(`cost-ctx-${r.address}`, r.context, warn(r.context)))
@@ -271,12 +289,14 @@ export default class Cost extends View {
       .child(cell(90, money(r.spend)))
       .child(cell(90, String(r.helpers)));
 
-    return v_flex().id("cost-pane").size_full().bg(t.background).text_size(TEXT.body).text_color(t.foreground).overflow_y_scrollbar()
+    const page = v_flex().id("cost-pane").flex_1().min_h(0).overflow_y_scrollbar()
       .child(h_flex().id("cost-tiles").flex_wrap().gap(12).p(16).child(spendTile).child(paceTile).child(contextTile))
       .child(head)
       .children(rows.map(row))
-      .when(rows.length === 0, (el) => el.child(div().id("cost-empty").px(16).py(12).text_color(t.dim).child("No sessions running.")))
+      .children(quiet ? [quietRow(t, quiet).px(16)] : [])
+      .when(rows.length === 0 && !quiet, (el) => el.child(div().id("cost-empty").px(16).py(12).text_color(t.dim).child("No sessions running.")))
       .child(this.drawHistory(t, 16));
+    return v_flex().size_full().bg(t.background).text_size(TEXT.body).text_color(t.foreground).child(top).child(page);
   }
 
   // The history: a range, a grouping, and a row per group. Cache reads have a column of their own.

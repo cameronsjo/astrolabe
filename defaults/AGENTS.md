@@ -1417,7 +1417,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   - `project=<thread>`: only while it has no `project` label, and a look after `repo` is first written (so `auto-sort` moves a new session first), from `<app home>/threads.rules`, one `<thread><TAB><regex>` per line (`#` comments; case-insensitive JavaScript regexes). The agent's title (leading glyphs dropped) is tried against every rule, then its tab's name, then its folder; the first rule that matches wins. No file: no project labels. A rule that is not a valid regex is skipped and reported once per edit of the file;
   - `agent-title=<title>` for Antigravity (`agy`), which never retitles its terminal: its conversation's title from `~/.gemini/antigravity-cli/conversation_summaries.db` (read with Homebrew's `sqlite3 -readonly`), else its first prompt's first 80 characters; nothing without Homebrew's sqlite3 or `lsof`;
   - `threads.preview` lists the labels it would set and sets none; `threads.relabel` runs one look that also replaces `project` labels a rule matches (an agent no rule matches keeps its label); `threads.off` and `threads.on` switch the thirty-second look (`threads.relabel` still runs while off).
-- Cost and limits read four more labels a harness's status line sets:
+- The Usage pane reads four more labels a harness's status line sets:
   `hc label <terminal> context_pct=42 cost_usd=3.10 limit_pct=72 limit_reset=<unix seconds>`
   (context window used, 0 to 100; the session's spend so far in dollars; the rate-limit window
   used, 0 to 100; when that window resets). Claude Code's status line gets them as

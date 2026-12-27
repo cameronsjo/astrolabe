@@ -239,10 +239,10 @@ export default class Tabs extends View {
     const text = chipText(limit, spend);
     const open = costPane(allPanes, selected);
     const hot = limit !== null && limit.pct >= PACE_WARN;
-    const click = () => this.act(costAction(panes(), selected), "Cost and limits");
+    const click = () => this.act(costAction(panes(), selected), "Usage");
     return h_flex().id("cost-chip").h(28).px(8).gap(8).flex_none().items_center().rounded(RADIUS.control).text_size(TEXT.meta).font_medium()
       .when(open || !look(t), el => el.bg(open ? t.selected : t.hover)).text_color(open ? t.foreground : t.muted).hover(s => s.bg(t.selected)).active(sink)
-      .tooltip("Cost and limits").accessibility_label(`Cost and limits: pace ${text.replace(" · ", ", spend today ")}`)
+      .tooltip("Usage").accessibility_label(`Usage: pace ${text.replace(" · ", ", spend today ")}`)
       .on_mouse_down("left", stop).on_click(click)
       .when(Boolean(look(t)), el => el.child(div().child("Usage")))
       .when(!look(t), el => el.child(div().id("cost-pace").w(44).h(4).rounded(RADIUS.control).flex_none().bg(t.border)
