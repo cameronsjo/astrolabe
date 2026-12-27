@@ -9,7 +9,7 @@ import { folderNote, openNote, settled } from "./reading.js";
 // FORK(astrolabe-actions): Tab and ⌘. reach the pane
 import { commands } from "./actions.js";
 // FORK(text-menu): and the keys and the menu of its rows
-import { fileKeys, openMarkdown, openReader, openText } from "./filerows.js";
+import { fileKeys, openMarkdown, openReader, openText, withFrontMatter } from "./filerows.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -259,7 +259,7 @@ export default class Files extends View {
         if (text === null) { this.fileError = "This file is no longer available"; return; }
         if (text.includes("\0")) { this.fileError = "Binary file · no text preview"; return; }
         // FORK(markdown): .md files preview rendered; the markdown mod opens them beside the terminal.
-        if (MARKDOWN.test(path)) { this.markdown = text.length > 400000 ? text.slice(0, 400000) + "\n\n… (file truncated)" : text; return; }
+        if (MARKDOWN.test(path)) { this.markdown = withFrontMatter(text.length > 400000 ? text.slice(0, 400000) + "\n\n… (file truncated)" : text); return; }
         const t = theme(), ext = path.includes(".") ? path.split(".").pop() : "txt";
         this.code = EditorState.new({ language: LANG[ext] ?? ext, readonly: true,
           value: text.length > 400000 ? text.slice(0, 400000) + "\n… (file truncated)" : text,

@@ -57,11 +57,11 @@ export function fileKeys(view, cx, ways) {
 
 // FORK(find): the open file, under any theme: `el` holds what is drawn, and Find's bar lies over it.
 export const openText = (view, el, t, cx) => view.find.area(el.track_focus(view.handle), t, cx);
-export const openMarkdown = (view, t) => view.find.mark(TextView.markdown("files-markdown", withFrontMatter(view.markdown)).scrollable(true).selectable(true).size_full(), t, view.file);
+export const openMarkdown = (view, t) => view.find.mark(TextView.markdown("files-markdown", view.markdown).scrollable(true).selectable(true).size_full(), t, view.file);
 
 // The settings lines at the top of a Markdown file, as code. Drawn as Markdown, the rule under them turns them into a heading.
-// They start right under the first rule; a doc that only opens with a rule stays as it is.
-const FRONT = /^\uFEFF?---[ \t]*\r?\n((?:#|[\w"'][\w "'./-]*:(?:[ \t]|\r?\n))[\s\S]*?)\r?\n---[ \t]*(?=\r?\n|$)/;
+// They start right under the first rule, or under comments there; a doc that only opens with a rule stays as it is.
+const FRONT = /^\uFEFF?---[ \t]*\r?\n((?:#[^\r\n]*\r?\n)*[\w"'][\w "'./-]*:(?:[ \t]|\r?\n)[\s\S]*?)\r?\n---[ \t]*(?=\r?\n|$)/;
 export function withFrontMatter(text) {
   const found = FRONT.exec(text);
   if (!found) return text;

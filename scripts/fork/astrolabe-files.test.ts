@@ -346,7 +346,8 @@ test("files: the settings lines at the top of a Markdown file are drawn as code,
   expect(drawn("---\r\nname: a\r\n---\r\ntext")).toBe("```yaml\nname: a\n```\r\ntext");
   expect(drawn("---\nnote: ```x```\n---")).toBe("````yaml\nnote: ```x```\n````");
   expect(drawn("\uFEFF---\nLast updated: today\ntags:\n  - a\n\nid: 1\n---\n")).toBe("```yaml\nLast updated: today\ntags:\n  - a\n\nid: 1\n```\n");
-  for (const plain of ["---\n\n# Release 2\n\nNote: breaking\n\n---\n\nrest", "---\n---\n\n# T\n\nwarning: x\n\n---", "---\n## Part one: a\n\nwords", "# Title\n\n---\nname: a\n---\n", "---\n\nJust words\n\n---\nmore", "---\nname: never closed\n", ""]) expect(drawn(plain)).toBe(plain);
+  expect(drawn("---\n# who\nname: a\n---\n")).toBe("```yaml\n# who\nname: a\n```\n");
+  for (const plain of ["---\n\n# Release 2\n\nNote: breaking\n\n---\n\nrest", "---\n---\n\n# T\n\nwarning: x\n\n---", "---\n## Part one: a\n\nwords\n\n---\nmore", "---\n#tag\ntext\n---\n", "# Title\n\n---\nname: a\n---\n", "---\n\nJust words\n\n---\nmore", "---\nname: never closed\n", ""]) expect(drawn(plain)).toBe(plain);
 });
 
 test("files rows: a path goes to the terminal used last, never to a guess between two", async () => {
