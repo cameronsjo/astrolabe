@@ -495,6 +495,8 @@ mod tests {
         cx.run_until_parked();
         view.update_in(cx, |this, window, cx| {
             // A quiet close (a shell nobody used) is held as well, with no toast.
+            // Beside another tab: a space's last one asks first.
+            this.model.add_tab_unselected("s1", super::Tab::new("t6", "", "f", "term-f"));
             let toasts = this.overlays.iter().filter(|o| o.id.starts_with("held-toast:")).count();
             let out = this.run_as("tab.close", json!({ "id": "t1", "quiet": true }), true, window, cx);
             assert!(out.get("error").is_none(), "{out}");
