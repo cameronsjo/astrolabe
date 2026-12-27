@@ -10,7 +10,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, home, layout, layoutOptions, notify, panes, run, setShared, shared, spaces, terminals, focused } from "herdr";
 import { awaySpan, canApprove, canClear, laterLine, openReviews, changedReviews, recapLine, REVIEW_CHIPS, sourceNotes, spendShown, complete } from "./rows.js";
-import { parkedRows, endedRows, endedAgo, endsIn, limitMs, shortAge, idleShells, SWEEP_FROM, endAsk, refusal } from "./parked.js";
+import { idOf, parkedRows, endedRows, endedAgo, endsIn, limitMs, shortAge, idleShells, SWEEP_FROM, endAsk, refusal } from "./parked.js";
 import { TEXT, RADIUS, lift, sink, liftText, brighten, dim, dimMore } from "./tokens.js";
 import { look, star, statusMark } from "./parts.js"; // FORK(astrolabe-parts)
 import { homeInFront } from "./homeview.js";
@@ -144,8 +144,8 @@ export class Tray {
     const inbox = this.view.inbox();
     const ending = shared("parked-end.ending");
     const parked = parkedRows(terminals(), panes(), ending, home(), shared("fork.held")); // FORK(held-close)
+    this.list.start(tab); // by the rows it drew last
     this.rows = [];
-    this.list.start(tab);
     if (tab === "needs") this.arrived(inbox);
     const body = tab === "parked" ? this.parked(t, parked, ending) : this.needs(t, inbox, parked.length);
     this.list.hold(this.rows.map((r) => r.key));
@@ -202,8 +202,8 @@ export class Tray {
     if (this.arrived(inbox)) this.reveal = false;
     else if (wanted && !this.reveal) this.view.rowsAt.scroll_to_item(0);
     if (wanted) this.wantsKeys = true;
+    this.list.start(); // by the rows it drew last
     this.rows = [];
-    this.list.start();
     const out = this.lists(t, inbox, running, ending, n);
     this.list.hold(this.rows.map((r) => r.key));
     return out;
@@ -486,14 +486,23 @@ export class Tray {
     const lost = rows.filter((r) => endAsk(r) && !r.kids).length, kids = rows.some((r) => r.kids);
     const says = [lost === rows.length ? "They can't be brought back." : lost && `${lost} of them can't be brought back.`, kids && "Helpers end too, and can't be brought back."].filter(Boolean).join(" ");
     return this.ask(t, "picked", { title: `End ${rows.length}${kids ? " and their helpers" : ""}?`, says }, "End them", "Keep them", () => {
-      const agents = rows.filter((r) => r.status).map((r) => r.id);
+      const going = this.unasking(rows), agents = going.filter((r) => r.status).map((r) => r.id);
       this.list.picked.clear();
       if (agents.length) run(`parked-end.end:${agents.join(",")}`);
-      for (const r of rows) if (!r.status) run("terminal.kill", { terminal: r.id });
+      for (const r of going) if (!r.status) run("terminal.kill", { terminal: r.id });
     }, () => {});
   }
 
-  endAll(rows, cx) {
+  // Of these, the ones that don't wait for an answer now: one may have come to a question while the menu or the question here was open.
+  unasking(rows) {
+    const asks = new Set(terminals().filter((x) => x.status === "blocked").map(idOf)), kept = rows.filter((r) => !asks.has(r.id));
+    if (kept.length < rows.length) notify({ title: `Kept ${rows.length - kept.length} waiting for you`, level: "info" });
+    return kept;
+  }
+
+  endAll(picked, cx) {
+    const rows = this.unasking(picked);
+    if (!rows.length) return;
     if (rows.some((r) => endAsk(r))) this.asking = rows.map((r) => r.id);
     else {
       this.list.letGo(cx);
