@@ -8,6 +8,7 @@
 //               this.filter.bar(t, shown, all) over them; this.filter.area(el) around the pane.
 //
 // can():   whether the list is on screen now.
+// top():   scrolls the rows to the first, which new words pick.
 // finds(): whether ⌘F is the filter's now. Left out, it always is; a pane that also finds words says when.
 // typed(cx): the words changed, for a pane that looks for its rows itself.
 //
@@ -16,9 +17,11 @@
 
 import { div } from "gpui-kit";
 import { Input, InputState, h_flex } from "gpui-base";
+import { focused } from "herdr";
 import { RADIUS, TEXT, liftText, sink } from "./tokens.js";
 
 const SOON = 400; // a key read later than this was for something else
+const TRIES = 8; // Return waits this many times 50 ms for the rows of the words just typed
 
 export class Filter {
   constructor(on) {
@@ -27,7 +30,8 @@ export class Filter {
     this.input = null; // made by the first key: only init() or an event may
     this.words = ""; // small letters; "" shows every row
     this.source = undefined;
-    this.led = undefined; // the words whose first row was picked
+    this.led = undefined; // the words the rows drawn are for
+    this.lead = null; // the row they picked
   }
 
   // Takes what the app sent for the filter; false when it was something else.
@@ -49,9 +53,10 @@ export class Filter {
     else if (letter) this.input.set_value(this.input.value() + letter);
     this.shown = true;
     this.look(cx);
+    const pane = focused()?.pane;
     // Once the box is drawn: until then it can't hold the keyboard.
     cx.timer.after(20, () => {
-      if (!this.shown) return;
+      if (!this.shown || focused()?.pane !== pane) return; // gone meanwhile, or the person is in another pane
       const end = this.input.value().length;
       this.input.focus();
       this.input.set_selected_range({ start: letter ? end : 0, end });
@@ -70,7 +75,7 @@ export class Filter {
     this.on.back(cx);
     cx.notify();
   }
-  drop() { this.shown = false; this.words = ""; this.led = undefined; }
+  drop() { this.shown = false; this.words = ""; this.led = undefined; this.lead = null; }
 
   // First in every render. source: what the rows belong to; in another one the filter is off.
   keep(source) {
@@ -80,18 +85,25 @@ export class Filter {
 
   has(text) { return text.toLowerCase().includes(this.words); }
 
-  // Before the rows are drawn: new words pick the first row, so Return opens it. words: those the ids are for,
-  // when they are looked for in the background.
+  // Before the rows are drawn: new words pick the first row, so Return opens it, and so do more rows for the same
+  // words while nobody has moved off that one. words: those the ids are for, when they are looked for in the background.
   settle(ids, words = this.words) {
-    const { list } = this.on;
-    if (!words || (words === this.led && ids.includes(list.at))) return;
+    const { list } = this.on, first = ids[0] ?? null;
+    if (!words || (words === this.led && (list.at !== this.lead || first === this.lead))) return;
     this.led = words;
-    list.at = ids[0] ?? null;
+    this.lead = list.at = first;
     list.shown = true;
+    this.on.top();
   }
 
-  // A key for the rows, as rowkeys.js hears it.
-  key(name, cx) { this.on.list.hear(`row-${name}:${Date.now()}`, cx); }
+  // A key for the rows, as rowkeys.js hears it. Return waits for the rows of the words in the box: those on
+  // screen may still be the last ones'.
+  key(name, cx, tries = TRIES) {
+    const { words } = this;
+    if (name === "open" && words && words !== this.led) {
+      if (tries) cx.timer.after(50, (cx) => { if (this.words === words) this.key(name, cx, tries - 1); });
+    } else this.on.list.hear(`row-${name}:${Date.now()}`, cx);
+  }
 
   // Text with the words in it marked. Its end gives way when it doesn't fit.
   text(t, text) {

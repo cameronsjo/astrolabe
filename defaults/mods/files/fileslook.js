@@ -10,7 +10,7 @@ import { TEXT, RADIUS, brighten, dimMore, lift, reaches, sink } from "./tokens.j
 import { look, spaceHue } from "./parts.js";
 import { noteTerminal, openMarkdown, openReader, openText } from "./filerows.js";
 import { folderNote, insideNote, openNote } from "./reading.js";
-import { fresh, said } from "./everyfile.js";
+import { fresh, plain, said } from "./everyfile.js";
 import { READ, branchFiles, changedLines, foldersOf, safeConfig } from "./branch.js";
 
 // The most of a file main.js shows.
@@ -105,10 +105,10 @@ function matches(view, t, hue) {
     const cut = path.lastIndexOf("/") + 1, on = view.file === path, kind = view.branch?.changed.get(under(view.root, path));
     view.places.set(path, i);
     return view.list.row(t, path, h_flex().id(`file-${path}`).h(28).flex_none().px(8).items_center().rounded(RADIUS.control).cursor_pointer().hover(lift(t)).active(sink)
-      .when(on, (el) => el.bg(t.raised).font_semibold()).tooltip(path)
+      .when(on, (el) => el.bg(t.raised).font_semibold()).tooltip(plain(path))
       .on_click((_e, cx) => { view.show(on ? null : path, cx); cx.notify(); })
-      .child(div().flex_none().max_w("70%").child(view.filter.text(t, path.slice(cut))))
-      .child(div().flex_1().min_w(0).pl(8).flex().justify_end().text_size(TEXT.meta).text_color(t.dim).child(view.filter.text(t, path.slice(0, Math.max(0, cut - 1)))))
+      .child(div().flex_none().max_w("70%").child(view.filter.text(t, plain(path.slice(cut)))))
+      .child(div().flex_1().min_w(0).pl(8).flex().justify_end().text_size(TEXT.meta).text_color(t.dim).child(view.filter.text(t, plain(path.slice(0, Math.max(0, cut - 1))))))
       .children([mark(t, hue, kind, false)].filter(Boolean)));
   });
 }
@@ -171,10 +171,10 @@ export function filesLook(view, cx) {
     const { filter, hits } = view, filtered = Boolean(filter.words && hits);
     fresh(view, cx);
     if (filtered) filter.settle(hits.paths, hits.words);
-    const list = filtered ? view.list.area(v_flex().id("files-matches")).flex_1().min_h(0).w_full().overflow_y_scrollbar().track_scroll(view.scroll).p(8)
+    const list = filtered ? view.list.area(v_flex().id("files-matches")).flex_1().min_h(0).w_full().overflow_y_scrollbar().track_scroll(view.matchScroll).p(8)
       .children(hits.count ? matches(view, t, hue) : [filter.none(t, "name")])
       .when(hits.count > hits.paths.length, (el) => el.child(note(`The first ${hits.paths.length}. Type more to narrow it down.`)))
-      .when(view.all?.repo === false, (el) => el.child(note("Only in the folders you opened: this isn't a git repository."))) : folders();
+      .when(Boolean(view.all?.why), (el) => el.child(note(`Only in the folders you opened: ${view.all.why}.`))) : folders();
     if (!filter.shown) return sized(list);
     return sized(v_flex().min_w(0).min_h(0).h_full()).child(filter.bar(t, 0, 0, said(view)).pl(16)).child(list.flex_1());
   };

@@ -55,7 +55,7 @@ impl AppWindow {
             return Some(Finder::Chat(copy.inst.props.get("session")?.as_str()?.trim().to_owned()));
         }
         let dir = &self.view_mod(&copy.inst.name)?.dir;
-        ["find.js", "filter.js"].iter().any(|file| dir.join(file).is_file()).then_some(Finder::Mod(copy.id))
+        ["find.js", "rowfilter.js"].iter().any(|file| dir.join(file).is_file()).then_some(Finder::Mod(copy.id))
     }
 
     /// "Find…" for the text menu, when the mod copy pressed has Find.

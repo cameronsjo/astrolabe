@@ -19,7 +19,7 @@ async function lookModule(env: Record<string, unknown>) {
 }
 // diffrows.js on rowkeys.js, on the same stand-ins too.
 async function rowsModule(env: Record<string, unknown>) {
-  const [find, filter, keys, own] = await Promise.all(["find.js", "filter.js", "rowkeys.js", "diffrows.js"].map(async (f) => inlineTokens(await readFile(new URL(f, dir), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "")));
+  const [find, filter, keys, own] = await Promise.all(["find.js", "rowfilter.js", "rowkeys.js", "diffrows.js"].map(async (f) => inlineTokens(await readFile(new URL(f, dir), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "")));
   const all: Record<string, unknown> = { ...env, rowSpot: env.div, copyId: () => 1, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ y: 0 }), content_size: () => ({ height: 100 }) }) }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
   return new Function(...Object.keys(all), `const { Find, WIDE } = (() => { ${find}; return { Find, WIDE }; })();\nconst { Filter } = (() => { ${filter}; return { Filter }; })();\n${keys}\n${own}; return { diffKeys, fileRow, lineText, prRow, sideways, startRows };`)(...Object.values(all));
 }
@@ -190,7 +190,7 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   expect(drawn).not.toMatch(/\bimport\s*\(|\b(?:run|exec|hc|fetch)\(/);
   // A row's menu and keys open a file beside, and nothing else.
   const rows = code(await readFile(new URL("diffrows.js", dir), "utf8"));
-  expect((rows.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.trim())).toEqual(['import { div } from "gpui-kit";', 'import { ScrollHandle, VirtualListScrollHandle } from "gpui-base";', 'import { run } from "herdr";', 'import { githubUrl, visible } from "./review.js";', 'import { Find, WIDE } from "./find.js";', 'import { Filter } from "./filter.js";', 'import { LINE, copy, item, open, rows } from "./rowkeys.js";']);
+  expect((rows.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.trim())).toEqual(['import { div } from "gpui-kit";', 'import { ScrollHandle, VirtualListScrollHandle } from "gpui-base";', 'import { run } from "herdr";', 'import { githubUrl, visible } from "./review.js";', 'import { Find, WIDE } from "./find.js";', 'import { Filter } from "./rowfilter.js";', 'import { LINE, copy, item, open, rows } from "./rowkeys.js";']);
   expect([...rows.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1])).toEqual(["pane.split", "browser.open"]);
   expect(rows).not.toMatch(/\bimport\s*\(|\b(?:exec|hc|send|fetch|merge)\(/);
   expect(code(await readFile(new URL("stops.js", dir), "utf8"))).not.toMatch(/\bimport\b/);

@@ -3,17 +3,42 @@
 // folder is slow and makes a Mac ask for permission.
 
 import { exec } from "herdr";
-import { READ } from "./branch.js";
+import { READ, safeConfig } from "./branch.js";
 
 export const SHOWN = 500; // rows drawn
 const MOST = 50_000; // files looked through
 const SLICE = 5_000; // at a time: one turn of a mod is short
 
-// ls-files' answer -> the paths. A nested repo ends in "/"; a file in a conflict is listed once per side; an answer
-// cut short ends inside a name.
-export function parseFiles(stdout) {
-  const whole = stdout.lastIndexOf("\0") + 1, all = [...new Set(stdout.slice(0, whole).split("\0"))].filter((path) => path && !path.endsWith("/"));
-  return { paths: all.slice(0, MOST), more: all.length > MOST || whole < stdout.length };
+// A name as it is drawn: a mark that hides or turns the text around it would make it read as another file's.
+export const plain = (name) => name.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, "\ufffd");
+
+// What `ls-files --stage` and `ls-files --others` say -> the paths. A submodule (mode 160000) and a nested repo (it
+// ends in "/") are folders; a file in a conflict is listed once per side; an answer cut short ends inside a name.
+export function parseFiles(tracked, others) {
+  const paths = new Set();
+  let more = false;
+  for (const [text, staged] of [[others, false], [tracked, true]]) {
+    const whole = text.lastIndexOf("\0") + 1;
+    if (whole < text.length) more = true;
+    for (const line of text.slice(0, whole).split("\0")) {
+      const path = staged ? line.slice(line.indexOf("\t") + 1) : line;
+      if (!path || path.endsWith("/") || (staged && line.startsWith("160000 "))) continue;
+      if (paths.size === MOST) return { paths: [...paths], more: true };
+      paths.add(path);
+    }
+  }
+  return { paths: [...paths], more };
+}
+
+// Every file under root: { paths, more }, or { why } it can't say. The repo's config is an agent's to write, and
+// git may read an object here (a .gitignore that isn't on disk), so it is checked first as for the branch's marks.
+async function gitFiles(root, on) {
+  const git = (args) => exec("git", [...READ, ...args], { cwd: root, on, timeout: 20000 }).catch(() => ({ code: -1, stdout: "", stderr: "" }));
+  const inside = await git(["rev-parse", "--is-inside-work-tree"]);
+  if (inside.code !== 0) return { why: /not a git repository/i.test(inside.stderr) ? "this isn't a git repository" : "git couldn't list the rest" };
+  if (!(await safeConfig(git))) return { why: "this repository's git settings could start a download" };
+  const [tracked, others] = [await git(["ls-files", "-z", "--stage"]), await git(["ls-files", "-z", "--others", "--exclude-standard"])];
+  return tracked.code === 0 && others.code === 0 ? parseFiles(tracked.stdout, others.stdout) : { why: "git couldn't list the rest" };
 }
 
 const nameAt = (path) => path.lastIndexOf("/") + 1;
@@ -39,15 +64,14 @@ const known = (view) => [...view.entries].flatMap(([folder, entries]) => entries
 
 // Reads the files again when the filter opens and when main.js has new marks, one read at a time.
 function read(view, cx) {
-  if (view.all?.context !== view.context) view.all = { context: view.context, marks: null, paths: null, more: false, repo: null };
+  if (view.all?.context !== view.context) view.all = { context: view.context, marks: null, paths: null, more: false, why: null };
   const all = view.all, { root, on, marks, context } = view;
   if (all.going || all.marks === marks || !root) return;
   all.going = true;
   cx.spawn(async (cx) => {
-    const r = await exec("git", [...READ, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root, on, timeout: 20000 }).catch(() => null);
+    const found = await gitFiles(root, on);
     if (view.context !== context) return;
-    Object.assign(all, { going: false, marks, repo: r?.code === 0 });
-    Object.assign(all, all.repo ? parseFiles(r.stdout) : { paths: known(view), more: false });
+    Object.assign(all, { going: false, marks, paths: found.paths ?? known(view), more: Boolean(found.more), why: found.why ?? null });
     look(view, cx);
   });
 }

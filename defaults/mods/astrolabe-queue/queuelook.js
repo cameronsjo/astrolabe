@@ -44,7 +44,7 @@ function row(t, task, view, last) {
 //   tasks, only, all: the tasks, the state shown alone or null, the agents. fits: widthFits of QUEUE_CUTS.
 //   rows: the two at the top (main.js). notes: [{ id, text, error }] above the rows. foot: a line under them, or null.
 //   stale: what the last read says when it failed or is slow (actions.js), or null.
-//   shown, bar, filter: the tasks to draw, the filter's box when it is open, and the filter (filter.js).
+//   shown, bar, filter: the tasks to draw, the filter's box when it is open, and the filter (rowfilter.js).
 //   list, places, scroll: the rows' menu and keys (queuerows.js).
 //   offers(task): a ready task's buttons. The rest: what a click does, and the words behind a link.
 export function queueLook(t, held) {

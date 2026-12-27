@@ -1,6 +1,7 @@
 //! FORK(filter): typing on a pane's list filters it. With the keyboard on the pane and in no text box, a letter
-//! goes to the focused pane as `filter-<code point>:<ms>` when its mod ships `filter.js`, the shared file that
+//! goes to the focused pane as `filter-<code point>:<ms>` when its mod ships `rowfilter.js`, the shared file that
 //! draws the box. The box then takes the keyboard itself. ⌘F gets there as Find's does (`fork_find.rs`).
+//! Return in the box can go to a row's terminal, so it is marked as used, as one on the row itself is.
 //! The keys go there before any binding: with no terminal focused they had nothing to do.
 
 use super::*;
@@ -18,15 +19,24 @@ fn letter(stroke: &gpui::Keystroke) -> Option<char> {
 }
 
 impl AppWindow {
+    /// Whether the keyboard is in a pane whose mod filters a list.
+    fn in_filter_mod(&self, window: &Window, cx: &App) -> bool {
+        let copy = self.stop_target(window, cx).and_then(|slot| self.copies.get(&slot));
+        copy.and_then(|copy| self.view_mod(&copy.inst.name)).is_some_and(|m| m.dir.join("rowfilter.js").is_file())
+    }
+
     pub(super) fn fork_filter_keys(&self, window: &Window, cx: &mut Context<Self>) {
         let (this, home) = (cx.weak_entity(), window.window_handle());
         cx.intercept_keystrokes(move |event, window, cx| {
+            if event.keystroke.key == "enter" && window.window_handle() == home && this.upgrade().is_some_and(|this| this.read(cx).in_filter_mod(window, cx)) {
+                return text_menu::return_used();
+            }
             let Some(letter) = letter(&event.keystroke) else { return };
             if window.window_handle() != home || window.has_pending_keystrokes() || text_menu::open_in(home.window_id()) {
                 return;
             }
             let Some(this) = this.upgrade() else { return };
-            if let Some(copy) = this.read(cx).keys_target(&event.context_stack, "filter.js", window, cx) {
+            if let Some(copy) = this.read(cx).keys_target(&event.context_stack, "rowfilter.js", window, cx) {
                 fork_stop::send_key(copy, &format!("filter-{:x}", letter as u32));
                 cx.stop_propagation();
             }
@@ -66,13 +76,13 @@ mod tests {
 import { Input, InputState } from "gpui-base";
 import { setShared, theme } from "herdr";
 import { commands } from "./actions.js";
-import { Filter } from "./filter.js";
+import { Filter } from "./rowfilter.js";
 import { open, rows } from "./rowkeys.js";
 export default class Probe extends View {
   init(_, cx) {
     this.box = InputState.new({}); this.opened = "";
     this.list = rows(cx, (id) => [open(() => { this.opened += id + " "; })]);
-    this.filter = new Filter({ list: this.list, can: () => true, back: () => this.list.handle.focus() });
+    this.filter = new Filter({ list: this.list, can: () => true, top: () => {}, back: () => this.list.handle.focus() });
     commands(cx, (text, cx) => this.filter.hear(text, cx) || this.list.hear(text, cx));
   }
   render() {
@@ -92,7 +102,7 @@ export default class Probe extends View {
         for (name, text) in [
             ("actions.js", include_str!("../../defaults/mods/astrolabe-guide/actions.js")),
             ("rowkeys.js", include_str!("../../defaults/mods/astrolabe-guide/rowkeys.js")),
-            ("filter.js", include_str!("../../defaults/mods/files/filter.js")),
+            ("rowfilter.js", include_str!("../../defaults/mods/files/rowfilter.js")),
             ("tokens.js", include_str!("../../defaults/mods/astrolabe-guide/tokens.js")),
         ] {
             std::fs::write(folder.join(name), text).unwrap();
@@ -132,6 +142,10 @@ export default class Probe extends View {
         // The first letter opens the box and the box takes the rest; the arrows and Return still work the rows.
         assert_eq!(press(cx, "r e"), "true:re:retry,relay:retry:");
         assert_eq!(press(cx, "down enter"), "true:re:retry,relay:relay:relay ");
+        // A terminal it opened gets no second Return, held or pressed twice.
+        let again = gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse("enter").unwrap(), is_held: false, prefer_character_input: false };
+        press(cx, "enter");
+        assert!(crate::fork::text_menu::return_spent(&again));
         // Two letters faster than the box gets the keyboard are both kept.
         assert_eq!(press(cx, "escape"), "false::retry,relay,queue:relay:relay ");
         cx.simulate_keystrokes("q u");

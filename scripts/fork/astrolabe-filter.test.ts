@@ -1,32 +1,33 @@
-// FORK(filter): the shared filter box (filter.js), and what the Files tree's looks through (files/everyfile.js).
+// FORK(filter): the shared filter box (rowfilter.js), and what the Files tree's looks through (files/everyfile.js).
 import { test, expect } from "bun:test";
 import { readFile, readdir } from "node:fs/promises";
 
 const mods = new URL("../../defaults/mods/", import.meta.url);
-const canonical = await readFile(new URL("files/filter.js", mods), "utf8");
+const canonical = await readFile(new URL("files/rowfilter.js", mods), "utf8");
 const bare = (text: string) => text.replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
-const { parseFiles, search, SHOWN } = new Function("exec", "READ", `${bare(await readFile(new URL("files/everyfile.js", mods), "utf8"))}; return { parseFiles, search, SHOWN };`)(null, []);
+let safe = true, run: (...a: any[]) => Promise<any>;
+const { gitFiles, parseFiles, plain, search, SHOWN } = new Function("exec", "READ", "safeConfig", `${bare(await readFile(new URL("files/everyfile.js", mods), "utf8"))}; return { gitFiles, parseFiles, plain, search, SHOWN };`)((...a: any[]) => run(...a), ["-r"], async () => safe);
 
 function world(on: any = {}) {
-  let now = 5_000;
+  let now = 5_000, at = "p1";
   const fired: any = {}, timers: any[] = [], log: string[] = [];
   const box: any = { text: "", on: (k: string, f: any) => { fired[k] = f; }, value: () => box.text, set_value: (s: string) => { box.text = s; }, focus: () => log.push("focus"), set_selected_range: (r: any) => log.push(`${r.start}-${r.end}`) };
-  const Filter = new Function("div", "h_flex", "Input", "InputState", "RADIUS", "TEXT", "liftText", "sink", "Date", `${bare(canonical)}; return Filter;`)(null, null, null, { new: () => box }, {}, {}, null, null, { now: () => now });
+  const Filter = new Function("div", "h_flex", "Input", "InputState", "RADIUS", "TEXT", "liftText", "sink", "focused", "Date", `${bare(canonical)}; return Filter;`)(null, null, null, { new: () => box }, {}, {}, null, null, () => ({ pane: at }), { now: () => now });
   const list: any = { at: null, shown: false, heard: [], hear: (text: string) => list.heard.push(text) };
   const cx: any = { notify() {}, timer: { after: (_ms: number, f: any) => timers.push(f) } };
-  const filter = new Filter({ list, can: () => true, back: () => log.push("back"), ...on });
+  const filter = new Filter({ list, can: () => true, top: () => log.push("top"), back: () => log.push("back"), ...on });
   const letter = (c: string, late = 0) => filter.hear(`filter-${c.codePointAt(0)!.toString(16)}:${now - late}`, cx);
-  return { filter, list, cx, log, box, letter, find: () => filter.hear(`find:${now}`, cx), type: (s: string) => { box.text = s; fired.change(null, cx); }, enter: () => fired.submit({}, cx), run: () => timers.splice(0).forEach((f) => f()) };
+  return { go: (pane: string) => { at = pane; }, filter, list, cx, log, box, letter, find: () => filter.hear(`find:${now}`, cx), type: (s: string) => { box.text = s; fired.change(null, cx); }, enter: () => fired.submit({}, cx), run: () => timers.splice(0).forEach((f) => f(cx)) };
 }
 
 test("filter: every copy is the same bytes, and its mod uses all of it", async () => {
   let copies = 0;
   for (const m of await readdir(mods)) {
-    const copy = await readFile(new URL(`${m}/filter.js`, mods), "utf8").catch(() => null);
+    const copy = await readFile(new URL(`${m}/rowfilter.js`, mods), "utf8").catch(() => null);
     if (copy === null) continue;
-    expect(copy, `${m}/filter.js`).toBe(canonical);
+    expect(copy, `${m}/rowfilter.js`).toBe(canonical);
     copies++;
-    const all = await Promise.all((await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "filter.js").map((f) => readFile(new URL(`${m}/${f}`, mods), "utf8")));
+    const all = await Promise.all((await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "rowfilter.js").map((f) => readFile(new URL(`${m}/${f}`, mods), "utf8")));
     for (const call of ["hear", "keep", "settle", "bar", "area", "none"]) expect(all.some((s) => new RegExp(`filter\\.${call}\\(`).test(s)), `${m} never calls filter.${call}`).toBe(true);
   }
   expect(copies).toBe(3);
@@ -58,9 +59,29 @@ test("filter: new words pick the first row; the same words keep the row picked w
   w.filter.settle(["a"]); expect(w.list.at).toBe(null); // no words, nothing picked
   w.letter("r"); w.filter.settle(["a", "b"]); expect([w.list.at, w.list.shown]).toEqual(["a", true]);
   w.list.at = "b"; w.filter.settle(["a", "b"]); expect(w.list.at).toBe("b");
-  w.filter.settle(["a"]); expect(w.list.at).toBe("a");
   w.type("x"); w.filter.settle([]); expect(w.list.at).toBe(null);
   w.enter(); expect(w.list.heard).toEqual(["row-open:5000"]);
+});
+
+test("filter: rows that come later for the same words are led by their best, unless the person moved or pressed elsewhere", () => {
+  const w = world();
+  w.letter("r"); w.filter.settle(["m"]); w.filter.settle(["b", "m"]); expect(w.list.at).toBe("b");
+  w.list.at = "m"; w.filter.settle(["a", "m"]); expect(w.list.at).toBe("m");
+  w.list.at = "line 4"; w.filter.settle(["a", "m"]); expect(w.list.at).toBe("line 4"); // a row of the pane's other list
+  expect(w.log.filter((x) => x === "top").length).toBe(2);
+});
+
+test("filter: Return waits for the rows of the words in the box, and not for ever", () => {
+  const w = world();
+  w.letter("r"); w.filter.settle(["a"]); w.type("re"); w.run(); w.enter();
+  expect(w.list.heard).toEqual([]);
+  w.filter.settle(["b"], "re"); w.run(); expect(w.list.heard).toEqual(["row-open:5000"]);
+  w.type("rex"); w.enter(); for (let i = 0; i < 20; i++) w.run(); w.filter.settle([], "rex"); w.run();
+  expect(w.list.heard.length).toBe(1);
+});
+
+test("filter: the box doesn't take the keyboard from a pane the person has gone to", () => {
+  const w = world(); w.letter("r"); w.go("p2"); w.run(); expect(w.log).toEqual([]);
 });
 
 test("filter: Escape and another folder turn it off, and it starts empty again", () => {
@@ -72,9 +93,22 @@ test("filter: Escape and another folder turn it off, and it starts empty again",
 });
 
 test("files: git's list keeps odd names, drops nested repos and twins, and a name cut short", () => {
-  expect(parseFiles("a b\n.md\0lib/x.rs\0lib/x.rs\0sub/\0half")).toEqual({ paths: ["a b\n.md", "lib/x.rs"], more: true });
-  expect(parseFiles("a\0")).toEqual({ paths: ["a"], more: false });
-  expect(parseFiles("")).toEqual({ paths: [], more: false });
+  const s = (path: string, mode = "100644") => `${mode} ${"a".repeat(40)} 1\t${path}\0`;
+  expect(parseFiles(s("lib/x.rs") + s("lib/x.rs") + s("vendor/g", "160000") + s("t\tb") + "100644 aa 0\thalf", "a b\n.md\0sub/\0")).toEqual({ paths: ["a b\n.md", "lib/x.rs", "t\tb"], more: true });
+  expect(parseFiles("", "a\0")).toEqual({ paths: ["a"], more: false });
+  expect(parseFiles("", "")).toEqual({ paths: [], more: false });
+  expect(plain("a\u202eb\nc")).toBe("a\ufffdb\ufffdc");
+});
+
+test("files: git is asked with the read-only flags, never in a repo whose config could fetch, and says why it can't", async () => {
+  const asked: string[] = [];
+  const git = (over: any = {}) => async (_c: string, args: string[]) => { asked.push(args.join(" ")); return { code: 0, stdout: args.includes("--others") ? "new.md\0" : args.includes("--stage") ? "100644 a 0\told.md\0" : "true\n", stderr: "", ...(over[args[1]] ?? {}) }; };
+  run = git(); expect(await gitFiles("/r", null)).toEqual({ paths: ["new.md", "old.md"], more: false });
+  expect(asked.every((a) => a.startsWith("-r "))).toBe(true);
+  asked.length = 0; safe = false; expect((await gitFiles("/r", null)).why).toContain("download"); safe = true;
+  expect(asked.some((a) => a.includes("ls-files"))).toBe(false);
+  run = git({ "rev-parse": { code: 128, stderr: "fatal: not a git repository" } }); expect((await gitFiles("/r", null)).why).toBe("this isn't a git repository");
+  run = git({ "ls-files": { code: 128 } }); expect((await gitFiles("/r", null)).why).toBe("git couldn't list the rest");
 });
 
 test("files: a match in the name goes before one in a folder", async () => {

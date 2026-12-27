@@ -151,15 +151,15 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
 - In a pane that shows one file of many, such as Files and Diff, it searches the open one. Typing filters the list.
 - In a Chat it searches your messages and the agent's, not its steps. The app draws that bar itself
   (`astrolabe_session/view/find.rs`): keep the two alike. With nothing on screen or below, it goes to the nearest above.
-- A pane whose mod has neither `find.js` nor `filter.js` doesn't take ⌘F.
+- A pane whose mod has neither `find.js` nor `rowfilter.js` doesn't take ⌘F.
 
 ## Filter
 
 - Typing on a pane's list filters it, with nothing to press first; so does ⌘F where there is no open text to find
-  words in. The box is `filter.js`'s (canonical in `files`, a byte-for-byte copy in each other mod that uses it):
+  words in. The box is `rowfilter.js`'s (canonical in `files`, a byte-for-byte copy in each other mod that uses it):
   don't draw another. Having the file is what makes a pane take letters, so a list with one-letter keys of its own can't use it.
 - The box stands over the rows and says how many are left ("3 of 12"). The words are marked in each row. Case never matters.
-- New words pick the first row. ↑, ↓ and Return go on working the rows from the box. Opening one keeps the filter.
+- New words pick the first row. ↑, ↓ and Return go on working the rows from the box. Opening one keeps the filter. Return waits for the rows of the words typed, and never reaches a terminal it opens.
 - Escape or ✕ brings every row back, and the keyboard goes to the pane. Another folder turns it off. It is never saved.
 - It hides rows only. Counts and buttons that are about all of them (Diff's Merge, Queue's Start next) don't change.
 - Files looks in every folder, opened or not, for names git doesn't ignore; a match in the name goes before one in its folder.

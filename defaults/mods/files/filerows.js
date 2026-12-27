@@ -3,7 +3,7 @@
 import { ScrollHandle, TextView } from "gpui-base";
 import { exec, focused, notify, panes, run, shared, window } from "herdr";
 import { Find } from "./find.js";
-import { Filter } from "./filter.js";
+import { Filter } from "./rowfilter.js";
 import { look } from "./everyfile.js";
 import { LINE, copy, item, open, rows } from "./rowkeys.js";
 
@@ -50,12 +50,13 @@ export function fileItems(view, path, ways) {
 export function fileKeys(view, cx, ways) {
   view.scroll = ScrollHandle.new();
   view.places = new Map(); // path -> its place in the scroll
-  view.list = rows(cx, (path) => fileItems(view, path, ways(view)), { moved: (path) => view.scroll.scroll_to_item(view.places.get(path) ?? 0) });
+  view.list = rows(cx, (path) => fileItems(view, path, ways(view)), { moved: (path) => (view.filter.words && view.hits ? view.matchScroll : view.scroll).scroll_to_item(view.places.get(path) ?? 0) });
   // FORK(find): in the open file. A code file gets the keyboard back from the bar; drawn markdown can only hand it to the box around it.
   view.handle = cx.focus_handle();
   view.find = new Find({ can: () => Boolean(view.file) && (view.markdown != null || Boolean(view.code)), code: () => view.code, back: () => view.handle.focus() });
   // FORK(filter): over the tree. With a file open ⌘F finds words in it, so there it is typing alone that filters.
-  view.filter = new Filter({ list: view.list, can: () => view.treeDrawn, finds: () => !view.file, back: () => view.list.handle.focus(), typed: (cx) => look(view, cx) });
+  view.matchScroll = ScrollHandle.new(); // its own, so the tree is where it was when the filter goes
+  view.filter = new Filter({ list: view.list, can: () => view.treeDrawn, top: () => view.matchScroll.scroll_to_item(0), finds: () => !view.file, back: () => view.list.handle.focus(), typed: (cx) => look(view, cx) });
   return (text, cx) => view.filter.hear(text, cx) || view.find.hear(text, cx) || view.list.hear(text, cx);
 }
 

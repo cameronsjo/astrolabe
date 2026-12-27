@@ -1565,9 +1565,9 @@ Added 2026-12-27. ⌘F searches the text of the focused Doc, Files, Diff or Chat
 
 Added 2026-12-27. A letter typed on the Files, Diff or Queue pane filters its list. The rules are in `docs/fork/interactions.md` (Filter).
 
-- `src/window/fork_filter.rs` sends the letter to the focused pane as `filter-<code point>:<ms>` when its mod ships `filter.js` and no text box has the keyboard; `fork_find.rs` sends ⌘F there too. Letters that arrive before the box has the keyboard are added to it, so none is lost.
-- `defaults/mods/*/filter.js`, byte-equal copies of `files`', draws the box, marks the words and hands ↑, ↓ and Return to `rowkeys.js`.
-- Files looks through `git ls-files` (`files/everyfile.js`): tracked and untracked, without what git ignores, at most 50,000 files, 500 drawn. Outside a repo it looks through the folders the tree has read: walking a home folder is slow and makes a Mac ask for permission. Only under a theme with the look's colors, as the tree's row keys are.
+- `src/window/fork_filter.rs` sends the letter to the focused pane as `filter-<code point>:<ms>` when its mod ships `rowfilter.js` and no text box has the keyboard; `fork_find.rs` sends ⌘F there too. Letters that arrive before the box has the keyboard are added to it, so none is lost.
+- `defaults/mods/*/rowfilter.js`, byte-equal copies of `files`', draws the box, marks the words and hands ↑, ↓ and Return to `rowkeys.js`.
+- Files looks through `git ls-files` (`files/everyfile.js`): tracked and untracked, without what git ignores or a submodule holds, and only where `safeConfig` lets git read (`branch.js`), at most 50,000 files, 500 drawn. Outside a repo it looks through the folders the tree has read: walking a home folder is slow and makes a Mac ask for permission. Only under a theme with the look's colors, as the tree's row keys are.
 - Diff filters its files by path and Queue its tasks by number and title. In Files and Diff with a file open, ⌘F stays Find's.
 - Seams: `src/window.rs` (the module and the key), `src/window/fork_stop.rs`.
 
