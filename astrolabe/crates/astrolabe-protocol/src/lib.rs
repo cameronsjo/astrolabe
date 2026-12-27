@@ -175,6 +175,17 @@ pub enum NetworkPosture {
     Unknown,
 }
 
+/// How one Claude Code hook ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookRun {
+    /// The hook event, such as `SessionStart`.
+    pub event: String,
+    /// Whether it ended in an error, as Claude Code reports it.
+    pub failed: bool,
+    #[serde(rename = "exitCode", default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
+}
+
 /// Server -> Client normalized WebSocket events.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -354,6 +365,9 @@ pub enum RelayEvent {
         message: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        /// How the hook ran, on a `hook_response` notice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hook: Option<HookRun>,
     },
     #[serde(rename = "session.capabilities")]
     SessionCapabilities {
@@ -2001,6 +2015,7 @@ mod tests {
                 subtype: "compact_boundary".into(),
                 message: "Conversation compacted".into(),
                 detail: None,
+                hook: None,
             },
             RelayEvent::SessionCapabilities {
                 session_id: "cc-1".into(),

@@ -84,7 +84,7 @@ impl SessionView {
                 Some(BlockKind::Approval { resolved: None, refused: None, .. }) => (if waiting { Stop::Held } else { Stop::Step }, 24.),
                 _ => (Stop::Step, 15.),
             },
-            TimelineRow::Thinking { .. } | TimelineRow::ActivityGroup { .. } | TimelineRow::SystemNotice { .. } => (Stop::Step, 15.),
+            TimelineRow::Thinking { .. } | TimelineRow::ActivityGroup { .. } | TimelineRow::SystemNotice { .. } | TimelineRow::Hooks { .. } => (Stop::Step, 15.),
         }
     }
 

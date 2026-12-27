@@ -134,6 +134,7 @@ fn samples() -> Vec<RelayEvent> {
             subtype: s("compact"),
             message: s("compacted"),
             detail: Some(s("saved 10k tokens")),
+            hook: Some(HookRun { event: s("SessionStart"), failed: true, exit_code: Some(1) }),
         },
         RelayEvent::SessionCapabilities {
             session_id: sid.clone(),
