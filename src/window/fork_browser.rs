@@ -64,6 +64,8 @@ pub(super) struct ForkBrowser {
     modal_open: bool,
     /// FORK(text-menu): the slot of the terminal view whose menu opened last.
     pub(super) pressed_terminal: Option<String>,
+    /// FORK(row-picks): what `agent.dismiss` last put away on each terminal, for its `undo`.
+    pub(super) dismissals: HashMap<String, fork_attention::Dismissed>,
     /// Inline `Cmd+F` browser find-bar state.
     find_state: FindBarState,
     /// Shared GPUI input state for the inline `Cmd+F` browser find bar.
@@ -83,6 +85,7 @@ pub(super) struct ForkBrowser {
 impl ForkBrowser {
     pub(super) fn new() -> Self {
         Self {
+            dismissals: HashMap::new(),
             browsers: crate::browser::Browsers::new(),
             layout_page: None,
             control_focus: None,

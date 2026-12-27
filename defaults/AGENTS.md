@@ -875,8 +875,8 @@ The main ones:
   `terminal.keep {terminal, place?}`, `terminal.park {terminal}`,
   `terminal.peek {terminal}` (peek over the tab, with keep-as-tab and close),
   `terminal.show {terminal?, pane?}`, `terminal.search {terminal?}` (screen and scrollback;
-  find bar state stays with that terminal), `terminal.put_path {path, pane, on?}` (types a file's path
-  at the prompt, quoted, without Enter; refused on the control socket), <!-- FORK(text-menu) -->
+  find bar state stays with that terminal), `terminal.put_path {path, pane, on?}` (types a file's path,
+  or a list of them, at the prompt, quoted, without Enter, or in a Chat pane's message as mentions; refused on the control socket), <!-- FORK(text-menu) -->
   `terminal.select_all {terminal?}` (selects the whole
   screen and scrollback for copying; only the alternate screen in vim and similar apps;
   Cmd+A on macOS, no default on Linux/Windows), `terminal.copy {terminal?}`, `terminal.paste {terminal?}` (copied
@@ -970,7 +970,7 @@ The main ones:
   never turn it on (a `dev-agent-access` test build, which says so in the pane, also takes
   the socket). The header is a status marker only.
 - Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`,
-  `agent.dismiss {terminal}` (puts away an error or attention note: it leaves Needs you for Idle; approvals and questions are refused). <!-- FORK(attention) -->
+  `agent.dismiss {terminal, undo?}` (puts away an error or attention note: it leaves Needs you for Idle; approvals and questions are refused. `terminal` may name several, with commas between; `undo: true` brings back what was put away last). <!-- FORK(attention) -->
 - Layout: `layout.switch {name?}`, `layout.toggle {id}`, `layout.show {id}`, `layout.hide {id}`,
   `layout.resize {id, px | weight}`, `layout.select {stack, child}`, `layout.set {layout}`
   (personal tree edits; on shipped layouts only click/look fields change),
@@ -1250,6 +1250,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 - `"text_menu": [{ "label": "Add a comment", "command": "comment" }]` in `mod.json` adds up to four items to the right-click menu over the mod's selectable text; the pane pressed gets the command from `nextCommand()`. <!-- FORK(text-menu) -->
 - A right press that nothing in a pane takes opens the pane's menu (Split, Zoom, Close). A mod with its own use for it calls `cx.stop_propagation()`, opens its menu within 30 ms, or sets `"pane_menu": false` in `mod.json`. <!-- FORK(text-menu) -->
 - Find (Cmd-F, Ctrl-F off a Mac) reaches the focused pane as `find:<ms>` from `nextCommand()` when its mod folder has a `find.js`; copy the one in `astrolabe-doc`, which draws the bar. `TextView`: `.find_words(words)` and `.on_find((found, cx) => …)`; `EditorState`: `find(words, step?)`. <!-- FORK(find) -->
+- `EditorState.scroll_y(y?)` says how many pixels down it is scrolled, and with `y` goes there. <!-- FORK(files-remember) -->
+- A letter typed on the focused pane, in no text box, reaches it as `filter-<code point>:<ms>` from `nextCommand()` when its mod folder has a `rowfilter.js`, and so does Cmd-F; copy the one in `files`, which draws the box over the rows of `rowkeys.js`. <!-- FORK(filter) -->
 - `"palette"` in `mod.json` adds entries each time the command palette opens.
   For example, `"palette": [{ "title": "TUI sessions", "command": "mod.open", "args": { "name": "tui-sessions" }, "words": "agents" }]`.
   Use an app command with its required arguments in `args`, or this mod's own
@@ -1386,7 +1388,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   option `parked_agent_end` (default 1 h), only one it can bring back: its terminal has a
   `transcript_path` label, it is the foreground program, runs in its session's folder and was started with flags the app can carry over, no command it started still runs, and
   it scheduled none. Ended agents are shared `parked-end.ended`, rows in Home's Parked list, and the ones ended in one look share a notice.
-  Commands: `parked-end.restore:<session>`; `parked-end.end:<terminal>`, which waits 8 s for `parked-end.undo:<terminal>`;
+  Commands: `parked-end.restore:<session>`; `parked-end.end:<terminal>`, which waits 8 s for `parked-end.undo:<terminal>` (`parked-end.endpicked:<terminal>,…`: several, less those waiting for an answer);
   `parked-end.forget:<session>` and `parked-end.unforget:<session>`; `parked-end.sweep`, which ends every parked idle shell (`parked-end.sweep:<ms>`: only those whose clock started by then).
   Run the commands with `herdr-app do <mod>.<command>`, `run(...)` or a `keys.json`
   binding. Herdr restores a deleted shipped mod at start. Only the shipped folders run
@@ -1728,9 +1730,9 @@ their own position, so pair a `Scrollbar` of the same id instead.
 `event.paths` (absolute paths). The feedback form accepts dropped images with
 the same limits, previews and removal as picked images.
 `.id("file-row").drag_paths([absolutePath], { on: machine })` makes a plain layout
-element a file/folder drag source for terminals. Omit `on` (or use null)
+element a file/folder drag source for terminals, and for Chat, which types an `@` mention for each local one. <!-- FORK(drag-files) --> Omit `on` (or use null)
 for local paths; remote paths retain their source machine. Ordinary clicks
-still work; dropping outside a terminal cancels without pasting.
+still work; dropping elsewhere cancels without pasting.
 A terminal on the source machine receives quoted paths without Enter.
 Local files dropped onto a remote terminal are copied there like an OS file
 drop; local folders and remote paths dropped onto another machine are refused.
