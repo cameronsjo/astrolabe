@@ -138,6 +138,25 @@ function readTitle(l) {
   return telling ? live : null;
 }
 
+// The tab's name when an agent alone in it reads that, else "".
+function tabsName(a, tab, alone, kept = false) {
+  const harness = !kept && tab?.name?.toLowerCase() === a.program?.name?.toLowerCase();
+  return alone && tab?.named && !/^\d+$/.test(tab.name) && !harness ? tab.name : "";
+}
+// FORK(tab-join): the agent alone in tab `id` that reads the tab's name, or null: in a tab with others
+// it wouldn't, so a join gives its pane that name. Not when the agent's own title says the same (name-sync
+// names a tab from it, a long one cut short with "…"): the row reads that title then, and follows it when it changes.
+function readsTab(id) {
+  const own = agents().filter((a) => a.tab === id), tab = spaces().flatMap((s) => s.tabs).find((x) => x.id === id);
+  const kept = shared("name-sync.kept");
+  const name = own.length === 1 && own[0].pane && !clean(own[0].pane_name) && tabsName(own[0], tab, true, Array.isArray(kept) && kept.includes(id));
+  if (!name) return null;
+  const said = [liveTitle(own[0]), clean(terminals().find((l) => l.address === own[0].address)?.labels?.["agent-title"])];
+  const words = (x) => (x ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const follows = words(name) !== "" && said.some((x) => words(x) === words(name) || (name.endsWith("…") && words(x).startsWith(words(name))));
+  return follows ? null : { pane: own[0].pane, name };
+}
+
 // The name someone gave the pane comes first. An agent alone in a named tab then reads the
 // tab's name, so the tab and its row agree (name-sync names it from the agent's first task).
 // A name of digits doesn't count: a row reads it as a tab number. Nor does the program's own name
@@ -148,9 +167,7 @@ function readTitle(l) {
 // named: a title the terminal carries as a label (`agent-title`, which the threads mod sets for agents
 // like Antigravity that never retitle their terminal); it beats the bare title ("agy").
 function paneLabel(a, tab, named, alone, kept = false) {
-  const harness = !kept && tab?.name?.toLowerCase() === a.program?.name?.toLowerCase();
-  const shared = alone && tab?.named && !/^\d+$/.test(tab.name) && !harness ? tab.name : "";
-  return clean(a.pane_name) || shared || named || liveTitle(a) || tab?.name || a.program?.name || "";
+  return clean(a.pane_name) || tabsName(a, tab, alone, kept) || named || liveTitle(a) || tab?.name || a.program?.name || "";
 }
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
 // blocked. It's never done: it reports to its parent, and the parent's done is the news.
@@ -205,7 +222,7 @@ export default class Agents extends View {
     // FORK(tab-batch): the last row ⌘-clicked (⇧-click runs from it), and the sidebar's own key
     // focus, taken on a pick so Esc can clear the picks.
     this.anchor = null;
-    this.drag = new RowDrag((ids) => setShared(PICKS_KEY, livePicks(shared(PICKS_KEY), spaces()).filter((id) => !ids.includes(id))));
+    this.drag = new RowDrag((ids) => setShared(PICKS_KEY, livePicks(shared(PICKS_KEY), spaces()).filter((id) => !ids.includes(id))), readsTab);
     this.keyFocus = cx.focus_handle?.() ?? null;
     // FORK(tab-batch): the row whose name is being edited, { tab, pane, was, at }, or null, and what
     // each drawn tab row reads (tab -> { text, pane }), which a rename starts from.
