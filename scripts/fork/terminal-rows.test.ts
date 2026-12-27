@@ -2,7 +2,7 @@
 // (defaults/mods/astrolabe-agents/terminals.js). main.js draws it.
 import { expect, test } from "bun:test";
 // @ts-ignore: a plain JS mod file
-import { atPrompt, Clocks, folderText, rowWords, terminalTabs, whatRuns } from "../../defaults/mods/astrolabe-agents/terminals.js";
+import { atPrompt, Clocks, folderText, rowWords, terminalTabs, underAgents, whatRuns } from "../../defaults/mods/astrolabe-agents/terminals.js";
 
 const zsh = { key: "shell", name: "zsh", shell: true, agent: false };
 const shell = (address: string, over: any = {}) => ({ address, state: "live", pid: 10, argv: ["/bin/zsh"], program: zsh, foreground: { pid: 10, argv: ["-zsh"] }, cwd: "/h/me/code", ...over });
@@ -54,10 +54,14 @@ test("terminal rows: the words say the project, who opened it and for how long; 
   const row = (tab: any, terminals: any[], space: any = { name: "beta", machine: null }) => ({ tab, space, terminals: terminals.map((t) => ({ t, cwd: "/h/me/code/api" })) });
   const say = (r: any, looks: any[], over: any = {}) => rowWords(r, looks, { home: "/h/me", now: 600_000, duration, ...over });
   const waits = { runs: null, since: 0 }, dev = { runs: "bun dev", since: 300_000 };
-  expect(say(row({ name: "1" }, [shell("t")]), [waits])).toEqual({ title: "~/code/api", detail: "beta", tip: "~/code/api · beta" });
+  expect(say(row({ name: "1" }, [shell("t")]), [waits])).toEqual({ title: "~/code/api", detail: "beta", tip: "~/code/api · beta", age: "" });
   expect(say(row({ name: "1" }, [shell("t")]), [{ runs: null, since: 60_000 }], { opener: "login fix" }).detail).toBe("beta · opened by login fix · idle 9m");
-  expect(say(row({ name: "1" }, [running("t", ["bun", "dev"])]), [dev])).toEqual({ title: "bun dev", detail: "beta · running 5m", tip: "bun dev · beta · running 5m · ~/code/api" });
+  expect(say(row({ name: "1" }, [running("t", ["bun", "dev"])]), [dev])).toEqual({ title: "bun dev", detail: "beta · running 5m", tip: "bun dev · beta · running 5m · ~/code/api", age: "5m" });
   expect(say(row({ name: "1" }, [running("t", ["bun", "dev"])]), [{ ...dev, since: 0 }]).detail).toBe("beta · running");
+  // Under its agent a row has room for the time alone, which says idle but not running.
+  expect(say(row({ name: "1" }, [shell("t")]), [{ runs: null, since: 60_000 }]).age).toBe("idle 9m");
+  expect(say(row({ name: "1" }, [running("t", ["bun", "dev"])]), [{ ...dev, since: 0 }]).age).toBe("running");
+  expect(say(row({ name: "1" }, [shell("t")]), [waits], { ended: "login fix" }).detail).toBe("beta · login fix ended");
   // A name someone gave leads, and what runs follows. "Claude Code" on a plain shell is a leftover.
   expect(say(row({ name: "web server", named: true }, [running("t", ["bun", "dev"])]), [dev])).toMatchObject({ title: "web server", detail: "beta · bun dev · running 5m" });
   expect(say(row({ name: "Claude Code", named: true }, [shell("t")]), [waits]).title).toBe("~/code/api");
@@ -66,6 +70,21 @@ test("terminal rows: the words say the project, who opened it and for how long; 
   // Two terminals: the one that runs something speaks for the tab. Another machine is named, its home isn't known.
   expect(say(row({ name: "1" }, [shell("t"), running("u", ["bun", "dev"])], { name: "beta", machine: "vps" }), [waits, dev])).toMatchObject({ title: "bun dev", detail: "beta · vps · +1 more · running 5m" });
   expect(say(row({ name: "1" }, [shell("t")], { name: "beta", machine: "vps" }), [waits]).title).toBe("/…/api");
+});
+
+test("terminal rows: a terminal stands under the agent that opened it, or whose tab it shares", () => {
+  const tab = (id: string, ...on: string[]) => ({ tab: { id }, terminals: on.map((x) => ({ t: shell(x), cwd: "" })) });
+  const parents: Record<string, string | null> = { mine: "a", viaHelper: "help", help: "a", orphan: "gone", lone: null, loop: "loop2", loop2: "loop", beside: null, opened: "b", elsewhere: "a" };
+  const say = (own: any[], shared: any[], rows = ["a", "b"], tabs: Record<string, string[]> = { both: ["a", "b"], kid: ["help"] }) =>
+    Object.fromEntries([...underAgents(own, shared, { rows: new Set(rows), parentOf: (x: string) => parents[x] ?? null, agentsIn: (id: string) => tabs[id] ?? [] })]
+      .map(([k, v]: any) => [k, v.map((i: any) => (i.at === null ? i.row.tab.id : i.row.terminals[i.at].t.address))]));
+  // Opened by it, or by a helper of its. None opened it, its agent is gone, or a loop: under none.
+  expect(say([tab("t1", "mine"), tab("t2", "viaHelper"), tab("t3", "orphan"), tab("t4", "lone"), tab("t5", "loop")], [])).toEqual({ a: ["t1", "t2"] });
+  // In a tab of two agents: under the one that opened it, else the first. One opened from another tab stays with its own.
+  expect(say([], [tab("both", "beside", "opened")])).toEqual({ a: ["beside"], b: ["opened"] });
+  expect(say([], [tab("both", "elsewhere")], ["b"])).toEqual({ b: ["elsewhere"] });
+  // A helper's tab: its parent has the row.
+  expect(say([], [tab("kid", "beside")])).toEqual({ a: ["beside"] });
 });
 
 test("terminal rows: a command too short to read never shows, and times survive a restart without the command", () => {

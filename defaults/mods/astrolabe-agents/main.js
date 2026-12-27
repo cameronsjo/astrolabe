@@ -19,7 +19,7 @@ import { RowDrag, pickFill } from "./drag.js"; // FORK(tab-batch): rows dragged 
 import { STEPS_KEY, STEPS_EVERY_MS, pollSteps } from "./steps.js"; // FORK(astrolabe-steps)
 import { heldLabel, heldLine, heldDot } from "./held.js"; // FORK(held-close): the foot's Held line
 import { UNDO_KEY, undoState, undoLine } from "./undo.js"; // FORK(undo-line): the last thing taken away, with Undo
-import { Clocks, rowWords, terminalTabs } from "./terminals.js"; // FORK(terminal-rows): tabs with a terminal and no agent
+import { Clocks, rowWords, terminalTabs, underAgents } from "./terminals.js"; // FORK(terminal-rows): tabs with a terminal and no agent
 
 // FORK(tab-batch): the most the tab menu's popup takes; it is as tall as its items (that mod's mod.json says the same).
 const BATCH_MENU_H = 460;
@@ -218,6 +218,10 @@ export default class Agents extends View {
     this.overRun = null;
     this.termScroll = ScrollHandle.new(); // FORK(terminal-rows): their list's own scroll, and the row it last scrolled to
     this.shownTerm = null;
+    // The agents whose terminals someone folded away, and the name of the agent that opened each terminal,
+    // which its row still says once that agent is gone.
+    try { this.termsFolded = new Set(JSON.parse(localStorage.getItem("termsFolded") ?? "[]").filter((x) => typeof x === "string")); } catch { this.termsFolded = new Set(); }
+    this.openers = new Map();
     // FORK(terminal-rows): what each plain terminal does and since when, kept across restarts.
     let seen = null;
     try { seen = JSON.parse(localStorage.getItem("terminals") ?? "null"); } catch { /* as with none kept */ }
@@ -589,10 +593,15 @@ export default class Agents extends View {
     const termTabs = terminalTabs(sp, ps, all, (tab) => agentTabs.has(tab));
     const termTabIds = new Set(termTabs.map((x) => x.tab.id));
     this.clocks.sees(terminalOf, now);
-    for (const x of termTabs) x.looks = x.terminals.map((y) => this.clocks.look(y.t, now));
+    // The terminals beside an agent, in its tab. One that holds helpers stays in the helpers' tree.
+    const isAgent = new Set([...list, ...crashed].map((a) => a.address));
+    const besides = collapsed ? [] : terminalTabs(sp, ps, all, (tab) => !agentTabs.has(tab))
+      .map((x) => ({ ...x, terminals: x.terminals.filter((y) => !isAgent.has(y.t.address) && !byParent.has(y.t.address)) }))
+      .filter((x) => x.terminals.length > 0);
+    for (const x of [...termTabs, ...besides]) x.looks = x.terminals.map((y) => this.clocks.look(y.t, now));
     // Those have a row of their own, so none under the agent that opened them or among the strays, unless
     // it holds helpers that need a row to hang under.
-    const termOwn = new Set(collapsed ? [] : termTabs.flatMap((x) => x.terminals.map((y) => y.t.address)).filter((x) => !byParent.has(x)));
+    const termOwn = new Set(collapsed ? [] : [...termTabs, ...besides].flatMap((x) => x.terminals.map((y) => y.t.address)).filter((x) => !byParent.has(x)));
     // Each agent's live sub-agents, walked once per render.
     const kids = new Map(list.map((a) => [a.address, this.tree(byParent, a.address, [], (k) => under(a, k))]));
     // The rail draws no helper rows, so there a kept sub-agent keeps its own numbered row.
@@ -605,6 +614,15 @@ export default class Agents extends View {
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     list = list.filter((a) => !nested.has(a.address));
     for (const c of crashed) tabCounts.set(c.tab, (tabCounts.get(c.tab) ?? 0) + 1);
+    // FORK(terminal-rows): each terminal's agent, of those with a row of their own (Cameron, 2026-12-27).
+    const tabAgents = new Map();
+    for (const a of byAddress.values()) tabAgents.set(a.tab, [...(tabAgents.get(a.tab) ?? []), a.address]);
+    const termsOf = collapsed ? new Map() : underAgents(termTabs, besides, {
+      rows: new Set(list.map((a) => a.address)),
+      parentOf: (address) => terminalOf.get(address)?.parent ?? null,
+      agentsIn: (tab) => tabAgents.get(tab) ?? [],
+    });
+    const seated = new Set(); // the terminals' tabs a drawn agent holds, filled as rows draw
     list = [...list, ...crashed];
     const blockedKids = (a) => (kids.get(a.address) ?? []).filter((s) => kidStatus(s.t, this.listed) === "blocked");
     // An agent with a blocked helper stays in sight when its project folds, so the helper does too.
@@ -794,6 +812,34 @@ export default class Agents extends View {
         .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none());
     };
 
+    // FORK(terminal-rows): how many terminals an agent has, which folds them.
+    const termCount = (a, n) => {
+      const open = !this.termsFolded.has(a.address);
+      return h_flex()
+        .id(`terms-${a.address}`)
+        .h(18)
+        .px(4)
+        .gap(4)
+        .flex_none()
+        .items_center()
+        .rounded(RADIUS.control)
+        .text_size(TEXT.meta)
+        .text_color(t.dim)
+        .cursor_pointer()
+        .hover(liftText(t)).active(sink)
+        .tooltip(open ? "Fold its terminals" : `Show its ${n === 1 ? "terminal" : `${n} terminals`}`)
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          open ? this.termsFolded.add(a.address) : this.termsFolded.delete(a.address);
+          for (const x of this.termsFolded) if (!byAddress.has(x)) this.termsFolded.delete(x);
+          localStorage.setItem("termsFolded", JSON.stringify([...this.termsFolded]));
+          cx.notify();
+        })
+        .child(svg("mods/workspace-chrome/terminal.svg").size(12).flex_none())
+        .child(String(n))
+        .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none());
+    };
+
     // An agent's row. edge: it stands for the shown tab (a one-agent tab), so it takes the group's fill
     // and faint gold outline; depth: its level (1 under its project, 2 under a tab's group row; one more in the State view).
     const plans = skin ? shared(STEPS_KEY) : null;
@@ -819,6 +865,7 @@ export default class Agents extends View {
       // A folded project draws only blocked helpers and opens nothing more: no count to click (CAM-2593).
       const full = detailed(`ag-${a.address}`);
       const fold = full && subs.length > 0 && !folded ? count(a, subs, folded) : null;
+      const terms = termsOf.get(a.address) ?? []; // FORK(terminal-rows)
       const when = this.since(a);
       const idle = !skin && a.status === "idle" && !a.focused;
       const chat = chatActionFor(a, terminalOf); // FORK(astrolabe-session): one-motion Flip/Open in Chat
@@ -877,6 +924,7 @@ export default class Agents extends View {
             .child("Chat"),
         ))
         .when(Boolean(fold), (el) => el.child(fold))
+        .when(terms.length > 0 && !folded, (el) => el.child(termCount(a, terms.length))) // FORK(terminal-rows)
         // No age on a row (CAM-2610): a finished row with a prompt cache shows its time left, nothing else.
         // FORK(attention): an error the person put away (agent.dismiss) says so, dim.
         .when(full && a.dismissed === true, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child("Error · dismissed")))
@@ -894,7 +942,10 @@ export default class Agents extends View {
       // Under a look the task line starts under the name, as past an icon; withTask draws a row with no
       // task as it is, so only a row with one pays for that copy of its agent.
       const block = placed(`ag-${a.address}`, depth, fork.withTask(row, skin && fork.taskOf(all, a.address) ? { ...a, program: { ...a.program, icon: true } } : a, all, t, false)); // FORK(agents)
-      return [block, ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false, depth, hues.get(a.space)))];
+      // FORK(terminal-rows): its terminals. A folded project draws none, so those are at the sidebar's foot.
+      if (!folded) for (const x of terms) if (x.at === null) seated.add(x.row.tab.id);
+      const open = !folded && !this.termsFolded.has(a.address);
+      return [block, ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false, depth, hues.get(a.space))), ...(open ? terms.map((x) => underRow(x, depth)) : [])];
     };
 
     // A tab with two or more agents, or none: the tab's name; the shown tab has a fill and a faint gold outline.
@@ -1067,40 +1118,81 @@ export default class Agents extends View {
           .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()));
     };
 
-    // FORK(terminal-rows): a tab with a terminal and no agent, in two lines: what runs (or its folder, or the
+    // FORK(terminal-rows): a tab with a terminal and no agent's row, in two lines: what runs (or its folder, or the
     // name someone gave the tab), then its project, who opened it and for how long. It opens, picks, drags,
     // renames and has the menu of any tab's row.
-    const homeDir = termTabs.length ? home() : "";
+    const homeDir = termTabs.length || besides.length ? home() : "";
+    for (const k of this.openers.keys()) if (!terminalOf.has(k)) this.openers.delete(k);
+    for (const x of termTabs) for (const y of x.terminals) {
+      const by = byAddress.get(terminalOf.get(y.t.address)?.parent);
+      if (by) this.openers.set(y.t.address, label(by));
+    }
+    // What a tab's terminal row does, wherever it stands.
+    const tabOfTerminal = (el, x) => el
+      .when(x.shown, shownLook)
+      .when(isPicked(x.tab.id), pickedLook)
+      .when(faded(x.tab.id), (e) => e.opacity(0.45))
+      .cursor_pointer()
+      .hover(rowLift(x.tab.id)).active(sink)
+      .on_mouse_down("left", grab(x.tab.id))
+      .on_click(rowClick(x.tab.id, x.tab.id, () => go({ kind: "group", id: x.tab.id })))
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); batchMenu(x.tab.id); });
+    const terminalMark = (looks) => svg("mods/workspace-chrome/terminal.svg").size(14).flex_none().text_color(looks.some((l) => l.runs !== null) ? t.foreground : t.dim);
     const terminalRow = (x) => {
       const id = x.tab.id;
       const looks = x.looks;
       for (const l of looks) if (l.due) this.breaths.add(l.due);
       const opener = x.terminals.map((y) => byAddress.get(terminalOf.get(y.t.address)?.parent)).find(Boolean);
-      const { title, detail, tip } = rowWords(x, looks, { home: homeDir, opener: opener ? label(opener) : null, now, duration, kept: kept.has(id) });
+      const ended = opener ? null : x.terminals.map((y) => this.openers.get(y.t.address)).find(Boolean) ?? null;
+      const { title, detail, tip } = rowWords(x, looks, { home: homeDir, opener: opener ? label(opener) : null, ended, now, duration, kept: kept.has(id) });
       const hue = hues.get(x.space.id) ?? null;
       drawn(id);
-      return h_flex()
+      return tabOfTerminal(h_flex()
         .id(`term-${id}`)
         .px(8)
         .h(TERM_ROW_H)
         .flex_none()
         .rounded(RADIUS.card)
         .items_center()
-        .gap(9) // grid-exempt: as an agent's row, so names line up
-        .when(x.shown, shownLook)
-        .when(isPicked(id), pickedLook)
-        .when(faded(id), (el) => el.opacity(0.45))
-        .cursor_pointer()
-        .hover(rowLift(id)).active(sink)
-        .on_mouse_down("left", grab(id))
+        .gap(9), x) // grid-exempt: as an agent's row, so names line up
         .tooltip(tip)
-        .on_click(rowClick(id, id, () => go({ kind: "group", id })))
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); batchMenu(id); })
-        .child(div().w(16).flex_none().flex().items_center().justify_center().child(svg("mods/workspace-chrome/terminal.svg").size(14).text_color(looks.some((l) => l.runs !== null) ? t.foreground : t.dim)))
+        .child(div().w(16).flex_none().flex().items_center().justify_center().child(terminalMark(looks)))
         .child(v_flex().flex_1().min_w(0)
           .child(nameOr(id, title, null, div().min_w(0).truncate().text_color(t.foreground).child(title)))
           .when(this.renaming?.tab !== id, (el) => el.child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(detail))))
         .when(Boolean(hue), (el) => el.child(div().size(8).flex_none().rounded(RADIUS.pill).bg(hue)));
+    };
+
+    // A terminal under its agent, in one line: what runs or its folder, and for how long. In a tab of its own
+    // it does what any tab's row does; beside the agent, a click goes to it, and its tab is the agent's.
+    const underRow = ({ row: x, at }, depth) => {
+      const id = x.tab.id;
+      const beside = at !== null;
+      const looks = beside ? [x.looks[at]] : x.looks;
+      for (const l of looks) if (l.due) this.breaths.add(l.due);
+      const terminal = beside ? x.terminals[at].t.address : null;
+      // Beside an agent the tab's name is the agent's, so the row says only what the terminal does.
+      const words = rowWords(beside ? { ...x, tab: {}, terminals: [x.terminals[at]] } : x, looks, { home: homeDir, now, duration, kept: kept.has(id) });
+      if (!beside) drawn(id);
+      const name = div().flex_1().min_w(0).truncate().text_color(t.muted).child(words.title);
+      const line = h_flex()
+        .id(beside ? `beside-${terminal}` : `term-${id}`)
+        .ml(INDENT * depth)
+        .pl(32)
+        .pr(8)
+        .h(28)
+        .flex_none()
+        .rounded(RADIUS.card)
+        .items_center()
+        .gap(8)
+        .text_size(TEXT.meta);
+      return (beside
+        ? line.when(terminal === shown, (el) => el.bg(t.selected)).cursor_pointer().hover(lift(t)).active(sink).on_click(() => run("pane.focus", { terminal }))
+        : tabOfTerminal(line, x))
+        .tooltip(words.tip)
+        .child(terminalMark(looks))
+        .child(beside ? name : nameOr(id, words.title, null, name))
+        .child(div().flex_none().text_color(t.dim).child(beside ? "beside it" : words.age));
     };
 
     let rows;
@@ -1219,7 +1311,7 @@ export default class Agents extends View {
         rows.push(projectRow(p));
         const from = rows.length;
         for (const r of projectRows(p, this.tabsFolded)) {
-          if (r.kind === "group" && termTabIds.has(r.group.tab.id)) continue; // FORK(terminal-rows): its row is under Terminals
+          if (r.kind === "group" && termTabIds.has(r.group.tab.id)) continue; // FORK(terminal-rows): its row is under its agent or Terminals
           if (r.kind === "empty") rows.push(div().id(`empty-${p.space.id}`).ml(INDENT).px(8).h(24).flex_none().flex().items_center().text_size(TEXT.meta).text_color(t.dim).child("No sessions yet."));
           else if (r.kind === "group") rows.push(groupRow(r.group, 1, r.folded === true));
           else {
@@ -1285,19 +1377,21 @@ export default class Agents extends View {
       rows.push(...drawn.map((s) => this.subRow(t, open ? s : { t: s.t, lines: [] }, shown, false)));
     }
     if (!collapsed) rows.push(...this.chats(t, all, sp, ps)); // FORK(astrolabe-sessions): the relay's live sessions
-    // FORK(terminal-rows): the plain terminals, in either view, under one heading that folds. They stand
+    // FORK(terminal-rows): the plain terminals with no agent's row to stand under: none opened them, it ended,
+    // or its row is folded away with its project or its heading. In either view, under one heading. They stand
     // under the scrolling tree, so a long list of agents never hides them, and scroll on their own.
     // In a short window their list gives way first: the agents keep AGENTS_MIN.
     let terms = null;
-    if (termTabs.length && !collapsed) {
+    const loose = collapsed ? [] : termTabs.filter((x) => !seated.has(x.tab.id));
+    if (loose.length) {
       const open = !this.runsFolded.has("terminals");
       terms = v_flex().id("terminals").min_h(0).px(8).pb(4)
         .child(div().mx(8).h(1).flex_none().bg(t.border))
-        .child(heading({ status: "terminals", items: termTabs.map((x) => ({ group: { tab: x.tab, members: [] } })) }))
-        .when(open, (el) => el.child(v_flex().id("term-list").h(TERM_ROW_H * Math.min(termTabs.length, TERM_ROWS)).min_h(0).overflow_y_scrollbar().track_scroll(this.termScroll).children(termTabs.map(terminalRow))));
+        .child(heading({ status: "terminals", items: loose.map((x) => ({ group: { tab: x.tab, members: [] } })) }))
+        .when(open, (el) => el.child(v_flex().id("term-list").h(TERM_ROW_H * Math.min(loose.length, TERM_ROWS)).min_h(0).overflow_y_scrollbar().track_scroll(this.termScroll).children(loose.map(terminalRow))));
       // The shown one scrolls into sight when it changes.
-      const at = termTabs.findIndex((x) => x.shown);
-      const shownTerm = termTabs[at]?.tab.id ?? null;
+      const at = loose.findIndex((x) => x.shown);
+      const shownTerm = loose[at]?.tab.id ?? null;
       if (open && shownTerm !== this.shownTerm) {
         this.shownTerm = shownTerm;
         if (at >= 0) this.termScroll.scroll_to_item(at);
@@ -1312,7 +1406,7 @@ export default class Agents extends View {
     if (this.renaming && !this.names.has(this.renaming.tab)) this.renaming = null;
     // A box or heading no longer drawn never says the pointer left it.
     if (!boxes.has(this.overBox)) this.overBox = null;
-    if (!sections?.some((run) => run.status === this.overRun) && !(this.overRun === "terminals" && termTabs.length)) this.overRun = null;
+    if (!sections?.some((run) => run.status === this.overRun) && !(this.overRun === "terminals" && loose.length)) this.overRun = null;
     const inSight = picks.filter((id) => pickOrder.includes(id));
 
     // Scroll to the shown project when the shown space changes; the rail has no project rows, so
