@@ -1948,7 +1948,7 @@ impl AppWindow {
                 TerminalEvent::SelectionChanged => this.publish_selection(&addr, window, cx),
                 TerminalEvent::Ended => this.terminal_ended(&block, window, cx),
                 TerminalEvent::ContextMenu(at) => {
-                    this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr }), Some(*at), window, cx)
+                    this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr, "text": true }), Some(*at), window, cx) // FORK(text-menu): text
                 }
                 TerminalEvent::Notice { title, body } => this.error_notice(title, body, window, cx),
             });
@@ -4114,13 +4114,13 @@ impl AppWindow {
                 return;
             }
             "terminal.search" => {
-                let Some(t) = self.focused_terminal(window, cx) else { return self.fail("no focused terminal to search") };
-                t.view.update(cx, |view, cx| view.open_search(window, cx));
+                let Some(view) = self.fork_terminal_for(a, window, cx) else { return self.fail("no focused terminal to search") }; // FORK(text-menu)
+                view.update(cx, |view, cx| view.open_search(window, cx));
                 return;
             }
             "terminal.copy" | "terminal.paste" | "terminal.paste_image" => {
-                if let Some(t) = self.focused_terminal(window, cx) {
-                    t.view.update(cx, |v, cx| match name {
+                if let Some(view) = self.fork_terminal_for(a, window, cx) { // FORK(text-menu)
+                    view.update(cx, |v, cx| match name {
                         "terminal.paste" => v.paste(cx),
                         "terminal.paste_image" => v.paste_image(cx),
                         // A command, not a key: copy and leave the selection.

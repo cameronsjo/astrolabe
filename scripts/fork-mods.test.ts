@@ -3981,7 +3981,7 @@ test("astrolabe-agents: a row has no pin button; a right-click opens its pane's 
   // CAM-2610: no pin button on any row, hovered or not (the stand-in records no hover).
   expect(scene.nodes.some((n) => /^pin-/.test(n.id))).toBe(false);
   scene.nodes.find((n) => n.id === "ag-c1").handlers.on_mouse_down({}, cx);
-  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-menu", kind: "popup", width: 220, height: 373, props: { tab: "pane", target: { pane: "p-c1", terminal: "c1" } } });
+  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-menu", kind: "popup", width: 220, height: 378, props: { tab: "pane", target: { pane: "p-c1", terminal: "c1" } } });
   // h1 has no pane: its row can't focus one, so it peeks at the terminal.
   scene.nodes.find((n) => n.id === "sub-h1").handlers.on_click({}, cx);
   expect(scene.runs.at(-1)).toEqual(["terminal.peek", { terminal: "h1" }]);
@@ -5242,6 +5242,24 @@ test("astrolabe-menu: a dismissable agent's pane menu starts with Dismiss; other
   expect((await menuOf({ dismissable: "yes" })).map((i: unknown[]) => i[1])).not.toContain("agent.dismiss");
 });
 
+// FORK(text-menu)
+test("astrolabe-menu: a press on a terminal starts with Copy, Paste, Select all and Find, for that terminal", async () => {
+  const menuOf = async (selection: object | null, target: object) => (await load("astrolabe-menu", ["items"], {
+    terminals: () => [{ address: "t1", labels: {}, selection }], panes: () => [{ pane: "p1" }],
+  })).items({ tab: "pane", target: { pane: "p1", terminal: "t1", ...target } }, null);
+  const list = await menuOf(null, { text: true });
+  expect(list.slice(0, 4)).toEqual([
+    ["Copy", "terminal.copy", { terminal: "t1" }, true],
+    ["Paste", "terminal.paste", { terminal: "t1" }],
+    ["Select all", "terminal.select_all", { terminal: "t1" }],
+    ["Find…", "terminal.search", { terminal: "t1" }],
+  ]);
+  expect(list.at(-1)[1]).toBe("pane.close");
+  expect((await menuOf({ start: {}, end: {} }, { text: true }))[0][3]).toBe(false);
+  // The sidebar's row menu has none: its terminal may not be on screen.
+  expect((await menuOf(null, {})).map((i: unknown[]) => i[1])).not.toContain("terminal.paste");
+});
+
 test("astrolabe-menu: a relay-backed terminal pane offers Flip to Chat", async () => {
   const { items } = await load("astrolabe-menu", ["items"], {
     terminals: () => [{ address: "t1", labels: { "astrolabe.session": "sess_abc" } }],
@@ -5275,6 +5293,7 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
     return own + 2 * (n.css.my ?? 0);
   };
   const cases = [
+    { tab: "pane", target: { pane: "p1", terminal: "t1", text: true } },
     { tab: "pane", target: { pane: "p1", terminal: "t1", dismissable: true } },
     { tab: "tab", target: { id: "tab1" } },
     { tab: "space", target: { id: "w1" } },
@@ -5287,13 +5306,15 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
     const root = menu.render({}).node;
     return { tab: c.tab, items: root.children.length, px: tall(root) };
   });
-  // The pane menu: Dismiss (a rule after it), Rename, two splits, Zoom, Flip to Chat, right-click,
-  // Move to, Pin, Send back, Close (a rule before it).
-  expect(drawn[0].items).toBe(11);
-  expect(drawn[0].px).toBe(11 * 31 + 2 * 9 + 8);
+  // A terminal's menu: Copy, Paste, Select all, Find | two splits, Zoom, Flip to Chat | Rename, Move to,
+  // Pin, right-clicks, Send back | Close.
+  expect(drawn[0].items).toBe(14);
+  expect(drawn[0].px).toBe(14 * 31 + 3 * 9 + 8);
+  // A sidebar row's has Dismiss, and no Copy or Paste. astrolabe-agents opens it at 378.
+  expect(drawn[1].px).toBe(11 * 31 + 3 * 9 + 8);
   // It is the tallest; the global menu has eight items and two rules.
   expect(Math.max(...drawn.map((d) => d.px))).toBe(drawn[0].px);
-  expect(drawn[3].px).toBe(8 * 31 + 2 * 9 + 8);
+  expect(drawn[4].px).toBe(8 * 31 + 2 * 9 + 8);
   // The popup draws a 1 px border (`border_1()` in src/window.rs render_overlays), so
   // its content gets height - 2.
   for (const d of drawn) expect({ tab: d.tab, fits: d.px <= height - 2 }).toEqual({ tab: d.tab, fits: true });
@@ -8906,7 +8927,7 @@ test("astrolabe-tab-batch: Rename, Pick, Pane actions and Move to space from the
   const store: Record<string, unknown> = { "astrolabe.picked": ["t2", "t3"] };
   const opened: any[] = [];
   let closed = 0;
-  const pane = { mod: "astrolabe-menu", width: 220, height: 373, props: { tab: "pane" } };
+  const pane = { mod: "astrolabe-menu", width: 220, height: 378, props: { tab: "pane" } };
   const { TabBatch } = await tabBatch({
     run: w.run, spaces: w.spaces, shared: (k: string) => store[k], setShared: (k: string, v: unknown) => { store[k] = v; },
     openOverlay: (o: unknown) => opened.push(o), closeOverlay: () => { closed++; },

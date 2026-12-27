@@ -107,6 +107,16 @@ impl AppWindow {
         entries
     }
 
+    /// The terminal a copy, paste or search is for: the one named, which is never swapped
+    /// for the focused one when it isn't shown, or the focused one when none is.
+    pub(super) fn fork_terminal_for(&self, args: &Value, window: &Window, cx: &App) -> Option<Entity<TerminalView>> {
+        match args.get("terminal") {
+            Some(Value::String(address)) => self.shown_terminal_view(address, window, cx).ok(),
+            Some(_) => None,
+            None => self.focused_terminal(window, cx).map(|t| t.view.clone()),
+        }
+    }
+
     /// A link's own items: a web page opens beside or in the person's browser, under the
     /// host it goes to, since the link's words are the writer's. Anything else (another
     /// doc, a heading, an address that hides its host) opens as a click on it does.

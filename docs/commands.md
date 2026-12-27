@@ -691,9 +691,11 @@ Clear a terminal's selection (default: the focused one).
 
 ## `terminal.copy`
 
-Copy the focused terminal's selection. With nothing selected, that key goes to the program.
+Copy the focused terminal's selection. `terminal`: that one's instead. With nothing selected, that key goes to the program.
 
-No arguments.
+| Argument | Required |
+|---|---|
+| `terminal` | no |
 
 ## `terminal.scroll`
 
@@ -717,9 +719,11 @@ Send one key in keys.json syntax, such as ctrl-b, to a terminal (default: the fo
 
 ## `terminal.paste`
 
-Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it).
+Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it). `terminal`: into that one instead.
 
-No arguments.
+| Argument | Required |
+|---|---|
+| `terminal` | no |
 
 ## `terminal.paste_image`
 
@@ -729,9 +733,11 @@ No arguments.
 
 ## `terminal.search`
 
-Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal.
+Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal. `terminal`: search that one instead.
 
-No arguments.
+| Argument | Required |
+|---|---|
+| `terminal` | no |
 
 ## `held.reopen`
 
