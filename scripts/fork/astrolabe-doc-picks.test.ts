@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 
 const mods = new URL("../../defaults/mods/astrolabe-doc/", import.meta.url);
 const { fold, paragraphs, withoutFolds } = await import(new URL("fold.js", mods).href);
-const { PICKS_ARGV, PICKS_LIMIT, keptPicks, parseKept, parsePicks, picksCover, picksFit, picksInput, withPicks } = await import(new URL("picks.js", mods).href);
+const { MODELS, modelOf, picksArgv, PICKS_LIMIT, keptPicks, parseKept, parsePicks, picksCover, picksFit, picksInput, withPicks } = await import(new URL("picks.js", mods).href);
 const DOC = "# Plan\n\nWe looked at logs. It took a week. The disk is full.\n\n- Short one\n- Try this. Then that works.\n\n## Next\n\nSome setup. More.\n\nDelete old logs `every day. ok`. Done.\n\n> Quoted here. The quoted point.\n";
 const at = (level: number, picks: any) => fold(DOC, level, new Set(), picks).text.replace(/ ?\[\u2060[^\]]*\]\([^)]*\)/g, "").replaceAll("\u2060", "");
 
@@ -17,7 +17,10 @@ test("the doc goes out as numbered sentences under its headings, and only when t
   expect(picksInput(mentions)!).not.toContain("@");
   expect([...parsePicks("1: 2 | me＠corp.example now", mentions).values()][0].bold).toEqual(["me@corp.example now"]);
   // Claude gets the doc with nothing to act with.
-  expect(PICKS_ARGV.join(" ")).toContain('--no-session-persistence --tools  --strict-mcp-config --disallowedTools mcp__* --');
+  expect(picksArgv("opus").slice(0, 4)).toEqual(["claude", "-p", "--model", "opus"]);
+  expect([undefined, "", "--tools", "claude-x", ["opus"]].map(modelOf)).toEqual(Array(5).fill("sonnet")); // a shared value any mod can set
+  expect(MODELS.map(([id]) => modelOf(id))).toEqual(["haiku", "sonnet", "opus"]);
+  expect(picksArgv("sonnet").join(" ")).toContain('--no-session-persistence --tools  --strict-mcp-config --disallowedTools mcp__* --');
 });
 
 test("picks choose the sentences, in the doc's order, and bold the doc's phrases", () => {

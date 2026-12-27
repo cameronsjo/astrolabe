@@ -410,6 +410,7 @@ sleep 1
 "$sandbox" click 543 102 >/dev/null 2>&1 || true                               # Claude's picks: the stand-in answers `claude -p`
 sleep 2
 step doc-zoom-picks - move 1000 760 700 760
+step doc-zoom-models - click 633 102                                          # the arrow beside Claude's picks
 setup tab.close
 setup tab.new "{\"mod\":\"astrolabe-doc\",\"props\":{\"bare\":true,\"folder\":\"$zoom\",\"file\":\"$zoom/tiers.md\"}}"
 sleep "$settle"
