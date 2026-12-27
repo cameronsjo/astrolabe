@@ -38,6 +38,7 @@ export class Find {
     this.jump = null; this.jumps = 0; this.scrolled = 0; this.key = undefined; // for a pane with no go() of its own
     this.told = null; // from an editor: [which place, how many]; null once its text has changed
     this.asked = null; // that editor
+    this.again = false; // another file: a TextView tells the same words of the same text once, so it is asked for none first
   }
 
   // Takes what the app sent for Find; false when it was something else.
@@ -96,6 +97,7 @@ export class Find {
   }
 
   heard({ words, places, more }, cx) {
+    if (this.again) { if (!words) { this.again = false; cx.notify(); } return; }
     this.answered = words;
     if (words !== this.words) return;
     this.found = { places, more };
@@ -135,10 +137,10 @@ export class Find {
 
   // On the TextView in every render. key: what its text is of; in another file the old places are nothing.
   mark(view, t, key = "") {
-    if (key !== this.key) { this.key = key; this.jump = null; this.from = this.scrolled = 0; this.found = NONE; this.at = -1; this.answered = undefined; }
+    if (key !== this.key) { this.key = key; this.jump = null; this.from = this.scrolled = 0; this.found = NONE; this.at = -1; this.again = Boolean(this.answered); this.answered = undefined; }
     if (!this.on.top) view = view.on_scroll_change((at) => { this.scrolled = at.offset; });
     if (!this.shown) return view;
-    view = view.find_words(this.words).on_find((found, cx) => this.heard(found, cx));
+    view = view.find_words(this.again ? "" : this.words).on_find((found, cx) => this.heard(found, cx));
     if (this.words && this.answered === this.words) {
       const { places } = this.found;
       for (let i = Math.max(0, this.at - DRAWN); i < Math.min(this.count(), this.at + DRAWN); i++) view = view.highlight_range(places[i * 2], places[i * 2 + 1], t.accent + (i === this.at ? "8c" : "38"));

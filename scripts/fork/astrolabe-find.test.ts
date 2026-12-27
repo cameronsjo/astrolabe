@@ -107,8 +107,15 @@ test("find: opened again on another file, it waits for that file's own places", 
   w.open(); w.type("cat"); a.draw("a.md"); a.answer(); w.find.close(w.cx);
   b.draw("b.md"); w.open();
   expect([b.draw("b.md").jumps, w.find.says()]).toEqual([[], ""]);
-  b.answer();
+  b.answer(); b.draw("b.md"); b.answer(); // none, then the words
   expect([b.draw("b.md").jumps.map((j: any) => j[0]), w.find.says()]).toEqual([[0], "1 / 1"]);
+});
+
+test("find: another file with the very same text is counted again, though the view tells each answer once", () => {
+  const w = world(), v = view(w, "cat"); let told = "";
+  const draw = (key: string) => { const said = v.draw(key); if (said.words !== told) { told = said.words; v.answer(); return true; } return false; };
+  w.open(); w.type("cat"); while (draw("a.md")); expect(w.find.says()).toBe("1 / 1");
+  while (draw("b.md")); expect(w.find.says()).toBe("1 / 1");
 });
 
 test("find: an editor left for the drawn text loses its marks, and is asked again when it is back", async () => {
