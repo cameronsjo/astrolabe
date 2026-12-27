@@ -63,15 +63,27 @@ class Rows {
     this.source = source;
   }
 
-  // A row: it hears a right press, and has the outline when the keys are on it.
-  row(t, id, el) {
-    if (!this.ids.includes(id)) this.ids.push(id);
-    const on = this.at === id;
+  // A row: it hears a right press, and has the outline when the keys are on it. keys: false for a row beside
+  // the ones the keys go over (a diff's files beside its lines): it has the menu alone. out: how far the outline
+  // stands off a row whose words start at its very edge.
+  row(t, id, el, { keys = true, out = 0 } = {}) {
+    if (keys && !this.ids.includes(id)) this.ids.push(id);
     return el.relative()
-      .on_mouse_down("left", () => { this.at = id; this.shown = false; })
+      .on_mouse_down("left", () => this.pressed(id))
       // The press goes on to the pane, which takes the keyboard: Return after Escape must not reach a terminal.
-      .on_mouse_down("right", (_e, cx) => { this.pick(id, cx); this.show(false); })
-      .children(on ? [div().absolute().inset_0().rounded(RADIUS.control).when(this.shown, (box) => box.border(1).border_color(t.muted ?? t.dim)).child(rowSpot(String(copyId())).absolute().inset_0())] : []);
+      .on_mouse_down("right", (_e, cx) => this.press(id, cx))
+      .children(this.mark(t, id, out));
+  }
+
+  // A virtual list builds a row while it lays out, where no row can hear a press. After start() it says every
+  // id it holds, its on_item_click runs pressed(id), its on_item_secondary_click press(id, cx), and each row
+  // it builds takes mark(t, id) as children, in a `.relative()` box.
+  hold(ids) { this.ids = ids; }
+  pressed(id) { this.at = id; this.shown = false; }
+  press(id, cx) { if (tidy(this.items(id) ?? []).length) { this.pick(id, cx); this.show(false); } }
+  mark(t, id, out = 0) {
+    if (this.at !== id) return [];
+    return [div().absolute().top(0).bottom(0).left(-out).right(-out).rounded(RADIUS.control).when(this.shown, (box) => box.border(1).border_color(t.muted ?? t.dim)).child(rowSpot(String(copyId())).absolute().inset_0())];
   }
 
   // What holds the rows. A press in it takes the keyboard from a text box elsewhere in the pane.

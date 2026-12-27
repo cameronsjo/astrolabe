@@ -43,8 +43,8 @@ function commitLine(t, { commits, capped, lastLook, picked, width, hue, onCommit
     .when(later > 0, (el) => el.child(more("commits-later", later, "later", stops.at(-1).index + 1)));
 }
 
-function fileList(t, { files, totals, open, mono, onFile, show, beside }) {
-  const row = (f) => v_flex().id(`file-${f.path}`).flex_none().px(8).py(8).rounded(RADIUS.control).cursor_pointer().hover(lift(t)).active(sink)
+function fileList(t, { fileRow, files, totals, open, mono, onFile, show, beside }) {
+  const row = (f) => fileRow(f.path, v_flex().id(`file-${f.path}`)).flex_none().px(8).py(8).rounded(RADIUS.control).cursor_pointer().hover(lift(t)).active(sink)
     .when(open === f.path, (el) => el.bg(t.raised)).on_click((_e, cx) => onFile(f.path, cx)).tooltip(show(f.path))
     .child(div().w_full().truncate().font_family(mono).when(open === f.path, (el) => el.font_semibold()).child(show(f.path)))
     .child(h_flex().gap(4).text_size(TEXT.meta).when(f.binary, (el) => el.text_color(t.dim).child("binary"))

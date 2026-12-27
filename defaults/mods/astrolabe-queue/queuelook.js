@@ -35,7 +35,7 @@ function row(t, task, view, last) {
   const name = h_flex().flex_1().min_w(0).gap(16).items_center().when(!beside, (el) => el.w_full())
     .child(div().w(view.idWidth).flex_none().truncate().font_family(view.mono).text_color(t.dim).child(task.id))
     .child(div().flex_1().min_w(0).truncate().font_medium().child(task.title));
-  return div().id(id).flex().flex_none().min_h(52).py(8).gap(beside ? 24 : 8).when(!last, (el) => el.border_b(1).border_color(t.border)).tooltip(`${task.id} ${task.title}`)
+  return view.list.row(t, task.id, div().id(id), { out: 8 }).flex().flex_none().min_h(52).py(8).gap(beside ? 24 : 8).when(!last, (el) => el.border_b(1).border_color(t.border)).tooltip(`${task.id} ${task.title}`)
     .when(beside, (el) => el.items_center()).when(!beside, (el) => el.flex_col().justify_center())
     .child(name).children(track ? [div().flex_none().child(track)] : []).child(beside || !fits.indent ? actions : h_flex().gap(16).child(div().w(view.idWidth).flex_none()).child(actions.flex_1().min_w(0))); // under the title
 }
@@ -44,6 +44,7 @@ function row(t, task, view, last) {
 //   tasks, only, all: the tasks, the state shown alone or null, the agents. fits: widthFits of QUEUE_CUTS.
 //   rows: the two at the top (main.js). notes: [{ id, text, error }] above the rows. foot: a line under them, or null.
 //   stale: what the last read says when it failed or is slow (actions.js), or null.
+//   list, places, scroll: the rows' menu and keys (queuerows.js).
 //   offers(task): a ready task's buttons. The rest: what a click does, and the words behind a link.
 export function queueLook(t, held) {
   // The ids' column fits the longest one shown, within reason (13 px mono is about 8 px a letter).
@@ -55,12 +56,18 @@ export function queueLook(t, held) {
     const rows = shown.filter((task) => task.state === state);
     return rows.length ? [div().id(`queue-section-${state}`).flex_none().pt(24).pb(8).font_semibold().text_color(view.hue).border_b(1).border_color(t.border).child(STATE_LABEL[state]), ...rows.map((task, i) => row(t, task, view, i === rows.length - 1))] : [];
   };
+  const placed = [];
+  for (const state of STATES) {
+    const at = placed.length + 1; // after its heading
+    placed.push(...section(state));
+    shown.filter((task) => task.state === state).forEach((task, i) => view.places.set(task.id, at + i));
+  }
   return v_flex().size_full().min_h(0)
     .children(held.rows)
     .child(div().id("queue-title").flex_none().px(pad).pt(24).font_family(HEADLINE.face).font_medium().text_size(size).line_height(`${line}px`).child(headline(counts(tasks).ready)))
     .children(notes.map((n) => div().id(n.id).flex_none().px(pad).pt(8).text_color(n.error ? t.blocked : t.dim).child(n.text)))
     .children(stale ? [div().id("queue-stale").flex_none().px(pad).pt(8).child(stale)] : [])
-    .child(v_flex().id("queue-rows").flex_1().min_h(0).overflow_y_scrollbar().px(pad).pb(24)
-      .children(shown.length ? STATES.flatMap(section) : [div().py(24).text_color(t.dim).child(only ? `Nothing ${STATE_LABEL[only].toLowerCase()}.` : "No tasks for this project.")])
+    .child(view.list.area(v_flex().id("queue-rows")).track_scroll(view.scroll).flex_1().min_h(0).overflow_y_scrollbar().px(pad).pb(24)
+      .children(shown.length ? placed : [div().py(24).text_color(t.dim).child(only ? `Nothing ${STATE_LABEL[only].toLowerCase()}.` : "No tasks for this project.")])
       .children(foot ? [div().flex_none().py(12).text_size(TEXT.meta).text_color(t.dim).child(foot)] : []));
 }

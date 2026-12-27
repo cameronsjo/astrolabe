@@ -39,6 +39,22 @@ function readBranch(view, cx) {
   });
 }
 
+// Opened on a file (props().file, from its folder), maybe at a line: once, so what the person opens next stays.
+function startAt(view, cx) {
+  const { file, line } = props() ?? {};
+  if (typeof file !== "string" || !file || !view.root) return;
+  if (!view.started) { view.started = true; cx.spawn(async (cx) => { await cx.sleep(0); view.show(file, cx); cx.notify(); }); }
+  const code = view.code;
+  if (!code || view.atLine || view.file !== file || !(line > 0)) return;
+  view.atLine = true;
+  cx.spawn(async (cx) => {
+    await cx.sleep(50); // laid out once, so it can scroll there
+    if (view.code !== code) return;
+    const lines = code.value().split("\n"), start = lines.slice(0, line - 1).join("\n").length + (line > 1 ? 1 : 0);
+    if (line <= lines.length) code.set_selected_range({ start, end: start + lines[line - 1].length });
+  });
+}
+
 // The open file's changed lines, once per copy of its text, and only while the disk still holds that
 // text: it is as old as the click that opened it, and a later diff's numbers would not fit it.
 function markLines(view, hue, cx) {
@@ -124,6 +140,7 @@ export function filesLook(view, cx) {
   noteTerminal(view);
   const t = theme(), own = look(t);
   if (!own) return null;
+  startAt(view, cx);
   const hue = spaceHue(t, spaces().find((s) => s.active)?.id, shared("space.colors")) ?? own.hues[0], bare = props()?.bare === true;
   readBranch(view, cx);
   markLines(view, hue, cx);

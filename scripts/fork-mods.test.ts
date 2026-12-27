@@ -7686,11 +7686,16 @@ test("astrolabe-queue: the pane reaches the app only through its allowed imports
   const queue = code(await read("queue.js"));
   expect(queue).not.toMatch(/\bimport\b/);
   const sources = [...main.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]).sort();
-  expect(sources).toEqual(["./actions.js", "./parts.js", "./queue.js", "./queuelook.js", "./tokens.js", "./toolbar.js", "gpui-base", "gpui-kit", "herdr"]);
+  expect(sources).toEqual(["./actions.js", "./parts.js", "./queue.js", "./queuelook.js", "./queuerows.js", "./tokens.js", "./toolbar.js", "gpui-base", "gpui-kit", "herdr"]);
   // The look's drawing reaches the app only through the callbacks it is given.
   const look = code(await read("queuelook.js"));
   expect([...look.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]).sort()).toEqual(["./parts.js", "./queue.js", "./tokens.js", "gpui-base", "gpui-kit"]);
   expect(look).not.toMatch(/\bimport\(|\b(run|exec|shared|fetch)\(/);
+  // A row's menu and keys open a page beside; starting an agent goes through the pane's own hand().
+  const rows = code(await read("queuerows.js"));
+  expect([...rows.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]).sort()).toEqual(["./queue.js", "./rowkeys.js", "gpui-base", "herdr"]);
+  expect([...rows.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1])).toEqual(["browser.open"]);
+  expect(rows).not.toMatch(/\bimport\(|\b(exec|fetch)\(/);
   const herdr = main.match(/import\s*\{([^}]*)\}\s*from\s*"herdr"/)![1].split(",").map((s) => s.trim()).filter(Boolean).sort();
   expect(herdr).toEqual(["agents", "appHome", "checking", "focused", "props", "readTextFile", "run", "settings", "shared", "theme"]);
   const commands = [...new Set([...main.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1]))].sort();

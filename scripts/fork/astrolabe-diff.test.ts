@@ -17,6 +17,12 @@ async function lookModule(env: Record<string, unknown>) {
   const all = { ...env, ...stops };
   return new Function(...Object.keys(all), `${source}; return { checkWords, diffLook, noteBox };`)(...Object.values(all));
 }
+// diffrows.js on rowkeys.js, on the same stand-ins too.
+async function rowsModule(env: Record<string, unknown>) {
+  const [keys, own] = await Promise.all(["rowkeys.js", "diffrows.js"].map(async (f) => inlineTokens(await readFile(new URL(f, dir), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "")));
+  const all: Record<string, unknown> = { ...env, rowSpot: env.div, copyId: () => 1, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
+  return new Function(...Object.keys(all), `${keys}\n${own}; return { diffKeys, fileRow, startRows };`)(...Object.values(all));
+}
 const SHA_A = "a".repeat(40), SHA_B = "b".repeat(40), SHA_C = "c".repeat(40);
 
 test("astrolabe-diff: diff rows carry the side and number a note binds to", () => {
@@ -177,11 +183,16 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   const pure = code(await readFile(new URL("review.js", dir), "utf8"));
   expect(pure).not.toMatch(/\bimport\b/);
   const imports = main.match(/^\s*import\b[^;]*;/gm) ?? [];
-  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./review.js", "./actions.js", "./tokens.js", "./toolbar.js", "./difflook.js", "./parts.js"]);
+  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./review.js", "./actions.js", "./tokens.js", "./toolbar.js", "./difflook.js", "./diffrows.js", "./parts.js"]);
   // The look's drawing has no powers of its own: no host module, no command, no program.
   const drawn = code(await readFile(new URL("difflook.js", dir), "utf8"));
   expect((drawn.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "./tokens.js", "./stops.js"]);
   expect(drawn).not.toMatch(/\bimport\s*\(|\b(?:run|exec|hc|fetch)\(/);
+  // A row's menu and keys open a file beside, and nothing else.
+  const rows = code(await readFile(new URL("diffrows.js", dir), "utf8"));
+  expect((rows.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.trim())).toEqual(['import { VirtualListScrollHandle } from "gpui-base";', 'import { run } from "herdr";', 'import { LINE, copy, item, open, rows } from "./rowkeys.js";']);
+  expect([...rows.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1])).toEqual(["pane.split"]);
+  expect(rows).not.toMatch(/\bimport\s*\(|\b(?:exec|hc|send|fetch|merge)\(/);
   expect(code(await readFile(new URL("stops.js", dir), "utf8"))).not.toMatch(/\bimport\b/);
   const herdr = imports[2].match(/\{([^}]*)\}/)![1].split(",").map((s) => s.trim());
   expect(herdr).toEqual(["agents", "panes", "focused", "exec", "hc", "run", "shared", "setShared", "theme", "settings", "window", "props"]);
@@ -234,9 +245,10 @@ async function pane(scene: Scene) {
     window: () => ({ active: true }), props: () => scene.props ?? { bare: true, folder: "/repo" },
     ...review,
   };
-  Object.assign(env, await lookModule(env));
+  Object.assign(env, await lookModule(env), await rowsModule(env));
   const Diff = new Function(...Object.keys(env), `${source}; return Diff;`)(...Object.values(env));
   const view = new Diff();
+  (env.diffKeys as any)(view, { focus_handle: () => ({}) }); // some tests draw it without init()
   const tasks: Promise<unknown>[] = [];
   const cx = { notify() {}, spawn: (f: (cx: any) => Promise<unknown>) => { tasks.push(f(cx)); }, stop_propagation() {}, focus_handle: () => ({ focus() {} }), timer: { every() {} } };
   const settle = async () => { while (tasks.length) await tasks.shift(); };
@@ -746,7 +758,7 @@ async function strictPane(el: () => any, list: (count: number, render: any) => v
     window: () => ({ active: true }), props: () => ({}),
     ...review,
   };
-  Object.assign(env, await lookModule(env));
+  Object.assign(env, await lookModule(env), await rowsModule(env));
   const Diff = new Function(...Object.keys(env), `${source}; return Diff;`)(...Object.values(env));
   return Diff.prototype;
 }
@@ -1332,4 +1344,27 @@ test("astrolabe-diff: a caller can name the file to start on", async () => {
     await p.settle();
     expect(p.view.open).toBe(open);
   }
+});
+
+test("astrolabe-diff: a line's menu and keys note, open and copy it, and old lines' do nothing", async () => {
+  const p = await pane({ exec: repoExec() }), copied: string[] = [], cx = { ...p.cx, write_to_clipboard: (t: string) => copied.push(t) };
+  p.view.init({}, p.cx);
+  await p.settle();
+  const names = (id: string) => { p.calls.run.length = 0; p.view.list.at = id; p.view.list.show(false); return p.calls.run[0]?.[1].items.map((x: any) => (x === null ? "-" : x.label)) ?? []; };
+  const press = (key: string) => { p.view.render(p.cx); p.view.list.hear(`row-${key}:${Date.now()}`, cx); };
+  p.view.open = "src/a.ts"; p.view.setLines(["@@ -8,2 +8,2 @@", " keep", "-old", "+new"]); p.view.render(p.cx);
+  const gen = p.view.rowsGen;
+  expect(names(`${gen}:2`)).toEqual(["Add a note", "Open file here", "-", "Copy line", "Copy path and line"]);
+  expect(names(`${gen}:0`)).toEqual([]);
+  expect(names("file:src/a.ts")).toEqual(["Open", "Open file beside", "-", "Copy path", "Copy full path"]);
+  p.view.list.at = null;
+  press("down"); press("copy"); press("down"); press("down"); press("copy"); press("long");
+  expect(copied).toEqual(["keep", "new", "src/a.ts:9"]);
+  p.calls.run.length = 0;
+  p.view.list.items(p.view.list.at)[1].run(cx);
+  p.view.list.items(`${gen}:2`)[1].run(cx); // the old side has no line in the file as it is
+  expect(p.calls.run.map(([c, a]: any) => [c, a.mod, a.props.file, a.props.line])).toEqual([["pane.split", "files", "src/a.ts", 9], ["pane.split", "files", "src/a.ts", undefined]]);
+  press("open"); expect(p.view.editing).toMatchObject({ line: 9, side: "new" });
+  p.view.setLines(["@@ -1 +1 @@", "+x"]); press("copy");
+  expect([copied.length, names(`${gen}:1`)]).toEqual([3, []]);
 });

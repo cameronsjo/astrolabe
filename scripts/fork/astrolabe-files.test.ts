@@ -6,7 +6,8 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inlineForkImports } from "./inline-fork-imports.ts";
-let terminals: any[] = [], pinned = true, focusedOn: any = null; // panes(), props().folder, focused()
+let terminals: any[] = [], pinned = true, focusedOn: any = null, at: any = {}; // panes(), props().folder, focused(), props()
+const chosen: any[] = []; // what an editor was told to select
 
 const dir = new URL("../../defaults/mods/files/", import.meta.url);
 const branch = await import(new URL("branch.js", dir).href);
@@ -92,7 +93,7 @@ async function pane(theme: any, answers: (args: string[]) => string = () => "", 
   const tasks: Promise<unknown>[] = [];
   const cx: any = { notify() {}, focus_handle: () => ({}), write_to_clipboard: (s: string) => copied.push(s), sleep: async () => {}, spawn: (f: any) => { let done = false; tasks.push(f(cx).finally(() => { done = true; })); return { is_done: () => done, cancel() {} }; }, timer: { every() {} } };
   const env: Record<string, unknown> = {
-    View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Editor: { new: el }, ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => scrolled.push(i) }) }, rowSpot: el, TextView: { markdown: el }, EditorState: { new: (o: any) => ({ value: () => o.value, release() {}, mark_lines: (l: any, c: string) => { if (drawing) throw new Error("mark_lines cannot run during render"); marked.push([l, c]); } }) },
+    View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Editor: { new: el }, ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => scrolled.push(i) }) }, rowSpot: el, TextView: { markdown: el }, EditorState: { new: (o: any) => ({ value: () => o.value, set_selected_range: (r: any) => chosen.push(r), release() {}, mark_lines: (l: any, c: string) => { if (drawing) throw new Error("mark_lines cannot run during render"); marked.push([l, c]); } }) },
     spaces: () => [{ id: "s1", active: true, folder: "/r" }], panes: () => terminals, focused: () => focusedOn ?? ({ tab: "t1", pane: terminal, terminal: "1", space: "s1" }), watchFolder: async () => { throw new Error("no watch here"); },
     exec: async (cmd: string, args: string[], opts: any) => {
       if (cmd === "sh") return { code: 0, stdout: args[3] === "/r" ? "d\0src\0f\0new.js\0" : "f\0a.js\0f\0b.js\0", stderr: "" };
@@ -101,7 +102,7 @@ async function pane(theme: any, answers: (args: string[]) => string = () => "", 
       git.push(rest); if (rest[0] === "diff") dirs.push(opts.cwd);
       return { code: 0, stdout: answers(rest), stderr: "" };
     },
-    readTextFile: async () => "one\ntwo\n", theme: () => THEMES.now ?? theme, settings: () => ({ zoom: 1 }), window: () => ({ active: true, platform: "macos" }), props: () => (pinned ? { bare: true, folder: "/r" } : { bare: true }),
+    readTextFile: async () => "one\ntwo\n", theme: () => THEMES.now ?? theme, settings: () => ({ zoom: 1 }), window: () => ({ active: true, platform: "macos" }), props: () => (pinned ? { bare: true, folder: "/r", ...at } : { bare: true }),
     run: (c: string, a: any) => ran.push([c, a]), shared: () => null, setShared: () => null, now: Date.now, copyId: () => 1, nextCommand: () => new Promise(() => {}),
   };
   const Files = new Function(...Object.keys(env), `${source}; return Files;`)(...Object.values(env));
@@ -343,4 +344,15 @@ test("files rows: focusing Files itself keeps the folder it shows, so a row's me
   focusedOn = { tab: "t1", pane: "p2", terminal: null, space: "s1" }; p.draw(); expect(p.view.root).toBe("/r/deep");
   focusedOn = { tab: "t1", pane: "p3", terminal: "9", cwd: "/r/other", space: "s1" }; p.view.context.watch = null; p.draw(); expect(p.view.root).toBe("/r/other");
   pinned = true; terminals = []; focusedOn = null;
+});
+
+test("files: opened on a line, it shows the file there, once", async () => {
+  at = { file: "src/a.js", line: 2 };
+  const p = await pane({ ...THEME, ...LOOK }, answers);
+  p.view.width = 800;
+  for (let i = 0; i < 4; i++) { p.draw(); await p.settle(); }
+  expect([p.view.file, chosen]).toEqual(["src/a.js", [{ start: 4, end: 7 }]]);
+  p.view.show(null); p.draw(); await p.settle(); p.draw();
+  expect(p.view.file).toBeNull();
+  at = {};
 });

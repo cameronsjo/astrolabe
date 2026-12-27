@@ -16,6 +16,7 @@ import {
 } from "./queue.js";
 import { look, spaceHue } from "./parts.js";
 import { QUEUE_CUTS, queueLook } from "./queuelook.js";
+import { queueKeys } from "./queuerows.js";
 import { actions, commands, failure, load } from "./actions.js";
 import { headRow, mainButton, paneName, segments, toolRow } from "./toolbar.js";
 import { TEXT, RADIUS, lift, sink, dimMore, STATE, brighten, quiet, widthFits } from "./tokens.js";
@@ -30,7 +31,7 @@ const HARNESSES = ["claude", "pi", "codex"];
 
 export default class Queue extends View {
   init(_props, cx) {
-    commands(cx); // Tab and ⌘. reach it from the start
+    commands(cx, queueKeys(this, cx)); // Tab, ⌘. and the rows' keys reach it from the start
     const p = props() ?? {};
     this.folder = typeof p.folder === "string" && ABSOLUTE.test(p.folder) ? p.folder : null;
     this.on = typeof p.on === "string" && p.on ? p.on : null;
@@ -250,6 +251,8 @@ export default class Queue extends View {
   }
 
   render(_cx) {
+    this.list.start(this.project ?? "");
+    this.places.clear();
     const t = theme(), own = look(t);
     const skipped = this.dropped > 0 ? `${this.dropped} task${this.dropped === 1 ? "" : "s"} skipped: no id or a state this pane doesn't show.` : null;
     if (own && this.tasks !== null) {
@@ -258,6 +261,7 @@ export default class Queue extends View {
       return v_flex().id("astrolabe-queue").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
         .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
         .child(queueLook(t, {
+          list: this.list, places: this.places, scroll: this.scroll,
           rows: this.rows(t), tasks: this.tasks, only: this.only, all: agents(), foot: skipped,
           fits, mono: settings().font_family ?? "monospace", hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0],
           notes: [this.status && { id: "queue-status", text: this.status.text, error: this.status.level === "error" }].filter(Boolean), stale: this.reads.stale(t),
