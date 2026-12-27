@@ -75,12 +75,13 @@ Make a tab in a space (default: the caller's space when run via `herdr-app do` f
 
 ## `tab.close`
 
-Close a tab and end its terminals. Closed by the person (a key, a click, a menu) without confirmed: true, the tab is held instead: its terminals keep running for `hold_close_s` (default 10 minutes) and `held.reopen` brings it back; then they end. Agents and scripts, and any close passing confirmed: true, end them now.
+Close a tab; end its terminals. Closed by the person (a key, a click, a menu) without confirmed: true, the tab is held instead: its terminals keep running for `hold_close_s` (default 10 minutes) and `held.reopen` brings it back; then they end. `quiet: true` holds it with no notice. Agents and scripts, and any close passing confirmed: true, end them now.
 
 | Argument | Required |
 |---|---|
 | `id` | no |
 | `confirmed` | no |
+| `quiet` | no |
 
 ## `tab.rename`
 

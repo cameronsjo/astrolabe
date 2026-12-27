@@ -14,9 +14,9 @@ test("the footer chip names the held count and the live agents, and hides with n
   const { heldLabel } = await load("sheet-side/held-fork.js", ["heldLabel"]);
   expect(heldLabel(null)).toBeNull();
   expect(heldLabel({ count: 0, agents: 0 })).toBeNull();
-  expect(heldLabel({ count: 1, agents: 0 })).toBe("Held 1");
-  expect(heldLabel({ count: 2, agents: 1 })).toBe("Held 2 · 1 agent");
-  expect(heldLabel({ count: 3, agents: 4 })).toBe("Held 3 · 4 agents");
+  expect(heldLabel({ count: 1, agents: 0 })).toBe("1 closed");
+  expect(heldLabel({ count: 2, agents: 1 })).toBe("2 closed · 1 agent");
+  expect(heldLabel({ count: 3, agents: 4 })).toBe("3 closed · 4 agents");
 });
 
 test("the list dialog reads the shared list and counts down to the deadline", async () => {
