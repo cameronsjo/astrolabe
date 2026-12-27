@@ -1,6 +1,7 @@
 // FORK(browser): the browser bar's zoom menu, a popup opened with props { browser }: how large the
 // page is drawn, and the size of screen it lays out for (Fit, Phone, Tablet). It stays open while
 // the person tries them. ↑/↓ pick the row, ←/→ change it, 0 or Enter puts zoom back to 100%, Esc closes.
+// The tips name those keys and not ⌘+ and ⌘−: the menu has the keyboard, so those size the whole app here.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -82,10 +83,10 @@ export default class ZoomMenu extends View {
     return v_flex().id("bz").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .w_full().p(8).gap(2).bg(t.popover).text_size(TEXT.meta)
       .child(this.row(t, 0, "Zoom", [
-        this.part(t, "bz-out", { off: !b || zoom <= LEAST, tip: "Zoom out (⌘−)", press: () => this.zoom("out"), child: icon("zoom-out") }),
+        this.part(t, "bz-out", { off: !b || zoom <= LEAST, tip: "Zoom out (←)", press: () => this.zoom("out"), child: icon("zoom-out") }),
         // Wide enough for 500%, so the buttons hold still under the pointer.
-        this.part(t, "bz-reset", { off: !b, tip: "Back to 100% (⌘0)", press: () => this.zoom("reset"), child: div().w(36).text_center().child(`${zoom}%`) }),
-        this.part(t, "bz-in", { off: !b || zoom >= MOST, tip: "Zoom in (⌘+)", press: () => this.zoom("in"), child: icon("zoom-in") }),
+        this.part(t, "bz-reset", { off: !b, tip: "Back to 100% (0)", press: () => this.zoom("reset"), child: div().w(36).text_center().child(`${zoom}%`) }),
+        this.part(t, "bz-in", { off: !b || zoom >= MOST, tip: "Zoom in (→)", press: () => this.zoom("in"), child: icon("zoom-in") }),
       ]))
       .child(this.row(t, 1, "Page size", SIZES.map(([id, label]) =>
         this.part(t, `bz-${id}`, { on: Boolean(b) && id === now, off: !b, press: () => this.size(id), child: label }))));

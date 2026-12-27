@@ -368,7 +368,9 @@ export default class BrowserBar {
   }
 
   // `rows`: the bar is the header's second row; the tabs and + are in the first (fork.js).
-  render(t, p, cx, rows = false) {
+  // `beside`: the px that buttons next to the bar take only under the pointer. They don't count
+  // against its width, or the bar would drop a button as the pointer reaches for it.
+  render(t, p, cx, rows = false, beside = 0) {
     const b = browsers().find((x) => x.browser === p.browser);
     const turned = this.browser && this.browser !== p.browser;
     this.browser = p.browser;
@@ -392,7 +394,7 @@ export default class BrowserBar {
       .gap(2)
       .items_center()
       .on_size_change(({ width }, cx) => {
-        const narrow = !reaches(width / (settings().zoom || 1), NARROW, this.measured ? !this.narrow : null);
+        const narrow = !reaches(width / (settings().zoom || 1) + beside, NARROW, this.measured ? !this.narrow : null);
         this.measured = true;
         if (narrow !== this.narrow) { this.narrow = narrow; cx.notify(); }
       })

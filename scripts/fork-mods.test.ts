@@ -2381,6 +2381,43 @@ test("the zoom menu: its keys change its own page and leave it open", async () =
   expect(closed).toBe(1);
 });
 
+test("the zoom menu: each button does what it shows, and none works past the ends or without a page", async () => {
+  const src = (await readFile(new URL("../defaults/mods/browser-zoom/main.js", import.meta.url), "utf8"))
+    .replace(/^import [^\n]*\n/gm, "").replace("export default class", "class").replace(/^export /gm, "");
+  const byId: Record<string, any> = {};
+  const el = () => {
+    const e: any = { calls: {} };
+    const proxy: any = new Proxy(e, { get: (_t, name: string) => name === "calls" ? e.calls : (...a: any[]) => {
+      if (name === "when") { if (a[0]) a[1](proxy); } else e.calls[name] = a;
+      if (name === "id") byId[a[0]] = e.calls;
+      return proxy;
+    } });
+    return proxy;
+  };
+  const ran: any[] = [];
+  let page: any = { browser: "b1", zoom: 100, viewport: { preset: "phone" } };
+  const Menu = new Function("View", "browsers", "closeOverlay", "props", "run", "theme", "div", "svg", "v_flex", "h_flex", "liftText", "sink", "TEXT", "RADIUS", "STATE",
+    `${src}; return ZoomMenu;`)(class {}, () => [page].filter(Boolean), () => {}, () => ({ browser: "b1" }), (...a: any[]) => ran.push(a),
+    () => ({ foreground: "f", muted: "m", hover: "h", surface: "s", selected: "x", popover: "p" }), el, el, el, el, () => {}, () => {}, {}, {}, {});
+  const cx = { notify() {}, focus_handle: () => ({ focus() {} }) };
+  const menu = new Menu();
+  menu.init({}, cx);
+  const click = (id: string) => { for (const k in byId) delete byId[k]; menu.render(cx); byId[id].on_click?.[0]({}, cx); return ran.splice(0).map(([c, a]) => [c, a.step ?? a.preset, a.browser]); };
+  expect(click("bz-out")).toEqual([["browser.zoom", "out", "b1"]]);
+  expect(click("bz-reset")).toEqual([["browser.zoom", "reset", "b1"]]);
+  expect(click("bz-in")).toEqual([["browser.zoom", "in", "b1"]]);
+  expect(click("bz-fit")).toEqual([["browser.viewport", "fit", "b1"]]);
+  expect(click("bz-tablet")).toEqual([["browser.viewport", "tablet", "b1"]]);
+  expect(click("bz-phone")).toEqual([]); // the one it has
+  expect(byId["bz-phone"].bg).toEqual(["x"]);
+  page.zoom = 500;
+  expect(click("bz-in")).toEqual([]);
+  page.zoom = 25;
+  expect(click("bz-out")).toEqual([]);
+  page = null;
+  for (const id of ["bz-out", "bz-reset", "bz-in", "bz-fit", "bz-phone", "bz-tablet"]) expect(click(id)).toEqual([]);
+});
+
 test("browser bar: Enter holds a token, only Search sends it, Esc and typing clear the hold", async () => {
   const h = await barHarness();
   h.draw();
