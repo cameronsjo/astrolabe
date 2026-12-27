@@ -18,6 +18,7 @@ mod fork_notify; // FORK(app-notify): system notifications posted from the CLI
 mod fork_pane_title; // FORK(mod-pane-title): manifest title fallback & per-copy setPaneTitle
 pub(crate) mod fork_session; // FORK(astrolabe-session): flipping a pane between terminal and native session view
 mod fork_filter; // FORK(filter): typing filters a pane's list
+mod fork_fill; // FORK(fill-tab): the button that makes a pane fill its tab
 mod fork_find; // FORK(find): ⌘F in a pane that shows text
 mod fork_home; // FORK(astrolabe-home): ⌘W closes Home, not the tab behind it
 mod fork_rows; // FORK(text-menu): the rows of a pane: their menu and keys
@@ -5667,6 +5668,7 @@ impl AppWindow {
         };
         let row = self.fork_grip_row(n.content(), frame.and_then(|f| f.style.header.as_ref()).filter(|h| !h.bottom() && !h.hover()).map(pane_size::header_height)); // FORK(browser): chromeless strip height for pane_grip
         let el = el.children(self.render_floats(n, cx)).children(self.pane_grip(&n.id, row, cx));
+        let el = el.children(self.fork_fill_button(&n.id, row, cx)); // FORK(fill-tab)
         match own_cover {
             Some(cover) => cover.wrap(el),
             None => el.into_any_element(),

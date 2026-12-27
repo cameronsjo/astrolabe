@@ -12,7 +12,7 @@
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, run, shared } from "herdr";
-import { moveButton, netPill, hoverButtons } from "./fork.js";
+import { moveButton, netPill, hoverButtons, endRoom } from "./fork.js";
 
 export function troubleOf(p) {
   if (!p?.terminal) return null;
@@ -36,7 +36,7 @@ export function troubleHead(view, t, p, name, pic, kind) {
   const head = h_flex()
     .id(`pane-head-${pane}`)
     .size_full()
-    .px(14)
+    .px(14).pr(endRoom(p, 14))
     .gap(8)
     .items_center()
     .bg(kind === "crashed" ? t.blocked + "14" : t.background)
@@ -47,8 +47,9 @@ export function troubleHead(view, t, p, name, pic, kind) {
     .child(div().flex_none().truncate().max_w(200).font_medium().text_color(kind === "crashed" ? t.blocked : t.foreground).child(name))
     .child(div().flex_1().min_w(0).truncate().text_color(kind === "crashed" ? t.blocked : t.muted)
       .child(kind === "crashed" ? `${program} · stopped unexpectedly · its work is in this folder` : `${program} · stalled · no new output for a while`));
-  // Zoomed: say so, as the stock header does; a click shows every pane again.
-  const zoomed = p.zoomed ? [h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).items_center().rounded(6)
+  // Zoomed: say so, as the stock header does; a click shows every pane again. On the astrolabe
+  // layout the window's own button does both (src/window/fork_fill.rs).
+  const zoomed = p.zoomed && hoverButtons() ? [h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).items_center().rounded(6)
     .bg(t.accent + "24").text_size(11).font_medium().text_color(t.accent).cursor_pointer()
     .hover((s) => s.bg(t.accent + "38")).tooltip("Show all panes")
     .on_click((_e, cx) => { cx.stop_propagation(); run("pane.zoom", { pane }); })

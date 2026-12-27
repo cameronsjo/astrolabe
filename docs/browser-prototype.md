@@ -191,8 +191,8 @@ kitty graphics. Neither was run inside Herdr.
 
 ## The browser bar and the commands
 
-The pane header's browser bar (back, forward, reload, the address, zoom, a
-viewport button, DevTools) is a mod, `defaults/mods/sheet-pane/browser.js`,
+The pane header's browser bar (back, forward, reload, the address, one
+magnifier for zoom and page size, DevTools) is a mod, `defaults/mods/sheet-pane/browser.js`,
 drawn by stock `sheet-pane` through `sheet-pane/fork.js` (since CAM-2393; it
 was `pane`'s until then): zero core lines of its own.
 
