@@ -8,7 +8,7 @@ import { v_flex, h_flex, Editor } from "gpui-base";
 import { exec, focused, props, readTextFile, run, settings, shared, spaces, theme } from "herdr";
 import { TEXT, RADIUS, brighten, dimMore, lift, reaches, sink } from "./tokens.js";
 import { look, spaceHue } from "./parts.js";
-import { noteTerminal, openMarkdown, openText } from "./filerows.js";
+import { noteTerminal, openMarkdown, openReader, openText } from "./filerows.js";
 import { folderNote, insideNote, openNote } from "./reading.js";
 import { READ, branchFiles, changedLines, foldersOf, safeConfig } from "./branch.js";
 
@@ -109,7 +109,7 @@ const dot = (hue) => div().size(8).flex_none().rounded(RADIUS.pill).bg(hue);
 
 // A pane of its own beside this one, or a tab where the focused terminal can't split.
 const open = (direction, mod, props) => (focused()?.pane === null ? run("tab.new", { mod, props }) : run("pane.split", { direction, mod, props }));
-const openBeside = (view, path) => open("right", "markdown", { file: under(view.root, path), on: view.on });
+const openBeside = (view, path) => openReader(under(view.root, path), view.on);
 const seeChange = (view, path) => open("down", "astrolabe-diff", { bare: true, folder: view.root, on: view.on, file: under(view.root, path).slice(under(view.branch.repo, "").length) });
 // The ways on that a row's menu has too (filerows.js).
 export const ways = (view) => ({ beside: (path) => openBeside(view, path), change: (path) => seeChange(view, path) });
