@@ -67,6 +67,7 @@ use super::proxy;
 use super::registry::{BLANK, Page};
 use super::translate::{self, Button, Key, Mods, Mouse, MouseKind, Shot, Step};
 use super::webkit_helpers::{self, MediaCaptureKind};
+use super::webkit_ext_helpers;
 
 /// The isolated world's CDP helper.
 const RUNTIME: &str = include_str!("webkit.js");
@@ -306,7 +307,15 @@ pub(super) fn focus_from_extension(id: &str) {
     if is_person {
         send(Event::Focused(id.to_owned()));
         super::webkit_extensions::did_activate_tab(id);
+    } else if let Some(window) = popup_window(id) {
+        window.makeKeyAndOrderFront(None); // `popup_became_key` activates it
     }
+}
+
+/// The sign-in window with this extension tab id.
+fn popup_window(tab: &str) -> Option<Retained<NSWindow>> {
+    let id = webkit_ext_helpers::popup_of_tab(tab)?;
+    STATE.with_borrow(|s| s.popups.iter().find(|p| p.id == id).map(|p| p.window.clone()))
 }
 
 /// FORK(browser-tabs): called by `webkit_extensions` before a WebExtension loads an address in
@@ -327,6 +336,9 @@ pub(super) fn close_from_extension(id: &str) {
     let is_person = STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| !p.agent_profile));
     if is_person {
         send(Event::CloseAsked(id.to_owned()));
+    } else if let Some(popup) = webkit_ext_helpers::popup_of_tab(id) {
+        // After this callback from the extension returns, not inside it.
+        after(Duration::ZERO, move || remove_popup(popup, true));
     }
 }
 
@@ -803,17 +815,23 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
 }
 
 /// Loads `r` in the page once its store's saved sign-ins are back
-/// (webkit_cookies.rs). Loads that wait run in the order they were asked for.
+/// (webkit_cookies.rs) and, in a person's page, the extensions have started
+/// (`webkit_extensions::when_started`). Loads that wait run in the order they
+/// were asked for.
 fn load(id: &str, generation: u64, web: &WKWebView, r: Retained<NSURLRequest>) {
     let id = id.to_owned();
     // SAFETY: a main-thread read of a live view.
     let store = unsafe { web.configuration().websiteDataStore() };
     super::webkit_cookies::when_ready(web.mtm(), &store, move || {
-        // None: closed or reopened while it waited.
-        if let Some(web) = current(&id, generation) {
-            // SAFETY: a main-thread call on a live view.
-            unsafe { web.loadRequest(&r) };
-        }
+        let agent_profile = STATE.with_borrow(|s| s.pages.get(&id).is_none_or(|p| p.agent_profile));
+        let go = move || {
+            // None: closed or reopened while it waited.
+            if let Some(web) = current(&id, generation) {
+                // SAFETY: a main-thread call on a live view.
+                unsafe { web.loadRequest(&r) };
+            }
+        };
+        if agent_profile { go() } else { super::webkit_extensions::when_started(go) }
     });
 }
 
@@ -2018,6 +2036,10 @@ unsafe extern "C" {
 /// Detaches delegates from a popup window and optionally closes the `NSWindow`.
 /// Always called after dropping any `STATE` borrow.
 fn detach_and_close_popup(popup: PopupWindow, close_window: bool) {
+    // The page that opened it is the active tab again.
+    let tab = webkit_ext_helpers::popup_tab_id(popup.id);
+    super::webkit_extensions::did_leave_tab(&tab, &popup.parent_id);
+    super::webkit_extensions::did_close_tab(&tab);
     // SAFETY: main-thread teardown of a live popup NSWindow and WKWebView.
     unsafe {
         popup.window.setDelegate(None);
@@ -2347,6 +2369,20 @@ define_class!(
                 if let Some(window) = web.window() {
                     window.setTitle(&ns(&display));
                 }
+                super::webkit_extensions::did_change_tab_properties(
+                    &webkit_ext_helpers::popup_tab_id(self.ivars().popup_id),
+                    WKWebExtensionTabChangedProperties::Loading | WKWebExtensionTabChangedProperties::Title,
+                );
+            });
+        }
+
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn popup_did_commit(&self, _web: &WKWebView, _navigation: Option<&WKNavigation>) {
+            guard::quiet("popup_did_commit", || {
+                super::webkit_extensions::did_change_tab_properties(
+                    &webkit_ext_helpers::popup_tab_id(self.ivars().popup_id),
+                    WKWebExtensionTabChangedProperties::URL | WKWebExtensionTabChangedProperties::Loading,
+                );
             });
         }
 
@@ -2374,6 +2410,15 @@ define_class!(
     }
 
     unsafe impl NSWindowDelegate for PopupDelegate {
+        /// Extensions fill the active tab: that is the sign-in window while the
+        /// person works in it. A press in a page makes the page active again.
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn popup_became_key(&self, _notification: &NSNotification) {
+            guard::quiet("popup_became_key", || {
+                super::webkit_extensions::did_activate_tab(&webkit_ext_helpers::popup_tab_id(self.ivars().popup_id));
+            });
+        }
+
         #[unsafe(method(windowWillClose:))]
         fn popup_window_will_close(&self, _notification: &NSNotification) {
             guard::quiet("popup_window_will_close", || {
@@ -3382,6 +3427,8 @@ impl Delegate {
             });
         });
 
+        // An extension gets no messages from a page that isn't one of its tabs.
+        super::webkit_extensions::did_open_tab(mtm, &webkit_ext_helpers::popup_tab_id(popup_id), &popup_web);
         popup_window.makeKeyAndOrderFront(None);
         tracing::info!(
             "browser: {} opened popup window #{popup_id} ({}x{}) for {}",
