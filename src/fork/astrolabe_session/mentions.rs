@@ -103,13 +103,14 @@ pub fn dropped_mentions(dropped: &herdr_shell::DraggedPaths, cwd: Option<&str>) 
     }
     let mut out = String::new();
     for path in &dropped.paths {
-        if path.chars().any(|c| c == '"' || c.is_control() || crate::fork::astrolabe_card::hidden(c)) {
+        // `@"a (agent)"` is an agent's.
+        if path.ends_with(" (agent)") || path.chars().any(|c| c == '"' || c.is_control() || crate::fork::astrolabe_card::hidden(c)) {
             return None;
         }
         let inside = cwd.map(|cwd| cwd.trim_end_matches(['/', '\\'])).filter(|cwd| !cwd.is_empty()).and_then(|cwd| path.strip_prefix(cwd)?.strip_prefix(['/', '\\']));
         let path = inside.filter(|rest| !rest.is_empty()).unwrap_or(path);
         // "@~/a" is the home folder, and "@agent-a" an agent.
-        let odd = !path.starts_with('/') && (path.starts_with("agent-") || path.starts_with(|c: char| !c.is_alphanumeric() && !"._".contains(c)));
+        let odd = !path.starts_with(['/', '\\']) && (path.starts_with("agent-") || path.starts_with(|c: char| !c.is_alphanumeric() && !"._".contains(c)));
         let path = if odd { format!("./{path}") } else { path.to_owned() };
         // A name with a space ends at it unless it is in quotes.
         out += &if path.contains(char::is_whitespace) { format!("@\"{path}\" ") } else { format!("@{path} ") };
@@ -537,10 +538,11 @@ mod tests {
         };
         assert_eq!(says(&["/r/app/src/a.rs", "/r/app/my notes.md"], None).unwrap(), "@src/a.rs @\"my notes.md\" ");
         assert_eq!(says(&["/r/apples/a.rs", "/r/app"], None).unwrap(), "@/r/apples/a.rs @/r/app ");
-        for refused in ["/r/app/a\nb", "/r/app/a\u{202e}b", "/r/app/a\u{200b}b", "/r/app/a\" then \"b"] {
+        for refused in ["/r/app/a\nb", "/r/app/a\u{202e}b", "/r/app/a\u{200b}b", "/r/app/a\" then \"b", "/r/app/me (agent)"] {
             assert_eq!(says(&["/r/app/a.rs", refused], None), None, "{refused:?}");
         }
         assert_eq!(says(&["/r/app/~/.x", "/r/app/agent-a", "/r/app/.env.example", "/r/app/_a"], None).unwrap(), "@./~/.x @./agent-a @.env.example @_a ");
+        assert_eq!(says(&["\\\\srv\\a.rs"], None).unwrap(), "@\\\\srv\\a.rs ");
         assert_eq!(says(&["/r/app/a.rs"], Some("server")), None);
         assert_eq!(says(&[], None), None);
     }
