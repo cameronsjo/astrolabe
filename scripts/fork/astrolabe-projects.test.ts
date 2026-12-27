@@ -278,17 +278,20 @@ test("astrolabe-projects: a remove is undone from its toast, and a failed write 
   const first = text;
   let fails: string[] = [];
   const toasts: any[] = [];
-  const Home = new Function("remove", "restore", "readTextFile", "writeTextFile", "notify", "clip", "UNDO_MS", "STAYS_MS", `return class { removed = new Map(); order = []; path = "p"; ${methods} };`)(
+  let foot: any = null; // the sidebar's Undo line
+  const Home = new Function("remove", "restore", "readTextFile", "writeTextFile", "notify", "clip", "UNDO_MS", "STAYS_MS", "UNDO_KEY", "UNDO_FOR", "shared", "setShared", `return class { removed = new Map(); order = []; path = "p"; ${methods} };`)(
     P.remove, P.restore, async () => text,
     async (_p: string, next: string, was: string) => { expect(was).toBe(text); const e = fails.shift(); if (e) throw new Error(e); text = next; },
-    (n: any) => toasts.push(n), (s: string) => s, 8000, 86_400_000);
+    (n: any) => toasts.push(n), (s: string) => s, 20_000, 86_400_000, "astrolabe.undo", 600_000, () => foot, (_k: string, v: any) => { foot = v; });
   const v = new Home();
   // The file changed in between: read again, once.
   fails = ["file changed"];
   await v.removeNamed("lab");
   expect(JSON.parse(text).projects.map((p: any) => p.name)).toEqual(["a"]);
-  expect(toasts.pop()).toEqual({ title: "Removed lab", body: "Click to put it back in the list.", level: "success", timeout: 8000, verb: "Undo", action: { name: "astrolabe-projects.restore:lab" } });
+  expect(toasts.pop()).toEqual({ title: "Removed lab", body: "Click to put it back in the list.", level: "success", timeout: 20_000, verb: "Undo", action: { name: "astrolabe-projects.restore:lab" } });
+  expect(foot).toMatchObject({ label: "Removed lab", action: "astrolabe-projects.restore:lab" });
   await v.restoreNamed("lab");
+  expect(foot).toBeNull();
   expect(JSON.parse(text)).toEqual(JSON.parse(first));
   // A second click puts nothing back twice.
   await v.restoreNamed("lab");

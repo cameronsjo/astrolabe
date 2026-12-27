@@ -9,7 +9,7 @@ use super::*;
 use crate::fork::held_close::{self, Held, HeldTerminal, Kind};
 
 /// How long the "closed" toast with its Undo stays up.
-const TOAST_MS: u64 = 10_000;
+const TOAST_MS: u64 = 20_000; // docs/fork/interactions.md
 
 /// The name of the toast for several holds, by the first to go back. Not that hold's own toast:
 /// reopening one of them from the list leaves the Undo for the rest.
@@ -233,7 +233,7 @@ impl AppWindow {
         ) };
         let spec = json!({ "kind": "toast", "notification": {
             "title": title, "body": body, "level": "info", "timeout": TOAST_MS,
-            "action": { "name": "held.reopen", "args": undo },
+            "action": { "name": "held.reopen", "args": undo }, "verb": "Undo",
         } });
         self.open_overlay(format!("held-toast:{toast}"), spec, window, cx);
     }

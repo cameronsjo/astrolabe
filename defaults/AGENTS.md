@@ -1464,7 +1464,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   not `confirmed: true`) or answers the "Close space?" question, the space or tab is **held**:
   it leaves the window, its terminals keep running at the same addresses (labeled
   `herdr.held=<hold id>`, with `herdr.space` / `herdr.tab` cleared), and a toast offers Undo
-  for 10 s. The sidebar's foot shows "Held n" with the live agents in it while any are held (a click reopens);
+  for 20 s. The sidebar's foot shows "n closed · Bring back" with the live agents in it while any are held (a click reopens);
   agents in a held space still alert. `held.reopen {id?}` puts it back with its tab tree
   (`cmd-alt-t` on macOS, `ctrl-alt-shift-t` elsewhere; no id: the newest, and the person gets a
   list when several are held; `ids` for several at once); `herdr-app ls` lists them under `held`. After `hold_close_s`

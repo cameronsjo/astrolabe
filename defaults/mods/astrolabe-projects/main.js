@@ -138,7 +138,8 @@ function commandOf(text) {
 }
 
 // How long Undo stays on a toast (docs/fork/interactions.md), and a failure that waits to be dismissed.
-const UNDO_MS = 8000;
+const UNDO_MS = 20_000; // docs/fork/interactions.md
+const UNDO_KEY = "astrolabe.undo", UNDO_FOR = 600_000; // astrolabe-agents/undo.js: the sidebar foot offers it for 10 min
 const STAYS_MS = 86_400_000;
 
 // The stack child the tabs call for: `first-open` (the home view) while it is held, `main`
@@ -827,13 +828,14 @@ export default class Projects extends View {
     this.open({ openable: true, machine: null, folder: last.folder, name: last.name });
   }
 
-  // Removes at once: Undo, on the toast for 8 s, puts the entry back where it was. The entry is
+  // Removes at once: Undo, on the toast for 20 s and in the sidebar foot for 10 min, puts the entry back where it was. The entry is
   // kept here, not in shared state, so what goes back is what was taken out.
   async removeNamed(name) {
     const res = await this.rewrite((text) => remove(text, name, this.order));
     if (res.error) return this.unsaved(`${name} wasn't removed`, res, `remove:${name}`);
     this.removed.set(name, res);
     this.order = res.order;
+    setShared(UNDO_KEY, { label: `Removed ${name}`, action: `astrolabe-projects.restore:${name}`, until: Date.now() + UNDO_FOR });
     notify({ title: `Removed ${name}`, body: "Click to put it back in the list.", level: "success", timeout: UNDO_MS, verb: "Undo", action: { name: `astrolabe-projects.restore:${name}` } });
   }
 
@@ -843,6 +845,7 @@ export default class Projects extends View {
     const res = await this.rewrite((text) => restore(text, was));
     if (res.error) return this.unsaved(`${name} wasn't put back`, res, `restore:${name}`);
     this.removed.delete(name);
+    if (shared(UNDO_KEY)?.action === `astrolabe-projects.restore:${name}`) setShared(UNDO_KEY, null);
   }
 
   // Writes what `change(text)` makes of projects.json. writeTextFile replaces an existing file only
