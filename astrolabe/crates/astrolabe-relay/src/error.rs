@@ -7,6 +7,8 @@ pub use astrolabe_protocol::ErrorCode;
 pub struct RelayError {
     pub code: ErrorCode,
     pub message: String,
+    /// What the client needs to act on it (`data` beside `error` on the wire).
+    pub data: Option<serde_json::Value>,
 }
 
 impl RelayError {
@@ -14,6 +16,7 @@ impl RelayError {
         Self {
             code,
             message: message.into(),
+            data: None,
         }
     }
 }

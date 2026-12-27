@@ -6,9 +6,10 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextView, InputState, Input } from "gpui-base";
-import { props, home, notify, readTextFile, watchFolder, theme, checking, run, settings } from "herdr";
+import { props, home, notify, openOverlay, readTextFile, watchFolder, theme, checking, run, settings, shared } from "herdr";
 import { FOLIO_KINDS, isValidFolioId, parseIndex, filterItems, sanitizePreviewMarkdown, openInDocArgs, parseOpenRequest } from "./folio.js";
 import { commands, reach } from "./actions.js";
+import { connection, connectPage, empty } from "./connect.js";
 import { LINE, copy, item, open, rows } from "./rowkeys.js"; // FORK(text-menu)
 import { headRow, mainButton, paneName, segments, toolButton, toolRow } from "./toolbar.js";
 import { TEXT, RADIUS, lift, reaches, sink, quiet } from "./tokens.js";
@@ -52,6 +53,9 @@ export default class Folio extends View {
     const p = props() ?? {};
     const h = String(home() ?? "").replace(/\/+$/, "");
     this.folioDir = h ? `${h}/.local/state/astrolabe/folio` : "";
+    this.home = h;
+    this.claude = null; // the Connect page, while it is up
+    this.changing = null; // the last one, while Claude Code still makes its change
     this.items = [];
     this.selectedId = isValidFolioId(p.id) ? p.id : null;
     this.width = null; this.beside = null;
@@ -115,6 +119,7 @@ export default class Folio extends View {
   // Puts one piece up. A kind or a search that hides it gives way.
   show(id, cx) {
     if (!this.items.some((it) => it.id === id)) return;
+    this.leaveConnect();
     if (!filterItems(this.items, this.kind, this.query).some((it) => it.id === id)) { this.kind = "all"; this.find(false, cx); }
     this.selectedId = id;
     if (this.list.at !== id) this.list.pressed(id); // the keys go on from the piece that is up
@@ -218,11 +223,11 @@ export default class Folio extends View {
   rows(t, active, beside, alone, count) {
     const up = active && (beside || alone);
     const about = active && [says(active), active.room, from(active)].filter(Boolean).join(" · ");
-    const back = alone && reach(toolButton(t, "folio-back", false).tooltip("Back to the shelf").on_click((_e, cx) => { this.reading = false; cx.notify(); }), t, "folio-back", svg("mods/workspace-chrome/chevron-left.svg").size(12).flex_none().text_color(t.muted), true);
-    const which = up ? active.title : this.items.length ? pieces(count) : "";
+    const back = alone && !this.claude && reach(toolButton(t, "folio-back", false).tooltip("Back to the shelf").on_click((_e, cx) => { this.reading = false; cx.notify(); }), t, "folio-back", svg("mods/workspace-chrome/chevron-left.svg").size(12).flex_none().text_color(t.muted), true);
+    const which = this.claude ? "" : up ? active.title : this.items.length ? pieces(count) : "";
     const head = headRow(t, "folio-head").children(back ? [back] : [])
       .children(paneName(t, "Folio", which, up && !alone ? about : null, about && [about, active.summary].filter(Boolean).join("\n")));
-    if (this.error || !this.items.length) return [head];
+    if (this.error || !this.items.length || this.claude) return [head];
     const kinds = FOLIO_KINDS.filter((k) => k === "all" || k === this.kind || this.items.some((it) => it.kind === k));
     const pick = (k) => ({ id: `folio-kind-${k}`, label: k === "all" ? "All" : KINDS[k][1], on: this.kind === k, press: (cx) => { this.kind = k; this.reading = false; this.syncSelection(cx); } });
     const left = alone ? div().id("folio-about").min_w(0).flex_1().truncate().font_normal().text_color(t.dim).tooltip([about, active.summary].filter(Boolean).join("\n")).child(about)
@@ -234,6 +239,20 @@ export default class Folio extends View {
       .children(look ? [look] : []).children(up ? [mainButton(t, "folio-open-doc", "Open in Doc", () => this.openInDoc(active.id))] : [])];
   }
 
+  connect(cx) {
+    // Asked anew each time: "Connected" from an earlier look may be old.
+    this.claude = this.changing?.saving() ? this.changing : connection(this.home);
+    if (!this.claude.saving()) this.claude.check.start(cx);
+    cx.notify();
+  }
+
+  leaveConnect() {
+    if (!this.claude) return; // not up: a change still running stays remembered
+    this.claude.leave();
+    this.changing = this.claude;
+    this.claude = null;
+  }
+
   pieceItems(id) {
     if (!this.items.some((it) => it.id === id)) return [];
     const file = openInDocArgs(this.folioDir, id)?.props.file;
@@ -243,7 +262,8 @@ export default class Folio extends View {
         const text = await readTextFile(file).catch(() => null);
         if (typeof text === "string") copy("", text, { lines: true }).run(cx);
         else notify({ title: "Folio", body: "This piece's file is missing, so nothing was copied.", level: "warning" });
-      }))];
+      })), LINE,
+      item("Connect Claude Code…", (cx) => this.connect(cx))];
   }
 
   shelfRow(t, it, lit) {
@@ -280,11 +300,18 @@ export default class Folio extends View {
     const root = v_flex().id("astrolabe-folio").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground)
       .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
       .children(this.rows(t, active, beside, alone, visible.length));
+    if (this.claude) {
+      return root.child(connectPage(div, t, this.claude, { home: this.home, mono: settings().font_family, close: (cx) => { this.leaveConnect(); cx.notify(); } }));
+    }
     if (this.error) {
       return root.child(quiet(div, t, { id: "folio-error", title: "Could not read Folio shelf", hint: this.error, error: true, action: { label: "Try again", onClick: (cx) => this.reload(cx) } }));
     }
     if (!this.items.length) {
-      return root.child(quiet(div, t, { id: "folio-empty", title: "Nothing on the shelf yet", hint: "When an agent in a Study chat publishes a brief, table or note, it shows here." }));
+      return root.child(empty(div, t, mainButton, {
+        // Only the astrolabe layout's palette lists chats (defaults/frame/palette/tidy.js).
+        start: shared("layout") === "astrolabe" ? () => openOverlay({ mod: "frame-palette", kind: "popup", at: "top", offset: 60, width: 620, height: 0.85, props: { start: "study" } }) : null,
+        connect: (cx) => this.connect(cx),
+      }));
     }
     // Built only where it shows: Tab counts every button that is built.
     const list = () => this.list.area(v_flex().id("folio-list")).track_scroll(this.shelf).h_full().min_h(0).when(beside, (el) => el.w(268).min_w(200).border_r_1().border_color(t.border)).when(!beside, (el) => el.flex_1().min_w(0)).p(8).gap(4).overflow_y_scrollbar()

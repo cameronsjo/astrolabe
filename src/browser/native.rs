@@ -20,7 +20,7 @@ pub enum Event {
     /// CEF says the page got focus: a click into it, or CEF on its own.
     Focused(String),
     CloseAsked(String),
-    /// FORK(browser-tabs): a load failed with nothing on the page before it.
+    /// FORK(browser-tabs): a load failed, and there is no page to show.
     Failed { browser: String, url: String, why: &'static str },
     /// FORK(browser-tabs): a link in `opener` opened a new page, already loading
     /// as `browser`, that needs a place.
@@ -117,7 +117,7 @@ impl Browsers {
             return Err(format!("no open browser {browser:?}: see `herdr-app ls`"));
         }
         // What is there now isn't from the address the note would name.
-        if self.registry.get(browser).is_some_and(|e| e.page.unseen) {
+        if self.registry.get(browser).is_some_and(|e| e.covered()) {
             return Err("this page hasn't loaded yet".to_owned());
         }
         let scope = super::markdown::Scope::from_args(args)?;
@@ -564,8 +564,11 @@ impl Browsers {
                 self.registry.retried(browser);
                 Ok(json!({ "browser": browser, "url": url }))
             }
-            "browser.back" => engine::history(browser, -1).map(|()| json!({ "browser": browser })),
-            "browser.forward" => engine::history(browser, 1).map(|()| json!({ "browser": browser })),
+            "browser.back" | "browser.forward" => {
+                engine::history(browser, if name == "browser.back" { -1 } else { 1 })?;
+                self.registry.retried(browser);
+                Ok(json!({ "browser": browser }))
+            }
             // A page that never came up has nothing to reload: load its address again.
             "browser.reload" if self.registry.get(browser).is_some_and(|e| e.failed.is_some()) => {
                 let url = self.registry.get(browser).map(|e| e.page.url.clone()).unwrap_or_default();
@@ -607,7 +610,7 @@ impl Browsers {
                 engine::set_viewport(browser, viewport)?;
                 Ok(json!({ "browser": browser, "viewport": shown }))
             }
-            "browser.find" | "browser.print" if self.registry.get(browser).is_some_and(|e| e.page.unseen) => Err("this page hasn't loaded yet".to_owned()),
+            "browser.find" | "browser.print" if self.registry.get(browser).is_some_and(|e| e.covered()) => Err("this page hasn't loaded yet".to_owned()),
             "browser.find" => {
                 let req = super::webkit_helpers::parse_find_args(args)?;
                 engine::find(browser, &req.query, req.backwards, req.case_sensitive, req.clear)?;

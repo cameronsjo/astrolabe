@@ -10,7 +10,7 @@
 // Cmd and scroll zooms; double-click an empty spot for a part, or a part or wire to name it. With Shift, a click
 // picks one more and a drag picks all in the frame.
 // Keys: arrows move what is picked, with Shift by a quarter cell; Tab goes to the next, Enter names it, Delete,
-// Cmd-Z, Shift-Cmd-Z, Cmd-A for all, and Cmd-C, X, V and D for parts, also from Cadence Studio's own page.
+// T tidies the board or what is picked, Cmd-Z, Shift-Cmd-Z, Cmd-A for all, and Cmd-C, X, V and D for parts, also from Cadence Studio's own page.
 import { View, div } from "gpui-kit";
 import { Input, InputState, v_flex } from "gpui-base";
 import { agents, appHome, checking, exec, focused, hc, home, props, readTextFile, run, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
@@ -19,7 +19,7 @@ import { look, spaceHue } from "./parts.js";
 import { addLink, addPart, boardId, boardText, boxed, copyParts, newBoard, partOf, pasteParts, refusal, remove, resize, setBoard, setKind, setLink, setNode, sized, tidy, unplaced } from "./board.js";
 import * as core from "./core-board.js";
 import { FINE, LIMITS, freeCell, isBox, isId, within } from "./core-board.js";
-import { CELL, PART, STEP, ZOOM, bendBy, cellAt, dropAt, fit, hit, inside, knobsOf, onWay, placeOf, reveal, snap, wires, zoomAt } from "./plan.js";
+import { CELL, PART, STEP, ZOOM, bendBy, cellAt, dropAt, fit, hit, inside, knobsOf, onWay, placeOf, reveal, snap, tidied, wires, zoomAt } from "./plan.js";
 import { OpenBoard, listBoards } from "./files.js";
 import { boardList, boardLook, head, hintCard, hintColor, hintId, hintPlaces, lineOf, liveCard, manyCard, noteBar, partCard, partsFor, picker, tray, wireCard } from "./boardlook.js";
 import { besideAgent, agentAt, readHints, sameAgent, sendRefusal, sendText, takeHint, withoutHints } from "./suggest.js";
@@ -705,6 +705,23 @@ export default class Studio extends View {
     this.place(made.board ? made : first, cx, box);
   }
 
+  // What Tidy acts on: several picked parts, or a picked box that holds some; null is the whole board.
+  untidy() {
+    const ids = this.picks();
+    return ids.length > 1 || (ids.length && within(this.board, ids[0]).length) ? ids : null;
+  }
+
+  tidyUp(cx) {
+    this.commitName();
+    const ids = this.untidy(), { width, height } = this.stage(), made = tidied(this.board, ids, width, height);
+    const say = (text) => { this.said = { text, error: false, refused: true }; cx.notify(); };
+    if (made.error === "apart") return say("No two of these sit together in one box, so there is nothing to tidy.");
+    if (made.error) return say(ids ? "There is no room here to tidy these, so nothing changed." : "This board can't be tidied, so nothing changed.");
+    if (made.board === this.board) return say("Already tidy.");
+    this.edit(made.board, cx);
+    if (!ids) this.view = null; // a new picture of the whole board, so all of it shows
+  }
+
   key(e, cx) {
     if (!this.board) return;
     const fine = e.keystroke.startsWith("shift-") && !this.live, step = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[fine ? e.keystroke.slice(6) : e.keystroke], picked = this.node(this.sel), { width, height } = this.stage();
@@ -714,6 +731,7 @@ export default class Studio extends View {
     else if (e.keystroke === "cmd-shift-z" || e.keystroke === "ctrl-shift-z") this.undo(cx, true);
     else if (e.keystroke === "escape") { if (this.gesture) this.gesture = null; else if (this.menu) this.menu = null; else this.pick(null); }
     else if (e.keystroke === "backspace" || e.keystroke === "delete") this.removePicked(cx);
+    else if (e.keystroke === "t") { if (!this.gesture) this.tidyUp(cx); } // what is held would jump
     else if (e.keystroke === "enter" && this.name && this.name.kind !== "board") this.name.input.focus();
     else if (step && picked && !this.live) { this.walk(step, fine, cx); show(picked.id); }
     else if (/^(cmd|ctrl)-[acdvx]$/.test(e.keystroke)) {
@@ -833,10 +851,10 @@ export default class Studio extends View {
     const g = this.gesture, view = this.now(), agent = board && this.beside(), crew = board && this.live ? this.crew() : null;
     const root = v_flex().id("astrolabe-studio").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body);
     const title = board ? tidy(board.board.title, LIMITS.title) || this.open.file : this.open?.file ?? "Studio";
-    root.child(head(t, { title, open: this.menu === "boards", undo: !this.live && (this.open?.past.length ?? 0) > 0, fit: board ? this.view !== null : null,
+    root.child(head(t, { title, open: this.menu === "boards", undo: !this.live && (this.open?.past.length ?? 0) > 0, tidy: board && !this.live && board.nodes.length > 1 ? (this.untidy() ? "Tidy these" : "Tidy up") : null, fit: board ? this.view !== null : null,
       start: crew && this.startButton(crew, !roomy),
       send: board && agent ? { label: this.sending ? "Sending…" : this.live && !roomy ? "Send" : `Send to ${agent.brand}`, busy: this.sending, onClick: (cx) => this.send(cx) } : null,
-      live: this.live, narrow: !roomy, onLive: (on, cx) => this.setLive(on, cx), onBoards: (cx) => this.toggleBoards(cx), onUndo: (cx) => this.undo(cx), onFit: (cx) => { this.view = null; cx.notify(); } }));
+      live: this.live, narrow: !roomy, onLive: (on, cx) => this.setLive(on, cx), onBoards: (cx) => this.toggleBoards(cx), onUndo: (cx) => this.undo(cx), onTidy: (cx) => this.tidyUp(cx), onFit: (cx) => { this.view = null; cx.notify(); } }));
     const stage = div().id("studio-stage").relative().flex_1().min_h(0).w_full().overflow_hidden()
       .on_size_change((size, cx) => { this.size = { width: size.width / z, height: size.height / z }; cx.notify(); });
     if (!board) {
@@ -846,7 +864,7 @@ export default class Studio extends View {
     const pulled = g?.moved ? this.pulled(g) : null, by = pulled && g.ids ? this.step(g, pulled) : null;
     // What is held draws where it will land.
     const shift = by && { ids: g.ids, dx: by[0] * STEP.x, dy: by[1] * STEP.y }, shown = pulled ? this.tried(g, pulled) : board;
-    const drawn = wires(shown, shift), lines = by ? this.lines(g, shift) : {};
+    const drawn = wires(shown, shift, board), lines = by ? this.lines(g, shift) : {};
     const surface = div().id("studio-board").absolute().top(0).left(0).size_full().track_focus(this.keys)
       .on_key_down((e, cx) => this.key(e, cx)).on_mouse_down("left", (e, cx) => this.down(e, cx)).on_mouse_down("right", (e, cx) => this.downRight(e, cx)).on_mouse_move((e, cx) => this.over(e, cx))
       .on_window_mouse_move((e, cx) => this.drag(e, cx)).on_window_mouse_up("left", (_e, cx) => this.up(cx))
