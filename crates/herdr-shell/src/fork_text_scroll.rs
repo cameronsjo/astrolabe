@@ -69,6 +69,11 @@ pub(crate) fn materialize<P>(
 pub(crate) const SCROLL_TO_OFFSET: &str = "scroll_to_offset";
 /// The handler that hears the scroll position.
 pub(crate) const ON_SCROLL_CHANGE: &str = "on_scroll_change";
+/// FORK(find): the words to look for, and the handler that hears their places.
+pub(crate) const FIND_WORDS: &str = "find_words";
+pub(crate) const ON_FIND: &str = "on_find";
+/// The most places a script hears of.
+const FOUND: usize = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Align {
@@ -213,6 +218,8 @@ struct Memory {
     within: Pixels,
     seen: Option<Seen>,
     reported: Option<Report>,
+    /// The words last looked for, and the parsed text they were looked for in.
+    found: Option<(SharedString, SharedString)>,
 }
 
 /// The identity of a string's allocation: equal for clones of one `SharedString`.
@@ -235,6 +242,8 @@ pub(crate) struct Scroll {
     source: SharedString,
     request: Option<Request>,
     on_change: Option<ScriptCallbackRoute>,
+    find: Option<SharedString>,
+    on_find: Option<ScriptCallbackRoute>,
 }
 
 impl Scroll {
@@ -242,6 +251,7 @@ impl Scroll {
     fn read(runtime: &Rc<ShellRuntime>, node: &SpecNode, spec: &TextViewSpec) -> Self {
         let mut request = None;
         let mut on_change = None;
+        let (mut find, mut on_find) = (None, None);
         let ops = node.ops();
         if spec.format != TextViewFormat::Markdown {
             if ops.iter().any(|op| {
@@ -255,6 +265,8 @@ impl Scroll {
                 source: spec.text.clone(),
                 request,
                 on_change,
+                find,
+                on_find,
             };
         }
         for op in ops {
@@ -265,6 +277,13 @@ impl Scroll {
                 SpecOp::Callback(name, callback) if *name == ON_SCROLL_CHANGE => {
                     on_change = Some(ScriptCallbackRoute::new(Rc::downgrade(runtime), *callback));
                 }
+                SpecOp::Method(name, args) if *name == FIND_WORDS => match args.first() {
+                    Some(Bridged::Str(words)) => find = Some(SharedString::from(words.to_string())),
+                    _ => tracing::warn!("find_words(words) ignored: words must be text"),
+                },
+                SpecOp::Callback(name, callback) if *name == ON_FIND => {
+                    on_find = Some(ScriptCallbackRoute::new(Rc::downgrade(runtime), *callback));
+                }
                 _ => {}
             }
         }
@@ -273,12 +292,14 @@ impl Scroll {
             source: spec.text.clone(),
             request,
             on_change,
+            find,
+            on_find,
         }
     }
 
     /// `element`, the drawn `TextView`, unchanged when the node made no scroll call.
     fn wrap(self, element: AnyElement) -> AnyElement {
-        if self.request.is_none() && self.on_change.is_none() {
+        if self.request.is_none() && self.on_change.is_none() && self.on_find.is_none() {
             return element;
         }
         ScrollingTextView {
@@ -400,6 +421,7 @@ impl Scroll {
             });
             self.carry_out(&state, &memory, window, cx);
             self.report(&state, &memory, window, cx);
+            self.find(&state, &memory, window, cx);
         }
         if laid_out(&state, cx) {
             let within = state.read(cx).list_state().logical_scroll_top().offset_in_item;
@@ -541,6 +563,38 @@ impl Scroll {
         // A block taller than the view may still hide the line asked for.
         reveal(state, placing.byte, placing.block, cx);
         window.request_animation_frame();
+    }
+
+    /// FORK(find): tells the script where its words are, once for each words and text.
+    fn find(&self, state: &Entity<TextViewState>, memory: &Entity<Memory>, window: &mut Window, cx: &mut App) {
+        let (Some(words), Some(route)) = (&self.find, &self.on_find) else {
+            return;
+        };
+        let text = state.read(cx).rendered_text();
+        let source = state.read(cx).fork_parsed_source().clone();
+        if memory.read(cx).found.as_ref().is_some_and(|(had, at)| had == words && identity(at) == identity(&source)) {
+            return;
+        }
+        let ranges = text.fork_find(words, FOUND + 1);
+        // One walk over the source: the places come in its order, but for a footnote's.
+        let (mut byte, mut units) = (0, 0);
+        let mut place = |to: usize| {
+            if to < byte {
+                (byte, units) = (0, 0);
+            }
+            units += source[byte..to].encode_utf16().count();
+            byte = to;
+            HostValue::Number(units as f64)
+        };
+        let places = ranges.iter().take(FOUND).filter_map(|range| text.fork_source_of(range)).flat_map(|range| [place(range.start), place(range.end)]).collect();
+        let found = HostValue::Object(vec![
+            ("words".into(), HostValue::Str(words.to_string())),
+            ("places".into(), HostValue::Array(places)),
+            ("more".into(), HostValue::Bool(ranges.len() > FOUND)),
+        ]);
+        memory.update(cx, |memory, _| memory.found = Some((words.clone(), source.clone())));
+        let route = route.clone();
+        window.defer(cx, move |window, cx| route.emit(found, window, cx));
     }
 
     fn report(
@@ -802,7 +856,10 @@ export default class Doc extends View {
       .child(div().child(`plain:${this.plain}`))
       .child(div().h(200).w(400).child(view))
       .child(div().w(400).child(html))
-      .child(div().w(400).child(plain));
+      .child(div().w(400).child(plain))
+      .child(div().child(`found:${this.found}`))
+      .child(TextView.markdown("found", "Übung [über](/ü) **&uuml;** ü").find_words("ü")
+        .on_find((f, cx) => { this.found = `${f.words}:${f.places.join("-").replace(/(\d+-\d+)-/g, "$1,")}/${f.more}`; cx.notify(); }));
   }
 }
 "#;
@@ -922,6 +979,8 @@ export default class Late extends View {
         fn a_view_reports_its_top_and_scrolls_to_an_offset(cx: &mut TestAppContext) {
             let (view, mut context) = mount(cx);
             assert_eq!(heard(&view, &mut context), "0/true/false");
+            // In any case, spelled as an entity too, and not in the link's address.
+            assert_eq!(label(&view, &mut context, "found"), "ü:0-1,7-8,19-25,28-29/false");
 
             // Paragraph 50 to the top: the view reports it as its top block.
             next(&mut context);

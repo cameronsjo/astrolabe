@@ -5,6 +5,7 @@ pub mod editor_host;
 mod editor_seam;
 mod format;
 mod fork_ink; // FORK(word-colors): a host styles words as they draw
+mod fork_find; // FORK(find): find words in the rendered text
 mod fork_scroll; // FORK(textview-scroll): scroll to a source offset, report the top block
 mod inline;
 mod inline_element;
@@ -26,6 +27,7 @@ mod utils;
 
 use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString, Window};
 pub use fork_ink::{ForkInk, fork_with_ink}; // FORK(word-colors)
+pub use fork_find::fork_find_in; // FORK(find)
 pub use fork_scroll::fork_text_view_state; // FORK(textview-scroll)
 pub use inline_element::*;
 pub use markdown_ext::*;

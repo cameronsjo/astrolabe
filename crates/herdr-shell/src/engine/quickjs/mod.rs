@@ -7716,6 +7716,7 @@ impl ShellRuntime {
                 "on_link_click",
                 "on_selection_change",
                 "on_scroll_change", // FORK(textview-scroll)
+                "on_find", // FORK(find)
                 "on_mouse_move",
                 "on_window_mouse_move",
                 "on_hover",
@@ -7747,6 +7748,7 @@ impl ShellRuntime {
                 "selectable",
                 "highlight_range",
                 "scroll_to_offset", // FORK(textview-scroll)
+                "find_words", // FORK(find)
                 "code_color", // FORK(textview-colors)
                 "word_color", // FORK(word-colors)
                 "mark_phrases", // FORK(phrase-marks)
@@ -8743,6 +8745,7 @@ impl ShellRuntime {
             | "on_link_click"
             | "on_selection_change"
             | "on_scroll_change" // FORK(textview-scroll)
+            | "on_find" // FORK(find)
             | "on_resize"
             | "on_size_change"
             | "on_change"
@@ -8811,6 +8814,7 @@ impl ShellRuntime {
             | "selectable"
             | "highlight_range"
             | "scroll_to_offset" // FORK(textview-scroll)
+            | "find_words" // FORK(find)
             | "code_color" // FORK(textview-colors)
             | "word_color" // FORK(word-colors)
             | "mark_phrases" // FORK(phrase-marks)
@@ -8879,6 +8883,7 @@ impl ShellRuntime {
                     "selectable" => "selectable",
                     "highlight_range" => "highlight_range",
                     "scroll_to_offset" => "scroll_to_offset", // FORK(textview-scroll)
+                    "find_words" => "find_words", // FORK(find)
                     "code_color" => "code_color", // FORK(textview-colors)
                     "word_color" => "word_color", // FORK(word-colors)
                     "mark_phrases" => "mark_phrases", // FORK(phrase-marks)
@@ -10781,6 +10786,7 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_link_click" => "on_link_click",
         "on_selection_change" => "on_selection_change",
         "on_scroll_change" => "on_scroll_change", // FORK(textview-scroll)
+        "on_find" => "on_find", // FORK(find)
         "on_mouse_move" => "on_mouse_move",
         "on_window_mouse_move" => "on_window_mouse_move",
         "on_hover" => "on_hover",
