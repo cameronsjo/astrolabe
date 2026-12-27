@@ -114,10 +114,23 @@ const NEXT_REPEAT: Duration = Duration::from_millis(150);
 thread_local! {
     /// Set when Return picked a menu's item or opened a row: until when another one belongs to it.
     static RETURN_USED: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Set with it, until the key is let go: a Mac can wait longer than `SAME_RETURN` before the first repeat.
+    static RETURN_DOWN: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
+/// The longest a key is taken to be down with no word of it: more than a Mac's slowest first repeat (1.8 s).
+const STILL_DOWN: Duration = Duration::from_millis(2500);
+
 pub fn return_used() {
-    RETURN_USED.set(Some(Instant::now() + SAME_RETURN));
+    let now = Instant::now();
+    RETURN_USED.set(Some(now + SAME_RETURN));
+    RETURN_DOWN.set(Some(now + STILL_DOWN));
+}
+
+pub fn key_up(ev: &gpui::KeyUpEvent) {
+    if ev.keystroke.key == "enter" {
+        RETURN_DOWN.set(None);
+    }
 }
 
 /// Whether this key is the Return that just brought the keyboard here, still down or doubled. A
@@ -129,7 +142,10 @@ pub fn return_spent(ev: &KeyDownEvent) -> bool {
 
 /// The same where nothing says a key is held, before it reaches a binding.
 pub fn return_doubled(stroke: &gpui::Keystroke) -> bool {
-    spent(stroke, false)
+    let now = Instant::now();
+    let down = stroke.key == "enter" && RETURN_DOWN.get().is_some_and(|until| now < until);
+    RETURN_DOWN.set(down.then(|| now + STILL_DOWN));
+    spent(stroke, down)
 }
 
 fn spent(stroke: &gpui::Keystroke, is_held: bool) -> bool {
@@ -459,6 +475,18 @@ mod tests {
         assert!(!return_spent(&press("enter", true)), "and that one repeats as ever");
         return_used();
         assert!(!return_spent(&press("a", false)) && !return_spent(&press("enter", false)), "typing went on");
+        // Before a binding nothing says it is held: it is until it is let go, however late its first repeat.
+        let doubled = |key: &'static str| return_doubled(&press(key, false).keystroke);
+        let up = || key_up(&gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+        return_used();
+        RETURN_USED.set(Some(Instant::now()));
+        assert!(doubled("enter") && doubled("enter"), "still down");
+        up();
+        assert!(doubled("enter"), "a repeat's own time");
+        RETURN_USED.set(Some(Instant::now()));
+        assert!(!doubled("enter"), "let go and pressed anew");
+        return_used();
+        assert!(!doubled("a") && !doubled("enter"), "typing went on");
     }
 
     #[test]

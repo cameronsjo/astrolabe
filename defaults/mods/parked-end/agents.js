@@ -200,6 +200,6 @@ export function commandOf(text) {
   const [, action, rest] = /^([a-z]+):(.+)$/.exec(String(text ?? "")) ?? [];
   const session = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
   if (action === "restore") return session.test(rest) ? { action, session: rest } : null;
-  const one = { end: TERMINAL, undo: TERMINAL, forget: session, unforget: session }[action], ids = one ? [...new Set(rest.split(","))] : [];
+  const one = new Map([["end", TERMINAL], ["undo", TERMINAL], ["forget", session], ["unforget", session]]).get(action), ids = one ? [...new Set(rest.split(","))] : [];
   return ids.length && ids.every((id) => one.test(id)) ? { action, ids } : null;
 }

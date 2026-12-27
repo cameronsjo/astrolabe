@@ -131,7 +131,7 @@ test("parked agents: a record goes when its session runs again, and a second pre
   expect(commandOf(`unforget:${S}`)).toEqual({ action: "unforget", ids: [S] });
   expect(commandOf("sweep")).toEqual({ action: "sweep", by: null });
   expect(commandOf("sweep:1700000000000")).toEqual({ action: "sweep", by: 1700000000000 });
-  for (const bad of ["sweep:t1", "sweep:", "restore:x", `restore:${S};rm`, "end:vps/t9", "kill:t9", "end:t9,", "end:t9,vps/t8", "end:", `forget:${S},x`, null]) expect(commandOf(bad)).toBeNull();
+  for (const bad of ["sweep:t1", "sweep:", "restore:x", `restore:${S};rm`, "end:vps/t9", "kill:t9", "end:t9,", "end:t9,vps/t8", "end:", "constructor:x", `forget:${S},x`, null]) expect(commandOf(bad)).toBeNull();
 });
 
 function app(over: any = {}) {

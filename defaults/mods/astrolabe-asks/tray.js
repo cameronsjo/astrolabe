@@ -19,6 +19,9 @@ import { LINE, copy, item as entry, open as first, rows as rowKeys } from "./row
 export const TRAY_W = 440;
 export const TRAY_H = 626;
 
+// FORK(row-picks): more ended agents than this started at once is a slip.
+const AT_ONCE = 10;
+
 // How soon after a question comes up as the open row it is read.
 const TICK_MS = 400;
 // What stands above the lists in Home's scroll (homelook.js): the heading and its line.
@@ -45,7 +48,7 @@ export class Tray {
     this.open = undefined; // the open row's key; null: the person closed it; undefined: the first one
     this.list = rowKeys(cx, (id) => this.rowOf(id)?.menu(), { moved: (id, _i, cx) => this.moved(id, cx), // FORK(text-menu)
       group: (ids) => this.several(ids), kin: (id) => this.rowOf(id)?.kin ?? null, focus: () => this.handle.focus(), // FORK(row-picks)
-      refuse: () => notify({ title: "Approvals are answered one by one", level: "info" }) });
+      refuse: (id) => notify({ title: this.rowOf(id)?.parked ? "An agent waiting for you is handled by itself" : "Approvals are answered one by one", level: "info" }) });
     this.over = null; // the parked row under the pointer
     this.asking = null; // the parked row whose End asks first ("*": all idle shells, a list: the picked ones)
     this.since = Date.now();
@@ -92,14 +95,16 @@ export class Tray {
     const names = copy(`Copy ${n} ${noun}s`, rows.map((r) => r.text).join("\n"), { lines: true });
     if (rows[0].kin !== "parked") return [names, ...(all("dismiss") ? [LINE, entry(`Dismiss ${n}`, (cx) => this.dismiss(rows.map((r) => r.dismiss), cx))] : [])];
     const parked = rows.map((r) => r.parked), sessions = parked.filter((r) => r.ended);
-    return [first((cx) => { this.list.letGo(cx); this.back(parked); }, `Bring back ${n}`), names, LINE,
+    return [{ ...first((cx) => { this.list.letGo(cx); this.back(parked); }, `Bring back ${n}`), off: sessions.length > AT_ONCE }, names, LINE,
       !sessions.length ? entry(parked.some((r) => endAsk(r)) ? `End ${n}…` : `End ${n}`, (cx) => this.endAll(parked, cx), { ends: true })
         : sessions.length === n && entry(`Forget ${n}`, (cx) => { this.list.letGo(cx); run(`parked-end.forget:${ids.join(",")}`); }, { ends: true })];
   }
 
-  dismiss(terminals, cx) {
-    const terminal = terminals.join(",");
+  dismiss(picked, cx) {
     this.list.letGo(cx);
+    // One may have come to a real question while the menu was open.
+    const terminals = picked.filter((id) => dismissable({ open: { terminal: id } })), terminal = terminals.join(",");
+    if (!terminals.length) return;
     run("agent.dismiss", { terminal });
     notify({ title: `Dismissed ${terminals.length}`, level: "info", timeout: 20_000, verb: "Undo", action: { name: "agent.dismiss", args: { terminal, undo: true } } });
   }
@@ -427,14 +432,15 @@ export class Tray {
     const refused = cant && cant.at >= this.since ? cant : null;
     // A question whose row went is not asked again.
     const asked = Array.isArray(this.asking) ? running.filter((r) => this.asking.includes(r.id)) : [];
-    if (this.asking && !(this.asking === "*" ? many : asked.length ? this.list.taking.join() === asked.map((r) => r.id).join() : running.some((r) => r.id === this.asking))) this.asking = null;
+    if (this.asking && !(this.asking === "*" ? many : asked.length ? this.list.taking.length === asked.length && asked.every((r) => this.list.taking.includes(r.id)) : running.some((r) => r.id === this.asking))) this.asking = null;
     const meta = (r) => (r.ended ? endedAgo(r.ended, now) : r.status === "working" ? "working"
       : r.status === "blocked" ? "needs you" : endsIn(clocks[r.id], r.status ? limits.agent : limits.shell, now) ?? "");
 
     const out = [];
+    let drawn = false; // the question over the picked ones
     const add = (r) => {
-      if (asked[0] === r && this.asking) out.push(this.endThese(t, asked));
-      this.rows.push({ key: r.id, kin: "parked", noun: "name", text: r.title, parked: r, i: above + out.length, menu: () => [first(() => this.back(r), "Bring back"), copy("Copy name", r.title), LINE,
+      if (this.asking && asked.includes(r) && !drawn) { drawn = true; out.push(this.endThese(t, asked)); }
+      this.rows.push({ key: r.id, kin: r.status === "blocked" ? null : "parked", noun: "name", text: r.title, parked: r, i: above + out.length, menu: () => [first(() => this.back(r), "Bring back"), copy("Copy name", r.title), LINE,
         r.ended ? entry("Forget", () => run(`parked-end.forget:${r.id}`), { ends: true }) : entry(endAsk(r) ? "End…" : "End", (cx) => this.end(r, cx), { ends: true })] });
       const why = refusal(refused, r.id, terminals());
       out.push(why || this.asking === r.id ? this.confirm(t, r, why) : this.row(t, r, meta(r)));
@@ -477,8 +483,9 @@ export class Tray {
 
   // FORK(row-picks): the question over the picked ones, when some can't come back.
   endThese(t, rows) {
-    const lost = rows.filter((r) => endAsk(r)).length;
-    return this.ask(t, "picked", { title: `End ${rows.length}?`, says: lost === rows.length ? "They can't be brought back." : `${lost} of them can't be brought back.` }, "End them", "Keep them", () => {
+    const lost = rows.filter((r) => endAsk(r) && !r.kids).length, kids = rows.some((r) => r.kids);
+    const says = [lost === rows.length ? "They can't be brought back." : lost && `${lost} of them can't be brought back.`, kids && "Helpers end too, and can't be brought back."].filter(Boolean).join(" ");
+    return this.ask(t, "picked", { title: `End ${rows.length}${kids ? " and their helpers" : ""}?`, says }, "End them", "Keep them", () => {
       const agents = rows.filter((r) => r.status).map((r) => r.id);
       this.list.picked.clear();
       if (agents.length) run(`parked-end.end:${agents.join(",")}`);

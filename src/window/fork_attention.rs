@@ -5,6 +5,18 @@
 use super::*;
 use crate::fork::attention;
 
+/// FORK(row-picks): a dismissal, for its undo: the agent's turn, the labels it changed as they were, and what it wrote.
+pub(super) struct Dismissed {
+    turn: u64,
+    was: serde_json::Map<String, Value>,
+    wrote: Value,
+}
+
+/// A label's text; one that isn't there is as good as empty.
+fn label<'a>(rec: &'a Value, key: &str) -> &'a str {
+    rec.get("labels").and_then(|l| l.get(key)).and_then(Value::as_str).unwrap_or_default()
+}
+
 impl AppWindow {
     /// Every tick: removes the attention label from agents that work again,
     /// and reads working agents' screens for the stall check. Also publishes
@@ -72,9 +84,13 @@ impl AppWindow {
 
     /// Writes back the labels a dismissal changed, while the agent is still in that turn.
     fn fork_undismiss(&mut self, t: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((turn, labels)) = self.fork.dismissals.remove(&t) else { return };
-        if self.live.get(&t).is_some_and(|rec| rec.get("turn").and_then(Value::as_u64) == turn) {
-            self.fork_write_dismissal(t, labels, window, cx);
+        let Some(Dismissed { turn, was, wrote }) = self.fork.dismissals.remove(&t) else { return };
+        let Some(rec) = self.live.get(&t).filter(|rec| rec.get("turn").and_then(Value::as_u64) == Some(turn)) else { return };
+        // A label written since says something newer, so it stays.
+        let mine = was.iter().filter(|(k, v)| [v.as_str(), wrote[*k].as_str()].contains(&Some(label(rec, k))));
+        let labels: serde_json::Map<_, _> = mine.map(|(k, v)| (k.clone(), v.clone())).collect();
+        if !labels.is_empty() {
+            self.fork_write_dismissal(t, Value::Object(labels), window, cx);
         }
     }
 
@@ -94,8 +110,10 @@ impl AppWindow {
         if let Some(turn) = turn {
             labels["herdr.seen"] = json!(turn.to_string());
         }
-        let was = labels.as_object().into_iter().flatten().map(|(k, _)| (k.clone(), rec.get("labels").and_then(|l| l.get(k)).filter(|v| v.is_string()).cloned().unwrap_or_else(|| json!(""))));
-        self.fork.dismissals.insert(t.clone(), (turn, Value::Object(was.collect())));
+        if let Some(turn) = turn {
+            let was = labels.as_object().into_iter().flatten().map(|(k, _)| (k.clone(), json!(label(rec, k)))).collect();
+            self.fork.dismissals.insert(t.clone(), Dismissed { turn, was, wrote: labels.clone() });
+        }
         self.fork_write_dismissal(t, labels, window, cx);
     }
 
@@ -161,6 +179,10 @@ mod tests {
             json!({ "terminal": "a", "labels": { "herdr.dismissed": "", "herdr.seen": "3" } }),
             json!({ "terminal": "b", "labels": { "herdr.attention": "look", "herdr.seen": "" } }),
         ]);
-        assert!(run(cx, undo).is_empty());
+        assert!(run(cx, undo.clone()).is_empty());
+        // Nor is a note written since put back to the old one.
+        run(cx, json!({ "terminal": "b" }));
+        view.update(cx, |this, _| { this.live.insert("b".into(), json!({ "state": "live", "status": "idle", "turn": 2, "labels": { "herdr.attention": "newer", "herdr.seen": "2" } })); });
+        assert_eq!(run(cx, undo), [json!({ "terminal": "b", "labels": { "herdr.seen": "" } })]);
     }
 }

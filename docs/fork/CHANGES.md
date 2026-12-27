@@ -1589,7 +1589,7 @@ Added 2026-12-27. The rules are in `docs/fork/interactions.md` (Several rows at 
 - ⌘-click, ⇧-click, ⇧↑ ⇧↓ and ⌘A pick rows in Files, Diff's files and Queue, and one menu works on all of them (`rowkeys.js`, a `group` per list). `src/window/fork_rows.rs` sends the new keys.
 - Files and Diff offer "Mention in Chat" and "Put path in the terminal" for one file or many, in the pane last used (`rowplaces.js`).
 - `terminal.put_path` takes a list of paths, and a Chat pane, where it types mentions. Still a person's alone.
-- No new seam: the changed lines in an upstream file are two commands' text in `src/commands.rs`, on the fork's own rows.
+- One seam in `src/window.rs`: the root tells `text_menu.rs` when a key is let go, so a Return still down from "Mention in Chat" never sends the message. The other changed lines in an upstream file are two commands' text in `src/commands.rs`, on the fork's own rows.
 - Needs you and Parked on Home take picks too (`astrolabe-asks/tray.js`), each list by itself; an approval is never picked with others. `parked-end`'s `end`, `undo`, `forget` and `unforget` take several ids with commas between, with one notice and one Undo. Several with one that can't come back ask one question first. `agent.dismiss` takes several and `undo` (`src/window/fork_attention.rs`).
 
 ## Closing says less, Undo stays longer (`FORK(blank-shell)`, `FORK(undo-line)`)
