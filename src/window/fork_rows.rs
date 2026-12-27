@@ -22,6 +22,15 @@ fn row_key(stroke: &gpui::Keystroke) -> Option<&'static str> {
     }
 }
 
+/// Goes to the pane `address` runs in, as a click on it in the sidebar does.
+pub(crate) fn go_to_terminal(address: &str, window: &mut Window, cx: &mut App) {
+    let Some(this) = window.root::<AppWindow>().flatten() else { return };
+    let args = serde_json::json!({ "terminal": address });
+    this.update(cx, |this, cx| {
+        this.run_as("pane.focus", args, true, window, cx);
+    });
+}
+
 impl AppWindow {
     /// `pane.menu`: the menu for a mod's own row, at the pointer or, with `row`, on the row itself.
     pub(super) fn fork_pane_menu(&mut self, args: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {

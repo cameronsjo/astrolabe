@@ -186,6 +186,8 @@ export default class Asks extends View {
     if (checking()) return;
     if (this.role === "panel" || this.role === "home") this.tray = new Tray(this, cx, this.role === "home");
     if (this.role === "home") this.home = new HomeView(this);
+    // FORK(text-menu): the rows' keys and what was picked in a row's menu.
+    if (this.tray) cx.spawn(async (cx) => { for (;;) this.tray.hear(String(await nextCommand()), cx); });
     if (this.role === "script") {
       this.sel = String(props().name ?? "");
       this.view = null;

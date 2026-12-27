@@ -1371,10 +1371,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   the folder its terminal's `review_dir` label names (docs/fork/review-items.md in the source):
   Approve, Resume and Clear write that item's answer file with `reviewAnswer`. A desk question
   opens in its row, and Send, Done and Snooze answer it through `askAnswer`, which no other mod
-  may call. Nothing else in it runs or answers an item: a row opens the place where that happens. The list's keys move, open a row and bring a parked one back; none approves, answers or ends. A script row opens the script
+  may call. Nothing else in it runs or answers an item: a row opens the place where that happens. The list's keys move, copy, open a row's menu, go where its first item says and bring a parked one back; none approves, answers or ends. A script row opens the script
   detail, which reads the item with `forgectl desk status` and can Skip it on a click; it has
   no Run, and no mod may pass `desk run` to `exec` (forgectl ADR-0016)). Its block copy, the
-  sidebar's Needs you row, reads no commands, and neither does its Home copy.
+  sidebar's Needs you row, reads no commands, and its Home copy only its rows' keys.
   `parked-end` ends a parked idle shell (core's foreground process is the
   terminal's own, a shell with flags only, no `-c` or script; a job left in its background ends with it; no agent status, no parent, no sub-agents, not pinned, not focused or shown in
   a pane) once it has been parked for the layout option `parked_auto_end`

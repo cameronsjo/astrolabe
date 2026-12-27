@@ -21,6 +21,7 @@ mod fork_home; // FORK(astrolabe-home): ⌘W closes Home, not the tab behind it
 mod fork_rows; // FORK(text-menu): the rows of a pane: their menu and keys
 mod fork_stop; // FORK(astrolabe-actions): ⌘. stops the focused pane's work
 mod fork_text_menu; // FORK(text-menu): the right-click menu over text you can read
+pub(crate) use fork_rows::go_to_terminal; // FORK(text-menu)
 pub(crate) use fork_text_menu::text_pressed; // FORK(text-menu)
 mod fork_spaces; // FORK(spaces): moving a tab to another space, merging spaces
 mod fork_toasts; // FORK(toasts): where the toast stack hangs

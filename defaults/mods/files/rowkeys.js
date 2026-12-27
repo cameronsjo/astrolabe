@@ -78,13 +78,14 @@ class Rows {
 
   // A virtual list builds a row while it lays out, where no row can hear a press. After start() it says every
   // id it holds, its on_item_click runs pressed(id), its on_item_secondary_click press(id, cx), and each row
-  // it builds takes mark(t, id) as children, in a `.relative()` box.
+  // it builds takes mark(t, id) as children, in a `.relative()` box. mark(t, id, null): a row with an outline of
+  // its own gets the place its menu opens at, and no second one.
   hold(ids) { this.ids = ids; }
   pressed(id) { this.at = id; this.shown = false; }
   press(id, cx) { if (tidy(this.items(id) ?? []).length) { this.pick(id, cx); this.show(false); } }
   mark(t, id, out = 0) {
     if (this.at !== id) return [];
-    return [div().absolute().top(0).bottom(0).left(-out).right(-out).rounded(RADIUS.control).when(this.shown, (box) => box.border(1).border_color(t.muted ?? t.dim)).child(rowSpot(String(copyId())).absolute().inset_0())];
+    return [div().absolute().top(0).bottom(0).left(-(out ?? 0)).right(-(out ?? 0)).rounded(RADIUS.control).when(this.shown && out !== null, (box) => box.border(1).border_color(t.muted ?? t.dim)).child(rowSpot(String(copyId())).absolute().inset_0())];
   }
 
   // What holds the rows. A press in it takes the keyboard from a text box elsewhere in the pane.

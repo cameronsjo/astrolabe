@@ -37,6 +37,7 @@ use herdr_shell::{
 };
 use serde_json::Value;
 
+use super::text_menu::{self, Entry, Item};
 use super::tokens;
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
@@ -1174,6 +1175,44 @@ fn error_block(lead: Option<&'static str>, text: &str) -> gpui::Div {
         })
 }
 
+/// The command the card asks about, for a copy: the text itself, or none when some of it can't be seen.
+fn command(card: &Card) -> Option<String> {
+    let text = match serde_json::from_str::<Value>(card.detail.trim()) {
+        Ok(Value::Object(fields)) => fields.get("command")?.as_str()?.to_owned(),
+        _ if card.kind == "terminal_approval" => card.detail.trim().to_owned(),
+        _ => return None,
+    };
+    let seen = text.replace('\t', " ");
+    (!text.is_empty() && visible(&seen, true) == seen).then_some(text)
+}
+
+/// FORK(text-menu): the card's right-click menu. It never holds Approve or Deny.
+fn menu(card: &Rc<Card>) -> Vec<Entry> {
+    let reviewed = card.clone();
+    let mut entries: Vec<Entry> = vec![
+        Item::new("Review…", move |window, cx| review(&reviewed, window, cx)).enabled(!status_of(&card.id).closed()).into(),
+    ];
+    if question(card) == Some("Allow this command?") {
+        let text = command(card);
+        let enabled = text.is_some();
+        let copy = move |_: &mut Window, cx: &mut App| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone().unwrap_or_default()));
+        entries.push(Item::new("Copy command", copy).enabled(enabled).into());
+    }
+    // Only a requester this machine checked: a claimed one could name any terminal.
+    if let Some(Requester::Terminal { address, .. }) = &card.requester {
+        let address = address.clone();
+        entries.push(Item::new("Go to agent", move |window, cx| crate::window::go_to_terminal(&address, window, cx)).into());
+    }
+    entries
+}
+
+fn review(card: &Card, window: &mut Window, cx: &mut App) {
+    // An answer is on its way or in: nothing to review.
+    if !status_of(&card.id).closed() {
+        super::astrolabe_modal::open(card.clone(), window, cx);
+    }
+}
+
 /// The read-only summary: no detail, no Approve.
 fn summary(card: Card) -> AnyElement {
     let status = status_of(&card.id);
@@ -1198,12 +1237,7 @@ fn summary(card: Card) -> AnyElement {
         .gap(px(6.))
         .child(
             labelled(format!("astrolabe-card-{}-review", card.id), "Review", true, word(Answer::Approve))
-                .on_click(move |_, window, cx| {
-                    // An answer is on its way or in: nothing to review.
-                    if !status_of(&reviewed.id).closed() {
-                        super::astrolabe_modal::open((*reviewed).clone(), window, cx);
-                    }
-                }),
+                .on_click(move |_, window, cx| review(&reviewed, window, cx)),
         )
         .child(labelled(format!("astrolabe-card-{}-deny", card.id), "Deny", false, word(Answer::Deny)).on_click(move |_, window, cx| deny(&denied, window, cx)));
     // Compact, so several cards fit: kind and title with the time left, one
@@ -1211,7 +1245,12 @@ fn summary(card: Card) -> AnyElement {
     let left = card.remaining_awake_ms.filter(|ms| *ms > 0).map(|ms| format!("{}m left", ms.div_ceil(60_000)));
     // FORK(astrolabe-chat): under the look, what waits for you wears the needs-you color.
     let needs = super::look::look(None).map(|look| look.needs);
+    let pressed = card.clone();
     frame()
+        .on_mouse_down(gpui::MouseButton::Right, move |ev, window, cx| {
+            cx.stop_propagation();
+            text_menu::open(menu(&pressed), ev.position, window, cx);
+        })
         .when_some(needs, |el, needs| el.border_color(needs))
         .child(
             div()
@@ -1528,6 +1567,21 @@ pub(super) mod tests {
         let a = found(&state(serde_json::json!([item("x")])), "apr_1");
         let b = found(&state(serde_json::json!([other])), "apr_1");
         assert_ne!(fingerprint(&a), fingerprint(&b));
+    }
+
+    #[test]
+    fn a_cards_menu_goes_and_copies_and_never_answers() {
+        let labels = |card: Card| {
+            menu(&Rc::new(card)).into_iter().map(|e| match e { Entry::Item(i) => (i.label.to_string(), i.enabled), _ => ("-".into(), true) }).collect::<Vec<_>>()
+        };
+        let item = |l: &str, on| (l.to_owned(), on);
+        assert_eq!(labels(card_with(r#"{"command":"cargo test"}"#)), [item("Review…", true), item("Copy command", true)]);
+        // What can't be seen isn't copied, to be pasted into a shell.
+        assert_eq!(labels(card_with("{\"command\":\"ls\\u001b[2K\"}")), [item("Review…", true), item("Copy command", false)]);
+        assert_eq!(labels(card_with(r#"{"file_path":"a.rs"}"#)), [item("Review…", true)]);
+        let from = Requester::Terminal { address: "t3".into(), name: "auth-fix".into() };
+        assert_eq!(labels(Card { requester: Some(from), ..card_with("{}") }), [item("Review…", true), item("Go to agent", true)]);
+        assert_eq!(command(&card_with(r#"{"command":"a\n\tb"}"#)).as_deref(), Some("a\n\tb"));
     }
 
     /// A detail over `DETAIL_MAX`: Approve is unavailable, and says why. A file write's
