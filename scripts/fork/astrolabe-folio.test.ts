@@ -294,10 +294,12 @@ test("folio: how old a piece is, in words", async () => {
 
 // `claude` as it answers: whether the server is in the person's config, and every command it was asked.
 function claudeCode({ on = false, helper = 0, refuses = false } = {}) {
-  const asked: string[] = [], state = { on };
+  const asked: string[] = [], state: any = { on, down: false, hold: null };
   const run = async (command: string, args: string[], options: any) => {
     asked.push([command, ...args].join(" "));
-    if (command === "test") return { code: helper, stdout: "", stderr: "" };
+    if (command === "sh") return { code: helper, stdout: "", stderr: "" };
+    await state.hold;
+    if (state.down) return { code: 1, stdout: "", stderr: "not logged in" };
     expect(options.cwd).toBe("/h"); // never from a project, whose own config could answer
     if (args[1] === "get") return state.on ? { code: 0, stdout: "study-folio:\n  Scope: User config (available in all your projects)\n  Command: /h/.local/bin/astrolabe-ctl\n", stderr: "" }
       : { code: 1, stdout: "", stderr: 'No MCP server named "study-folio". Run `claude mcp add` to add one.' };
@@ -343,7 +345,47 @@ test("folio: Connect says why it couldn't, and never that it is connected", asyn
   const none = claudeCode({ helper: 1 }), q = await pane({}, { claude: none.run });
   q.draw(); q.clicks.get("folio-connect-open")({}, q.cx); await settle(q);
   q.clicks.get("folio-connect")({}, q.cx); await settle(q);
-  expect(q.words.join(" ")).toContain("helper isn't installed yet"); expect(none.asked.some((a) => a.includes("mcp add"))).toBe(false);
+  expect(q.words.join(" ")).toContain("helper is missing or too old"); expect(none.asked.some((a) => a.includes("mcp add"))).toBe(false);
+});
+
+test("folio: the Connect page asks again each time it opens", async () => {
+  const c = claudeCode({ on: true }), p = await pane({}, { claude: c.run });
+  const visit = async () => { p.clicks.get("folio-connect-open")({}, p.cx); await settle(p); };
+  p.draw(); await visit(); expect(p.words).toContain("Connected");
+  p.clicks.get("folio-connect-close")({}, p.cx); p.draw();
+  c.state.down = true;
+  await visit();
+  expect(p.words).not.toContain("Connected"); expect(p.words).toContain("Claude Code didn't answer.");
+});
+
+test("folio: Cancel before the change ends it; once Claude Code is changing, the button only goes back", async () => {
+  let slow: any;
+  const c = claudeCode(), p = await pane({}, { claude: async (command: string, args: string[], o: any) => { if (command === "sh") await slow; return c.run(command, args, o); } });
+  let go: any;
+  slow = new Promise((r) => { go = r; });
+  p.draw(); p.clicks.get("folio-connect-open")({}, p.cx); await settle(p);
+  p.clicks.get("folio-connect")({}, p.cx); p.draw();
+  expect(p.words).toContain("Cancel");
+  p.clicks.get("folio-connect-close")({}, p.cx); go(); await settle(p);
+  expect(c.asked.some((a) => a.includes("mcp add"))).toBe(false);
+  // Again, and this time it is already adding.
+  p.clicks.get("folio-connect-open")({}, p.cx); await settle(p);
+  c.state.hold = new Promise((r) => { go = r; });
+  p.clicks.get("folio-connect")({}, p.cx); await settle(p);
+  expect(p.words).toContain("Back to Folio"); expect(p.words).not.toContain("Cancel");
+  p.clicks.get("folio-connect-close")({}, p.cx); p.draw();
+  p.clicks.get("folio-connect-open")({}, p.cx); p.draw(); // the same change, still going
+  go(); await settle(p);
+  expect(p.words).toContain("Connected");
+  expect(c.asked.filter((a) => a.includes("mcp add")).length).toBe(1);
+});
+
+test("folio: a piece an agent opens shows over the Connect page", async () => {
+  const c = claudeCode(), p = await pane(FILES, { claude: c.run });
+  p.view.connect(p.cx); await settle(p);
+  expect(p.words).toContain("Connect Claude Code to Folio");
+  p.view.show("crew", p.cx); await settle(p);
+  expect(p.words).not.toContain("Connect Claude Code to Folio"); expect(p.words.join()).toContain("Crew list");
 });
 
 test("folio: a server of the same name in one project is not the person's own", async () => {

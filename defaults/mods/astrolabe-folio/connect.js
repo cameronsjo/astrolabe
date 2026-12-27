@@ -29,20 +29,26 @@ export function connection(home) {
   const check = load({ id: "folio-check", doing: "Asking Claude Code", limit: LIMIT, failed: "Claude Code didn't answer.", run: get });
   // The page follows what Claude Code says after the change, not what the change hoped for.
   const change = (spec, args, says) => action({ limit: LIMIT, stopped: "Nothing was changed.", ...spec, run: async (go) => {
-    if (spec.ready) await spec.ready(go);
+    if (spec.ready) await spec.ready(go); // Cancel still works up to here
     go.commit();
     const out = await go.exec("claude", args, { cwd: home });
     check.value = await get(go);
     if (check.value !== spec.want) throw failure(says, out.stderr.trim() || out.stdout.trim());
   } });
-  return {
+  const self = {
     check,
+    // Leaving the page ends what it started, except a change Claude Code is already making.
+    leave() { for (const run of [check, self.connect, self.disconnect]) run.drop(); },
+    saving: () => [self.connect, self.disconnect].some((run) => run.state === "saving"),
     connect: change({ id: "folio-connect", label: "Connect", doing: "Connecting", want: true, ready: async (go) => {
-      const there = await go.exec("test", ["-x", `${home}/.local/bin/astrolabe-ctl`]);
-      if (there.code !== 0) throw failure("Astrolabe's helper isn't installed yet. Start a chat once, then try again.");
+      // With nothing to read it starts and ends at once. A missing one, or one from before it had Folio, fails.
+      const helper = `${home}/.local/bin/astrolabe-ctl`;
+      const works = await go.exec("sh", ["-c", '"$0" mcp --role folio </dev/null', helper]);
+      if (works.code !== 0) throw failure("Astrolabe's helper is missing or too old. Quit and reopen Astrolabe, then try again.", works.stderr.trim());
     } }, addArgs(home), "Claude Code couldn't add Folio."),
     disconnect: change({ id: "folio-disconnect", label: "Disconnect", doing: "Disconnecting", want: false }, ["mcp", "remove", "--scope", "user", SERVER], "Claude Code couldn't remove Folio."),
   };
+  return self;
 }
 
 const page = (div, id) => div().id(id).flex().flex_col().flex_1().min_h(0).justify_center().items_start().gap(12).p(24).overflow_y_scrollbar();
@@ -59,18 +65,18 @@ export function empty(div, t, mainButton, { start, connect }) {
       .child(plain(t, "folio-connect-open", "Connect Claude Code", (_e, cx) => connect(cx))));
 }
 
-export function connectPage(div, t, { check, connect, disconnect }, { home, mono, close }) {
+export function connectPage(div, t, { check, connect, disconnect, saving }, { home, mono, close }) {
   const wait = check.pane(t);
   const back = (label) => plain(t, "folio-connect-close", label, (_e, cx) => close(cx), true);
-  if (wait) return page(div, "folio-connect-page").child(wait).when(!check.busy(), (el) => el.child(back("Cancel")));
+  if (wait) return page(div, "folio-connect-page").child(wait).child(back("Cancel"));
   if (check.value) {
     return page(div, "folio-connect-page").child(title(div, t, "Connected"))
       .child(says(div, t, "New Claude Code sessions can add to Folio. Sessions already open need a restart."))
       .child(row(div).items_end().child(disconnect.view(t)).child(back("Back to Folio")));
   }
   return page(div, "folio-connect-page").child(title(div, t, "Connect Claude Code to Folio"))
-    .child(says(div, t, "This lets Claude Code add and read Folio pieces in every project. It can’t run commands or approve anything through it. It runs:"))
+    .child(says(div, t, "This lets Claude Code add, change and read Folio pieces in every project. It can’t run commands or approve anything through it. It runs:"))
     .child(div().max_w(440).p(12).rounded(RADIUS.control).bg(t.chrome ?? t.surface).font_family(mono).text_size(TEXT.mono).text_color(t.foreground)
       .child(["claude", ...addArgs(home)].join(" ").replace(`${home}/`, "~/")))
-    .child(row(div).items_end().child(connect.view(t, { primary: true })).child(back("Cancel")));
+    .child(row(div).items_end().child(connect.view(t, { primary: true })).child(back(saving() ? "Back to Folio" : "Cancel")));
 }
