@@ -19,6 +19,7 @@ import { RowDrag, pickFill } from "./drag.js"; // FORK(tab-batch): rows dragged 
 import { STEPS_KEY, STEPS_EVERY_MS, pollSteps } from "./steps.js"; // FORK(astrolabe-steps)
 import { heldLabel, heldLine, heldDot } from "./held.js"; // FORK(held-close): the foot's Held line
 import { UNDO_KEY, undoState, undoLine } from "./undo.js"; // FORK(undo-line): the last thing taken away, with Undo
+import { Clocks, rowWords, terminalTabs } from "./terminals.js"; // FORK(terminal-rows): tabs with a terminal and no agent
 
 // FORK(tab-batch): the most the tab menu's popup takes; it is as tall as its items (that mod's mod.json says the same).
 const BATCH_MENU_H = 460;
@@ -209,6 +210,10 @@ export default class Agents extends View {
     this.overBox = null;
     this.drawnRows = new Set(); // the keys `overBox` can hold, filled as rows draw
     this.overRun = null;
+    // FORK(terminal-rows): what each plain terminal does and since when, kept across restarts.
+    let seen = null;
+    try { seen = JSON.parse(localStorage.getItem("terminals") ?? "null"); } catch { /* as with none kept */ }
+    this.clocks = new Clocks(seen, Date.now());
     this.coldByAddr = new Map(); // FORK(atmosphere): last Frozen cache state per live agent
     // The tab menu's Rename (astrolabe-agents.rename:<tab>) and Pick (astrolabe-agents.picked: take the
     // keyboard once the menu has closed and handed it to the pane, so Esc clears the picks).
@@ -588,11 +593,16 @@ export default class Agents extends View {
     const reached = new Set([...kids.values()].flat().map((s) => s.t.address));
     // A crashed agent keeps its own row in its tab, so it is never a stray too.
     const rowed = new Set([...this.listed.keys(), ...crashed.map((c) => c.address)]);
+    // FORK(terminal-rows): a plain terminal in a tab of its own has its row under Terminals, so it is no stray.
+    const sp = spaces();
+    const agentTabs = new Set([...byAddress.values(), ...crashed].map((a) => a.tab));
+    const termTabs = collapsed ? [] : terminalTabs(sp, ps, all, (tab) => agentTabs.has(tab));
+    const termTabIds = new Set(termTabs.map((x) => x.tab.id));
+    for (const x of termTabs) for (const { t: own } of x.terminals) rowed.add(own.address);
     const strays = collapsed ? [] : strayRoots(all, rowed, reached, this.looped).map((r) => ({ root: r, subs: [{ t: r, lines: [] }, ...this.tree(byParent, r.address, [], (k) => !rowed.has(k.address))] }));
     // The rail's own mark: only a blocked helper with no pane, which has no numbered row of its own there.
     const railUrgent = new Set(list.filter((a) => blockedKids(a).some((s) => !this.listed.has(s.t.address))).map((a) => a.address));
 
-    const sp = spaces();
     const colors = this.keepColors(sp);
     this.pruneFolds(sp);
     // FORK(astrolabe-parts): a theme that names the look's colors draws a project as its name in its
@@ -990,6 +1000,93 @@ export default class Agents extends View {
         })
         .child(svg(`mods/workspace-chrome/chevron-${p.open ? "down" : "right"}.svg`).size(11).flex_none()))));
 
+    const HEADS = { pinned: "Pinned", blocked: "Needs you", working: "Working", idle: "Idle", frozen: "Frozen", terminals: "Terminals", stale: `Idle over ${Math.round(STALE_MS / 3600000)} h` };
+    // A click on a heading folds its run, and is remembered. Folded, it keeps its count.
+    const heading = (run) => {
+      const folded = this.runsFolded.has(run.status);
+      const { count, needs } = run.status === "terminals" ? { count: run.items.length, needs: 0 } : runCounts(run, kidsOf);
+      // FORK(tab-batch): Pick all, under the pointer or once a row is picked; never for rows out of sight.
+      const ids = [...new Set(run.items.map((x) => x.group.tab.id))];
+      const first = picks.length ? pickMachine : machineOfTab(sp, ids[0]);
+      const mine = ids.filter((id) => machineOfTab(sp, id) === first);
+      const all = mine.length > 0 && mine.every(isPicked);
+      const offer = !folded && mine.length > 0 && (picks.length > 0 || this.overRun === run.status);
+      const color = run.status === "blocked" ? skin?.needs ?? t.blocked : run.status === "working" ? t.working ?? t.dim : t.dim;
+      return h_flex()
+        .id(`run-${run.status}`)
+        .px(8)
+        .pt(8)
+        .h(32)
+        .flex_none()
+        .gap(8)
+        .items_center()
+        .text_size(TEXT.meta)
+        .rounded(RADIUS.card)
+        .cursor_pointer()
+        .hover(lift(t)).active(sink)
+        .on_hover((on, cx) => {
+          if (on) this.overRun = run.status;
+          else if (this.overRun === run.status) this.overRun = null;
+          cx.notify();
+        })
+        .on_click((_e, cx) => {
+          if (!this.runsFolded.delete(run.status)) this.runsFolded.add(run.status);
+          localStorage.setItem("runsFolded", JSON.stringify([...this.runsFolded]));
+          cx.notify();
+        })
+        .child(div().flex_none().font_medium().text_color(color).child(HEADS[run.status]))
+        .child(div().flex_none().text_color(color).child(String(count)))
+        .when(needs > 0, (el) => el.child(div().flex_none().text_color(skin?.needs ?? t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`)))
+        .child(div().flex_1())
+        .when(offer, (el) => el.child(div().id(`pick-all-${run.status}`).flex_none().h(18).px(8).flex().items_center().rounded(RADIUS.control).border_1().border_color(t.border).text_color(t.dim).hover(liftText(t)).active(sink)
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            setPicks(all ? picks.filter((id) => !mine.includes(id)) : [...new Set([...picks, ...mine])]);
+            this.keyFocus?.focus();
+            cx.notify();
+          })
+          .child(all ? "Unpick all" : mine.length < ids.length ? `Pick ${mine.length} of ${ids.length}` : "Pick all")))
+        // Folded, Idle still says that something in it finished.
+        .when(folded && run.status === "idle" && run.items.some((x) => x.group.members.some((a) => a.status === "done")), (el) => el.child(div().id("folded-done-idle").flex_none().child(this.status(t, { status: "done" }, true))))
+        .child(h_flex().size(18).flex_none().items_center().justify_center().text_color(t.dim)
+          .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()));
+    };
+
+    // FORK(terminal-rows): a tab with a terminal and no agent, in two lines: what runs (or its folder, or the
+    // name someone gave the tab), then its project, who opened it and for how long. It opens, picks, drags,
+    // renames and has the menu of any tab's row.
+    const terminalRow = (x) => {
+      const id = x.tab.id;
+      const looks = x.terminals.map((y) => this.clocks.look(y.t, now));
+      for (const l of looks) if (l.due) this.breaths.add(l.due);
+      const opener = x.terminals.map((y) => byAddress.get(terminalOf.get(y.t.address)?.parent)).find(Boolean);
+      const { title, detail, tip } = rowWords(x, looks, { home: home(), opener: opener ? label(opener) : null, now, duration, kept: kept.has(id) });
+      const hue = hues.get(x.space.id) ?? null;
+      drawn(id);
+      return h_flex()
+        .id(`term-${id}`)
+        .px(8)
+        .h(42)
+        .flex_none()
+        .rounded(RADIUS.card)
+        .items_center()
+        .gap(9) // grid-exempt: as an agent's row, so names line up
+        .when(x.shown, shownLook)
+        .when(isPicked(id), pickedLook)
+        .when(faded(id), (el) => el.opacity(0.45))
+        .cursor_pointer()
+        .hover(rowLift(id)).active(sink)
+        .on_mouse_down("left", grab(id))
+        .tooltip(tip)
+        .on_click(rowClick(id, id, () => go({ kind: "group", id })))
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); batchMenu(id); })
+        .child(div().w(16).flex_none().flex().items_center().justify_center().child(svg("mods/workspace-chrome/terminal.svg").size(14).text_color(looks.some((l) => l.runs !== null) ? t.foreground : t.dim)))
+        .child(v_flex().flex_1().min_w(0)
+          .child(nameOr(id, title, null, div().min_w(0).truncate().text_color(t.foreground).child(title)))
+          .when(this.renaming?.tab !== id, (el) => el.child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(detail))))
+        .when(Boolean(hue), (el) => el.child(div().size(8).flex_none().rounded(RADIUS.pill).bg(hue)));
+    };
+
     let rows;
     // FORK(tab-batch): the rows drawn since `from` stand for their project when something is dropped on them.
     const land = (from, p) => { for (let i = from; i < rows.length; i++) rows[i] = this.drag.into(rows[i], p.space.id); };
@@ -1063,57 +1160,6 @@ export default class Agents extends View {
           })
           .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none())));
       rows = [];
-      const HEADS = { pinned: "Pinned", blocked: "Needs you", working: "Working", idle: "Idle", frozen: "Frozen", stale: `Idle over ${Math.round(STALE_MS / 3600000)} h` };
-      // A click on a heading folds its run, and is remembered. Folded, it keeps its count.
-      const heading = (run) => {
-        const folded = this.runsFolded.has(run.status);
-        const { count, needs } = runCounts(run, kidsOf);
-        // FORK(tab-batch): Pick all, under the pointer or once a row is picked; never for rows out of sight.
-        const ids = [...new Set(run.items.map((x) => x.group.tab.id))];
-        const first = picks.length ? pickMachine : machineOfTab(sp, ids[0]);
-        const mine = ids.filter((id) => machineOfTab(sp, id) === first);
-        const all = mine.length > 0 && mine.every(isPicked);
-        const offer = !folded && mine.length > 0 && (picks.length > 0 || this.overRun === run.status);
-        const color = run.status === "blocked" ? skin?.needs ?? t.blocked : run.status === "working" ? t.working ?? t.dim : t.dim;
-        return h_flex()
-          .id(`run-${run.status}`)
-          .px(8)
-          .pt(8)
-          .h(32)
-          .flex_none()
-          .gap(8)
-          .items_center()
-          .text_size(TEXT.meta)
-          .rounded(RADIUS.card)
-          .cursor_pointer()
-          .hover(lift(t)).active(sink)
-          .on_hover((on, cx) => {
-            if (on) this.overRun = run.status;
-            else if (this.overRun === run.status) this.overRun = null;
-            cx.notify();
-          })
-          .on_click((_e, cx) => {
-            if (!this.runsFolded.delete(run.status)) this.runsFolded.add(run.status);
-            localStorage.setItem("runsFolded", JSON.stringify([...this.runsFolded]));
-            cx.notify();
-          })
-          .child(div().flex_none().font_medium().text_color(color).child(HEADS[run.status]))
-          .child(div().flex_none().text_color(color).child(String(count)))
-          .when(needs > 0, (el) => el.child(div().flex_none().text_color(skin?.needs ?? t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`)))
-          .child(div().flex_1())
-          .when(offer, (el) => el.child(div().id(`pick-all-${run.status}`).flex_none().h(18).px(8).flex().items_center().rounded(RADIUS.control).border_1().border_color(t.border).text_color(t.dim).hover(liftText(t)).active(sink)
-            .on_click((_e, cx) => {
-              cx.stop_propagation();
-              setPicks(all ? picks.filter((id) => !mine.includes(id)) : [...new Set([...picks, ...mine])]);
-              this.keyFocus?.focus();
-              cx.notify();
-            })
-            .child(all ? "Unpick all" : mine.length < ids.length ? `Pick ${mine.length} of ${ids.length}` : "Pick all")))
-          // Folded, Idle still says that something in it finished.
-          .when(folded && run.status === "idle" && run.items.some((x) => x.group.members.some((a) => a.status === "done")), (el) => el.child(div().id("folded-done-idle").flex_none().child(this.status(t, { status: "done" }, true))))
-          .child(h_flex().size(18).flex_none().items_center().justify_center().text_color(t.dim)
-            .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()));
-      };
       // A project's label in a run. It opens nothing, so it has no hover.
       const projectLabel = (run, p) => this.drag.over === p.space.id ? dropRow(`in-${run.status}-${p.space.id}`, p, true) : this.drag.into(h_flex(), p.space.id)
         .id(`in-${run.status}-${p.space.id}`)
@@ -1157,6 +1203,7 @@ export default class Agents extends View {
         rows.push(projectRow(p));
         const from = rows.length;
         for (const r of projectRows(p, this.tabsFolded)) {
+          if (r.kind === "group" && termTabIds.has(r.group.tab.id)) continue; // FORK(terminal-rows): its row is under Terminals
           if (r.kind === "empty") rows.push(div().id(`empty-${p.space.id}`).ml(INDENT).px(8).h(24).flex_none().flex().items_center().text_size(TEXT.meta).text_color(t.dim).child("No sessions yet."));
           else if (r.kind === "group") rows.push(groupRow(r.group, 1, r.folded === true));
           else {
@@ -1222,6 +1269,13 @@ export default class Agents extends View {
       rows.push(...drawn.map((s) => this.subRow(t, open ? s : { t: s.t, lines: [] }, shown, false)));
     }
     if (!collapsed) rows.push(...this.chats(t, all, sp, ps)); // FORK(astrolabe-sessions): the relay's live sessions
+    // FORK(terminal-rows): the plain terminals, in either view, under one heading that folds.
+    if (termTabs.length) {
+      rows.push(div().id("terminals-rule").mt(8).mx(8).h(1).flex_none().bg(t.border));
+      rows.push(heading({ status: "terminals", items: termTabs.map((x) => ({ group: { tab: x.tab, members: [] } })) }));
+      if (!this.runsFolded.has("terminals")) rows.push(...termTabs.map(terminalRow));
+    }
+    if (this.clocks.written(terminalOf, now)) localStorage.setItem("terminals", JSON.stringify(this.clocks.seen));
     rows.push(...fork.outside(t, "tree", collapsed, shared("fork.outside-agents"), (a) => this.status(t, { status: a.status, reason: a.reason }))); // FORK(outside-agents)
     const note = collapsed ? null : offlineNote(trouble); // FORK(astrolabe-trouble): one note while a machine is offline
     if (note) rows.push(div().id("offline-note").mt(8).mx(2).p(8).flex_none().rounded(RADIUS.control).border_1().border_color(t.border).text_size(TEXT.meta).line_height("18px").text_color(t.muted).child(note));
@@ -1230,7 +1284,7 @@ export default class Agents extends View {
     if (this.renaming && !this.names.has(this.renaming.tab)) this.renaming = null;
     // A box or heading no longer drawn never says the pointer left it.
     if (!boxes.has(this.overBox)) this.overBox = null;
-    if (!sections?.some((run) => run.status === this.overRun)) this.overRun = null;
+    if (!sections?.some((run) => run.status === this.overRun) && !(this.overRun === "terminals" && termTabs.length)) this.overRun = null;
     const inSight = picks.filter((id) => pickOrder.includes(id));
 
     // Scroll to the shown project when the shown space changes; the rail has no project rows, so

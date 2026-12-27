@@ -1569,3 +1569,14 @@ Added 2026-12-27. ⌘F searches the text of the focused Doc, Files, Diff or Chat
 - **A row stays where it was clicked.** The shown tab was always listed under Idle, so a click under "Idle over 8 h" or Frozen moved the row away. It moves only while that group is folded, where it could not be seen.
 
 Route: mods, except the toast's `verb` and `quiet` (`src/window/fork_held.rs`, the fork's own file; one more argument on the `tab.close` row in `src/commands.rs`). Pins: `scripts/fork-mods.test.ts`, `scripts/fork/held-close.test.ts`, `scripts/fork/astrolabe-projects.test.ts`.
+
+## Plain terminals in the sidebar (`FORK(terminal-rows)`)
+
+Added 2026-12-27. The astrolabe sidebar listed agents only, so a plain shell could be found only by reading the tab row. All of it is in the fork's own `astrolabe-agents` mod.
+
+- **Terminals.** Under the agents, in both views, one heading that folds lists every tab that holds a terminal and no agent, in the order of the tab row. A row says what runs ("bun dev"), or the folder of a shell at its prompt, or the name someone gave the tab; under it, the project, the agent that opened it, and for how long. A harness's name left on a plain shell ("Claude Code") says nothing, so the row doesn't use it.
+- **A row is a tab's row.** Click, double-click to rename, ⌘-click and ⇧-click to pick, Pick all, Move, End, drag onto a project, and the right-click menu are the ones agents' rows have.
+- **Times are the sidebar's own.** The core keeps none, so `terminals.js` notes when what is in front of a terminal changes, by process id, in the mod's `localStorage`; no command is written. One that ran before the sidebar first saw it says "running" with no time. A command shorter than 1.5 s never shows, so `ls` doesn't make a row blink.
+- In the Projects view these tabs no longer have a name row under their project, and a terminal with its own row is not listed under "Helpers with no parent".
+- A terminal split beside an agent has no row: its tab is the agent's.
+- Pins: `scripts/fork/terminal-rows.test.ts`, `scripts/fork-mods.test.ts`.
