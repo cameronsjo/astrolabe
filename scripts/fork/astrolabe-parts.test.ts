@@ -116,10 +116,24 @@ test("parts: needs you is a gold star that takes the click; working takes its pr
   expect(drawn(statusMark(t, { status: "done" })).some((n) => n.kind?.endsWith("check.svg"))).toBe(true);
 });
 
+test("parts: an agent that stopped unexpectedly is the needs-you star as an outline, in the blocked color", async () => {
+  for (const name of ["astrolabe-dark", "astrolabe-light"]) {
+    const t = await theme(name);
+    for (const compact of [true, false]) {
+      const nodes = drawn(statusMark(t, { status: "crashed" }, { compact }));
+      expect(colorOf(nodes.find((n) => n.kind?.endsWith("star-outline.svg")))).toBe(t.blocked);
+      expect(nodes).not.toContain("!");
+    }
+  }
+  const svg = await readFile(new URL("astrolabe-agents/star-outline.svg", mods), "utf8");
+  expect(svg).toContain('stroke="currentColor"');
+});
+
 test("parts: with any other theme the marks are the words, ring and dot they were", async () => {
   const t = await theme("artificer-dark");
   expect(drawn(statusMark(t, { status: "blocked", address: "a" }))).toContain("Needs you");
   expect(drawn(statusMark(t, { status: "blocked" }, { compact: true }))).toContain("!");
+  expect(drawn(statusMark(t, { status: "crashed" }, { compact: true }))).toContain("!");
   expect(colorOf(statusMark(t, { status: "working" }, { hue: "#ffffff" }).node)).toBe(t.working);
   expect(statusMark(t, { status: "done" }).node.calls).toContainEqual(["bg", t.done]);
   expect(statusMark(t, { status: "idle" }).node.calls).toContainEqual(["border", 1.5]);
