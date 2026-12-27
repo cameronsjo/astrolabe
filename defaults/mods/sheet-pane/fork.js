@@ -62,7 +62,7 @@ export function browserHead(view, t, p, cx) {
     .text_size(12.5)
     .on_hover((hovered, cx) => { view.hovered = hovered; cx.notify(); })
     .on_click(() => run("pane.focus", { pane }))
-    .child(view.bar.render(t, p, cx, false, view.hovered && hoverButtons() ? 4 * (20 + 8) : 0)) // the four below, with their gaps
+    .child(view.bar.render(t, p, cx, false, hoverButtons() && !view.hovered ? 4 * (20 + 8) : 0)) // the four below, with their gaps
     .children(takeOver(t, p)) // FORK(astrolabe-head)
     .when(view.hovered && hoverButtons(), el => el
       .child(view.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))

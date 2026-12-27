@@ -43,6 +43,7 @@ export default class ZoomMenu extends View {
   }
 
   key(e, cx) {
+    if (e.modifiers?.platform || e.modifiers?.control || e.modifiers?.alt) return;
     const by = e.key === "right" ? 1 : e.key === "left" ? -1 : 0;
     if (e.key === "escape") {
       cx.stop_propagation();

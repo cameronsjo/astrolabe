@@ -2265,7 +2265,7 @@ async function barHarness() {
   const cx = { notify() {}, stop_propagation() {}, timer: { after(_ms: number, f: () => void) { f(); } } };
   const theme = new Proxy({}, { get: () => "#000000" });
   const bar = new BrowserBar();
-  const draw = (rows = false, pane = {}) => { for (const k of Object.keys(byId)) delete byId[k]; bar.render(theme, { browser: "b1", pane: "p1", ...pane }, cx, rows); };
+  const draw = (rows = false, pane = {}, beside = 0) => { for (const k of Object.keys(byId)) delete byId[k]; bar.render(theme, { browser: "b1", pane: "p1", ...pane }, cx, rows, beside); };
   const fire = (name: string) => bar.input.on_[name]({}, cx);
   const navigates = () => runs.filter(([name]) => name === "browser.navigate");
   const text = (n: any): string[] => n.children.flatMap((c: any) => (typeof c === "string" ? [c] : c?.children ? text(c) : []));
@@ -2306,6 +2306,15 @@ test("browser bar: the first measurement goes by the cut, then the bar holds unt
     expect(over(330)).toBe(true);
     expect(over(342)).toBe(true);
     expect(over(349)).toBe(false);
+  }
+});
+
+// The buttons that come beside the bar under the pointer take 112 px of it.
+test("browser bar: what it shows is the same before the pointer comes and under it", async () => {
+  for (const [width, narrow] of [[440, true], [470, false]] as const) {
+    const { bar, byId, cx, draw } = await barHarness();
+    const over = (w: number, beside: number) => { draw(false, {}, beside); byId["pb-p1"].handlers.on_size_change({ width: w }, cx); return bar.narrow; };
+    expect([over(width, 112), over(width - 112, 0), over(width, 112)]).toEqual([narrow, narrow, narrow]);
   }
 });
 
@@ -2374,6 +2383,8 @@ test("the zoom menu: its keys change its own page and leave it open", async () =
   expect(press("right", "left")).toEqual([size("tablet"), size("phone")]);
   page.viewport = { preset: null, width: 800, height: 600 };
   expect(press("right")).toEqual([size("fit")]);
+  menu.key({ key: "right", modifiers: { platform: true } }, cx); // some other shortcut
+  expect(ran).toEqual([]);
   expect(closed).toBe(0);
   page = null; // the page closed under it
   expect(press("up", "right")).toEqual([]);
