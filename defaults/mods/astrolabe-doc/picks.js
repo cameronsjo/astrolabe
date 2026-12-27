@@ -50,3 +50,36 @@ export function parsePicks(reply, markdown) {
 
 // Whether every paragraph with a choice in it has one: false once the doc has changed under its picks.
 export const picksCover = (picks, markdown) => paragraphs(markdown).every((p) => !(p.sentences?.length > 1) || picks.has(p.key));
+
+// Picks as text to keep across a restart, or null when there is too much of it. A paragraph is kept as a
+// number worked out from its text, so none of the doc is stored but the phrases to make bold.
+const KEPT_LIMIT = 64000;
+export function keepPicks(picks) {
+  const rows = [...picks].map(([key, { order, bold, point }]) => [mark(key), order.every((s, i) => s === i) ? 0 : order, bold, point ? 1 : 0]);
+  const text = JSON.stringify(rows);
+  return text.length > KEPT_LIMIT ? null : text;
+}
+
+// Kept picks for the doc as it is now: a paragraph that changed since has none. Null when nothing fits.
+export function keptPicks(text, markdown) {
+  let rows;
+  try { rows = JSON.parse(text ?? "null"); } catch { return null; }
+  if (!Array.isArray(rows)) return null;
+  const by = new Map(rows.filter(Array.isArray).map((row) => [row[0], row])), picks = new Map();
+  for (const { key, sentences } of paragraphs(markdown)) {
+    const row = sentences && by.get(mark(key));
+    if (!row) continue;
+    const order = row[1] === 0 ? sentences.map((_s, i) => i) : row[1];
+    if (!Array.isArray(order) || order.length !== sentences.length || new Set(order).size !== order.length || !order.every((i) => Number.isInteger(i) && i >= 0 && i < sentences.length)) continue;
+    const bold = Array.isArray(row[2]) ? row[2].filter((s) => typeof s === "string" && s.length > 1 && s.length <= 80 && key.includes(s)).slice(0, 2) : [];
+    picks.set(key, { order, bold, point: row[3] === 1 });
+  }
+  return picks.size ? picks : null;
+}
+
+// FNV-1a, twice from different starts: enough to tell a doc's paragraphs apart.
+function mark(text) {
+  let a = 2166136261, b = 1540483477;
+  for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); a = Math.imul(a ^ c, 16777619); b = Math.imul(b ^ c, 16777619) + 1; }
+  return `${(a >>> 0).toString(36)}.${(b >>> 0).toString(36)}`;
+}

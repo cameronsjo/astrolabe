@@ -20,7 +20,7 @@ import { LEVELS, SAYS, fold, foldTarget, readingTime, samePlace, withoutFolds } 
 import { toHtml } from "./html.js";
 import { BODY, CHAT_KEY, LOOK_KEY, OPTIONS, STEP_KEY, STYLES, activeWordColors, answered, chatText, columnWidth, lookOf, codeColors, sizeCommand, stepSize, styleOf, textBox, textParts, tint, toggleKind, wordColors } from "./look.js";
 import { STOCK_PHRASES } from "./phrases.js";
-import { PICKS_ARGV, parsePicks, picksCover, picksInput } from "./picks.js";
+import { PICKS_ARGV, keepPicks, keptPicks, parsePicks, picksCover, picksInput } from "./picks.js";
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
 import { Marks, OtherTabs } from "./marks.js";
 import { Picker } from "./picker.js";
@@ -33,8 +33,19 @@ import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quie
 
 const LIMIT = 400000;
 const cutOff = (text) => (text.length > LIMIT ? text.slice(0, LIMIT) + "\n\n… (file truncated)" : text);
-const PICKS_TIMEOUT = 180000, PICKED_DOCS = 20;
-const picked = new Map(); // Claude's picks by doc, for every Doc pane until the app restarts
+const PICKS_TIMEOUT = 180000, PICKED_DOCS = 40;
+const picked = new Map(); // Claude's picks by doc, for every Doc pane. They are also kept on disk, newest last:
+const PICKED_KEY = "picks"; // the docs with picks kept, each under `picks:<doc>`
+function savePicks(key, picks) {
+  try {
+    const text = keepPicks(picks);
+    let docs = JSON.parse(localStorage.getItem(PICKED_KEY) ?? "[]");
+    docs = (Array.isArray(docs) ? docs : []).filter((k) => typeof k === "string" && k !== key);
+    if (text) { localStorage.setItem(`picks:${key}`, text); docs.push(key); } else localStorage.removeItem(`picks:${key}`);
+    while (docs.length > PICKED_DOCS) localStorage.removeItem(`picks:${docs.shift()}`);
+    localStorage.setItem(PICKED_KEY, JSON.stringify(docs));
+  } catch { /* no room: the picks last until the app restarts */ }
+}
 // Split (editor and drawing side by side) needs about 360 px for each half.
 const SPLIT_W = 720;
 const PINCH = 0.25; // the change in scale that moves one zoom level
@@ -652,7 +663,19 @@ export default class Doc extends View {
   folds() { return this.mode === "Read" && Boolean(this.file) && !isEpub(this.file) && !isPdf(this.file) && !this.review?.holds(this.file); }
 
   docKey() { return JSON.stringify([this.on ?? null, this.file]); }
-  picks() { return this.claude ? picked.get(this.docKey()) ?? null : null; }
+  picks() { return this.claude ? this.pickedFor(this.docKey()) : null; }
+  // The shown doc's picks, from this run or an earlier one.
+  pickedFor(key) {
+    if (!picked.has(key) && typeof this.whole === "string") {
+      const kept = keptPicks(localStorage.getItem(`picks:${key}`), this.whole);
+      if (kept) this.hold(key, kept);
+    }
+    return picked.get(key) ?? null;
+  }
+  hold(key, picks) {
+    picked.delete(key); picked.set(key, picks);
+    if (picked.size > PICKED_DOCS) picked.delete(picked.keys().next().value);
+  }
 
   // First sentences or Claude's. Claude reads the doc only when asked here, and once: its picks are
   // kept until `again`. The doc can change meanwhile; a paragraph it no longer has is just not found.
@@ -660,7 +683,7 @@ export default class Doc extends View {
     const key = this.docKey(), doc = this.whole;
     const show = (cx) => { this.preview(this.previewed, cx); cx.notify(); };
     if (this.choosing.has(key)) this.choosing.set(key, claude); // the last press wins when the answer lands
-    if (!claude || (picked.has(key) && !again)) {
+    if (!claude || (!again && this.pickedFor(key))) {
       const asked = this.picksFor.of(key);
       if (asked.state === "failed" || asked.state === "stopped") { asked.drop(); cx.notify(); }
       this.claude = claude;
@@ -683,8 +706,7 @@ export default class Doc extends View {
       const r = await go.must(PICKS_ARGV[0], PICKS_ARGV.slice(1), { cwd: home(), stdin: input }, "Claude didn't pick.");
       const picks = parsePicks(r.stdout, doc);
       if (!picks?.size) throw failure("Claude's answer named no sentences.", clean(r.stdout));
-      picked.delete(key); picked.set(key, picks);
-      if (picked.size > PICKED_DOCS) picked.delete(picked.keys().next().value);
+      this.hold(key, picks); savePicks(key, picks);
     } finally {
       wanted = this.choosing.get(key);
       this.choosing.delete(key);

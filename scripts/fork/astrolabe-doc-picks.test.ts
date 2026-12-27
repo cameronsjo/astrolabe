@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 
 const mods = new URL("../../defaults/mods/astrolabe-doc/", import.meta.url);
 const { fold, paragraphs, withoutFolds } = await import(new URL("fold.js", mods).href);
-const { PICKS_ARGV, PICKS_LIMIT, parsePicks, picksCover, picksInput } = await import(new URL("picks.js", mods).href);
+const { PICKS_ARGV, PICKS_LIMIT, keepPicks, keptPicks, parsePicks, picksCover, picksInput } = await import(new URL("picks.js", mods).href);
 const DOC = "# Plan\n\nWe looked at logs. It took a week. The disk is full.\n\n- Short one\n- Try this. Then that works.\n\n## Next\n\nSome setup. More.\n\nDelete old logs `every day. ok`. Done.\n\n> Quoted here. The quoted point.\n";
 const at = (level: number, picks: any) => fold(DOC, level, new Set(), picks).text.replace(/ ?\[\u2060[^\]]*\]\([^)]*\)/g, "").replaceAll("\u2060", "");
 
@@ -71,4 +71,17 @@ test("with any picks no level writes or loses a word", async () => {
       expect(folded.text).toContain("**\u2060");
     }
   }
+});
+
+test("kept picks come back the same, fit only paragraphs that haven't changed, and hold none of the doc's sentences", () => {
+  const picks = parsePicks("1*: 3 1 | disk is full\n3: 2\n4: 1\n5*: 1 2 | old logs\n6: 2", DOC), kept = keepPicks(picks)!;
+  for (const level of [2, 3, 4]) expect(at(level, keptPicks(kept, DOC))).toBe(at(level, picks));
+  expect(picksCover(keptPicks(kept, DOC), DOC)).toBe(true);
+  expect(kept).not.toContain("took a week");
+  const changed = keptPicks(kept, DOC.replace("It took a week.", "It took a day."));
+  expect([changed.size, [...changed.keys()].some((k: string) => k.includes("a day"))]).toEqual([picks.size - 1, false]);
+  // What isn't ours, or is damaged, picks nothing.
+  const [key] = JSON.parse(kept)[0], p = "[[" + JSON.stringify(key);
+  for (const bad of [null, "", "{", "7", "[null,3]", `${p},[0,1]]]`, `${p},[0,1,3]]]`, `${p},[0,0,1]]]`, `${p},["map",1,2]]]`]) expect(keptPicks(bad, DOC)).toBe(null);
+  expect(keptPicks(`${p},0,["not in the doc",5]]]`, DOC).values().next().value).toEqual({ order: [0, 1, 2], bold: [], point: false });
 });
