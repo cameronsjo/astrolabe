@@ -299,7 +299,7 @@ export default class Palette extends View {
       cx.notify();
     });
     this.recent = fork.withPicked(this.recent); cx.spawn(async (cx) => fork.load(() => cx.notify())); // FORK(palette): a picked direction joins Recent; read mods' commands
-    tidy.bindTab(cx); if (tidy.forStudy()) this.cat = "study"; // FORK(palette-chats)
+    tidy.bindTab(cx); tidy.openFor(this); // FORK(palette-chats)
   }
 
   close() {

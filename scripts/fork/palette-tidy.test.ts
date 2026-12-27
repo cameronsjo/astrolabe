@@ -57,7 +57,7 @@ const values: Record<string, any> = {
   keys: () => [{ section: "global", keys: "cmd-t", action: "tab.new" }],
   commands: () => table, layouts: () => ["main", "astrolabe"], shared: (k: string) => sharedState[k] ?? null, setShared: () => {}, layout: () => tree,
   themes: () => [{ name: "artificer-dark", light: false }, { name: "ink", light: false }], settings: () => ({ dark: true, zoom }),
-  appHome: () => "/h", agents: () => agentList, terminals: () => [], panes: () => [], focused: () => ({ space: "s1", tab: "t1", pane: "p1", terminal: "a1" }),
+  appHome: () => "/h", home: () => "/Users/me", agents: () => agentList, terminals: () => [], panes: () => [], focused: () => ({ space: "s1", tab: "t1", pane: "p1", terminal: "a1" }),
   spaces: () => spacesNow?.() ?? [{ id: "s1", name: "alpha", tabs: [{ id: "t1", panes: 2 }, { id: "t2", panes: 1 }] }],
   readdir: async () => [...mods.keys()], fs: { readdir: async () => [...mods.keys()], readFile: async (p: string) => values.readFile(p) },
   exists: async () => true, readFile: async (p: string) => JSON.stringify(mods.get(p.split("/").at(-2)!)), readTextFile: async () => null, exec: async () => ({ code: 1, stdout: "" }),
@@ -385,7 +385,7 @@ test("Tab on a project lists who to chat with there: its own agent first, then c
   const drawn = textOf(view.render());
   expect(drawn).toEqual(expect.arrayContaining(["Chat in alpha", "Not installed: Gemini, OpenCode, Codex for Study", "start", "back"]));
   expect(drawn).not.toContain("chat with…");
-  const starts = view.rows().map((r: any) => { tidy.choose(view, r, false, cx); return ran.at(-1); });
+  const starts = view.rows().map((r: any) => { view.chosen = 0; tidy.choose(view, r, false, cx); return ran.at(-1); });
   const folder = "~/src/alpha";
   expect(starts).toEqual([
     ["session.start", { harness: "claude-code", folder, model: "opus", permission_mode: "manual" }],
@@ -467,16 +467,31 @@ test("typing chat lists the open folders first; Return lists the agents, then st
       ["Chat", "Claude Code", "Asks first"], ["Chat", "Codex", "Read-only"],
       ["Study chat: can use Folio and open panes", "Antigravity", "Asks when it decides to"],
     ]);
-    expect(textOf(view.render())).toContain("Chat in notes");
+    expect(textOf(view.render())).toContain("Chat in notes (~/notes)");
+    // A held Return or a double-click on the folder starts nothing.
+    for (let i = 0; i < 3; i++) tidy.choose(view, view.rows()[0], false, cx);
+    expect(ran).toEqual([]);
     key(view, "backspace");
     expect([view.query, view.rows()[view.at].e.title]).toEqual(["chat", "notes"]);
     tidy.choose(view, view.rows()[view.at], false, cx);
+    view.chosen = 0;
     tidy.choose(view, view.rows()[1], false, cx);
     expect(ran).toEqual([["session.start", { harness: "codex", folder: "/Users/me/notes", permission_mode: "read-only" }]]);
     // The one started there last is one Return away.
     const again = open("chat", [`session.start:${JSON.stringify(ran[0][1])}`]);
     tidy.choose(again, again.rows().find((r: any) => r.e.title === "notes"), false, cx);
     expect(again.rows()[again.at].e.title).toBe("Codex");
+    // Recent has the folder, once, and it opens the same list.
+    sharedState["astrolabe.projects"] = { projects: [] };
+    const first = open("", again.recent);
+    expect(first.rows().filter((r: any) => r.e.chatHere).map((r: any) => [r.head, r.e.title])).toEqual([["Recent", "Start a chat in notes"], ["Start a chat in", "alpha"], ["Start a chat in", "Projects"]]);
+    tidy.choose(first, first.rows()[0], false, cx);
+    expect(textOf(first.render())).toContain("Chat in notes (~/notes)");
+    // By a word every folder has, they come after the commands; by name, before.
+    const words = open("new").rows();
+    expect(words[0].e.chatHere).toBeUndefined();
+    expect(words.at(-1).head).toBe("Start a chat in");
+    expect(heads(open("notes")).filter((h) => h !== "Go to")[0]).toBe("Start a chat in");
     sharedState.layout = "main";
     expect(fork.entries([], "chat", []).some((e: any) => e.chatHere)).toBe(false);
   } finally { spacesNow = null; }
@@ -492,25 +507,40 @@ test("Folio opens the palette on the open folders, for the agents that can use i
     expect(view.rows().map((r: any) => [r.head, r.e.title])).toEqual([["Start a Study chat in", "alpha"], ["Start a Study chat in", "Projects"]]);
     view.query = "alp";
     expect(titles(view)).toEqual(["alpha"]);
+    tidy.choose(view, view.rows()[0], false, cx); // a Return typed elsewhere as it opened
+    expect(titles(view)).toEqual(["alpha"]);
+    view.chosen = 0;
     tidy.choose(view, view.rows()[0], false, cx);
     expect(titles(view)).toEqual(["Antigravity"]);
-    expect(textOf(view.render())).toContain("Study chat in alpha");
+    expect(textOf(view.render())).toContain("Study chat in alpha (~/src/alpha)");
     // None here: it says which would do.
     view.with.found = { installed: [] };
     expect(textOf(view.render()).join(" ")).toContain("No agent here can use Folio yet. Install one of: Antigravity, ");
     key(view, "backspace");
     expect(view.rows()[0].head).toBe("Start a Study chat in");
+    key(view, "backspace"); // nothing behind it
+    expect(view.rows()[0].head).toBe("Start a Study chat in");
   } finally { spacesNow = null; asking = {}; }
+});
+
+test("what a mod writes as the last direction picked can't reach a chat list, and its rows can't take the study heading", () => {
+  store.recent = "[]";
+  sharedState["fork.palette.picked"] = { id: 'session.start:{"harness":"acp"}', family: "pane.split:family", at: Date.now() };
+  expect(fork.withPicked([])).toEqual([]);
+  sharedState["fork.palette.picked"] = { id: 'pane.split:{"direction":"right"}', family: "pane.split:family", at: Date.now() };
+  expect(fork.withPicked([])).toEqual(['pane.split:{"direction":"right"}']);
+  expect(tidy.arrange([{ name: "x.y", args: {}, modArgs: {}, id: "x", title: "notes", group: "Start a Study chat in", words: "" }])[0].sub).toBe("Mods");
 });
 
 test("a folder to chat in is one the app knows, on this computer, never the home folder", async () => {
   const folders = (folder: any, more = {}) => fork.chatHereRows([{ id: "s1", active: true, folder, machine: null, ...more }]).map((e: any) => e.chatHere.folder);
   expect(folders("/w/deep")).toEqual(["/w/deep", "~/Projects"]);
-  for (const f of ["", "~", "/", "/Users/me", "/home/me/", "/w/\u202edeep", "/w/a\nb", "relative", "--flag", "/w/a/..", "/w/../b", null] as any[]) expect([f, folders(f)]).toEqual([f, ["~/Projects"]]);
+  for (const f of ["", "~", "/", "/Users/me", "/Users/me/", "/w/\u202edeep", "/w/a\nb", "relative", "--flag", "/w/a/..", "/w/../b", null] as any[]) expect([f, folders(f)]).toEqual([f, ["~/Projects"]]);
   expect(folders("/Users/me/Projects/")).toEqual(["/Users/me/Projects/"]); // the same folder once
   expect(folders("/w", { machine: "box" })).toEqual([]);
   expect(fork.chatHereRows([])).toEqual([]);
   expect(fork.chatHereRows([{ active: true, folder: "/Users/Shared/Projects", machine: null }]).length).toBe(2); // not this person's home
+  expect(fork.chatHereRows([{ active: true, folder: "/Users/other/Projects", machine: null }, { folder: "/Users/me/Projects", machine: null }]).map((e: any) => e.meta)).toEqual(["/Users/other/Projects", "~/Projects"]);
   // A long folder keeps its end, the part the drawn line would cut.
   const long = fork.chatHereRows([{ active: true, folder: "/Users/me/work/one/two/three/four/five/six/seven/alpha", machine: null }])[0].meta;
   expect(long).toMatch(/^….*\/six\/seven\/alpha$/);
@@ -518,7 +548,7 @@ test("a folder to chat in is one the app knows, on this computer, never the home
 });
 
 test("the first chat in a folder asks once: Allow sends the question's key, a held or early Return doesn't", () => {
-  asking = { allow: { key: "allow1", harness: "claude-code", folder: "/Users/x/notes", args: { harness: "pi", folder: "/other" } } };
+  asking = { allow: { key: "allow1", harness: "claude-code", folder: "/Users/me/notes", args: { harness: "pi", folder: "/other" } } };
   try {
     const view = new Palette();
     const c = { ...cx, focus_handle: () => ({ focus() {} }) };
@@ -531,11 +561,11 @@ test("the first chat in a folder asks once: Allow sends the question's key, a he
     wait(); key(view, "escape");
     expect(ran).toEqual([]);
     wait(); key(view, "enter");
-    expect(ran).toEqual([["session.start", { harness: "claude-code", folder: "/Users/x/notes", allow_folder: "allow1" }]]);
+    expect(ran).toEqual([["session.start", { harness: "claude-code", folder: "/Users/me/notes", allow_folder: "allow1" }]]);
     find(view.render(), "allow-yes").calls.on_click[0]();
     expect(ran.length).toBe(2);
     // Without a key it is no question of the app's.
-    asking = { allow: { folder: "/Users/x/notes", args: { harness: "claude-code", folder: "/other" } } };
+    asking = { allow: { folder: "/Users/me/notes", args: { harness: "claude-code", folder: "/other" } } };
     const forged = new Palette();
     forged.init({}, { ...c, timer: { after() {} }, spawn() {}, bind_keys() {} });
     expect(forged.asking).toBeUndefined();

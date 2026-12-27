@@ -8,7 +8,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { closeOverlay, props, run, theme } from "herdr";
-import { HOMES, text } from "./fork.js";
+import { text, tilde } from "./fork.js";
 
 // The question opens when the relay answers, maybe in the middle of a word typed elsewhere. A
 // Return counts only after this long with no key pressed.
@@ -34,7 +34,7 @@ function allow({ key, harness, folder }) {
 
 export function render(view) {
   const t = theme();
-  const short = (text(view.asking.folder, 1024) ?? "").replace(HOMES, "~");
+  const short = tilde(text(view.asking.folder, 1024) ?? "");
   const button = (id, label, main, act) =>
     h_flex().id(id).h(32).px(14).items_center().rounded(8).cursor_pointer().text_size(13)
       .border_1().border_color(main ? t.solid : t.input)

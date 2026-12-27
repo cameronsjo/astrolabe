@@ -123,7 +123,7 @@ function dress(e, title, sub, more = "") {
   return { ...e, title, sub, cat, icon: own, words: `${title === e.title ? "" : e.title} ${more || e.words || ""}` };
 }
 
-const OWN_HEADS = new Set(["Mod", "Mods", "This agent", "Go to", "Go to, by task", "Start an agent in", "Start an agent in, by harness, mode or folder", "Start a chat in", "Do", "Closest matches", "Recent", "Browse", "Chat", "Study chat: can use Folio and open panes"]);
+const OWN_HEADS = new Set(["Mod", "Mods", "This agent", "Go to", "Go to, by task", "Start an agent in", "Start an agent in, by harness, mode or folder", "Start a chat in", "Start a Study chat in", "Do", "Closest matches", "Recent", "Browse", "Chat", "Study chat: can use Folio and open panes"]);
 
 // The group a row not named above belongs to. fork.js's own rows carry `fork`; a mod can
 // write any group text, so "Go to" or "This agent" from one is just a mod's row.
@@ -223,8 +223,9 @@ const runs = (at) => at.reduce((out, i) => {
 // ---- the rows: [{ e, head, hits, tag }]
 
 // Where an entry, or any chat started in a project's folder, is in Recent; Infinity when it isn't.
+const chatFolder = (e) => e.chatHere?.folder ?? (e.project?.here ? e.project.root : null);
 function recency(view, e) {
-  const folder = e.chatHere?.folder ?? (e.project?.here ? e.project.root : null);
+  const folder = chatFolder(e);
   const chat = folder ? `"folder":${JSON.stringify(folder)}` : null;
   const at = [view.recent.indexOf(e.id), chat ? view.recent.findIndex((id) => id.startsWith("session.start:") && id.includes(chat)) : -1].filter((i) => i >= 0);
   return at.length ? Math.min(...at) : Infinity;
@@ -233,14 +234,18 @@ function recency(view, e) {
 function home(view, all) {
   const list = arrange(all);
   const mine = list.filter((e) => e.fork);
-  const recent = view.recent.map((id) => list.find((e) => e.id === id && !mine.includes(e))).filter(Boolean).slice(0, RECENT_MAX);
   // The ones started last come first; the rest keep the projects file's order.
   const starts = projects(all).map((e, i) => ({ e, i, at: recency(view, e) })).sort((a, b) => (a.at === b.at ? a.i - b.i : a.at - b.at)).map((x) => x.e);
+  // FORK(palette-chats): a chat started in a folder with no project is Recent as that folder.
+  const chatted = (id) => list.find((e) => e.chatHere && recency({ recent: [id] }, e) === 0 && !starts.some((p) => chatFolder(p) === e.chatHere.folder));
+  const byId = (id) => list.find((e) => e.id === id && !mine.includes(e)) ?? chatted(id);
+  const recent = [...new Set(view.recent.map(byId).filter(Boolean))].slice(0, RECENT_MAX);
   const browse = CATEGORIES.filter((c) => (c.cat === "projects" ? starts.length > PROJECTS_MAX : true)).map((c) => ({ ...c, id: `category:${c.cat}`, browse: true }));
   const under = (head) => (e) => ({ e, head });
   // FORK(palette-chats): with no project to start in, a chat in an open folder.
-  const folders = starts.length ? [] : list.filter((e) => e.chatHere);
-  return [...recent.map(under("Recent")), ...mine.map(under("This agent")), ...starts.slice(0, PROJECTS_MAX).map(under("Start an agent in")), ...folders.slice(0, PROJECTS_MAX).map(under("Start a chat in")), ...browse.map(under("Browse"))];
+  const folders = starts.length ? [] : list.filter((e) => e.chatHere && !recent.includes(e));
+  const said = (e) => (e.chatHere ? { ...e, title: `Start a chat in ${e.title}` } : e);
+  return [...recent.map(said).map(under("Recent")), ...mine.map(under("This agent")), ...starts.slice(0, PROJECTS_MAX).map(under("Start an agent in")), ...folders.slice(0, PROJECTS_MAX).map(under("Start a chat in")), ...browse.map(under("Browse"))];
 }
 
 function category(all, cat) {
@@ -277,14 +282,16 @@ function search(view, all, fuzzy) {
   const session = (r) => Boolean(r.e.agent);
   const project = (r) => Boolean(r.e.project);
   // FORK(palette-chats): "chat" asks for these, so they come first; "harbor" finds that space's agents first.
-  const folders = section("Start a chat in", (r) => Boolean(r.e.chatHere)).map((r) => ({ ...r, tag: "" }));
+  // By their other words alone ("new", "open") they come after the commands.
+  const folders = (keep) => section("Start a chat in", (r) => Boolean(r.e.chatHere) && keep(r)).map((r) => ({ ...r, tag: "" }));
   const asked = typed.some((w) => w.length > 2 && "chat".startsWith(w));
   return [
-    ...(asked ? folders : []),
+    ...(asked ? folders(() => true) : []),
     ...section("Go to", (r) => session(r) && r.tier < 2),
     ...section("Start an agent in", (r) => project(r) && r.tier < 2),
-    ...(asked ? [] : folders),
+    ...(asked ? [] : folders((r) => r.tier < 2)),
     ...section("Do", (r) => !session(r) && !project(r) && !r.e.chatHere),
+    ...(asked ? [] : folders((r) => r.tier === 2)),
     ...section("Go to, by task", (r) => session(r) && r.tier === 2),
     ...section("Start an agent in, by harness, mode or folder", (r) => project(r) && r.tier === 2),
   ];
@@ -300,7 +307,11 @@ function chats(view) {
 
 // The folders alone, by name or folder: Folio's "Start a Study chat" opens the palette on this.
 const STUDY = "study";
-export const forStudy = () => props()?.start === STUDY;
+export function openFor(view) {
+  if (props()?.start !== STUDY) return;
+  view.cat = STUDY;
+  view.chosen = Date.now(); // a Return typed elsewhere as it opens isn't for it
+}
 function folders(view, all) {
   const typed = wordsOf(view.query).map(([w]) => w);
   return arrange(all).filter((e) => e.chatHere).map((e) => ({ e, head: "Start a Study chat in", ...match(typed, { title: e.title, words: e.meta }) })).filter((r) => r.hits);
@@ -333,7 +344,7 @@ function openChats(view, e, cx) {
   const back = { cat: view.cat, query: view.query };
   const found = shared("astrolabe.acp_presets");
   // The folder is said when the row said it.
-  view.with = e.chatHere ? { id: e.id, name: e.title, folder: e.chatHere.folder, study: view.cat === STUDY, found, back }
+  view.with = e.chatHere ? { id: e.id, name: e.chatHere.name, says: e.meta, folder: e.chatHere.folder, study: view.cat === STUDY, found, back }
     : { id: e.id, key: e.project.key, name: e.project.name, says: e.project.folder && e.meta.endsWith(e.project.folder) ? e.project.folder : null, found, back };
   show(view, CHATS, 0, cx);
   // The agent started here last is one Return away.
@@ -351,6 +362,7 @@ export function bindTab(cx) {
 
 function leave(view, cx) {
   const from = view.cat;
+  if (from === STUDY) return; // opened on it: there is nothing behind it
   if (from === CHATS) {
     const { id, key, back } = view.with;
     show(view, back.cat, 0, cx);
@@ -363,11 +375,16 @@ function leave(view, cx) {
   view.at = Math.max(0, view.rows().findIndex((r) => r.e.browse && r.e.cat === from));
 }
 
+const SETTLE = 400;
 // Enter or a click on a row: a category opens; `chat` (Cmd/Ctrl) picks a project's chat start.
 export function choose(view, row, chat, cx) {
   const e = row?.e;
   if (!e) return;
   if (e.browse) return show(view, e.cat, 0, cx);
+  // A held Return or a double-click on a folder opens the list under itself: it must not start its first row too.
+  const now = Date.now(), soon = now - (view.chosen ?? 0) < SETTLE;
+  view.chosen = now;
+  if (soon && (view.cat === CHATS || view.cat === STUDY)) return;
   if (e.chatHere) return openChats(view, e, cx);
   view.go(chat && e.chat ? e.chat : e);
 }
@@ -495,7 +512,7 @@ export function render(view, list, keyLabel) {
   const mac = win()?.platform === "macos";
   const inside = chatting ? { title: `${view.with.study ? "Study chat" : "Chat"} in ${view.with.name}${view.with.says ? ` (${view.with.says})` : ""}` } : view.cat === STUDY ? { title: "Study chat" } : CATEGORIES.find((c) => c.cat === view.cat);
   const does = !here ? null : chatting ? "start" : here.browse ? "open" : here.chatHere ? "choose an agent" : here.project ? (here.chatOnly ? "start as a chat" : "start in a terminal") : here.agent ? "go to it" : "run";
-  const hints = [does && ["↵", does], here?.chat && [mac ? "⌘↵" : "Ctrl ↵", "start as a chat"], canChat(here) && !here.chatHere && ["Tab", "chat with…"], inside && !view.query && ["⌫", "back"], ["Esc", "close"]].filter(Boolean);
+  const hints = [does && ["↵", does], here?.chat && [mac ? "⌘↵" : "Ctrl ↵", "start as a chat"], canChat(here) && !here.chatHere && ["Tab", "chat with…"], inside && view.cat !== STUDY && !view.query && ["⌫", "back"], ["Esc", "close"]].filter(Boolean);
 
   return v_flex()
     .id("palette")

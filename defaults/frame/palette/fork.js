@@ -17,7 +17,7 @@
 //   Typing also offers "What happened while I was away" (Home). The field
 //   reads "Search or run" (`searchWords`). tidy.js arranges and draws all of it there.
 
-import { appHome, readTextFile, openOverlay, commands, exec, shared, window as win, agents, spaces, focused, terminals, panes, layout, run } from "herdr";
+import { home, appHome, readTextFile, openOverlay, commands, exec, shared, window as win, agents, spaces, focused, terminals, panes, layout, run } from "herdr";
 import * as fs from "fs/promises";
 
 // Commands the palette names once per direction, gathered into one row.
@@ -349,7 +349,9 @@ export async function load(done) {
 // the palette saves Recent only when it runs something itself.
 export function withPicked(recent) {
   const p = shared(PICKED);
-  if (!p || typeof p.id !== "string" || typeof p.family !== "string" || !Number.isFinite(p.at)) return recent;
+  if (!p || typeof p.id !== "string" || !Number.isFinite(p.at)) return recent;
+  // Any mod can write this, so it names a direction row and nothing else: Recent also picks the agent a chat list lights.
+  if (!FAMILIES.some((f) => p.family === `${f.name}:family` && p.id.startsWith(`${f.name}:`))) return recent;
   let seen = 0;
   try { seen = Number(localStorage.getItem("fork.picked")) || 0; } catch {}
   if (p.at <= seen) return recent;
@@ -435,11 +437,15 @@ export function extraChatStartRows(data, layoutName) {
 // with no folder keeps the one the focused terminal was in when it was made; the row names it, and the relay asks about it once.
 // A row starts nothing: it opens the list of agents (chats.js).
 export const RELAY_FOLDER = "~/Projects";
-export const HOMES = /^\/(?:Users|home)\/(?!Shared(?:\/|$))[^/]+(?=\/|$)/;
+// This account's home as `~`. Another account's stays spelled out, so no row shows one folder and starts in another.
+export function tilde(folder) {
+  const mine = String(home() ?? "").replace(/\/+$/, "");
+  return mine && (folder === mine || folder.startsWith(`${mine}/`)) ? `~${folder.slice(mine.length)}` : folder;
+}
 const FOLDERS_MAX = 20;
 function chatFolder(folder) {
   if (typeof folder !== "string" || text(folder, 1024) !== folder || !/^(\/|~\/)/.test(folder) || /\/\.\.?(\/|$)/.test(folder)) return null;
-  const short = folder.replace(HOMES, "~").replace(/\/+$/, "");
+  const short = tilde(folder).replace(/\/+$/, "");
   return short === "~" || short === "" ? null : { folder, short }; // the relay starts in neither
 }
 export function chatHereRows(all) {
@@ -453,7 +459,7 @@ export function chatHereRows(all) {
   return [...at.values()].map(({ folder, short }) => {
     const chars = Array.from(short);
     return {
-      name: SESSION_START, args: {}, group: "Start a chat in", chatHere: { folder }, title: short.split("/").pop(),
+      name: SESSION_START, args: {}, group: "Start a chat in", chatHere: { folder, name: short.split("/").pop() }, title: short.split("/").pop(),
       // The row cuts a long line at its end, so a long folder loses its start here instead.
       meta: chars.length > 44 ? `…${chars.slice(-43).join("")}` : short,
       words: "new open chat session conversation talk agent claude codex study",

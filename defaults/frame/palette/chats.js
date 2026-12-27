@@ -2,8 +2,9 @@
 // project of this computer, lists the agents, each with who decides when it asks. tidy.js draws them.
 //
 // Every row starts with `session.start`, so it is built here from fixed names and the project's own
-// record (or the folder of the row that was picked), checked again each time the list is made. Nothing in shared state names a program or a
-// mode: the list of installed agents only picks among PRESETS.
+// record, checked again each time the list is made, or from the folder of the row that was picked.
+// Nothing in shared state names a program or a mode: the list of installed agents only picks among
+// PRESETS.
 
 import { shared } from "herdr";
 import { extraChatStartRows, PROJECT_WORDS, projectStarts, text } from "./fork.js";
