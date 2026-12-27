@@ -62,7 +62,7 @@ How it is drawn:
 
 - Gold means "needs you", and nothing else. Other colors name a state or a project.
 - No colored bar down the left of a card, no glow, no gradient. Home's sky is the one picture.
-- Sizes come from `TEXT` in `tokens.js`. Ages and clocks come from `times.js`: `4m`, `2h`, `3d`, then a date; `1:02 PM`.
+- Sizes come from `TEXT` in `tokens.js`. Ages come from `times.js`: `4m`, `2h`, `3d`, then a date. A clock reads `1:02 PM`.
 - Space before a border, and a border before a box in a box.
 - Things in a column share an edge. Panes of one kind share a width and the same two rows at the top.
 - Reuse the shared parts before drawing one, and look at how a good app does the same thing first.
