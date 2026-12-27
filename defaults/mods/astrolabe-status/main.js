@@ -16,14 +16,14 @@ function formatNetworkPosture(posture, allowCount = 0) {
       return { label: "Net: All", tone: "blocked" };
     case "off":
       return { label: "Net: Off", tone: "muted" };
-    // FORK(astrolabe-net): no posture, or one this mod doesn't know, is unknown, never Off (CAM-2397).
+    // FORK(astrolabe-net): no posture, or one this mod doesn't know, draws no pill, never Off (CAM-2397).
     default:
-      return { label: "Net: unknown", tone: "unknown" };
+      return null;
   }
 }
 
 // FORK(astrolabe-net): the relay writes no per-space posture (state.json has no `spaces` key;
-// each session's posture is `unknown` for now), so the pill reads unknown. Reading a posture
+// each session's posture is `unknown` for now), so no pill draws. Reading a posture
 // from shared state would let any process that writes state.json show "Off".
 export default class AstrolabeStatus extends View {
   hint() {
@@ -48,7 +48,6 @@ export default class AstrolabeStatus extends View {
     const snap = shared("astrolabe.state");
     const pendingCount = typeof snap?.pendingCount === "number" ? snap.pendingCount : list.filter((a) => a.status === "blocked").length;
     const net = formatNetworkPosture(undefined);
-    const netColor = net.tone === "blocked" ? t.blocked : net.tone === "accent" ? t.accent : net.tone === "muted" ? t.muted : t.dim;
 
     const label = (icon, text) =>
       h_flex().gap(8).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
@@ -65,18 +64,18 @@ export default class AstrolabeStatus extends View {
       .text_color(t.muted)
       .child(label(space?.machine ? "server" : "monitor", space?.machine ?? "This computer"))
       .when(Boolean(space?.branch), (el) => el.child(label("branch", space.branch)))
-      .child(
-        div()
-          .id("astrolabe-net-pill")
-          .px(8)
-          .py(1)
-          .rounded(RADIUS.control)
-          // Unknown is outlined, never Off's fill (CAM-2397).
-          .when(net.tone === "unknown", (el) => el.border_1().border_color(t.border))
-          .when(net.tone !== "unknown", (el) => el.bg(t.surface))
-          .text_color(netColor)
-          .on_click(() => run("app.palette"))
-          .child(net.label),
+      .when(net !== null, (el) =>
+        el.child(
+          div()
+            .id("astrolabe-net-pill")
+            .px(8)
+            .py(1)
+            .rounded(RADIUS.control)
+            .bg(t.surface)
+            .text_color(net.tone === "blocked" ? t.blocked : net.tone === "accent" ? t.accent : t.muted)
+            .on_click(() => run("app.palette"))
+            .child(net.label),
+        ),
       )
       .child(
         h_flex()

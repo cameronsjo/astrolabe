@@ -5601,9 +5601,8 @@ test("astrolabe-status formats Space network posture pills accurately", async ()
   expect(formatNetworkPosture("pkg_mgrs")).toEqual({ label: "Net: Pkg Mgrs", tone: "accent" });
   expect(formatNetworkPosture("allowlist", 3)).toEqual({ label: "Net: Allowlist (3)", tone: "accent" });
   expect(formatNetworkPosture("all")).toEqual({ label: "Net: All", tone: "blocked" });
-  // No posture, or a value the mod doesn't know, is unknown, never Off (CAM-2397).
-  expect(formatNetworkPosture(undefined)).toEqual({ label: "Net: unknown", tone: "unknown" });
-  expect(formatNetworkPosture("unknown")).toEqual({ label: "Net: unknown", tone: "unknown" });
+  // No posture, or a value the mod doesn't know, has no words and draws no pill, never Off (CAM-2397).
+  expect([formatNetworkPosture(undefined), formatNetworkPosture("unknown")]).toEqual([null, null]);
   // The relay writes no per-space posture, so the bar reads none from shared state.
   const source = await readFile(new URL("../defaults/mods/astrolabe-status/main.js", import.meta.url), "utf8");
   expect(source).toContain("formatNetworkPosture(undefined)");
@@ -5630,14 +5629,14 @@ async function loadSheetPaneFork(shown: unknown, host: { terminals?: () => unkno
     host.terminals ?? (() => []), host.spaces ?? (() => []), host.browsers ?? (() => []), class {}, host.shared ?? (() => null), () => ({ zoom: host.zoom?.() ?? 1 }), host.panes ?? (() => []));
 }
 
-test("sheet-pane: an agent pane on the astrolabe layout gets a network pill that never reads unknown as Off", async () => {
+test("sheet-pane: an agent pane on the astrolabe layout gets a network pill once its posture is known", async () => {
   const astro = { terminal_menu: "astrolabe-menu" };
   const { netLabel, showsNet, netPill } = await loadSheetPaneFork(astro);
   expect(netLabel("off")).toEqual({ label: "Net: Off", tone: "muted" });
   expect(netLabel("pkg_mgrs")).toEqual({ label: "Net: Pkg Mgrs", tone: "accent" });
   expect(netLabel("allowlist", 4)).toEqual({ label: "Net: Allowlist (4)", tone: "accent" });
   expect(netLabel("all")).toEqual({ label: "Net: All", tone: "blocked" });
-  for (const v of [undefined, null, "unknown", "anything"]) expect(netLabel(v)).toEqual({ label: "Net: unknown", tone: "unknown" });
+  for (const v of [undefined, null, "unknown", "anything"]) expect(netLabel(v)).toBeNull();
 
   const agent = { pane: "p1", terminal: "t1", program: { agent: true, shell: false } };
   expect(showsNet(agent, astro)).toBe(true);
@@ -5647,18 +5646,18 @@ test("sheet-pane: an agent pane on the astrolabe layout gets a network pill that
   expect(showsNet(agent, null)).toBe(false);
 
   const t = { blocked: "#b", accent: "#a", muted: "#m", dim: "#d", border: "#line", surface: "#s" };
-  const [pill] = netPill(t, agent);
+  for (const v of [undefined, null, "unknown", "anything"]) expect(netPill(t, agent, v)).toEqual([]);
+  const [pill] = netPill(t, agent, "all");
   const calls = pill.calls.map((c: unknown[]) => c.map((a) => (typeof a === "string" || typeof a === "number" ? String(a) : "<el>")).join(" "));
   // The whole pill, in order: 20 px tall, 7 px sides, 4 px corners, an 11 px globe then the words.
-  // Unknown is dim and outlined, never Off's muted fill.
   expect(calls).toEqual([
     "id ph-net-p1", "flex_none", "h 20", "px 7", "gap 5", "items_center", "rounded 4",
-    "border_1", "border_color #line", "text_size 11", "font_medium", "text_color #d",
-    "child <el>", "child Net: unknown",
+    "bg #s", "text_size 11", "font_medium", "text_color #b",
+    "child <el>", "child Net: All",
   ]);
-  expect(netPill(t, { ...agent, program: { agent: false } })).toEqual([]);
+  expect(netPill(t, { ...agent, program: { agent: false } }, "all")).toEqual([]);
   const other = await loadSheetPaneFork({ terminal_menu: "menu" });
-  expect(other.netPill(t, agent)).toEqual([]);
+  expect(other.netPill(t, agent, "all")).toEqual([]);
   // The pill sits after the folder and before the status marks (Needs you, spinner, done dot).
   const main = await readFile(new URL("../defaults/mods/sheet-pane/main.js", import.meta.url), "utf8");
   const at = (needle: string) => { const i = main.indexOf(needle); expect(i).toBeGreaterThan(-1); return i; };

@@ -247,7 +247,7 @@ export const herdPage = {
       const cancelEdit = (_e, cx) => { this.machineEdit = null; this.handle.focus(); cx.notify(); };
       if (edit.action === "rm") row.child(this.confirmStrip(t, `st-m-rm-${m.name}-strip`,
         `Remove ${m.name}? Its terminals keep running there.`, cancelEdit,
-        (_e, cx) => this.machineAction(m.name, "rm", cx)));
+        (_e, cx) => this.machineAction(m.name, "rm", cx), "Remove")); // FORK(confirm-words)
       else row.child(v_flex().gap(6)
         .child(div().text_size(12).text_color(t.dim).child("New name (addresses using the old name stop working)"))
         .child(h_flex().gap(6).items_center()
@@ -533,7 +533,7 @@ export const herdPage = {
             if (this.herdConfirm !== key) return;
             this.herdConfirm = null;
             this.herdAction(args, cx, key);
-          })
+          }, title) // FORK(confirm-words)
       : this.button(t, "st-herd-danger", title, this.herdBusy
           ? undefined : (_e, cx) => { this.herdConfirm = key; cx.notify(); }, "danger");
     return this.card(t, [

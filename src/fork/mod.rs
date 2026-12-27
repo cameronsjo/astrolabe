@@ -24,6 +24,7 @@ pub mod ask_host; // FORK(ask-answer)
 pub mod bold;
 pub mod cli_name; // FORK(astrolabe-name)
 pub mod commands_sheet; // FORK(cheatsheet)
+pub mod confirm_words; // FORK(confirm-words)
 pub mod crash;
 pub mod exec_stop; // FORK(exec-stop)
 pub mod frame_names;

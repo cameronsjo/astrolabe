@@ -1620,3 +1620,10 @@ Added 2026-12-27. The astrolabe sidebar listed agents only, so a plain shell cou
 - The accent (gold in the Astrolabe look) is for what needs you. The sidebar's update and undo lines, pinned rows, the Doc pane's journal icons and review actions, Queue's in-progress mark and the tab batch bar use the text colors instead.
 - Typed marks went: a prompt cache reads `cached 42m`, a callout is titled in words ("Warning: ..."), and Close is an icon.
 - Scrollbars in the app's lists are 4 px wide and round (6 px under the pointer) and stay inside the 8 px margin beside the rows. `src/fork/scrollbar.rs` holds the shape; its seam is one line in `src/mods.rs`, after the theme's colors.
+
+## Buttons name what they do, and a badge needs something to say (`FORK(confirm-words)`)
+
+- The close-space dialog asks "Close gamma?", says what goes ("Its 1 tab closes and its 1 terminal ends.") and its buttons read "Keep it" and "Close space". The words are in `src/fork/confirm_words.rs`; the seams are two spots in `src/window.rs` (`space.close`, `confirm`) and the two button lines in `defaults/mods/confirm/main.js`, which keeps "Cancel" and "Confirm" for a command with no words there.
+- The network pill (pane header, status row) draws only for a posture it knows. While the relay gives none, there is no "Net: unknown".
+- Settings: removing a machine or a device repeats its own verb ("Remove") instead of "Confirm" (`confirmStrip`'s optional last argument in `defaults/frame/settings/ui.js`).
+- A Studio suggestion's buttons read "Add it" and "Skip it".

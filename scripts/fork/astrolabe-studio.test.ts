@@ -605,7 +605,7 @@ test("pane: Send saves the board, then asks the agent beside it", async () => {
   expect(p.draw()).not.toContain("Send to Claude");
 });
 
-test("pane: a suggestion waits on the board; Keep it is one step to undo, No thanks takes it away", async () => {
+test("pane: a suggestion waits on the board; Add it is one step to undo, Skip it takes it away", async () => {
   const at = "/h/astrolabe/studio/boards/", p = await pane({ [`${at}b.json`]: B.boardText(sample()), [`${at}b.suggest.json`]: JSON.stringify(HINTS) });
   expect(p.draw()).toEqual(expect.arrayContaining(["Add your sign-off?", "Nothing stops it.", "Suggested", "1 more"]));
   p.press("studio-keep"); await new Promise((done) => setTimeout(done, 0));
@@ -618,7 +618,7 @@ test("pane: a suggestion waits on the board; Keep it is one step to undo, No tha
   for (const id of ["s1", "s2"]) { p.view.answeredAt = 0; const h = p.view.hints.find((v: any) => v.id === id); if (h) p.view.answer(h, false, p.cx); }
   await new Promise((done) => setTimeout(done, 0));
   expect(p.view.hints).toEqual([]);
-  expect(p.draw()).not.toContain("Keep it");
+  expect(p.draw()).not.toContain("Add it");
 });
 
 test("suggest: one that can't stand on this board is left out, and no two share a cell", () => {
