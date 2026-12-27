@@ -75,9 +75,16 @@ const LOOK = { needs: "#fc0", needs_fill: "#fc1", needs_ink: "#100", hue1: "#d79
 // The whole mod on stand-ins that keep what is drawn: every text, and each click by its element id.
 const THEMES: { now: any } = { now: null };
 let layoutName: string | null = null;
-async function pane(theme: any, answers: (args: string[]) => string = () => "", terminal: string | null = "p1") {
+// What setShared kept, for the next pane too, when a test wants it; the folder's files, or the usual ones; the tree's scroll.
+let disk: Map<string, any> | null = null, onDisk: Record<string, string | Error> | null = null, down = { y: 0, height: 100 };
+const names = (root: string) => { // "d\0name\0f\0name\0" of a folder of onDisk
+  const here = new Map<string, string>();
+  for (const path of Object.keys(onDisk!)) if (path.startsWith(root + "/")) { const [name, ...rest] = path.slice(root.length + 1).split("/"); here.set(name, rest.length ? "d" : "f"); }
+  return [...here].map(([name, kind]) => `${kind}\0${name}\0`).join("");
+};
+async function pane(theme: any, answers: (args: string[]) => string = () => "", terminal: string | null = "p1", sleep: ((ms: number) => Promise<void>) | null = null) {
   const source = (await inlineForkImports(await readFile(new URL("main.js", dir), "utf8"), dir)).replace(/^import .*;.*$/gm, "").replace("export default class", "class");
-  const words: string[] = [], ids: string[] = [], clicks = new Map<string, any>(), ran: any[] = [], git: string[][] = [], dirs: string[] = [], marked: any[] = [], scrolled: number[] = [], copied: string[] = [];
+  const words: string[] = [], ids: string[] = [], clicks = new Map<string, any>(), ran: any[] = [], git: string[][] = [], dirs: string[] = [], marked: any[] = [], scrolled: number[] = [], copied: string[] = [], went: number[] = [], ticks: any[] = [];
   let drawing = false; // the host refuses to change an editor inside a draw
   const el = (): any => {
     let id = "";
@@ -92,19 +99,19 @@ async function pane(theme: any, answers: (args: string[]) => string = () => "", 
     return self;
   };
   const tasks: Promise<unknown>[] = [];
-  const cx: any = { notify() {}, focus_handle: () => ({}), write_to_clipboard: (s: string) => copied.push(s), sleep: async () => {}, spawn: (f: any) => { let done = false; tasks.push(f(cx).finally(() => { done = true; })); return { is_done: () => done, cancel() {} }; }, timer: { every() {} } };
+  const cx: any = { notify() {}, focus_handle: () => ({}), write_to_clipboard: (s: string) => copied.push(s), sleep: sleep ?? (async () => {}), spawn: (f: any) => { let done = false; tasks.push(f(cx).finally(() => { done = true; })); return { is_done: () => done, cancel() {} }; }, timer: { every: (_ms: number, f: any) => { ticks.push(f); } } };
   const env: Record<string, unknown> = {
-    View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Editor: { new: el }, ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => scrolled.push(i) }) }, rowSpot: el, TextView: { markdown: el }, EditorState: { new: (o: any) => ({ value: () => o.value, set_selected_range: (r: any) => chosen.push(r), release() {}, mark_lines: (l: any, c: string) => { if (drawing) throw new Error("mark_lines cannot run during render"); marked.push([l, c]); } }) },
+    View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Editor: { new: el }, ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => scrolled.push(i), offset: () => ({ x: 0, y: down.y }), viewport_size: () => ({ width: 0, height: down.height }) }) }, rowSpot: el, TextView: { markdown: el }, EditorState: { new: (o: any) => ({ value: () => o.value, scroll_y: (y?: number) => { if (y !== undefined) went.push(y); return went.at(-1) ?? 0; }, set_selected_range: (r: any) => chosen.push(r), release() {}, mark_lines: (l: any, c: string) => { if (drawing) throw new Error("mark_lines cannot run during render"); marked.push([l, c]); } }) },
     spaces: () => [{ id: "s1", active: true, folder: "/r" }], panes: () => terminals, focused: () => focusedOn ?? ({ tab: "t1", pane: terminal, terminal: "1", space: "s1" }), watchFolder: async () => { throw new Error("no watch here"); },
     exec: async (cmd: string, args: string[], opts: any) => {
-      if (cmd === "sh") return { code: 0, stdout: args[3] === "/r" ? "d\0src\0f\0new.js\0" : "f\0a.js\0f\0b.js\0", stderr: "" };
+      if (cmd === "sh") return { code: 0, stdout: onDisk ? names(args[3]) : args[3] === "/r" ? "d\0src\0f\0new.js\0" : "f\0a.js\0f\0b.js\0", stderr: "" };
       const plain = args.slice(args.findIndex((a, i) => i > 0 && !a.startsWith("-") && args[i - 1] !== "-c"));
       const rest = args[0] === "rev-parse" ? args : plain;
       git.push(rest); if (rest[0] === "diff") dirs.push(opts.cwd);
       return { code: 0, stdout: answers(rest), stderr: "" };
     },
-    readTextFile: async () => "one\ntwo\n", theme: () => THEMES.now ?? theme, settings: () => ({ zoom: 1 }), window: () => ({ active: true, platform: "macos" }), props: () => (pinned ? { bare: true, folder: "/r", ...at } : { bare: true }),
-    run: (c: string, a: any) => ran.push([c, a]), shared: (k: string) => (k === "layout" ? layoutName : null), setShared: () => null, now: Date.now, copyId: () => 1, nextCommand: () => new Promise(() => {}),
+    readTextFile: async (path: string) => { if (onDisk?.[path] instanceof Error) throw onDisk[path]; return onDisk ? onDisk[path] ?? null : "one\ntwo\n"; }, theme: () => THEMES.now ?? theme, settings: () => ({ zoom: 1 }), window: () => ({ active: true, platform: "macos" }), props: () => (pinned ? { bare: true, folder: "/r", ...at } : { bare: true }),
+    run: (c: string, a: any) => ran.push([c, a]), shared: (k: string) => (k === "layout" ? layoutName : disk?.get(k) ?? null), setShared: (k: string, v: any) => { disk?.set(k, structuredClone(v)); }, now: Date.now, copyId: () => 1, nextCommand: () => new Promise(() => {}),
   };
   const Files = new Function(...Object.keys(env), `${source}; return Files;`)(...Object.values(env));
   const view = new Files();
@@ -112,8 +119,8 @@ async function pane(theme: any, answers: (args: string[]) => string = () => "", 
   const draw = () => { words.length = 0; ids.length = 0; clicks.clear(); drawing = true; try { view.render(cx); } finally { drawing = false; } };
   view.init({}, cx);
   tasks.shift(); // the one that waits for keys, for as long as the pane is open
-  await settle();
-  return { view, cx, draw, settle, words, ids, clicks, ran, git, dirs, marked, scrolled, copied, env };
+  if (!sleep) await settle();
+  return { view, cx, draw, settle, words, ids, clicks, ran, git, dirs, marked, scrolled, copied, env, went, tick: () => ticks[0](cx) };
 }
 
 const HEAD = "b".repeat(40), BASE = "a".repeat(40);
@@ -385,10 +392,88 @@ test("files: opened on a line, it shows the file there, once", async () => {
   at = { file: "src/a.js", line: 2 };
   const p = await pane({ ...THEME, ...LOOK }, answers);
   p.view.width = 800;
-  for (let i = 0; i < 4; i++) { p.draw(); await p.settle(); }
+  for (let i = 0; i < 8; i++) { p.draw(); await p.settle(); }
   expect([p.view.file, chosen]).toEqual(["src/a.js", [{ start: 4, end: 7 }]]);
   p.view.show(null); p.draw(); await p.settle(); p.draw();
   expect(p.view.file).toBeNull();
   at = { file: "../secret" }; const out = await pane({ ...THEME, ...LOOK }, answers); out.draw(); await out.settle(); expect(out.view.file).toBeNull();
   at = {};
+});
+
+const HERE = JSON.stringify([null, "/r"]), DAY: Record<string, string> = { "/r/f1.js": "1\n", "/r/src/a.js": "a\n", "/r/src/deep/b.js": "b\n", "/r/notes.md": "# hi\n" };
+
+test("files remember: a restart opens the folders and the file it had, where they were scrolled to", async () => {
+  disk = new Map(); onDisk = { ...DAY }; down = { y: 0, height: 100 };
+  try {
+    const first = await pane({ ...THEME, ...LOOK }, answers);
+    first.view.width = 800; first.draw();
+    first.tick(); first.tick(); expect(disk.size).toBe(0); // nothing to say yet
+    first.view.toggle("src", first.cx); await first.settle(); first.view.toggle("src/deep", first.cx); await first.settle();
+    first.view.show("src/deep/b.js", first.cx); await first.settle(); first.draw(); await first.settle();
+    first.went.push(120); down = { y: 60, height: 70 };
+    first.tick(); expect(disk.size).toBe(0); // still moving, for all it knows
+    first.tick();
+    const kept = disk.get("files.places")[HERE];
+    // Rows of 28 under 8 of padding: the second is at the top, partly cut off.
+    expect({ ...kept, at: 0 }).toEqual({ folders: ["src", "src/deep"], file: "src/deep/b.js", top: 120, row: "src/deep", at: 0 });
+    expect(JSON.stringify([...disk])).not.toContain("b\\n"); // names, not what is in them
+
+    down = { y: 0, height: 70 };
+    const next = await pane({ ...THEME, ...LOOK }, answers);
+    next.view.width = 800;
+    // Nothing is written over it while it comes back.
+    next.tick(); next.tick();
+    expect([[...next.view.folders], next.view.file, next.view.fileError]).toEqual([["src", "src/deep"], "src/deep/b.js", null]);
+    for (let i = 0; i < 8; i++) { next.draw(); await next.settle(); }
+    expect([next.scrolled, next.went]).toEqual([[3], [120]]); // three rows fit: the fourth in sight puts the second at the top
+    expect(disk.get("files.places")[HERE].top).toBe(120);
+  } finally { disk = null; onDisk = null; down = { y: 0, height: 100 }; }
+});
+
+test("files remember: what is gone is skipped, with no error", async () => {
+  disk = new Map([["files.places", { [HERE]: { folders: ["src/deep", "src", "../etc", "old", "old/in"], file: "gone.js", top: 40, row: "gone.js" } }]]); onDisk = { "/r/src/a.js": "a\n", "/r/f1.js": "1\n" };
+  try {
+    const p = await pane({ ...THEME, ...LOOK }, answers);
+    p.draw(); await p.settle(); p.draw(); await p.settle();
+    expect([[...p.view.folders], p.view.file, p.view.error, p.scrolled]).toEqual([["src"], null, null, []]);
+    // A folder deleted while it was open is closed too.
+    onDisk = { "/r/f1.js": "1\n" }; p.view.context.watch = null; p.view.refresh(p.cx); await p.settle();
+    expect([[...p.view.folders], p.view.error]).toEqual([[], null]);
+  } finally { disk = null; onDisk = null; }
+});
+
+test("files remember: a pane opened on a file shows that one, and keeps nothing", async () => {
+  disk = new Map([["files.places", { [HERE]: { folders: ["src"], file: "f1.js", top: 0, row: null } }]]); onDisk = { ...DAY }; at = { file: "src/a.js" };
+  try {
+    const p = await pane({ ...THEME, ...LOOK }, answers), was = JSON.stringify([...disk]);
+    p.draw(); await p.settle(); p.tick(); p.tick();
+    expect([p.view.file, [...p.view.folders], JSON.stringify([...disk])]).toEqual(["src/a.js", [], was]);
+  } finally { disk = null; onDisk = null; at = {}; }
+});
+
+test("files remember: a file that can't be read yet is not forgotten, and comes back when it can", async () => {
+  const kept = { folders: ["src"], file: "src/a.js", top: 40, row: null, at: 1 };
+  disk = new Map([["files.places", { [HERE]: kept }]]); onDisk = { ...DAY, "/r/src/a.js": new Error("not reached") } as any;
+  try {
+    let wake = () => {};
+    const p = await pane({ ...THEME, ...LOOK }, answers, "p1", (ms) => (ms >= 5000 ? new Promise<void>((r) => { wake = r; }) : Promise.resolve()));
+    for (let i = 0; i < 20; i++) await Bun.sleep(0);
+    p.draw(); p.tick(); p.tick();
+    expect([p.view.file, disk.get("files.places")[HERE]]).toEqual([null, kept]);
+    p.view.toggle("src", p.cx); p.tick(); p.tick(); // what is done meanwhile is kept with it
+    expect(disk.get("files.places")[HERE]).toMatchObject({ folders: [], file: "src/a.js", top: 40 });
+    onDisk = { ...DAY }; wake(); for (let i = 0; i < 20; i++) await Bun.sleep(0);
+    expect([p.view.file, p.view.fileError]).toEqual(["src/a.js", null]);
+  } finally { disk = null; onDisk = null; }
+});
+
+test("files remember: another folder's scroll is undone first, and a folder past the limit stays open", async () => {
+  disk = new Map([["files.places", { [HERE]: { folders: ["src"], file: null, top: 0, row: "src/deep" } }]]); onDisk = { ...DAY }; down = { y: 300, height: 70 };
+  try {
+    const p = await pane({ ...THEME, ...LOOK }, answers);
+    for (let i = 0; i < 8; i++) { p.draw(); await p.settle(); }
+    expect(p.scrolled).toEqual([0, 3]);
+    p.view.entries.set("", Array.from({ length: 500 }, (_, i) => ({ name: `a${i}`, dir: true })));
+    expect([p.view.gone("src"), p.view.folders.has("src")]).toEqual([true, true]);
+  } finally { disk = null; onDisk = null; down = { y: 0, height: 100 }; }
 });
