@@ -546,6 +546,7 @@ pub struct AppWindow {
     /// looked at in place of its parent. Not saved; the pane keeps its own.
     swapped: HashMap<String, String>,
     float_drag: Option<floats::FloatDrag>,
+    float_select: Option<floats::FloatSelection>,
     pane_drag: Option<pane_drag::PaneDrag>,
     pane_grip_hover: Option<String>,
     /// Each pane's top row the grip sits centered in: its top header, else a strip.
@@ -700,6 +701,7 @@ impl AppWindow {
             agent_focused: None,
             swapped: HashMap::new(),
             float_drag: None,
+            float_select: None,
             pane_drag: None,
             pane_grip_hover: None,
             pane_grip_rows: RefCell::default(),
@@ -1393,6 +1395,7 @@ impl AppWindow {
         };
         self.save();
         self.float_drag = None;
+        self.float_select = None;
         self.pane_drag = None;
         self.float_anims.clear();
         self.float_reveal.clear();
@@ -10219,9 +10222,10 @@ export default class Probe extends View {
         assert!(!has_keys(cx, "pa"), "the click on the floating button left the keyboard there");
 
         // Carrying the block is not typing: dropping it gives the keyboard back to the pane.
-        cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
+        // A drag that starts on the input selects its text instead, so carry the bare block.
+        cx.simulate_mouse_down(blank, gpui::MouseButton::Left, Default::default());
         settle(cx);
-        let away = gpui::point(at.x, at.y - gpui::px(80.0));
+        let away = gpui::point(blank.x, blank.y - gpui::px(80.0));
         cx.simulate_mouse_move(away, Some(gpui::MouseButton::Left), Default::default());
         settle(cx);
         cx.simulate_mouse_up(away, gpui::MouseButton::Left, Default::default());

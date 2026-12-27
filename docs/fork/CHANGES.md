@@ -75,6 +75,18 @@ Open upstream PRs the fork took before upstream merged them, each with `git cher
 
 Conflict decisions per sync, under a dated heading: file, what each side changed, what was kept and why.
 
+### 2026-12-27: `3178841` → `81f54e0` (6 commits)
+
+Supply-chain review: **CLEAN**. `.github/workflows/release.yml` only reorders `lipo`'s arguments in the Intel Mac check. Dependency changes: `quickjs-jit`, `quickjs-jit-runtime` and `quickjs-jit-stdlib` move to 0.14.2 (one pinned git rev from the same `longbridge/quickjs-jit` repo; fixes a GC crash with async closures), the `rquickjs-compat` facade crate is deleted, and `syntect` is pinned to a git rev of `trishume/syntect` for bounded line parsing. Upstream also bounds unfinished kitty image uploads, keeps floating windows still during text selection, and lets the `terminal.copy`/`terminal.paste` keys work in text fields and mod selections. `log_safe` in `src/browser/`: 143 before and after.
+
+| File | Upstream | Fork | Kept |
+|---|---|---|---|
+| `Cargo.lock` | New quickjs-jit and syntect | Fork-only crates | Upstream's lock, then `cargo metadata` for the fork's deps. That re-resolved eight fork-only crates (`ureq`, `ureq-proto`, `console`, `cookie`, `fs-err`, `json5`, `libbz2-rs-sys`, `tar`); each is pinned back to the fork tip's version with `cargo update --precise`. |
+| `THIRD-PARTY-NOTICES` | Regenerated | Regenerated | Rebuilt with `just notices` from the merged lock. |
+| `defaults/AGENTS.md` | Floating block: "Drag it anywhere except on selectable text and inputs"; keymap: copy/paste keys work in text fields | The #2054 pick's input-keeps-keyboard sentence; `FORK(browser)` keymap section | Upstream's floating-block text plus the #2054 sentence; the fork's keymap text plus upstream's copy/paste sentence. |
+| `crates/herdr-shell/src/syntax.rs` (build break) | syntect's `parse_line` now returns `ParseLineOutput`; upstream calls `parse_line_with_limit` | `FORK(code-highlight)`: `highlight_code_block` iterated `parse_line`'s ops | The fork's loop now mirrors upstream's `reparse`: `parse_line_with_limit` with `MAX_TOKENS_PER_LINE`, later lines' `replayed` corrections applied, and the parser and scopes reset after a failed or skipped (over 4096 bytes) line. Chat code blocks get the same freeze bound and correct scopes. |
+| `src/window/floats.rs` (build break) | Text selection in a float refocuses with `refocus(window, cx)` after an empty selection | The #2054 pick added a `dragged` argument to `refocus` | `refocus(true, ..)`: a press on selectable text focuses the text view, so `false` would leave the keyboard there; upstream's test expects a plain text click to return it to the terminal. Presses on inputs never start a float selection, so inputs still keep the keyboard as #2054 intends. |
+
 ### 2026-12-26: `b0e6d7d` → `3178841` (5 commits)
 
 Replaces the earlier sync PRs #490 and #500, which stopped at `11ca88f`. Supply-chain review: **CLEAN**. `.github/workflows/release.yml` adds a `macos-x86_64` matrix entry (an Intel build checked under Rosetta, and `Herdr-x86_64.dmg` uploaded next to `Herdr.dmg`); only matrix values change, with no new secrets, permissions or triggers. `scripts/package` and `distribution/install.sh` drop their Intel Mac refusals. Upstream also forwards Wayland activation tokens on notification clicks (`vendor/gpui-pre-linux`), opens a terminal at its pane's real size (`sync_with_launch`), draws git branch-drawing glyphs (U+F5D0 to U+F60D) as sprites, and animates div opacity loops at present time (`vendor/gpui-pre`, `crates/herdr-shell`). No `Cargo.lock`, `build.rs` or `THIRD-PARTY-NOTICES` change. `log_safe` in `src/browser/`: unchanged (upstream doesn't touch it).
