@@ -94,6 +94,8 @@ mod webkit_profiles; // FORK(browser-profiles)
 use webkit as engine;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
 mod reply;
+#[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
+mod page_a11y;
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
 mod offscreen;
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]

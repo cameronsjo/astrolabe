@@ -25,6 +25,9 @@
 //! 8. The helper window for hidden pages (`src/browser/offscreen.rs`, included
 //!    here) goes back off screen after something moves it, and a page in it
 //!    still draws at its near-zero opacity. Runs before 7, which quits.
+//! 9. The page is in what the window tells accessibility clients, beside GPUI's
+//!    controls (`src/browser/page_a11y.rs`, included here): in the tree, and under a
+//!    point on it but not under the menu over it.
 //!
 //! macOS only, with `--features browser-webkit` and `HERDR_NATIVE_VIEW_TEST=1`
 //! (it opens a real window); a no-op everywhere else, so `ci.yml` can run every
@@ -46,6 +49,10 @@ mod fork {
 #[cfg(all(target_os = "macos", feature = "browser-webkit"))]
 #[path = "../src/browser/offscreen.rs"]
 mod offscreen;
+
+#[cfg(all(target_os = "macos", feature = "browser-webkit"))]
+#[path = "../src/browser/page_a11y.rs"]
+mod page_a11y;
 
 #[cfg(all(target_os = "macos", feature = "browser-webkit"))]
 mod spike {
@@ -299,6 +306,11 @@ mod spike {
                     }
                 }
 
+                // 9. Accessibility clients see the page.
+                window
+                    .update(cx, |spike, _, _| unsafe { accessible(&spike.web_view) })
+                    .unwrap();
+
                 // 8. The helper window for hidden pages.
                 let mtm = objc2::MainThreadMarker::new().unwrap_or_else(|| fail("8. not on the main thread"));
                 let host = crate::offscreen::OffscreenHost::new(mtm, NSSize::new(320., 200.), crate::offscreen::ALPHA);
@@ -375,7 +387,7 @@ mod spike {
                 host.orderOut(None);
                 host.close();
                 println!("ok 8. the helper window went back off screen and its page still draws at {} opacity", crate::offscreen::ALPHA);
-                println!("native view spike: checks 1 to 6 and 8 passed; quitting");
+                println!("native view spike: checks 1 to 6, 8 and 9 passed; quitting");
                 let _ = cx.update(|cx| cx.quit());
             })
             .detach();
@@ -401,6 +413,66 @@ mod spike {
             let _: *mut AnyObject = msg_send![&*page, loadHTMLString: &*ns_string(PAGE), baseURL: ptr::null::<AnyObject>()];
             page
         }
+    }
+
+    /// # Safety
+    /// `web_view` is a live view in a GPUI window, on the main thread.
+    unsafe fn accessible(web_view: &AnyObject) {
+        fn pages(_: &objc2_app_kit::NSView) -> Vec<Retained<objc2_app_kit::NSView>> {
+            PAGE.with_borrow(|page| page.iter().cloned().collect())
+        }
+        thread_local! {
+            static PAGE: RefCell<Option<Retained<objc2_app_kit::NSView>>> = const { RefCell::new(None) };
+        }
+        unsafe {
+            let page: Retained<objc2_app_kit::NSView> = Retained::retain(ptr::from_ref(web_view).cast_mut().cast()).unwrap();
+            let window = page.window().unwrap_or_else(|| fail("9. the page is in no window"));
+            let content = window.contentView().unwrap_or_else(|| fail("9. the window has no content view"));
+            let page_ptr = ptr::from_ref(web_view);
+            let children = || -> Vec<Retained<AnyObject>> {
+                let children: Option<Retained<objc2_foundation::NSArray<AnyObject>>> = msg_send![&*content, accessibilityChildren];
+                children.map_or_else(Vec::new, |c| c.iter().collect())
+            };
+            let has_page = || children().iter().any(|child| ptr::eq(&**child, page_ptr));
+            let own = children().len();
+            if has_page() {
+                fail("9. AccessKit's view lists the page by itself now: src/browser/page_a11y.rs can go");
+            }
+            PAGE.set(Some(page.clone()));
+            crate::page_a11y::show(&content, pages);
+            crate::page_a11y::show(&content, pages); // each window asks; only the first counts
+            if !has_page() {
+                fail("9. the page is not among the window's accessibility children");
+            }
+            println!("   accessibility children: {own} of GPUI's, {} with the page", children().len());
+            if children().len() != own + 1 {
+                fail("9. adding the page changed GPUI's own accessibility children");
+            }
+
+            // Points from the window's top left, asked for in screen coordinates.
+            let under = |x: f32, y: f32| -> bool {
+                let at = window.convertPointToScreen(NSPoint::new(f64::from(x), f64::from(HEIGHT - y)));
+                let hit: Option<Retained<AnyObject>> = msg_send![&*content, accessibilityHitTest: at];
+                // The page answers with itself or something in it, never one of GPUI's nodes.
+                hit.is_some_and(|hit| {
+                    println!("   accessibility at {x},{y}: {:?}", hit.class().name());
+                    !hit.class().name().to_bytes().starts_with(b"AccessKit")
+                })
+            };
+            if !under(SIDEBAR + 240., 260.) {
+                fail("9. a point on the page is not the page's to accessibility clients");
+            }
+            let (_, my, _, mh) = MENU;
+            if under(SIDEBAR + 20., my + mh / 2.) {
+                fail("9. a point on the menu over the page is the page's to accessibility clients");
+            }
+
+            PAGE.set(None);
+            if has_page() {
+                fail("9. a page the caller leaves out is still listed");
+            }
+        }
+        println!("ok 9. accessibility clients see the page, and GPUI's controls over it");
     }
 
     /// The window's number and the web view's frame in window coordinates.
