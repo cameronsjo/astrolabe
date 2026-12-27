@@ -43,6 +43,46 @@ this.recap.view(t, { args: [session] })
   An approval's button says "Denying" or "Approving" while its answer is on the way. A failure says
   which answer wasn't confirmed, with the relay's own words under it.
 
+## How it looks
+
+Check a new screen against this list on its screenshots, not in the code. `tokens.js` holds the sizes and colors.
+
+What is on it:
+
+- Take out every line the screen works without. Read it again, then take out more.
+- Plain words. A button names what it does: "Close space", never "Confirm" or "OK".
+- One solid button per pane. The rest are quiet.
+- A badge marks an exception. Nothing unusual, no badge. A state nobody knows is not shown as a fact.
+- Never show a number nobody measured, and never a "Live" mark that is always on.
+- No small label above a title that says the same thing.
+- An icon is an SVG: no emoji, no typed `✕` or arrow standing in for one, no sparkle.
+- Never open a dialog from a dialog.
+
+How it is drawn:
+
+- Gold means "needs you", and nothing else. Other colors name a state or a project.
+- No colored bar down the left of a card, no glow, no gradient. Home's sky is the one picture.
+- Sizes come from `TEXT` in `tokens.js`. Ages come from `times.js`: `4m`, `2h`, `3d`, then a date. A clock reads `1:02 PM`.
+- Space before a border, and a border before a box in a box.
+- Things in a column share an edge. Panes of one kind share a width and the same two rows at the top.
+- Reuse the shared parts before drawing one, and look at how a good app does the same thing first.
+
+How it answers the mouse:
+
+- A row that opens something is clickable over its whole width and lights up under the pointer.
+- Nothing moves when a value loads, a row is hovered or a button changes its word. Keep the room.
+- Scrollbars are the app's (`src/fork/scrollbar.rs`): thin, round, beside the text and never over it.
+
+What moves:
+
+- Only the thing that changed, and only when moving explains the change. A card doesn't lift under the pointer.
+- Small things are quick and large ones slower: `MOTION.quick`, `base` and `slow` in `tokens.js`. Start fast and settle: ease out.
+- Move and fade. Don't animate a size that pushes its neighbors.
+- A menu or a popover grows from what opened it. A bounce belongs to something you dragged.
+- Rows that arrive together don't queue: the whole list is there within a quarter second.
+- A quick load shows no spinner (see The clock). A pane's first load keeps the shape of what is coming.
+- With Reduce Motion on, things appear in place.
+
 ## Toolbars
 
 A pane has two rows at the top, the same in every one. `toolbar.js` draws them; copy it unchanged from

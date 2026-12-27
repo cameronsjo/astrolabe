@@ -141,8 +141,8 @@ export default class GuardRange extends View {
   hue(t, verdict) { return { stop: t.blocked, ask: t.needs ?? t.accent, tip: t.needs ?? t.accent, none: t.dim }[verdict]; }
 
   badge(t, verdict) {
-    const mark = { stop: "✕", ask: "?", tip: "!", none: "✓" }[verdict], hue = verdict === "none" ? t.done : this.hue(t, verdict);
-    return h_flex().h(24).px(8).gap(4).flex_none().items_center().rounded(RADIUS.pill).bg(`${hue}26`).text_color(hue).text_size(TEXT.meta).font_semibold().child(mark).child(VERDICTS[verdict]);
+    const hue = verdict === "none" ? t.done : this.hue(t, verdict);
+    return h_flex().h(24).px(8).flex_none().items_center().rounded(RADIUS.pill).bg(`${hue}26`).text_color(hue).text_size(TEXT.meta).font_semibold().child(VERDICTS[verdict]);
   }
 
   // The two rows at the top: which session, then the newest ones, the full list and the fix list.

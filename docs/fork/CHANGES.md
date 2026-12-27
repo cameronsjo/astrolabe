@@ -1512,7 +1512,7 @@ Added 2026-12-24 (Linear CAM-3516). Upstream bundles only the Regular face of Ge
 
 ## Busy, Stop, errors and Try again (`FORK(astrolabe-actions)`)
 
-Added 2026-12-25. One shared file, `defaults/mods/astrolabe-guide/actions.js`, runs and draws anything in an Astrolabe pane that takes time. The rules are in `docs/fork/interactions.md`. Stop is `execStoppable` (`FORK(exec-stop)`).
+Added 2026-12-25. One shared file, `defaults/mods/astrolabe-guide/actions.js`, runs and draws anything in an Astrolabe pane that takes time. The rules are in `docs/fork/interactions.md`. Stop is `execStoppable` (`FORK(exec-stop)`). How a screen looks and moves is in the same guide (How it looks).
 
 - A mod that uses it keeps a byte-for-byte copy, as with `tokens.js` and `parts.js`, because mods can't import across folders. `scripts/fork/astrolabe-actions.test.ts` holds the copies equal.
 - `scripts/fork/astrolabe-actions-used.test.ts` fails an `astrolabe-*` mod that runs a command outside it. The commands from before are counted per file, and the counts only go down.

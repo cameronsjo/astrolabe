@@ -6814,7 +6814,7 @@ test("sheet-pane: the look's header fills Needs you, words the Chat link and col
     expect([lookDraws(t, p), headMark(t, p)]).toEqual([false, []]);
   }
   const words = (t: object, p: object) => flipButton(t, p)[0].calls.filter((c: unknown[]) => c[0] === "child").map((c: unknown[]) => c[1]);
-  expect([words(theme, { pane: "p1", mod: "astrolabe-session" }), words(plain, { pane: "p1", mod: "astrolabe-session" })]).toEqual([["Terminal view"], ["⇄"]]);
+  expect([words(theme, { pane: "p1", mod: "astrolabe-session" }), words(plain, { pane: "p1", mod: "astrolabe-session" })]).toEqual([["Terminal view"], ["Terminal view"]]);
 });
 
 // FORK(astrolabe-parts): the same tabs, toggles and clicks whatever the theme.
