@@ -168,7 +168,7 @@ fn a_tab_with_only_a_terminal_is_listed_under_terminals(cx: &mut TestAppContext)
     let tree = describe_with_values(cx, &staged, "", values, None).unwrap();
     assert!(at(&tree, "ag-o1") < at(&tree, "run-terminals") && at(&tree, "run-terminals") < at(&tree, "term-empty"), "{tree}");
     // Their list stands beside the scrolling tree, not in it, so a long one never hides it.
-    assert!(node(&tree, "terminals").contains("\"term-empty\""), "{tree}");
+    assert!(node(&tree, "terminals").contains("\"term-empty\"") && !node(&tree, "ag-list").contains("\"term-empty\""), "{tree}");
     let row = node(&tree, "term-empty");
     assert!(row.contains("\"Empty\"") && row.contains("Work · ~/work/api · opened by Settle the bucket layout"), "{row}");
     // Not a name row under its project, nor a helper of the agent that opened it.

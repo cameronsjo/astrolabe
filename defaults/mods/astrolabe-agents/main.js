@@ -34,6 +34,7 @@ const RENAME_HOLD_MS = 500;
 // row says that there are more.
 const TERM_ROW_H = 42;
 const TERM_ROWS = 4.5;
+const AGENTS_MIN = 120;
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
 const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
@@ -1286,13 +1287,14 @@ export default class Agents extends View {
     if (!collapsed) rows.push(...this.chats(t, all, sp, ps)); // FORK(astrolabe-sessions): the relay's live sessions
     // FORK(terminal-rows): the plain terminals, in either view, under one heading that folds. They stand
     // under the scrolling tree, so a long list of agents never hides them, and scroll on their own.
+    // In a short window their list gives way first: the agents keep AGENTS_MIN.
     let terms = null;
     if (termTabs.length && !collapsed) {
       const open = !this.runsFolded.has("terminals");
-      terms = v_flex().id("terminals").flex_none().px(8).pb(4)
+      terms = v_flex().id("terminals").min_h(0).px(8).pb(4)
         .child(div().mx(8).h(1).flex_none().bg(t.border))
         .child(heading({ status: "terminals", items: termTabs.map((x) => ({ group: { tab: x.tab, members: [] } })) }))
-        .when(open, (el) => el.child(v_flex().id("term-list").h(TERM_ROW_H * Math.min(termTabs.length, TERM_ROWS)).flex_none().overflow_y_scrollbar().track_scroll(this.termScroll).children(termTabs.map(terminalRow))));
+        .when(open, (el) => el.child(v_flex().id("term-list").h(TERM_ROW_H * Math.min(termTabs.length, TERM_ROWS)).min_h(0).overflow_y_scrollbar().track_scroll(this.termScroll).children(termTabs.map(terminalRow))));
       // The shown one scrolls into sight when it changes.
       const at = termTabs.findIndex((x) => x.shown);
       const shownTerm = termTabs[at]?.tab.id ?? null;
@@ -1418,7 +1420,7 @@ export default class Agents extends View {
             })
             .child(label)))),
       ))
-      .child(v_flex().id("ag-list").flex_1().min_h(0).pt(collapsed ? 0 : 8).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").track_scroll(this.scroll).children(rows))
+      .child(v_flex().id("ag-list").flex_1().min_h(terms ? AGENTS_MIN : 0).pt(collapsed ? 0 : 8).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").track_scroll(this.scroll).children(rows))
       .when(Boolean(terms), (el) => el.child(terms)) // FORK(terminal-rows)
       // FORK(tab-batch): while rows are picked, how many, what can be done with them, and the way out.
       .when(!collapsed && picks.length > 0, (el) => {
