@@ -5,7 +5,7 @@
 //! `astrolabe-hook`). None of these roles connects to `operator.sock` or exposes approval or
 //! shell-launch operations.
 
-use astrolabe_protocol::{LOCAL_NODE_ID, is_valid_node_id};
+use astrolabe_protocol::{LOCAL_NODE_ID, StudyProfile, is_valid_node_id};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
@@ -501,6 +501,21 @@ fn write_index_items(dir: &Path, mut items: Vec<Value>) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn validate_node_id_for_profile(
+    node_id: &str,
+    profile: StudyProfile,
+) -> Result<(), String> {
+    if !is_valid_node_id(node_id) {
+        return Err("node_id must be 1-64 ASCII letters, digits, '.', '_' or '-'".into());
+    }
+    if !profile.allows_node_id(node_id) {
+        return Err(format!(
+            "non-local node_id {node_id:?} is refused under work profile"
+        ));
+    }
+    Ok(())
+}
+
 fn call_folio_publish(state_dir: &Path, args: &Value) -> Result<Value, String> {
     let raw_title = args
         .get("title")
@@ -562,9 +577,7 @@ fn call_folio_publish(state_dir: &Path, args: &Value) -> Result<Value, String> {
         None | Some(Value::Null) => LOCAL_NODE_ID.to_owned(),
         Some(v) => {
             let s = v.as_str().ok_or("node_id must be a string")?;
-            if !is_valid_node_id(s) {
-                return Err("node_id must be 1-64 ASCII letters, digits, '.', '_' or '-'".into());
-            }
+            validate_node_id_for_profile(s, StudyProfile::from_env_or_compiled())?;
             s.to_owned()
         }
     };
@@ -1695,5 +1708,18 @@ mod tests {
         let mut reader2 = BufReader::new(Cursor::new(flood.into_bytes()));
         let mut framing2 = Framing::Unknown;
         assert!(read_next_message(&mut reader2, &mut framing2).unwrap_err().contains("too many headers"));
+    }
+
+    #[test]
+    fn validate_node_id_enforces_study_profile() {
+        assert!(validate_node_id_for_profile("local", StudyProfile::Home).is_ok());
+        assert!(validate_node_id_for_profile("compute-east", StudyProfile::Home).is_ok());
+        assert!(validate_node_id_for_profile("local", StudyProfile::Work).is_ok());
+        assert!(
+            validate_node_id_for_profile("compute-east", StudyProfile::Work)
+                .unwrap_err()
+                .contains("work profile")
+        );
+        assert!(validate_node_id_for_profile("../bad", StudyProfile::Home).is_err());
     }
 }

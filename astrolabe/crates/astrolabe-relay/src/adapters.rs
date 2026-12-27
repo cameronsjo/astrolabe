@@ -1,10 +1,28 @@
 use astrolabe_protocol::{
-    ApprovalKind, ApprovalOption, ApprovalProvenance, ApprovalScope, HarnessKind, RelayEvent,
-    SessionMode, SessionStatus, SlashCommandInfo, TodoItem,
+    ApprovalKind, ApprovalOption, ApprovalProvenance, ApprovalScope, HarnessKind, HookRun,
+    RelayEvent, SessionMode, SessionStatus, SlashCommandInfo, TodoItem,
 };
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
+
+/// Which try this is, for an `api_retry` frame.
+fn retry_words(subtype: &str, frame: &Value) -> Option<String> {
+    let attempt = frame.get("attempt").and_then(Value::as_u64)?;
+    (subtype == "api_retry").then(|| format!("attempt {attempt}"))
+}
+
+/// How the hook of a `hook_response` frame ran.
+fn hook_run(subtype: &str, frame: &Value) -> Option<HookRun> {
+    let event = frame.get("hook_event").and_then(Value::as_str)?;
+    let exit_code = frame.get("exit_code").and_then(Value::as_i64);
+    let outcome = frame.get("outcome").and_then(Value::as_str);
+    (subtype == "hook_response").then(|| HookRun {
+        event: event.into(),
+        failed: outcome.map_or(exit_code.is_some_and(|code| code != 0), |o| o == "error"),
+        exit_code,
+    })
+}
 
 /// Builds argv for spawning Pi in headless NDJSON RPC mode.
 pub fn pi_rpc_args(session_path: Option<&Path>) -> Vec<String> {
@@ -673,6 +691,7 @@ pub fn normalize_pi_frame(
                 subtype: typ.into(),
                 message,
                 detail,
+                hook: None,
             });
         }
         "agent_start" => out.push(RelayEvent::SessionState {
@@ -921,8 +940,9 @@ pub fn normalize_claude_frame(
                         .or_else(|| frame.get("reason"))
                         .or_else(|| frame.get("hook_name"))
                         .and_then(Value::as_str)
-                        .unwrap_or(subtype)
-                        .to_string();
+                        .map(String::from)
+                        .or_else(|| retry_words(subtype, frame))
+                        .unwrap_or_else(|| subtype.to_string());
                     let detail = frame
                         .get("detail")
                         .or_else(|| frame.get("output"))
@@ -935,6 +955,7 @@ pub fn normalize_claude_frame(
                         subtype: subtype.into(),
                         message,
                         detail,
+                        hook: hook_run(subtype, frame),
                     });
                 }
                 _ => {}
@@ -1474,6 +1495,7 @@ mod tests {
                 subtype: "auto_compaction_start".into(),
                 message: "context window full".into(),
                 detail: None,
+                hook: None,
             }]
         );
 
@@ -1630,6 +1652,28 @@ mod tests {
                 queued: None,
             }]
         );
+
+        // A hook says how it ran, and a retry which one it is (frames as Claude Code 2.1.358 writes them).
+        let hook = json!({
+            "type": "system", "subtype": "hook_response", "hook_id": "h", "hook_name": "SessionStart:startup",
+            "hook_event": "SessionStart", "output": "oops\n", "stdout": "", "stderr": "oops\n",
+            "exit_code": 1, "outcome": "error"
+        });
+        assert_eq!(
+            normalize_claude_frame("cc-1", "default", false, &hook),
+            vec![RelayEvent::SystemNotice {
+                session_id: "cc-1".into(),
+                subtype: "hook_response".into(),
+                message: "SessionStart:startup".into(),
+                detail: Some("oops\n".into()),
+                hook: Some(HookRun { event: "SessionStart".into(), failed: true, exit_code: Some(1) }),
+            }]
+        );
+        let retry = json!({ "type": "system", "subtype": "api_retry", "attempt": 3, "max_retries": 300 });
+        assert!(matches!(
+            &normalize_claude_frame("cc-1", "default", false, &retry)[..],
+            [RelayEvent::SystemNotice { message, hook: None, .. }] if message == "attempt 3"
+        ));
 
         // control_response for init_1 -> SessionCapabilities.
         let init_resp = json!({

@@ -87,7 +87,7 @@ impl AppWindow {
 /// Whether a mod command reads as one of [`send_key`]'s, which a script must not send: the ring decides what Return presses.
 pub(super) fn is_key(command: &str) -> bool {
     command.split_once(':').is_some_and(|(key, when)| {
-        (["stop", "tab", "back", "find"].contains(&key) || key.starts_with("row-")) && !when.is_empty() && when.bytes().all(|b| b.is_ascii_digit())
+        (["stop", "tab", "back", "find"].contains(&key) || key.starts_with("row-") || key.starts_with("filter-")) && !when.is_empty() && when.bytes().all(|b| b.is_ascii_digit())
     })
 }
 

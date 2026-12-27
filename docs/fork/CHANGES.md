@@ -452,6 +452,14 @@ With those colors, the session chat runs along one line in its project's color: 
 - An approval card has the needs-you color for its label and no outline with those colors, wherever it shows.
 - The UI check seeds one short conversation from a stand-in relay (`scripts/fork/ui-smoke-fixtures/relay.py`), in CI only.
 
+### Hooks and notices in the chat (`FORK(astrolabe-session)`)
+
+Added 2026-12-27. Hooks that ran one after another are one quiet line ("Session started · 6 hooks ran"), which opens to a row for each hook that said something or failed, and each of those to its words as Markdown. Before, every hook was a box of raw JSON.
+
+- The relay's `system.notice` says which event a hook ran for and how it ended (`hook`). `astrolabe_session/notices.rs` holds the words, with no GPUI: the JSON envelope is opened, and a tag around a block of context becomes its title. `astrolabe_session/view/notices.rs` draws them.
+- Outside a session's start, a hook shows only when it failed or said something.
+- An API retry is one line that counts up, and `commands_changed` is not shown.
+
 ### Doc along a line (`FORK(page-track)`)
 
 With those colors, the Doc pane's Read view runs along one line in the color of the project its agent works in: a ring at the title, a tick at each section. Titles take the display face, tables keep only thin rules, code sits on the darker ground, and the comment box is one filled row. Any other theme draws the doc as before.
@@ -1594,6 +1602,47 @@ Added 2026-12-27. ⌘F searches the text of the focused Doc, Files, Diff or Chat
 - Chat is drawn by the app, so its bar is too (`src/fork/astrolabe_session/view/find.rs`). It reads each finished paragraph once, off the main thread, and marks what is in the messages as drawn. What the agent is still writing is found once its paragraph is done. A finished message's last paragraph is now kept like the others, and the last two rows are measured again rather than replaced when more arrives, so someone reading there is no longer thrown to the message's top.
 - A `TextView` gets `find_words(words)` and `on_find(handler)` (`crates/herdr-shell/src/fork_text_scroll.rs`, vendor patch B34): the places of the words in what is drawn, as offsets of its Markdown, at most 1,000. An `EditorState` gets `find(words, step)` (`crates/herdr-shell/src/fork_editor_find.rs`), on gpui-base's own editor search; it folds case for plain letters only, so "ü" doesn't find "Ü" in a code file.
 - Seams: `src/window.rs` (the module, the key, one line of `terminal.search`), `src/window/fork_stop.rs`, `crates/herdr-shell/src/{lib,materialize,typings}.rs` (`materialize` also counts a view's highlights in one walk, so many places in a long doc stay cheap to draw), `crates/herdr-shell/src/engine/quickjs/{mod,entity_api}.rs`, `defaults/mods/files/main.js` (its open file is drawn through `filerows.js`), `api/gpui-kit.d.ts` (generated).
+
+## Typing filters a list (`FORK(filter)`)
+
+Added 2026-12-27. A letter typed on the Files, Diff or Queue pane filters its list. The rules are in `docs/fork/interactions.md` (Filter).
+
+- `src/window/fork_filter.rs` sends the letter to the focused pane as `filter-<code point>:<ms>` when its mod ships `rowfilter.js` and no text box has the keyboard; `fork_find.rs` sends ⌘F there too. Letters that arrive before the box has the keyboard are added to it, so none is lost.
+- `defaults/mods/*/rowfilter.js`, byte-equal copies of `files`', draws the box, marks the words and hands ↑, ↓ and Return to `rowkeys.js`.
+- Files looks through `git ls-files` (`files/everyfile.js`): tracked and untracked, without what git ignores or a submodule holds, and only where `safeConfig` lets git read (`branch.js`), at most 50,000 files, 500 drawn. Outside a repo it looks through the folders the tree has read: walking a home folder is slow and makes a Mac ask for permission. Only under a theme with the look's colors, as the tree's row keys are.
+- Diff filters its files by path and Queue its tasks by number and title. In Files and Diff with a file open, ⌘F stays Find's.
+- Seams: `src/window.rs` (the module and the key), `src/window/fork_stop.rs`.
+
+## Files dragged into Chat or a terminal (`FORK(drag-files)`)
+
+Added 2026-12-27. The rules are in `docs/fork/interactions.md` (Drag).
+
+- The rows of Files and Diff's files use the mod API's `drag_paths`. Terminals already took such a drop; now they and Chat say what it will do while the files are held (`src/fork/drop_hint.rs`).
+- Chat types an `@` mention for each at the cursor (`src/fork/astrolabe_session/view/drop.rs`), from the agent's folder where the file is in it, in quotes when the name has a space. It takes local files only, and no name with a quote mark or a control or hidden character.
+- The badge at the pointer reads "3 files" for several, where it named the first and counted the rest.
+- Seams: `src/terminal.rs` (the hint), `src/terminal/drag_paths.rs` (its words), `crates/herdr-shell/src/drag_paths.rs` (the badge's words), `defaults/mods/files/main.js` (the tree under upstream's themes).
+
+## Several rows at once (`FORK(row-picks)`)
+
+Added 2026-12-27. The rules are in `docs/fork/interactions.md` (Several rows at once).
+
+- ⌘-click, ⇧-click, ⇧↑ ⇧↓ and ⌘A pick rows in Files, Diff's files and Queue, and one menu works on all of them (`rowkeys.js`, a `group` per list). `src/window/fork_rows.rs` sends the new keys.
+- Files and Diff offer "Mention in Chat" and "Put path in the terminal" for one file or many, in the pane last used (`rowplaces.js`).
+- `terminal.put_path` takes a list of paths, and a Chat pane, where it types mentions. Still a person's alone.
+- One seam in `src/window.rs`: the root tells `text_menu.rs` when a key is let go, so a Return still down from "Mention in Chat" never sends the message. The other changed lines in an upstream file are two commands' text in `src/commands.rs`, on the fork's own rows.
+- Needs you and Parked on Home take picks too (`astrolabe-asks/tray.js`), each list by itself; an approval is never picked with others. `parked-end`'s `end`, `undo`, `forget` and `unforget` take several ids with commas between, with one notice and one Undo. Several with one that can't come back ask one question first. `agent.dismiss` takes several and `undo` (`src/window/fork_attention.rs`).
+
+## Files opens a folder as you left it (`FORK(files-remember)`)
+
+Added 2026-12-27. `defaults/mods/files/remember.js`.
+
+- A folder's open folders, its open file and how far down both were scrolled come back, after a restart too. They are kept under the shared key `files.places` by machine and folder: the 40 folders used last, 100 open folders in each. Names of folders and files only, and no filter.
+- It is written once what is on screen has stood still for half a second, and only when it changed. What is gone is skipped: a kept file is read before it is shown (and read again later when the read fails, as with a machine not reached yet), and an open folder its parent no longer lists is closed, where it was an error over the whole tree.
+- A pane opened on a file (`props().file`) keeps to that file and writes nothing.
+- `EditorState.scroll_y(y?)` is new in the mod API (`crates/herdr-shell/src/fork_editor_scroll.rs`), since a code file's scroll could not be read.
+- The tree keeps the row at its top, not a number of pixels: a scroll area can only be told to show a row. Under upstream's themes the tree's scroll is not kept, the rest is.
+- Seams: `defaults/mods/files/main.js` (two lines), and the method's registration in `crates/herdr-shell` (`lib.rs`, `typings.rs`, `engine/quickjs/mod.rs`, `engine/quickjs/entity_api.rs`).
+- Pins: `scripts/fork/astrolabe-files.test.ts`.
 
 ## Closing says less, Undo stays longer (`FORK(blank-shell)`, `FORK(undo-line)`)
 
