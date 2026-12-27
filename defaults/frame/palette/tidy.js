@@ -117,7 +117,7 @@ const capital = (s) => s.replace(/^./u, (c) => c.toUpperCase());
 // `id`, `name` and `args` never change, so Recent and what runs stay the same.
 function dress(e, title, sub, more = "") {
   const [cat, icon] = Object.hasOwn(GROUPS, sub) ? GROUPS[sub] : ["agents", ICONS.tools];
-  const own = e.fork === "handoff" ? ICONS.hand : e.fork === "move" ? ICONS.move : e.id === CAPTURE ? ICONS.capture : icon;
+  const own = e.fork === "handoff" ? ICONS.hand : e.fork === "move" ? ICONS.move : e.id === CAPTURE ? ICONS.capture : e.chatHere ? ICONS.chat : icon;
   // The old title stays findable; the app's long descriptions don't, once a name says it.
   return { ...e, title, sub, cat, icon: own, words: `${title === e.title ? "" : e.title} ${more || e.words || ""}` };
 }
@@ -235,6 +235,8 @@ function home(view, all) {
   const starts = projects(all).map((e, i) => ({ e, i, at: recency(view, e) })).sort((a, b) => (a.at === b.at ? a.i - b.i : a.at - b.at)).map((x) => x.e);
   const browse = CATEGORIES.filter((c) => (c.cat === "projects" ? starts.length > PROJECTS_MAX : true)).map((c) => ({ ...c, id: `category:${c.cat}`, browse: true }));
   const under = (head) => (e) => ({ e, head });
+  // FORK(palette-chats): with no project to start in, a chat where you are.
+  if (!starts.length) starts.push(...list.filter((e) => e.chatHere && !recent.includes(e)));
   return [...recent.map(under("Recent")), ...mine.map(under("This agent")), ...starts.slice(0, PROJECTS_MAX).map(under("Start an agent in")), ...browse.map(under("Browse"))];
 }
 

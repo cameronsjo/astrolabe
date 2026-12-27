@@ -18,6 +18,7 @@ import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
 import { RowDrag, pickFill } from "./drag.js"; // FORK(tab-batch): rows dragged onto a project
 import { STEPS_KEY, STEPS_EVERY_MS, pollSteps } from "./steps.js"; // FORK(astrolabe-steps)
 import { heldLabel, heldLine, heldDot } from "./held.js"; // FORK(held-close): the foot's Held line
+import { UNDO_KEY, undoState, undoLine } from "./undo.js"; // FORK(undo-line): the last thing taken away, with Undo
 
 // FORK(tab-batch): the most the tab menu's popup takes; it is as tall as its items (that mod's mod.json says the same).
 const BATCH_MENU_H = 460;
@@ -221,6 +222,7 @@ export default class Agents extends View {
       }
     });
     cx.timer.every(30000, (cx) => cx.notify());
+    if (shared(UNDO_KEY)?.action?.startsWith?.("astrolabe-agents.")) setShared(UNDO_KEY, null); // FORK(undo-line): the moves an earlier copy could put back went with it
     // FORK(astrolabe-steps): only a theme that draws step lines reads them.
     this.stepsSeen = new Map();
     this.stepsBusy = false;
@@ -624,7 +626,7 @@ export default class Agents extends View {
       }
     }
     // The rail always numbers the tree; the wide sidebar draws the view picked in its header.
-    const sections = !collapsed && this.view === "state" ? urgencyList(tree, urgent, sinceOf, kidsOf, { now, isCold }) : null;
+    const sections = !collapsed && this.view === "state" ? urgencyList(tree, urgent, sinceOf, kidsOf, { now, folded: this.runsFolded, isCold }) : null;
     // A kept sub-agent (listed, with a pane) walks right after its parent (CAM-2593); a pane-less
     // helper has no pane to walk to. On the rail each has its own row.
     const listedKids = (address) => (kids.get(address) ?? []).map((k) => k.t.address).filter((k) => nested.has(k) && this.listed.has(k));
@@ -1242,6 +1244,7 @@ export default class Agents extends View {
     // FORK(held-close): closed spaces and tabs still held; Reopen brings back the newest, or lists them.
     const held = heldLabel(shared("fork.held"));
     const heldAct = () => run("held.reopen");
+    const undo = undoState(shared(UNDO_KEY), now); // FORK(undo-line)
     // FORK(update-line): a waiting build's "Quit to update" runs the pill's Restart (app.update);
     // "What's new" opens the notes and clears the line.
     const update = updateState(shared("fork.updated"), shared("fork.update_ready"), layoutOptions());
@@ -1350,6 +1353,7 @@ export default class Agents extends View {
       })
       .when(Boolean(update), (el) => el.child(collapsed ? updateDot(t, update, updateAct) : updateLine(t, update, updateAct)))
       .when(Boolean(held), (el) => el.child(collapsed ? heldDot(t, held, heldAct) : heldLine(t, held, heldAct))) // FORK(held-close)
+      .when(Boolean(undo) && !collapsed, (el) => el.child(undoLine(t, undo, () => { setShared(UNDO_KEY, null); run(undo.action); }))) // FORK(undo-line)
       // The line over the sidebar's foot: the Needs you row under it is astrolabe-asks'.
       .when(Boolean(skin) && !collapsed, (el) => el.child(div().mx(8).h(1).flex_none().bg(t.border)))
       .when(collapsed, (el) =>

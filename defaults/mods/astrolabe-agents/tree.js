@@ -157,7 +157,7 @@ export const STALE_MS = 8 * 3600000;
 export const RUNS = ["pinned", "blocked", "working", "idle", "frozen", "stale"];
 const LIST_RANK = { blocked: 4, crashed: 4, working: 3, done: 2, idle: 1 };
 const RUN_OF = { 4: "blocked", 3: "working", 2: "idle", 1: "idle" };
-export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => [], { now = Date.now(), staleMs = STALE_MS, isCold = () => false } = {}) {
+export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => [], { now = Date.now(), staleMs = STALE_MS, isCold = () => false, folded = null } = {}) {
   const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
   // A split group's own top and needing, so a folded tab describes only the agents it holds here.
   const part = (whole, members) => ({
@@ -183,10 +183,12 @@ export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf 
   }
   items.sort((a, b) => a.p - b.p || b.rank - a.rank || b.at - a.at || a.i - b.i);
   for (const x of items) {
-    // The shown tab never leaves Idle: it would hide in a folded run.
-    const resting = x.rank === LIST_RANK.idle && x.group.shown !== true;
     const old = x.at > 0 && now - x.at > staleMs;
-    const run = resting && old ? "stale" : resting && x.all.every(isCold) ? "frozen" : RUN_OF[x.rank] ?? "idle";
+    const rests = x.rank !== LIST_RANK.idle ? null : old ? "stale" : x.all.every(isCold) ? "frozen" : null;
+    // The shown tab waits in Idle while the run it belongs in is folded (`folded`), where it would hide.
+    // In an open run it stays put: a click on an old row must not move that row (Cameron, 2026-12-27).
+    const hides = x.group.shown === true && (folded === null || folded.has(rests));
+    const run = rests && !hides ? rests : RUN_OF[x.rank] ?? "idle";
     runs[run].push({ project: x.project, group: x.group });
   }
   return RUNS.map((status) => ({ status, items: runs[status] })).filter((r) => r.items.length > 0);

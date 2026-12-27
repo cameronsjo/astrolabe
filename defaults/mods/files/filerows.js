@@ -1,7 +1,7 @@
 // FORK(text-menu): the right-click menu and the keys of the Files tree (rowkeys.js), under a theme with the look's colors.
 
 import { ScrollHandle, TextView } from "gpui-base";
-import { exec, focused, notify, panes, run, window } from "herdr";
+import { exec, focused, notify, panes, run, shared, window } from "herdr";
 import { Find } from "./find.js";
 import { LINE, copy, item, open, rows } from "./rowkeys.js";
 
@@ -58,3 +58,20 @@ export function fileKeys(view, cx, ways) {
 // FORK(find): the open file, under any theme: `el` holds what is drawn, and Find's bar lies over it.
 export const openText = (view, el, t, cx) => view.find.area(el.track_focus(view.handle), t, cx);
 export const openMarkdown = (view, t) => view.find.mark(TextView.markdown("files-markdown", view.markdown).scrollable(true).selectable(true).size_full(), t, view.file);
+
+// The settings lines at the top of a Markdown file, as code. Drawn as Markdown, the rule under them turns them into a heading.
+// They start right under the first rule, or under comments there; a doc that only opens with a rule stays as it is.
+const FRONT = /^\uFEFF?---[ \t]*\r?\n((?:#[^\r\n]*\r?\n)*[\w"'][\w "'./-]*:(?:[ \t]|\r?\n)[\s\S]*?)\r?\n---[ \t]*(?=\r?\n|$)/;
+export function withFrontMatter(text) {
+  const found = FRONT.exec(text);
+  if (!found) return text;
+  const longest = (found[1].match(/`+/g) ?? []).reduce((n, run) => Math.max(n, run.length + 1), 3), fence = "`".repeat(longest);
+  return `${fence}yaml\n${found[1]}\n${fence}${text.slice(found[0].length)}`;
+}
+
+// Opens a Markdown file beside this pane, or in a tab where the focused terminal can't split. Doc reads it on the Astrolabe
+// layout, as it does for a link in a terminal; a layout without Doc keeps the plain viewer.
+export function openReader(file, on) {
+  const args = { mod: shared("layout") === "astrolabe" ? "astrolabe-doc" : "markdown", props: { file, on } };
+  focused()?.pane === null ? run("tab.new", args) : run("pane.split", { direction: "right", ...args });
+}

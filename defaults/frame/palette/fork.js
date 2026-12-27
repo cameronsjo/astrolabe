@@ -429,6 +429,36 @@ export function extraChatStartRows(data, layoutName) {
   return out;
 }
 
+// FORK(palette-chats): a chat in the shown space's folder, so starting one needs no project in projects.json; and one in the
+// folder the relay allows when allowed-roots.json lists none (relay.rs `default_cwd`; a test holds the two equal).
+// Not where the focused terminal is now: its program reports that, and Claude Code runs a repo's own hooks where it starts. A
+// space made with no folder keeps the one its terminal was in then; the row names it, and the relay checks it.
+// Claude Code, in the mode that asks most. Nothing in shared state picks any of it.
+export const RELAY_FOLDER = "~/Projects";
+const HOMES = /^\/(?:Users|home)\/(?!Shared(?:\/|$))[^/]+(?=\/|$)/;
+function chatFolder(folder) {
+  if (typeof folder !== "string" || text(folder, 1024) !== folder || !/^(\/|~\/)/.test(folder) || /\/\.\.?(\/|$)/.test(folder)) return null;
+  const short = folder.replace(HOMES, "~").replace(/\/+$/, "");
+  return short === "~" || short === "" ? null : { folder, short }; // the relay starts in neither
+}
+export function chatHereRows(all) {
+  const space = (Array.isArray(all) ? all : []).find((x) => x?.active);
+  if (!space || space.machine) return []; // a chat starts on this computer only
+  const mine = chatFolder(space.folder), at = [mine, chatFolder(RELAY_FOLDER)].filter((f, i) => f && (i === 0 || f.short !== mine?.short));
+  return at.map(({ folder, short }) => {
+    const chars = Array.from(short);
+    const args = { harness: "claude-code", folder, permission_mode: "manual" };
+    return {
+      name: SESSION_START, args, group: "Agent", chatHere: true,
+      title: `Start a chat in ${short.split("/").pop()}`,
+      // The row cuts a long line at its end, so a long folder loses its start here instead.
+      meta: `Claude Code · ${PROJECT_WORDS.claude.modes.manual} · ${chars.length > 34 ? `…${chars.slice(-33).join("")}` : short}`,
+      words: "new open chat session conversation talk claude",
+      id: `${SESSION_START}:${JSON.stringify(args)}`,
+    };
+  });
+}
+
 export function entries(list, query, recent = []) {
   const fromMods = listed.filter((m) => !list.some((e) => e.name === m.name));
   const layoutName = shared("layout");
@@ -436,7 +466,7 @@ export function entries(list, query, recent = []) {
   const base = layoutName === "astrolabe"
     ? list.filter((e) => !(e?.name === "session.flip" && Object.keys(e?.args ?? {}).length === 0))
     : list;
-  const all = [...base, ...fromMods, ...projectStarts(projects, layoutName), ...extraChatStartRows(projects, layoutName), ...liveAgentRows(Boolean(query.trim())), ...liveSessionFlipRow()].filter((e) => shippedCopyUrl(e, fromMods));
+  const all = [...base, ...fromMods, ...projectStarts(projects, layoutName), ...extraChatStartRows(projects, layoutName), ...(layoutName === "astrolabe" ? chatHereRows(spaces()) : []), ...liveAgentRows(Boolean(query.trim())), ...liveSessionFlipRow()].filter((e) => shippedCopyUrl(e, fromMods));
   if (query.trim()) return all;
   // An id is available when an entry has it, or it is a family row with a member listed.
   const available = (id) => all.some((e) => e.id === id || (e.args?.direction && id === `${e.name}:family` && FAMILIES.some((f) => f.name === e.name)));
