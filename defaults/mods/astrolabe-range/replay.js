@@ -429,7 +429,7 @@ class Range:
                 self.verdicts()
             if decision == "tip" and not text:
                 continue  # it noted the call and kept quiet, as it does the second time
-            hits.append({"guard": hook, "verdict": decision, "rule": rule, "text": masked(text)[:3000], "found": [masked(w) for w in found_words(text, one["cmd"])][:8]})
+            hits.append({"guard": hook, "verdict": decision, "rule": rule, "text": masked(text[:6000])[:3000], "found": [masked(w) for w in found_words(text, one["cmd"])][:8]})
         order = {"stop": 0, "ask": 1, "tip": 2}
         return sorted(hits, key=lambda h: (order[h["verdict"]], h["guard"]))
 

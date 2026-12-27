@@ -756,6 +756,13 @@ pointer_or_sandbox click 560 360 >/dev/null 2>&1 || true
 sleep 1
 "$sandbox" key a Control_L >/dev/null 2>&1 || true
 step xray-behind - type "Small jobs get a short plan before the pull request. Bigger jobs need a plan the person has read."
+step xray-updated - click 976 383                                               # Update to match
+step xray-saved - click 1217 103                                                # Save: both files, then it looks again
+desk=$user/Projects/desk/plugins/desk/skills
+if [[ $(grep -l "get a short plan before the pull request" "$desk/wrap-up/SKILL.md" "$desk/size-the-job/SKILL.md" 2>/dev/null | wc -l) -ne 2 ]]; then
+  failed=$((failed + 1)); printf 'xray save\tdid not write both files\t\n' >>"$out/steps.tsv"
+fi
+python3 "$fixtures/xray.py" "$user/Projects/desk"                               # as it was, for the later shots
 setup tab.close
 step astrolabe-dark-studio tab.new '{"mod":"astrolabe-studio","props":{"bare":true}}'  # FORK(astrolabe-studio): a board of parts and wires
 setup tab.close
