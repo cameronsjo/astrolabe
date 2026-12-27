@@ -78,21 +78,47 @@ pub const CLAUDE_DEFAULT_MODE: &str = "default";
 pub const CLAUDE_START_SETTINGS: &str =
     r#"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#;
 
+/// Why a start's folder was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderRefused {
+    pub message: String,
+    /// The resolved folder, when the only thing wrong is that nobody has allowed it.
+    pub could_allow: Option<PathBuf>,
+}
+
+impl From<String> for FolderRefused {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            could_allow: None,
+        }
+    }
+}
+
+impl std::fmt::Display for FolderRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 /// Checks the folder a start asks for and returns the path to start in, with symlinks
 /// resolved. The folder must be a directory owned by `euid`, with no path component
-/// writable by another user, and inside one of `allowed_roots`; with no roots configured,
-/// only `default_cwd` itself is accepted.
+/// writable by another user, and inside one of `allowed_roots`, or be one of
+/// `allowed_folders` itself (never a folder under one); with no roots configured, only
+/// `default_cwd` itself is accepted beside those.
 pub fn check_folder(
     requested: &Path,
     default_cwd: &Path,
     allowed_roots: &[PathBuf],
+    allowed_folders: &[PathBuf],
     euid: u32,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, FolderRefused> {
     if !requested.is_absolute() {
         return Err(format!(
             "folder must be an absolute path: {}",
             requested.display()
-        ));
+        )
+        .into());
     }
     let folder = requested
         .canonicalize()
@@ -108,7 +134,10 @@ pub fn check_folder(
             .filter_map(|r| r.canonicalize().ok())
             .any(|root| folder.starts_with(&root))
     };
-    if !inside {
+    // Compared with the resolved path, so a link put where an allowed folder was doesn't pass.
+    if !inside && !allowed_folders.contains(&folder) {
+        // One that fails the checks below can't be allowed either, so it is refused for that.
+        check_owned_tree(&folder, euid)?;
         let roots: Vec<String> = if allowed_roots.is_empty() {
             vec![format!(
                 "{} (the default folder; no allowed_roots set)",
@@ -120,10 +149,13 @@ pub fn check_folder(
                 .map(|r| r.display().to_string())
                 .collect()
         };
-        return Err(format!(
-            "folder {} is not inside an allowed root; allowed: {roots:?}",
-            folder.display()
-        ));
+        return Err(FolderRefused {
+            message: format!(
+                "folder {} is not inside an allowed root; allowed: {roots:?}",
+                folder.display()
+            ),
+            could_allow: Some(folder),
+        });
     }
 
     check_owned_tree(&folder, euid)?;
@@ -444,6 +476,33 @@ pub fn load_allowed_roots(path: &Path, euid: u32) -> (Vec<PathBuf>, Option<Strin
     (roots.into_iter().map(PathBuf::from).collect(), None)
 }
 
+/// The folders the person allowed for chats in the app, one by one, in the relay's state dir:
+/// the relay writes it (`allow_folder`), with [`load_allowed_roots`]'s format and checks.
+/// Kept apart from the operator's own roots, which a program never edits.
+pub const ALLOWED_FOLDERS_FILE: &str = "allowed-folders.json";
+
+/// Adds `folder` (resolved) to `file` and returns the whole list. A file that can't be read
+/// as the relay wrote it is left alone, and nothing is allowed.
+pub fn allow_folder(file: &Path, folder: &Path, euid: u32) -> Result<Vec<PathBuf>, String> {
+    // One at a time, so two folders allowed at once both stay in the file.
+    static ADDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _adding = ADDING.lock().unwrap_or_else(|p| p.into_inner());
+    let (mut folders, problem) = load_allowed_roots(file, euid);
+    if let Some(problem) = problem {
+        return Err(format!("cannot add to {problem}"));
+    }
+    if folders.iter().any(|f| f == folder) {
+        return Ok(folders);
+    }
+    if folder.to_str().is_none() {
+        return Err(format!("{} is not valid UTF-8", folder.display()));
+    }
+    folders.push(folder.to_path_buf());
+    let bytes = serde_json::to_vec_pretty(&folders).map_err(|e| e.to_string())?;
+    crate::writer::write_atomic(file, &bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(folders)
+}
+
 /// Both checks, for a start or a respawn from the registry.
 pub fn check_start(
     harness: HarnessKind,
@@ -594,11 +653,11 @@ mod tests {
         std::os::unix::fs::symlink(&project, &link).unwrap();
         let roots = [root.clone()];
         assert_eq!(
-            check_folder(&project, &root, &roots, euid()),
+            check_folder(&project, &root, &roots, &[], euid()),
             Ok(project.clone())
         );
         // A symlink is resolved, and the session starts in the real path.
-        assert_eq!(check_folder(&link, &root, &roots, euid()), Ok(project));
+        assert_eq!(check_folder(&link, &root, &roots, &[], euid()), Ok(project));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -607,10 +666,54 @@ mod tests {
         let root = scratch("noroots");
         let project = root.join("project");
         std::fs::create_dir(&project).unwrap();
-        assert_eq!(check_folder(&root, &root, &[], euid()), Ok(root.clone()));
-        let err = check_folder(&project, &root, &[], euid()).unwrap_err();
+        assert_eq!(check_folder(&root, &root, &[], &[], euid()), Ok(root.clone()));
+        let err = check_folder(&project, &root, &[], &[], euid()).unwrap_err().message;
         assert!(err.contains("not inside an allowed root"), "{err}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_allowed_folder_is_accepted_alone_and_only_as_itself() {
+        let root = scratch("chosen");
+        let (mine, other) = (root.join("mine"), root.join("other"));
+        std::fs::create_dir_all(mine.join("sub")).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let chosen = [mine.clone()];
+        let check = |f: &Path| check_folder(f, &root, &[], &chosen, euid());
+        assert_eq!(check(&mine), Ok(mine.clone()));
+        assert_eq!(check(&root), Ok(root.clone()), "the default folder still starts");
+        // Not a folder under it, and not another folder: both name what could be allowed.
+        for f in [mine.join("sub"), other.clone()] {
+            assert_eq!(check(&f).unwrap_err().could_allow, Some(f));
+        }
+        // A link put where the allowed folder was leads elsewhere, and is refused for that.
+        std::fs::remove_dir_all(&mine).unwrap();
+        std::os::unix::fs::symlink(&other, &mine).unwrap();
+        assert_eq!(check(&mine).unwrap_err().could_allow, Some(other.clone()));
+        // One another user can write can't be allowed, and says why.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let err = check(&other).unwrap_err();
+        assert_eq!(err.could_allow, None);
+        assert!(err.message.contains("writable by another user"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn allowing_a_folder_adds_to_a_private_file_and_never_rewrites_a_bad_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("allow-file");
+        let file = dir.join(ALLOWED_FOLDERS_FILE);
+        let (a, b) = (PathBuf::from("/a"), PathBuf::from("/b"));
+        assert_eq!(allow_folder(&file, &a, euid()), Ok(vec![a.clone()]));
+        assert_eq!(allow_folder(&file, &b, euid()), Ok(vec![a.clone(), b.clone()]));
+        assert_eq!(allow_folder(&file, &a, euid()), Ok(vec![a.clone(), b.clone()]), "once each");
+        assert_eq!(load_allowed_roots(&file, euid()), (vec![a.clone(), b], None));
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::write(&file, "{").unwrap();
+        assert!(allow_folder(&file, &a, euid()).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -621,13 +724,13 @@ mod tests {
         std::os::unix::fs::symlink(&other, &link).unwrap();
         let roots = [root.clone()];
         for f in [&other, &link] {
-            let err = check_folder(f, &root, &roots, euid()).unwrap_err();
+            let err = check_folder(f, &root, &roots, &[], euid()).unwrap_err().message;
             assert!(err.contains("not inside an allowed root"), "{err}");
         }
         // A sibling whose name only shares the root's prefix is outside it.
         let sibling = PathBuf::from(format!("{}-x", root.display()));
         std::fs::create_dir_all(&sibling).unwrap();
-        assert!(check_folder(&sibling, &root, &roots, euid()).is_err());
+        assert!(check_folder(&sibling, &root, &roots, &[], euid()).is_err());
         let _ = std::fs::remove_dir_all(&sibling);
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&other);
@@ -644,18 +747,19 @@ mod tests {
         let roots = [root.clone()];
         // The folder itself, and a folder below a writable component.
         for f in [&open, &inner] {
-            let err = check_folder(f, &root, &roots, euid()).unwrap_err();
+            let err = check_folder(f, &root, &roots, &[], euid()).unwrap_err().message;
             assert!(err.contains("writable by another user"), "{err}");
         }
         std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o775)).unwrap();
         assert!(
-            check_folder(&inner, &root, &roots, euid())
+            check_folder(&inner, &root, &roots, &[], euid())
                 .unwrap_err()
+                .message
                 .contains("writable")
         );
         std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(
-            check_folder(&inner, &root, &roots, euid()),
+            check_folder(&inner, &root, &roots, &[], euid()),
             Ok(inner.clone())
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -665,13 +769,13 @@ mod tests {
     fn a_folder_owned_by_another_uid_is_refused() {
         let root = scratch("owner");
         let roots = [root.clone()];
-        let err = check_folder(&root, &root, &roots, euid() + 1).unwrap_err();
+        let err = check_folder(&root, &root, &roots, &[], euid() + 1).unwrap_err().message;
         assert!(err.contains("is owned by uid"), "{err}");
         // A root-owned folder passes the component check (root may own a parent) but is not
         // the relay's own folder.
         // A fixed non-root relay uid, so the check holds when the tests run as root.
         let slash = [PathBuf::from("/")];
-        let err = check_folder(Path::new("/"), Path::new("/"), &slash, 4242).unwrap_err();
+        let err = check_folder(Path::new("/"), Path::new("/"), &slash, &[], 4242).unwrap_err().message;
         assert!(err.contains("is owned by uid 0"), "{err}");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -685,7 +789,7 @@ mod tests {
         std::fs::create_dir(&sub).unwrap();
         let roots = std::slice::from_ref(&root);
         let owner = non_root_owner(&sub);
-        let err = check_folder(&sub, &root, roots, owner + 1).unwrap_err();
+        let err = check_folder(&sub, &root, roots, &[], owner + 1).unwrap_err().message;
         assert!(
             err.contains(&format!(
                 "{} is owned by uid {owner}, not the relay's uid or root",
@@ -826,18 +930,21 @@ mod tests {
         std::fs::write(&file, "").unwrap();
         let roots = [root.clone()];
         assert!(
-            check_folder(Path::new("rel"), &root, &roots, euid())
+            check_folder(Path::new("rel"), &root, &roots, &[], euid())
                 .unwrap_err()
+                .message
                 .contains("absolute")
         );
         assert!(
-            check_folder(&root.join("nope"), &root, &roots, euid())
+            check_folder(&root.join("nope"), &root, &roots, &[], euid())
                 .unwrap_err()
+                .message
                 .contains("not a directory")
         );
         assert!(
-            check_folder(&file, &root, &roots, euid())
+            check_folder(&file, &root, &roots, &[], euid())
                 .unwrap_err()
+                .message
                 .contains("not a directory")
         );
         let _ = std::fs::remove_dir_all(&root);

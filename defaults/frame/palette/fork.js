@@ -435,7 +435,7 @@ export function extraChatStartRows(data, layoutName) {
 // space made with no folder keeps the one its terminal was in then; the row names it, and the relay checks it.
 // Claude Code, in the mode that asks most. Nothing in shared state picks any of it.
 export const RELAY_FOLDER = "~/Projects";
-const HOMES = /^\/(?:Users|home)\/(?!Shared(?:\/|$))[^/]+(?=\/|$)/;
+export const HOMES = /^\/(?:Users|home)\/(?!Shared(?:\/|$))[^/]+(?=\/|$)/;
 function chatFolder(folder) {
   if (typeof folder !== "string" || text(folder, 1024) !== folder || !/^(\/|~\/)/.test(folder) || /\/\.\.?(\/|$)/.test(folder)) return null;
   const short = folder.replace(HOMES, "~").replace(/\/+$/, "");

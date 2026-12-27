@@ -47,6 +47,7 @@ let ran: any[] = [];
 let overlays: any[] = [];
 let viewport = { width: 1280, height: 820 };
 let zoom = 1;
+let asking: any = {};
 let spacesNow: null | (() => any[]) = null;
 const pi = { key: "pi", name: "Pi", icon: "icons/pi.svg", tint: true };
 const values: Record<string, any> = {
@@ -60,7 +61,7 @@ const values: Record<string, any> = {
   spaces: () => spacesNow?.() ?? [{ id: "s1", name: "alpha", tabs: [{ id: "t1", panes: 2 }, { id: "t2", panes: 1 }] }],
   readdir: async () => [...mods.keys()], fs: { readdir: async () => [...mods.keys()], readFile: async (p: string) => values.readFile(p) },
   exists: async () => true, readFile: async (p: string) => JSON.stringify(mods.get(p.split("/").at(-2)!)), readTextFile: async () => null, exec: async () => ({ code: 1, stdout: "" }),
-  run: (name: string, args: any) => ran.push([name, args]), openOverlay: (o: any) => overlays.push(o), closeOverlay: () => {}, props: () => ({ overlay: "palette" }),
+  run: (name: string, args: any) => ran.push([name, args]), openOverlay: (o: any) => overlays.push(o), closeOverlay: () => {}, props: () => ({ overlay: "palette", ...asking }),
   localStorage: { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => { store[k] = v; } },
   globalThis: { window: { viewport_size: () => viewport } },
 };
@@ -471,6 +472,28 @@ test("typing chat always finds a way to start one where you are, project or not"
   const long = fork.chatHereRows([{ active: true, folder: "/Users/me/work/one/two/three/four/five/six/alpha", machine: null }])[0].meta;
   expect(long).toMatch(/ · ….*\/five\/six\/alpha$/);
   expect(await read("astrolabe/crates/astrolabe-relay/src/relay.rs")).toContain(`default_cwd: home.join("${fork.RELAY_FOLDER.slice(2)}")`);
+});
+
+test("the first chat in a folder asks once: Allow sends the app's own answer, a held or early Return doesn't", () => {
+  const args = { harness: "claude-code", folder: "/Users/x/notes", allow_folder: "/Users/x/notes", space_id: "s1" };
+  asking = { allow: { folder: "/Users/x/notes", args } };
+  try {
+    const view = new Palette();
+    const c = { ...cx, focus_handle: () => ({ focus() {} }) };
+    view.init({}, c);
+    expect(textOf(view.render())).toEqual(["Allow chats in notes?", "~/notes. Agents you start here can read this folder and run its hooks. Astrolabe asks once per folder.", "Allow and start", "Cancel"]);
+    key(view, "enter");
+    view.opened -= 1000;
+    key(view, "enter", { is_held: true });
+    key(view, "escape");
+    expect(ran).toEqual([]);
+    key(view, "enter");
+    expect(ran).toEqual([["session.start", args]]);
+    find(view.render(), "allow-yes").calls.on_click[0]();
+    expect(ran.length).toBe(2);
+  } finally {
+    asking = {};
+  }
 });
 
 test("the study agents are the ones session.start allows", async () => {
