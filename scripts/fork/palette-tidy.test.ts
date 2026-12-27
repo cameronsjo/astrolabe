@@ -440,6 +440,39 @@ test("chats are only for a project of this computer that is still as it was chec
   }
 });
 
+test("typing chat always finds a way to start one where you are, project or not", async () => {
+  spacesNow = () => [{ id: "s1", name: "alpha", active: true, folder: "/Users/me/src/alpha", machine: null, tabs: [] }];
+  const here = (e: any) => e.title.startsWith("Start a chat in");
+  try {
+    sharedState["astrolabe.projects"] = { projects: [] };
+    const found = open("chat").rows();
+    expect(found.slice(0, 2).map((r: any) => [r.head, r.e.title, r.e.meta])).toEqual([
+      ["Do", "Start a chat in alpha", "Claude Code · asks first · ~/src/alpha"],
+      ["Do", "Start a chat in Projects", "Claude Code · asks first · ~/Projects"],
+    ]);
+    tidy.choose(open(), found[0], false, cx);
+    expect(ran.at(-1)).toEqual(["session.start", { harness: "claude-code", folder: "/Users/me/src/alpha", permission_mode: "manual" }]);
+    // With nothing typed they stand in for the projects, and give way to them.
+    expect(open().rows().map((r: any) => r.e).filter(here).length).toBe(2);
+    sharedState["astrolabe.projects"] = { projects: [project("beta")] };
+    expect(open().rows().map((r: any) => r.e).filter(here)).toEqual([]);
+    expect(open("chat").rows()[0].e.title).toBe("Start a chat in alpha");
+    sharedState.layout = "main";
+    expect(fork.entries([], "chat", []).some((e: any) => e.chatHere)).toBe(false);
+  } finally { spacesNow = null; }
+  const folders = (folder: any, more = {}) => fork.chatHereRows([{ id: "s1", active: true, folder, machine: null, ...more }]).map((e: any) => e.args.folder);
+  expect(folders("/w/deep")).toEqual(["/w/deep", "~/Projects"]);
+  for (const f of ["", "~", "/", "/Users/me", "/home/me/", "/w/\u202edeep", "/w/a\nb", "relative", "--flag", "/w/a/..", "/w/../b", null] as any[]) expect([f, folders(f)]).toEqual([f, ["~/Projects"]]);
+  expect(folders("/Users/me/Projects/")).toEqual(["/Users/me/Projects/"]); // the same folder once
+  expect(folders("/w", { machine: "box" })).toEqual([]);
+  expect(fork.chatHereRows([])).toEqual([]);
+  expect(fork.chatHereRows([{ active: true, folder: "/Users/Shared/Projects", machine: null }]).length).toBe(2); // not this person's home
+  // A long folder keeps its end, the part the drawn line would cut.
+  const long = fork.chatHereRows([{ active: true, folder: "/Users/me/work/one/two/three/four/five/six/alpha", machine: null }])[0].meta;
+  expect(long).toMatch(/ · ….*\/five\/six\/alpha$/);
+  expect(await read("astrolabe/crates/astrolabe-relay/src/relay.rs")).toContain(`default_cwd: home.join("${fork.RELAY_FOLDER.slice(2)}")`);
+});
+
 test("the study agents are the ones session.start allows", async () => {
   const { PRESETS } = new Function("shared", `${(await read("defaults/frame/palette/chats.js")).replace(/^import .*$/gm, "").replace(/^export /gm, "")}\nreturn { PRESETS };`)(() => null);
   const rust = /SAFE_ACP_PRESETS: &\[&str\] = &\[([^\]]*)\]/.exec(await read("src/fork/astrolabe.rs"))![1];
