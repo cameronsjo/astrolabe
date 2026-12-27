@@ -777,10 +777,10 @@ test("astrolabe-projects: the last-session file is checked, and its words read l
   for (const bad of ["", "{", "null", JSON.stringify({ ...rec, at: "x" }), JSON.stringify({ ...rec, name: "" })]) expect(F.parseLast(bad)).toBeNull();
   expect(F.parseLast(JSON.stringify({ ...rec, folder: "../x", name: "a\u202Eb" }))).toEqual({ ...rec, folder: null, name: "a b" });
   const at = new Date(2026, 11, 6, 18, 40).getTime();
-  expect(F.finishedWords(at, new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished yesterday, 6:40 pm");
-  expect(F.finishedWords(new Date(2026, 11, 7, 0, 5).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished today, 12:05 am");
-  expect(F.finishedWords(new Date(2026, 11, 3, 12, 0).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished Thursday, 12:00 pm");
-  expect(F.finishedWords(new Date(2026, 10, 20, 9, 7).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished Nov 20, 9:07 am");
+  expect(F.finishedWords(at, new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished yesterday, 6:40 PM");
+  expect(F.finishedWords(new Date(2026, 11, 7, 0, 5).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished today, 12:05 AM");
+  expect(F.finishedWords(new Date(2026, 11, 3, 12, 0).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished Thursday, 12:00 PM");
+  expect(F.finishedWords(new Date(2026, 10, 20, 9, 7).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished Nov 20, 9:07 AM");
 });
 
 test("astrolabe-projects: the background copy writes a newer finished session once, and skips an older one", async () => {

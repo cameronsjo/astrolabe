@@ -5,6 +5,8 @@
 // state is any mod's to write, so each field is checked, and a start still goes through the
 // background copy's own checks (astrolabe-projects.start).
 
+import { age } from "./times.js";
+
 // Copies of astrolabe-projects/projects.js' own (mods can't import across folders;
 // scripts/fork/astrolabe-projects.test.ts holds them equal).
 export function expandHome(folder, homeDir) {
@@ -38,14 +40,7 @@ const clip = (v, n = 80) => {
   return chars.length > n ? `${chars.slice(0, n - 1).join("").trimEnd()}…` : s;
 };
 
-// "40s", "14m", "3h", "2d".
-export function span(ms) {
-  const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
-  return `${Math.floor(s / 86400)}d`;
-}
+export const span = age;
 
 // Why a blocked agent waits, in a word or two, from its reason (as the inbox reads it).
 const WHY = { permission: "Approval", approval: "Approval", network: "Network", question: "Question", input: "Input", error: "Error" };
