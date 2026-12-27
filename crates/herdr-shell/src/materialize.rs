@@ -1265,8 +1265,9 @@ fn materialize_text_view(
     }
     // HERDR: highlights and selection reports, in UTF-16 offsets of
     // the Markdown source, the way a script indexes its strings.
+    let mut walk = crate::fork_text_scroll::Walk::default(); // FORK(find): one walk for many
     for &(start, end, color) in &behavior.text_highlights {
-        if let Some(range) = utf16_range_to_bytes(&source_text, start..end) {
+        if let Some(range) = walk.bytes(&source_text, start..end, utf16_range_to_bytes) {
             view = view.highlight_source_range(range, color);
         }
     }
@@ -3193,6 +3194,7 @@ pub(in crate::materialize) fn resolve_ops(
                 "on_click" => behavior.on_click = Some(*id),
                 "on_link_click" => behavior.on_link_click = Some(*id),
                 "on_selection_change" => behavior.on_selection_change = Some(*id),
+                "on_find" => {} // FORK(find): read off the node by src/fork_text_scroll.rs
                 "on_scroll_change" => {} // FORK(textview-scroll): read off the node by src/fork_text_scroll.rs
                 "on_mouse_move" => behavior.on_mouse_move = Some(*id),
                 "on_window_mouse_move" => behavior.on_window_mouse_move = Some(*id),
@@ -3871,6 +3873,7 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         "code_color" | "word_color" | "mark_phrases" => {} // FORK(textview-colors): read off the node by src/fork_text_colors.rs
         "text_part" => {} // FORK(textview-style): read off the node by src/fork_text_style.rs
         "page_track" => {} // FORK(page-track): read off the node by src/fork_page_track.rs
+        "find_words" => {} // FORK(find): read off the node by src/fork_text_scroll.rs
         "scroll_to_offset" => {} // FORK(textview-scroll): read off the node by src/fork_text_scroll.rs
         "highlight_range" => match (args.first(), args.get(1), args.get(2)) {
             (Some(Bridged::Number(start)), Some(Bridged::Number(end)), Some(color))

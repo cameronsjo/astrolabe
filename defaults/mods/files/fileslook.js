@@ -4,11 +4,11 @@
 // and the reading; any other theme draws as upstream does.
 
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, Editor, TextView } from "gpui-base";
+import { v_flex, h_flex, Editor } from "gpui-base";
 import { exec, focused, props, readTextFile, run, settings, shared, spaces, theme } from "herdr";
 import { TEXT, RADIUS, brighten, dimMore, lift, reaches, sink } from "./tokens.js";
 import { look, spaceHue } from "./parts.js";
-import { noteTerminal } from "./filerows.js";
+import { noteTerminal, openMarkdown, openText } from "./filerows.js";
 import { folderNote, insideNote, openNote } from "./reading.js";
 import { READ, branchFiles, changedLines, foldersOf, safeConfig } from "./branch.js";
 
@@ -127,8 +127,8 @@ function openFile(view, t, alone, cx) {
         .child(div().when(alone, (el) => el.min_w(0)).when(!alone, (el) => el.flex_none().max_w(280)).truncate().text_color(t.foreground).child(view.file.slice(cut))))
       .when(view.markdown != null, (el) => el.child(link("files-open-markdown", "Open", () => openBeside(view, view.file))))
       .when(Boolean(view.branch?.committed.has(place.file)), (el) => el.child(link("files-see-change", "See the change", () => seeChange(view, view.file)))))
-    .child(view.markdown != null ? div().flex_1().min_h(0).p(12).child(TextView.markdown("files-markdown", view.markdown).scrollable(true).selectable(true).size_full())
-      : view.code ? div().flex_1().min_h(0).pl(4).pt(8).child(Editor.new(view.code).font_family(set.font_family).text_size(set.font_size).size_full())
+    .child(view.markdown != null ? openText(view, div().flex_1().min_h(0).p(12).child(openMarkdown(view, t)), t, cx)
+      : view.code ? openText(view, div().flex_1().min_h(0).pl(4).pt(8).child(Editor.new(view.code).font_family(set.font_family).text_size(set.font_size).size_full()), t, cx)
       : openNote(view, t, cx));
 }
 
