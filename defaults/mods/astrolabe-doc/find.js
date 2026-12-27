@@ -155,6 +155,7 @@ export class Find {
           await cx.sleep(0);
           if (this.read !== lines) return;
         }
+        if (this.read !== lines) return;
         this.small = small;
         this.search(cx);
       });

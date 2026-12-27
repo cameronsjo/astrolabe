@@ -156,5 +156,8 @@ test("find: in a pane's own lines it answers at once, marks parts of a line, and
   now = { of: "b", lines: Array(3000).fill("a cat" + " ".repeat(95)) }; w.find.area(w.el(), t, w.cx); w.type("a CAT"); // typed while the lines are readied
   expect(w.find.says()).toBe(""); await w.rest();
   expect(w.find.says()).toBe("1 / 1000+"); expect(w.find.pieces(2000, t)).toBe(null);
+  // Swapped again before the first ones were readied.
+  w.type("cat"); now = { of: "c", lines: ["cat"] }; w.find.area(w.el(), t, w.cx); now = { of: "d", lines: ["dog", "cat cat"] }; w.find.area(w.el(), t, w.cx);
+  await w.rest(); expect(w.find.says()).toBe("1 / 2");
   w.type("cow"); expect([w.find.says(), w.find.pieces(0, t)]).toEqual(["No matches", null]);
 });
