@@ -278,8 +278,12 @@ page](browser-dev.md#agents-drive-a-page-agent-access) in
   not removed by a host-only rule.
 - **Where the whole address shows and copies** (CAM-2531). The pane header
   paints the whole address, drawn by the window after the bar mod, and
-  `browser.copy_url` (`cmd-shift-c`, or the palette) copies it in Rust. What
-  that leaves:
+  `browser.copy_url` (`cmd-shift-c`, or the palette) copies it in Rust. When
+  the person opens the address box, the bar's mod (`sheet-pane`, by name) gets
+  it from `browserAddress()` to edit or copy, without any `user:password@`,
+  and drops it when the box closes; every other mod gets null. A folder of
+  your own named `sheet-pane` replaces the bar and gets it too: like the rest,
+  this guards against accidents. What that leaves:
   - (R1) Persisted state keeps the url: the tab document its path (query
     and fragment cut since CAM-2530) and, larger, the whole url in the CEF
     profile's History and session files, `cef.log` (written by CEF, not
@@ -331,8 +335,9 @@ page](browser-dev.md#agents-drive-a-page-agent-access) in
   - (R4) The screen: a screen share, any app with Screen Recording, your own
     screenshots, and, if you ever grant Herdr Screen Recording, a mod's
     `exec("screencapture")` or a terminal child of Herdr see the painted
-    address. `herdr-app shot` paints the host only, and writes no file
-    unless every address on screen repainted for it.
+    address. `herdr-app shot` paints the host only, writes no file unless
+    every address on screen repainted for it, and leaves a header blank
+    while its box is open.
   - (R5) An agent's synthesized key cannot run the copy: agent keys stay in
     the page. An agent with access already reads the url over CDP.
 
