@@ -1098,12 +1098,12 @@ test("Home's rows have a menu, and a key never answers, ends or clears", async (
   const view: any = { rowsAt: { scroll_to_item: () => {} }, ask: () => did.push("ask"), answeredNow: () => false,
     rowAction: (r: any) => ({ label: "Review", click: r.open ? () => did.push(`go ${r.key}`) : undefined }), reviewAct: () => ({ label: "Review", click: () => did.push("review") }), formAct: () => ({ label: "Fill in", click: () => did.push("form") }) };
   const tray = new Tray(view, cx, true);
-  const agent = (key: string, pane: string | null) => ({ key, kind: "agent", title: "May I?", at: 0, open: pane && { kind: "pane", pane } });
+  const agent = (key: string, pane: string | null) => ({ key, kind: "agent", reason: pane === "p1" ? "error" : "permission", title: "May I?", at: 0, open: pane && { kind: "pane", pane } });
   const review = (o: any) => ({ key: "r", label: "Plan", title: "The plan", state: "open", blocking: false, clearing: null, review: { kind: "plan", file: "/f" }, ...o });
   const inbox = (o: any) => ({ relay: { forms: [], approvals: [], unreadable: false }, waiting: [], blocking: [], yours: [], reviews: [], later: [], ...o });
   const menu = (o: any) => { const g = tray.items({}, inbox(o)); const i = [...g.hot, ...g.rest, ...g.changed][0]; return i.menu(i).filter((x: any) => x !== false); };
   const said = (items: any[]) => items.map((x) => (x === null ? "-" : `${x.label}${x.key ? ` ${x.key}` : ""}`));
-  expect(said(menu({ waiting: [agent("a", "p1")] }))).toEqual(["Go to agent open", "Copy question copy", "-", "Dismiss"]);
+  expect(said(menu({ waiting: [agent("a", "p1")] }))).toEqual(["Go to agent open", "Copy message copy", "-", "Dismiss"]);
   expect(said(menu({ waiting: [agent("a", "p2")] }))).toEqual(["Go to agent open", "Copy question copy"]); // a real question can't be put away
   expect(menu({ waiting: [agent("a", null)] })[0].off).toBe(true);
   menu({ waiting: [agent("a", "p1")] })[3].run(cx);

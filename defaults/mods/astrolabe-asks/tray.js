@@ -251,7 +251,7 @@ export class Tray {
     const link = (r) => r.open?.kind === "pr" && copy("Copy link", r.open.url, { long: true });
     const plain = (r, hot) => ({
       menu: (i) => [r.open?.kind === "ask" ? first((cx) => this.pick(i, cx), this.shown === r.key ? "Close" : "Answer") : goes(view.rowAction(r), r.open?.kind === "pane" ? "Go to agent" : undefined),
-        copy(r.kind === "agent" || r.open?.kind === "ask" ? "Copy question" : "Copy title", r.title), link(r),
+        copy(r.open?.kind === "ask" || (r.kind === "agent" && !["error", "attention"].includes(r.reason)) ? "Copy question" : r.kind === "agent" ? "Copy message" : "Copy title", r.title), link(r),
         ...(r.kind === "agent" && dismissable(r) ? [LINE, entry("Dismiss", () => run("agent.dismiss", { terminal: dismissable(r) }))] : [])],
       key: r.key, hot, title: r.title.replace(/\.$/, ""), sub: r.who ?? r.detail, wait: age(r.at),
       ...(r.open?.kind === "ask" ? { question: r } : { acts: () => [this.verb(t, `asks-open-${r.key}`, view.rowAction(r), hot && r.reason === "permission" ? "go" : "main")] }),
