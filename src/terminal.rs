@@ -885,7 +885,8 @@ impl TerminalView {
         }
     }
 
-    fn paste_paths(&self, paths: impl IntoIterator<Item = String>) {
+    // FORK(text-menu): pub(crate), for `terminal.put_path`.
+    pub(crate) fn paste_paths(&self, paths: impl IntoIterator<Item = String>) {
         // Inside WSL the shell is a Unix one, whatever the window runs on.
         let local_windows = cfg!(windows) && crate::wsl::active().is_none();
         match drag_paths::quote_paths(paths, &self.address, local_windows) {

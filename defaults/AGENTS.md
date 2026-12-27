@@ -840,6 +840,8 @@ The main ones:
   terminal, or a mod pane), `pane.close {pane?}`,
   `pane.zoom {pane?}`, `pane.stop` (stops what the focused pane is doing: a run with a
   Stop button, or a Chat's agent, which also denies what it asked for; never a terminal; refused on the control socket), <!-- FORK(astrolabe-actions) -->
+  `pane.menu {copy, items, token?, row?}` (the app's right-click menu for a row of a mod's
+  pane; use it through `rowkeys.js`; refused on the control socket), <!-- FORK(text-menu) -->
   `pane.focus {pane | terminal}`, `pane.go {direction}`,
   `pane.swap {pane?, direction | target}`, `pane.rename {pane?, name}` ("": unnamed
   again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?}` (moves
@@ -873,7 +875,9 @@ The main ones:
   `terminal.keep {terminal, place?}`, `terminal.park {terminal}`,
   `terminal.peek {terminal}` (peek over the tab, with keep-as-tab and close),
   `terminal.show {terminal?, pane?}`, `terminal.search {terminal?}` (screen and scrollback;
-  find bar state stays with that terminal), `terminal.select_all {terminal?}` (selects the whole
+  find bar state stays with that terminal), `terminal.put_path {path, terminal?}` (types a file's path
+  at the prompt, quoted, without Enter; refused on the control socket), <!-- FORK(text-menu) -->
+  `terminal.select_all {terminal?}` (selects the whole
   screen and scrollback for copying; only the alternate screen in vim and similar apps;
   Cmd+A on macOS, no default on Linux/Windows), `terminal.copy {terminal?}`, `terminal.paste {terminal?}` (copied
   files, such as Finder's or a clipboard manager's image, as if dropped; an image

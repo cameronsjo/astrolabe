@@ -4,11 +4,13 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run } from "herdr";
 // FORK(files-look): the pane under a theme with the look's colors.
-import { filesLook } from "./fileslook.js";
+import { filesLook, ways } from "./fileslook.js";
 // FORK(files-wait): what it says while it reads, and when it can't.
 import { folderNote, openNote, settled } from "./reading.js";
 // FORK(astrolabe-actions): Tab and ⌘. reach the pane
 import { commands } from "./actions.js";
+// FORK(text-menu): and the keys and the menu of its rows
+import { fileKeys } from "./filerows.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -94,7 +96,7 @@ async function directory(path, on) {
 
 export default class Files extends View {
   init(_props, cx) {
-    commands(cx); // FORK(astrolabe-actions)
+    commands(cx, fileKeys(this, cx, ways)); // FORK(astrolabe-actions), FORK(text-menu)
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);

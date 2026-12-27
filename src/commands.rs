@@ -46,7 +46,7 @@ pub const COMMANDS: &[Command] = &[
     // FORK(arrange): run by src/window/fork_arrange.rs.
     cmd("tab.arrange", &[opt("id"), req("how")], "Put every pane of a tab (the shown one if no id) in one row of equal widths, in their current order. `how` is \"side-by-side\". Refused for a tab with a stacked group; the zoom is cleared; focus and pane ids stay."),
     // FORK(astrolabe-session): run by src/window/fork_session.rs.
-    cmd("session.flip", &[opt("pane"), opt("session")], "Flip a pane (default: the focused one) in place between its terminal and its native Astrolabe session view (`astrolabe-session`)."),
+    cmd("session.flip", &[opt("pane"), opt("session")], "Flip to Chat or back. Its terminal and its native Astrolabe session view (`astrolabe-session`) take each other's place (default: the focused pane)."),
     cmd("session.start", &[req("harness"), req("folder"), opt("model"), opt("permission_mode"), opt("preset"), opt("space_id")], "Start a new local Astrolabe relay session (`claude-code`, `pi`, `codex` or `acp`) in `folder` and open it in a new Chat (`astrolabe-session`) tab. Palette-only: refused on the control socket and from other mods."), // FORK(astrolabe-session)
     cmd("pane.split", &[req("direction"), opt("pane"), opt("argv"), opt("mod"), opt("props")], "Split a pane (default: the caller's pane when run via `herdr-app do` from a Herdr terminal, else the focused one) \"right\" or \"down\" with a new terminal, or with a mod (`mod`, its `props`) beside it."),
     cmd("pane.close", &[opt("pane")], "Close a pane and end its terminal."),
@@ -127,6 +127,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("pane.swap", &[opt("direction"), opt("pane"), opt("target")], "Swap a pane (default: the focused one) with its neighbor in a direction, or with another pane of its tab (target). Give exactly one of direction or target."),
     // FORK(astrolabe-actions): run by src/window/fork_stop.rs.
     cmd("pane.stop", &[], "Stop what the focused pane is doing: a run with a Stop button, or a Chat's agent, which also denies what it asked for. Never touches a terminal. Refused on the control socket."),
+    // FORK(text-menu): run by src/window/fork_rows.rs.
+    cmd("pane.menu", &[req("copy"), req("items"), opt("token"), opt("row")], "Open the app's right-click menu for a row of a mod's pane. A mod calls it through `rowkeys.js`: `copy` is its copyId(), `items` a list of {label, key?, off?, ends?} with null for a line, and the choice comes back as the command `row-pick`. Refused on the control socket."),
     cmd("terminal.peek", &[req("terminal")], "Peek at a running terminal over the tab, with keep-as-tab and close controls."),
     cmd("terminal.show", &[opt("terminal"), opt("pane")], "Show a terminal in a pane for now, in place of its own (no terminal: back)."),
     cmd("terminal.select_all", &[opt("terminal")], "Select a terminal's whole screen and scrollback (default: the focused one), ready to copy. On the alternate screen, select only that screen."),
@@ -138,6 +140,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("terminal.scroll", &[opt("lines"), opt("pages"), opt("to"), opt("terminal")], "Scroll a terminal's view of its history (default: the focused one). Give exactly one of: lines (a whole number; negative goes up, toward history), pages (a number, fractions allowed; one page is the terminal's rows), to: \"top\" (oldest history) or \"bottom\" (the live screen). This scrolls Herdr's view, not the program."),
     cmd("terminal.send_key", &[req("keys"), opt("terminal")], "Send one key in keys.json syntax, such as ctrl-b, to a terminal (default: the focused one). It uses the program's current keyboard mode and goes through the same connection as typing. The terminal must have a view."),
     cmd("terminal.paste", &[opt("terminal")], "Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it). `terminal`: into that one instead."),
+    cmd("terminal.put_path", &[req("path"), opt("terminal")], "Type a file's path at a terminal's prompt (default: the focused one), quoted for its shell, without Enter. The path must be on the terminal's machine. Refused on the control socket."), // FORK(text-menu)
     cmd("terminal.paste_image", &[], "Ctrl+V: the clipboard's image as a file on the focused terminal's machine, when that's another one; on Windows, paste clipboard text; otherwise Ctrl+V goes to the terminal."),
     cmd("terminal.search", &[opt("terminal")], "Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal. `terminal`: search that one instead."),
     // FORK(held-close): run by src/window/fork_held.rs.

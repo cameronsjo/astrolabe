@@ -131,7 +131,7 @@ Put every pane of a tab (the shown one if no id) in one row of equal widths, in 
 
 ## `session.flip`
 
-Flip a pane (default: the focused one) in place between its terminal and its native Astrolabe session view (`astrolabe-session`).
+Flip to Chat or back. Its terminal and its native Astrolabe session view (`astrolabe-session`) take each other's place (default: the focused pane).
 
 | Argument | Required |
 |---|---|
@@ -636,6 +636,17 @@ Stop what the focused pane is doing: a run with a Stop button, or a Chat's agent
 
 No arguments.
 
+## `pane.menu`
+
+Open the app's right-click menu for a row of a mod's pane. A mod calls it through `rowkeys.js`: `copy` is its copyId(), `items` a list of {label, key?, off?, ends?} with null for a line, and the choice comes back as the command `row-pick`. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `copy` | yes |
+| `items` | yes |
+| `token` | no |
+| `row` | no |
+
 ## `terminal.peek`
 
 Peek at a running terminal over the tab, with keep-as-tab and close controls.
@@ -723,6 +734,15 @@ Paste into the focused terminal (copied files as if dropped; an image alone as t
 
 | Argument | Required |
 |---|---|
+| `terminal` | no |
+
+## `terminal.put_path`
+
+Type a file's path at a terminal's prompt (default: the focused one), quoted for its shell, without Enter. The path must be on the terminal's machine. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `path` | yes |
 | `terminal` | no |
 
 ## `terminal.paste_image`

@@ -40,12 +40,14 @@ pub struct Item {
     /// The key that does the same, as keys.json spells it; empty for none.
     pub keys: &'static str,
     pub enabled: bool,
+    /// It closes or ends something: drawn in red.
+    pub ends: bool,
     pub run: Run,
 }
 
 impl Item {
     pub fn new(label: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { label: label.into(), keys: "", enabled: true, run: Rc::new(run) }
+        Self { label: label.into(), keys: "", enabled: true, ends: false, run: Rc::new(run) }
     }
 
     /// An item that sends `action` to whatever had the keyboard.
@@ -61,6 +63,11 @@ impl Item {
 
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    pub fn ends(mut self, ends: bool) -> Self {
+        self.ends = ends;
         self
     }
 }
@@ -167,6 +174,17 @@ pub fn open(entries: Vec<Entry>, at: Point<Pixels>, window: &mut Window, cx: &mu
     window.refresh();
 }
 
+/// The same for a menu opened by a key: its first item is picked already.
+pub fn open_at_first(entries: Vec<Entry>, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let first = step(&entries, None, true);
+    open(entries, at, window, cx);
+    OPEN.with_borrow_mut(|open| {
+        if let Some(menu) = open {
+            menu.on = first;
+        }
+    });
+}
+
 pub fn open_in(here: WindowId) -> bool {
     OPEN.with_borrow(|open| open.as_ref().is_some_and(|m| m.window == here))
 }
@@ -199,7 +217,7 @@ fn choose(ix: usize, window: &mut Window, cx: &mut App) {
 /// The next item a press can use, round and round; `on` when there is none.
 fn step(entries: &[Entry], on: Option<usize>, down: bool) -> Option<usize> {
     let n = entries.len();
-    let from = on.unwrap_or(if down { n - 1 } else { 0 });
+    let from = on.unwrap_or(if down { n.saturating_sub(1) } else { 0 });
     (1..=n)
         .map(|by| if down { (from + by) % n } else { (from + n - by) % n })
         .find(|&i| matches!(&entries[i], Entry::Item(item) if item.enabled))
@@ -247,6 +265,14 @@ fn key(ev: &KeyDownEvent, window: &mut Window, cx: &mut App) {
     let platform = if cfg!(target_os = "macos") { gpui::Modifiers::command() } else { gpui::Modifiers::control() };
     if ev.keystroke.modifiers == platform && item_for(letter).is_some() {
         return edit(letter, window, cx);
+    }
+    // A row's longer copy.
+    if ev.keystroke.modifiers == (gpui::Modifiers { alt: true, ..platform }) && letter == "c" {
+        let keys = if cfg!(target_os = "macos") { "alt-cmd-c" } else { "ctrl-alt-c" };
+        if let Some(ix) = OPEN.with_borrow(|open| open.as_ref()?.entries.iter().position(|e| matches!(e, Entry::Item(item) if item.keys == keys))) {
+            choose(ix, window, cx);
+        }
+        return cx.stop_propagation();
     }
     match letter {
         "escape" => close(window, cx),
@@ -332,7 +358,7 @@ fn row(ix: usize, entry: Entry, on: bool) -> AnyElement {
         .items_center()
         .justify_between()
         .rounded(z(tokens::radius::CONTROL.into()))
-        .text_color(color(if enabled { "foreground" } else { "dim" }))
+        .text_color(color(if !enabled { "dim" } else if item.ends { "blocked" } else { "foreground" }))
         .when(!enabled, |el| el.opacity(tokens::state::DISABLED))
         .when(on, |el| el.bg(color("selected")))
         .when(enabled, |el| {

@@ -74,7 +74,7 @@ const LOOK = { needs: "#fc0", needs_fill: "#fc1", needs_ink: "#100", hue1: "#d79
 const THEMES: { now: any } = { now: null };
 async function pane(theme: any, answers: (args: string[]) => string = () => "", terminal: string | null = "p1") {
   const source = (await inlineForkImports(await readFile(new URL("main.js", dir), "utf8"), dir)).replace(/^import .*;.*$/gm, "").replace("export default class", "class");
-  const words: string[] = [], ids: string[] = [], clicks = new Map<string, any>(), ran: any[] = [], git: string[][] = [], dirs: string[] = [], marked: any[] = [];
+  const words: string[] = [], ids: string[] = [], clicks = new Map<string, any>(), ran: any[] = [], git: string[][] = [], dirs: string[] = [], marked: any[] = [], scrolled: number[] = [], copied: string[] = [];
   let drawing = false; // the host refuses to change an editor inside a draw
   const el = (): any => {
     let id = "";
@@ -89,9 +89,9 @@ async function pane(theme: any, answers: (args: string[]) => string = () => "", 
     return self;
   };
   const tasks: Promise<unknown>[] = [];
-  const cx: any = { notify() {}, sleep: async () => {}, spawn: (f: any) => { let done = false; tasks.push(f(cx).finally(() => { done = true; })); return { is_done: () => done, cancel() {} }; }, timer: { every() {} } };
+  const cx: any = { notify() {}, focus_handle: () => ({}), write_to_clipboard: (s: string) => copied.push(s), sleep: async () => {}, spawn: (f: any) => { let done = false; tasks.push(f(cx).finally(() => { done = true; })); return { is_done: () => done, cancel() {} }; }, timer: { every() {} } };
   const env: Record<string, unknown> = {
-    View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Editor: { new: el }, TextView: { markdown: el }, EditorState: { new: (o: any) => ({ value: () => o.value, release() {}, mark_lines: (l: any, c: string) => { if (drawing) throw new Error("mark_lines cannot run during render"); marked.push([l, c]); } }) },
+    View: class {}, div: el, svg: el, v_flex: el, h_flex: el, Editor: { new: el }, ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => scrolled.push(i) }) }, rowSpot: el, TextView: { markdown: el }, EditorState: { new: (o: any) => ({ value: () => o.value, release() {}, mark_lines: (l: any, c: string) => { if (drawing) throw new Error("mark_lines cannot run during render"); marked.push([l, c]); } }) },
     spaces: () => [{ id: "s1", active: true, folder: "/r" }], panes: () => [], focused: () => ({ tab: "t1", pane: terminal, terminal: "1", space: "s1" }), watchFolder: async () => { throw new Error("no watch here"); },
     exec: async (cmd: string, args: string[], opts: any) => {
       if (cmd === "sh") return { code: 0, stdout: args[3] === "/r" ? "d\0src\0f\0new.js\0" : "f\0a.js\0f\0b.js\0", stderr: "" };
@@ -110,7 +110,7 @@ async function pane(theme: any, answers: (args: string[]) => string = () => "", 
   view.init({}, cx);
   tasks.shift(); // the one that waits for keys, for as long as the pane is open
   await settle();
-  return { view, cx, draw, settle, words, ids, clicks, ran, git, dirs, marked };
+  return { view, cx, draw, settle, words, ids, clicks, ran, git, dirs, marked, scrolled, copied, env };
 }
 
 const HEAD = "b".repeat(40), BASE = "a".repeat(40);
@@ -270,4 +270,46 @@ test("files look: an open folder says that it is empty, or that it reads", async
   expect(p.words).not.toContain("Reading");
   p.view.reading.since.set("in:src", Date.now() - 400); p.draw();
   expect(p.words).toContain("Reading");
+});
+
+test("files rows: the keys move over the tree, open what they are on and copy its path", async () => {
+  const p = await pane({ ...THEME, ...LOOK }, answers);
+  const press = async (key: string) => { p.view.list.hear(`row-${key}:${Date.now()}`, p.cx); await p.settle(); p.draw(); await p.settle(); };
+  p.draw(); await p.settle(); p.draw();
+  await press("copy"); await press("open"); // nothing is picked yet
+  expect([p.copied, p.view.file]).toEqual([[], null]);
+  await press("down"); await press("open");
+  expect([p.view.list.at, p.view.folders.has("src")]).toEqual(["src", true]);
+  await press("down"); await press("copy"); await press("long");
+  expect(p.copied).toEqual(["src/a.js", "/r/src/a.js"]);
+  expect(p.scrolled).toEqual([0, 1]);
+  p.view.list.opened = 0;
+  await press("open");
+  expect(p.view.file).toBe("src/a.js");
+  expect(p.ran).toEqual([]);
+});
+
+test("files rows: the menu says what a file or a folder can do here, in the guide's order", async () => {
+  const p = await pane({ ...THEME, ...LOOK }, answers);
+  const run: any[] = [];
+  const names = async (path: string) => {
+    p.ran.length = 0;
+    p.view.list.at = path; p.view.list.show(false);
+    const [[command, args]] = p.ran as any;
+    expect([command, args.copy, args.row]).toEqual(["pane.menu", 1, false]);
+    run.push(args.token);
+    return args.items.map((x: any) => (x === null ? "-" : x.label));
+  };
+  p.draw(); await p.settle(); p.draw(); await p.settle();
+  p.clicks.get("file-src")({}, p.cx); await p.settle(); p.draw();
+  expect(await names("src")).toEqual(["Close folder", "-", "Copy path", "Copy full path", "-", "Show in Finder"]);
+  expect(await names("src/a.js")).toEqual(["Open", "See the change", "-", "Copy path", "Copy full path", "-", "Show in Finder"]);
+  // The choice comes back by the menu's own number; an older menu's is dropped.
+  p.ran.length = 0;
+  p.view.list.hear(`row-pick:${run.at(-1)}01`, p.cx);
+  expect(p.ran).toEqual([["pane.split", { direction: "down", mod: "astrolabe-diff", props: { bare: true, folder: "/r", on: null, file: "src/a.js" } }]]);
+  p.view.list.at = "src/a.js"; p.view.list.show(false); p.ran.length = 0;
+  p.view.list.hear(`row-pick:${run.at(-1)}01`, p.cx);
+  expect(p.ran).toEqual([]);
+  expect(p.view.list.hear("stop:1", p.cx)).toBe(false);
 });

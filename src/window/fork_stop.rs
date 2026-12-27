@@ -39,7 +39,7 @@ impl AppWindow {
                 return;
             }
             let Some(this) = this.upgrade() else { return };
-            if let Some(copy) = this.read(cx).tab_target(&event.context_stack, window, cx) {
+            if let Some(copy) = this.read(cx).keys_target(&event.context_stack, "actions.js", window, cx) {
                 send_key(copy, if key.modifiers.shift { "back" } else { "tab" });
                 cx.stop_propagation();
             }
@@ -47,16 +47,17 @@ impl AppWindow {
         .detach();
     }
 
-    /// The copy in a tab's pane that takes Tab. An input keeps its own, and so does a mod without `actions.js`.
-    fn tab_target(&self, stack: &[gpui::KeyContext], window: &Window, cx: &App) -> Option<u64> {
-        // The window, a mod's block and its root are the only contexts around a pane's own buttons.
-        let typing = stack.last().is_some_and(|c| !["Herdr", "Mod", "ShellRoot"].iter().any(|own| c.contains(own)));
+    /// The copy in a tab's pane that takes these keys. An input keeps its own, and so does a mod without
+    /// `reader`, the shared file that reads them.
+    pub(super) fn keys_target(&self, stack: &[gpui::KeyContext], reader: &str, window: &Window, cx: &App) -> Option<u64> {
+        // The window, a mod's block and its root are the only contexts around a pane's own buttons, and the ring's own.
+        let typing = stack.last().is_some_and(|c| !["Herdr", "Mod", "ShellRoot", "Ring"].iter().any(|own| c.contains(own)));
         if typing || crate::fork::astrolabe_modal::open_in(window.window_handle().window_id()) {
             return None;
         }
         let slot = self.stop_target(window, cx).filter(|slot| self.model.tab_of(slot).is_some())?;
         let copy = self.copies.get(&slot)?;
-        self.view_mod(&copy.inst.name)?.dir.join("actions.js").is_file().then_some(copy.id)
+        self.view_mod(&copy.inst.name)?.dir.join(reader).is_file().then_some(copy.id)
     }
 
     /// `stop_slot`, when it is drawn: a Chat behind Home is still the focused pane.
@@ -86,12 +87,12 @@ impl AppWindow {
 /// Whether a mod command reads as one of [`send_key`]'s, which a script must not send: the ring decides what Return presses.
 pub(super) fn is_key(command: &str) -> bool {
     command.split_once(':').is_some_and(|(key, when)| {
-        ["stop", "tab", "back"].contains(&key) && !when.is_empty() && when.bytes().all(|b| b.is_ascii_digit())
+        (["stop", "tab", "back"].contains(&key) || key.starts_with("row-")) && !when.is_empty() && when.bytes().all(|b| b.is_ascii_digit())
     })
 }
 
 /// With when it was pressed, so a mod that reads it late doesn't act on something newer.
-fn send_key(copy: u64, key: &str) {
+pub(super) fn send_key(copy: u64, key: &str) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
     mods::send_command_to(copy, &format!("{key}:{now}"));
 }

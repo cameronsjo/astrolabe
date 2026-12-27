@@ -18,6 +18,7 @@ mod fork_notify; // FORK(app-notify): system notifications posted from the CLI
 mod fork_pane_title; // FORK(mod-pane-title): manifest title fallback & per-copy setPaneTitle
 pub(crate) mod fork_session; // FORK(astrolabe-session): flipping a pane between terminal and native session view
 mod fork_home; // FORK(astrolabe-home): ⌘W closes Home, not the tab behind it
+mod fork_rows; // FORK(text-menu): the rows of a pane: their menu and keys
 mod fork_stop; // FORK(astrolabe-actions): ⌘. stops the focused pane's work
 mod fork_text_menu; // FORK(text-menu): the right-click menu over text you can read
 pub(crate) use fork_text_menu::text_pressed; // FORK(text-menu)
@@ -863,6 +864,7 @@ impl AppWindow {
         }
         w.fork_spawn_events(window, cx); // FORK(browser)
         w.fork_tab_keys(window, cx); // FORK(astrolabe-actions)
+        w.fork_row_keys(window, cx); // FORK(text-menu)
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while let Ok(req) = requests.recv().await {
                 let req = match req {
@@ -3959,6 +3961,8 @@ impl AppWindow {
                 self.model.remove_pane(&pane);
                 self.close_terminals(addr.into_iter().collect(), cx);
             }
+            "terminal.put_path" => self.fork_put_path(a, person, window, cx), // FORK(text-menu)
+            "pane.menu" => self.fork_pane_menu(a, person, window, cx), // FORK(text-menu)
             "pane.stop" => self.fork_stop(person, window, cx), // FORK(astrolabe-actions)
             "pane.zoom" => {
                 if let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) {

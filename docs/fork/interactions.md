@@ -123,11 +123,17 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
 - Say the verb and the thing ("Copy link", not "Link"). Show the key beside an item that has one.
 - An item that can't work right now is dim. One that never applies there is left out.
 - A menu never holds Approve or Deny. It can open the review.
+- A row in a list gets its menu and its keys from `rowkeys.js` (canonical in `astrolabe-guide`, a byte-for-byte
+  copy in each mod that uses it). A pane lists what a row can do once, and both follow: Return is the item
+  marked `open`, ⌘C the one marked `copy`, ⌥⌘C the longer `copy`. Put the reading in `commands(cx, handler)`.
 - The menu is a second way in, so nothing is only there. Web pages keep the Mac's own menu, and a terminal
   program that asked for right-clicks still gets them.
 
 ## The keyboard
 
+- In a pane with rows, ↑ and ↓ move an outline over them, Return opens one, ⌘C copies it and ⌃Return opens its
+  menu. They work once the pane is focused, with nothing to click first. A text box keeps every key while it is
+  typed in, and Return is the button's while Tab's ring is on one.
 - Tab and Shift-Tab move a ring over the focused pane's buttons, in the order they are drawn, round
   and round. Return or Space presses the one with the ring. The ring is the text color; gold only ever
   means "needs you".
