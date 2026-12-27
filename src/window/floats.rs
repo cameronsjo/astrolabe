@@ -134,8 +134,11 @@ impl AppWindow {
             (Content::Terminal { .. }, _, Some(t)) => {
                 div().w(settings::z(560.0)).h(settings::z(320.0)).rounded(settings::z(10.0)).overflow_hidden().child(super::shown_terminal(&t.view, cx)).into_any_element()
             }
-            (_, Some(Copy { root: Some(root), inst, .. }), _) => {
-                div().key_context(super::key_context("Mod", "mod", &inst.name)).child(root.clone()).into_any_element()
+            (_, Some(Copy { root: Some(root), inst, id, .. }), _) => {
+                div()
+                    .key_context(super::key_context("Mod", "mod", &inst.name))
+                    .child(super::fork_text_menu::note_press(*id)) // FORK(text-menu)
+                    .child(root.clone()).into_any_element()
             }
             (_, Some(Copy { error: Some(e), inst, .. }), _) => div()
                 .max_w(settings::z(360.0))

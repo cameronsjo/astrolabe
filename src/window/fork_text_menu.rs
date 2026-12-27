@@ -3,7 +3,7 @@
 //! (`gpui_base::context_press`), and a Chat message or a mod's pane has said what it
 //! adds. Text boxes open theirs in `fork::text_menu`.
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use gpui_base::{TextSelection, context_press::{PressedLink, TextPress}};
 
@@ -47,10 +47,36 @@ fn copy_text(text: String, cx: &mut App) {
     }
 }
 
+thread_local! {
+    /// The mod copy under the right press being dispatched.
+    static PRESSED: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// Drawn behind a mod's own root, wherever that is (a pane, a float, an overlay): notes
+/// a right press inside it. Listeners run in paint order here, so the copy drawn on
+/// top is the one that stays noted.
+pub(super) fn note_press(copy: u64) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let seen = bounds.intersect(&window.content_mask().bounds);
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                if phase.capture() && ev.button == MouseButton::Right && seen.contains(&ev.position) {
+                    PRESSED.set(Some(copy));
+                    // Forgotten after the menu, which this press queues later than this.
+                    window.defer(cx, |window, cx| window.defer(cx, |_, _| PRESSED.set(None)));
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
 impl AppWindow {
     fn fork_text_menu(&self, press: TextPress, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Entry> {
         let mut offers = text_menu::take_offers();
-        offers.extend(self.pane_offers(at));
+        offers.extend(self.pane_offers());
         let mut entries = Vec::new();
         if let Some(link) = press.link.clone() {
             entries.extend(self.link_entries(link, at, cx));
@@ -107,20 +133,12 @@ impl AppWindow {
         out
     }
 
-    /// What the mod under the pointer adds, from its `mod.json`:
+    /// What the mod pressed ([`note_press`]) adds, from its `mod.json`:
     /// `"text_menu": [{ "label": "Add a comment", "command": "comment" }]`. The
     /// command goes to that one pane, as `nextCommand()`.
-    fn pane_offers(&self, at: Point<Pixels>) -> Vec<Offer> {
-        let bounds = self.bounds.borrow();
-        let under = |slot: &String| bounds.get(slot).is_some_and(|b| b.contains(&at));
-        // Overlays are above floats, and floats come after the panes they cover.
-        let over = self.overlays.iter().rev().map(|o| &o.slot).find(|slot| under(slot)).cloned();
-        let Some(slot) = over.or_else(|| self.visible().1.into_iter().rev().map(|(slot, _)| slot).find(under)) else {
-            return Vec::new();
-        };
-        let Some((copy, found)) = self.copies.get(&slot).and_then(|copy| Some((copy, self.view_mod(&copy.inst.name)?))) else {
-            return Vec::new();
-        };
+    fn pane_offers(&self) -> Vec<Offer> {
+        let Some(copy) = PRESSED.take().and_then(|id| self.copies.values().find(|copy| copy.id == id)) else { return Vec::new() };
+        let Some(found) = self.view_mod(&copy.inst.name) else { return Vec::new() };
         let id = copy.id;
         text_items(&std::fs::read_to_string(found.dir.join("mod.json")).unwrap_or_default())
             .into_iter()
@@ -187,12 +205,13 @@ mod tests {
 import { TextView } from "gpui-base";
 import { nextCommand, setShared } from "herdr";
 export default class Probe extends View {
-  init(_, cx) { cx.spawn(async () => { for (;;) setShared("probe.heard", String(await nextCommand())); }); }
-  render() { return div().size_full().occlude().p(20).child(TextView.markdown("t", "[linked](https://example.org/a) words").selectable(true)); }
+  init(p, cx) { cx.spawn(async () => { for (;;) setShared("probe.heard", `${p?.at ?? "pane"}: ${await nextCommand()}`); }); }
+  render() { return div().w(320).h(100).occlude().p(20).child(TextView.markdown("t", "[linked](https://example.org/a) words").selectable(true)); }
 }
 "#;
         // `occlude`: an overlay hides presses from the window's root, and its text has a menu all the same.
-        let layout = serde_json::json!({ "id": "work", "type": "block", "content": { "mod": "probe" } });
+        let layout = serde_json::json!({ "id": "work", "type": "block", "content": { "mod": "probe" },
+            "floating": [{ "id": "over", "edge": "bottom", "align": "center", "content": { "mod": "probe", "props": { "at": "float" } } }] });
         let (view, cx) = crate::window::tests::open_window(cx, "probe", probe, layout);
         std::fs::write(crate::mods::app_dir().join("mods/probe/mod.json"), r#"{"text_menu":[{"label":"Add a comment","command":"comment"}]}"#).unwrap();
         let settle = |cx: &mut gpui::VisualTestContext| {
@@ -205,15 +224,16 @@ export default class Probe extends View {
                 });
             }
         };
-        let right_click = |cx: &mut gpui::VisualTestContext| {
+        let right_click_in = |slot: &str, cx: &mut gpui::VisualTestContext| {
             // From the pane's own corner: Windows draws a title row above it.
-            let pane = view.read_with(cx, |this, _| this.bounds.borrow()["work"].origin);
+            let pane = view.read_with(cx, |this, _| this.bounds.borrow()[slot].origin);
             let at = pane + gpui::point(gpui::px(30.), gpui::px(28.));
             cx.simulate_mouse_move(at, None, Default::default());
             cx.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
             cx.simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
             settle(cx);
         };
+        let right_click = |cx: &mut gpui::VisualTestContext| right_click_in("work", cx);
         let pick = |cx: &mut gpui::VisualTestContext, item: &'static str| {
             let at = cx.debug_bounds(item).unwrap_or_else(|| panic!("no {item}")).center();
             cx.simulate_mouse_move(at, None, Default::default());
@@ -230,7 +250,11 @@ export default class Probe extends View {
         assert_eq!(copied(cx), "linked");
         right_click(cx);
         pick(cx, "text-menu-Add a comment");
-        assert_eq!(crate::mods::shared("probe.heard"), Some(serde_json::json!("comment")));
+        assert_eq!(crate::mods::shared("probe.heard"), Some(serde_json::json!("pane: comment")));
+        // A float over that pane: its own copy gets the command, not the covered one.
+        right_click_in("float:over", cx);
+        pick(cx, "text-menu-Add a comment");
+        assert_eq!(crate::mods::shared("probe.heard"), Some(serde_json::json!("float: comment")));
         // The keyboard stays with the open menu when the window hands it back.
         right_click(cx);
         cx.simulate_keystrokes("down enter");

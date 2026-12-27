@@ -5739,8 +5739,9 @@ impl AppWindow {
         // keyboard is its own (an editor, a board), like a terminal's.
         let in_pane = self.model.tab_of(slot).is_some();
         match self.copies.get(slot) {
-            Some(Copy { root: Some(root), inst, .. }) => div()
+            Some(Copy { root: Some(root), inst, id, .. }) => div()
                 .size_full()
+                .child(fork_text_menu::note_press(*id)) // FORK(text-menu)
                 .key_context({
                     // The block lets `render` see which mod holds the keyboard.
                     let mut context = key_context("Mod", "mod", &inst.name);
