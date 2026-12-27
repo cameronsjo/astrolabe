@@ -966,12 +966,16 @@ test("pane: a box that would cut across another says so, and Make box takes the 
   expect(core.moveAll(b, ["two"], -4, 0)).toEqual({ error: "partial-overlap" });
   expect(B.refusal({ error: "partial-overlap" })).toContain("cut across");
   const p = await pane({ "/h/astrolabe/studio/boards/b.json": B.boardText(b) });
+  // The arrows go past a box's edge; a drop that would cut across it says so until the next edit.
   p.view.pick("two"); p.key("left");
-  expect([p.view.node("two").x, p.view.note().text]).toEqual([3, B.refusal({ error: "partial-overlap" })]);
+  expect([p.view.node("two").x, p.view.said]).toEqual([1, null]); // into the larger box, past its edge
+  p.key("right");
+  expect([p.view.node("two").x, p.view.said]).toEqual([3, null]); // and out again
+  p.view.place(core.moveAll(p.view.board, ["two"], -4, 0), p.cx, true);
+  expect(p.view.note().text).toContain("cut across");
   p.key("right");
   expect([p.view.node("two").x, p.view.said]).toEqual([4, null]);
-  expect(B.refusal({ error: "occupied-cell" })).toBeNull();
-  expect(B.boxed(b, "a").board.nodes[1]).toMatchObject({ w: 2, h: 1 });
+  expect(B.refusal({ error: "occupied-cell" }, true)).toContain("exactly that place");
   // Two boxes on the same cells already don't stop what holds them.
   const twins = { ...b, nodes: [node("out", 0, 0, { w: 4, h: 4 }), node("one", 1, 1, { w: 2, h: 2 }), node("same", 1, 1, { w: 2, h: 2 })] };
   expect(B.moveAll(twins, ["out"], 4, 0).nodes.map((n: any) => n.x)).toEqual([1, 2, 2]);

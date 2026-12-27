@@ -409,15 +409,16 @@ export default class Studio extends View {
   // ---- edits ----
 
   // An edit that may be refused: { board } or { error }. What can't be seen on the board is said.
-  place(made, cx) {
-    const why = refusal(made);
-    if (why || this.said?.refused) { this.said = why && { text: why, error: false, refused: true }; cx.notify(); }
+  place(made, cx, box = false) {
+    const why = refusal(made, box);
+    if (why) { this.said = { text: why, error: false, refused: true }; cx.notify(); }
     if (made.board) this.edit(made.board, cx);
   }
 
   edit(board, cx) {
     // The view stays put under an edit, even one that was following the whole board.
     this.view = this.now();
+    if (this.said?.refused) this.said = null;
     const done = this.open.edit(board);
     cx.notify();
     return done;
@@ -442,6 +443,7 @@ export default class Studio extends View {
   undo(cx, redo = false) {
     this.commitName();
     this.view = this.now();
+    if (this.said?.refused) this.said = null;
     if (this.menu !== "boards") this.menu = null; // what a new part would follow may go
     if (redo ? this.open?.redo() : this.open?.undo()) cx.notify();
   }
@@ -646,14 +648,14 @@ export default class Studio extends View {
     if (!g.moved) { if (g.type !== "frame") this.pick(g.id); cx.notify(); return; }
     const pulled = this.pulled(g), { bx, by } = pulled;
     if (g.type === "part" || g.type === "box") {
-      this.place(core.moveAll(this.board, g.roots, ...this.step(g, pulled)), cx);
+      this.place(core.moveAll(this.board, g.roots, ...this.step(g, pulled)), cx, g.roots.some((id) => isBox(this.node(id))));
       if (g.roots.length === 1) this.pick(g.id);
     } else if (g.type === "frame") {
       const ids = this.picks();
       this.pickAll([...new Set([...ids, ...inside(this.board, [g.at.bx, g.at.by], [bx, by])])]);
     } else if (g.type === "grip") {
       const n = this.node(g.id);
-      if (n) this.place(sized(this.board, ...this.grown(g, n, pulled)), cx);
+      if (n) this.place(sized(this.board, ...this.grown(g, n, pulled)), cx, true);
     } else if (["bend", "end"].includes(g.type)) {
       this.edit(this.tried(g, pulled), cx);
     } else if (g.type === "port") {
@@ -693,6 +695,16 @@ export default class Studio extends View {
     cx.notify();
   }
 
+  // The picked nodes one cell along, or a quarter. A box that would cut across another there goes on until it
+  // doesn't, so the arrows take it in and out of a larger one.
+  walk([x, y], fine, cx) {
+    const ids = this.picks(), box = ids.some((id) => isBox(this.node(id))), by = fine && !box ? 1 : FINE;
+    let made = core.moveAll(this.board, ids, x * by, y * by);
+    const first = made;
+    for (let n = 2; made.error === "partial-overlap" && n <= LIMITS.span; n++) made = core.moveAll(this.board, ids, x * by * n, y * by * n);
+    this.place(made.board ? made : first, cx, box);
+  }
+
   key(e, cx) {
     if (!this.board) return;
     const fine = e.keystroke.startsWith("shift-") && !this.live, step = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[fine ? e.keystroke.slice(6) : e.keystroke], picked = this.node(this.sel), { width, height } = this.stage();
@@ -703,7 +715,7 @@ export default class Studio extends View {
     else if (e.keystroke === "escape") { if (this.gesture) this.gesture = null; else if (this.menu) this.menu = null; else this.pick(null); }
     else if (e.keystroke === "backspace" || e.keystroke === "delete") this.removePicked(cx);
     else if (e.keystroke === "enter" && this.name && this.name.kind !== "board") this.name.input.focus();
-    else if (step && picked && !this.live) { const ids = this.picks(), by = fine && !ids.some((id) => isBox(this.node(id))) ? 1 : FINE; this.place(core.moveAll(this.board, ids, step[0] * by, step[1] * by), cx); show(picked.id); }
+    else if (step && picked && !this.live) { this.walk(step, fine, cx); show(picked.id); }
     else if (/^(cmd|ctrl)-[acdvx]$/.test(e.keystroke)) {
       const does = e.keystroke.at(-1);
       if (does === "a") this.pickAll(this.board.nodes.filter((n) => placeOf(n)).map((n) => n.id));
@@ -769,14 +781,14 @@ export default class Studio extends View {
     if (this.live) return this.liveCard(t, roomy, crew);
     const node = this.node(this.sel), link = node ? null : this.link(this.sel), ids = this.picks();
     const draw = (change, cx) => { this.commitName(); this.edit(setLink(this.board, link.id, change), cx); };
-    const act = { remove: (cx) => this.removePicked(cx), copy: (cx) => this.duplicate(cx), arrange: (how, cx) => this.place(core.arrange(this.board, ids, how), cx),
+    const act = { remove: (cx) => this.removePicked(cx), copy: (cx) => this.duplicate(cx), arrange: (how, cx) => this.place(core.arrange(this.board, ids, how), cx, ids.some((id) => isBox(this.node(id)))),
       state: (state, cx) => { this.commitName(); this.edit(ids.reduce((board, id) => setNode(board, id, { state }), this.board), cx); }, verb: (verb, cx) => draw({ verb }, cx),
       // The usual way isn't written down; a line that is already the wire's own goes back to it.
       line: (line, cx) => draw({ line: line === link.line || line === lineOf({ verb: link.verb }) ? undefined : line }, cx), ends: (ends, cx) => draw({ ends: ends === "end" ? undefined : ends }, cx),
       route: (route, cx) => draw({ route: route === "curved" ? undefined : route }, cx), unbend: (cx) => draw({ bend: undefined }, cx),
       flip: (cx) => { if (!this.board.links.some((l) => l.from === link.to && l.to === link.from)) draw({ from: link.to, to: link.from }, cx); },
       next: (cx) => this.offer("flow", { from: node.id }, cx), change: (cx) => this.offer(partOf(node.kind, this.extra).family, { change: node.id }, cx),
-      box: (cx) => { this.commitName(); this.place(isBox(node) ? sized(this.board, node.id, 1, 1) : boxed(this.board, node.id), cx); } };
+      box: (cx) => { this.commitName(); this.place(isBox(node) ? sized(this.board, node.id, 1, 1) : boxed(this.board, node.id), cx, true); } };
     if (ids.length > 1) return manyCard(t, { board: this.board, nodes: ids.map((id) => this.node(id)), roomy, act });
     if (node && this.name?.id === node.id) return partCard(t, { board: this.board, node, isBox: isBox(node), roomy, extra: this.extra, input: this.field(t, this.name.input, "studio-name"), act });
     if (link && this.name?.id === link.id) return wireCard(t, { link, roomy, input: this.field(t, this.name.input, "studio-words"), act });

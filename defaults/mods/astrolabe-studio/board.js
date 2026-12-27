@@ -13,7 +13,7 @@
 // edit returns a new one, so undo is the old one.
 
 import * as core from "./core-board.js";
-import { FINE, LIMITS, STATES, byCodePoint, canonical, cells, freeCell, isId, isObject, partAt } from "./core-board.js";
+import { LIMITS, STATES, byCodePoint, canonical, cells, freeCell, isId, isObject, partAt } from "./core-board.js";
 
 export const FAMILIES = [["construct", "Cadence"], ["work", "Work"], ["needs", "Your call"], ["estate", "Estate"], ["flow", "Flow"]];
 
@@ -131,8 +131,9 @@ export const remove = (board, id) => (board.nodes.some((n) => n.id === id)
   ? { ...board, nodes: board.nodes.filter((n) => n.id !== id), links: board.links.filter((l) => l.from !== id && l.to !== id) }
   : { ...board, links: board.links.filter((l) => l.id !== id) });
 
-// Why an edit was refused, when that can't be seen on the board.
-export const refusal = (made) => (made.error === "partial-overlap" ? "A box can't cut across another box, so nothing changed." : null);
+// Why an edit was refused, when that can't be seen on the board. `box`: a box was moved or resized.
+export const refusal = (made, box = false) => (made.error === "partial-overlap" ? "A box can't cut across another box, so nothing changed."
+  : made.error === "occupied-cell" && box ? "Something else has exactly that place already, so nothing changed." : null);
 
 // A node of another kind, its wires and place kept. A name nobody typed is its kind's, so it goes along.
 export function setKind(board, id, part, extra = []) {
