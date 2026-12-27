@@ -3800,8 +3800,7 @@ impl Render for TerminalView {
             // FORK(drag-files)
             .child({
                 let address = self.address.clone();
-                let words = |n| if n == 1 { "Type its path here".to_owned() } else { format!("Type {n} paths here") };
-                crate::fork::drop_hint::drop_hint("drop-hint", move |paths| drag_paths::same_machine(paths, &address).is_ok(), words, window, cx)
+                crate::fork::drop_hint::drop_hint("drop-hint", move |paths| drag_paths::drop_says(paths, &address), window, cx)
             })
             .when(show_fit, |d| {
                 use crate::settings::color;

@@ -1576,9 +1576,9 @@ Added 2026-12-27. A letter typed on the Files, Diff or Queue pane filters its li
 Added 2026-12-27. The rules are in `docs/fork/interactions.md` (Drag).
 
 - The rows of Files and Diff's files use the mod API's `drag_paths`. Terminals already took such a drop; now they and Chat say what it will do while the files are held (`src/fork/drop_hint.rs`).
-- Chat types an `@` mention for each at the cursor (`src/fork/astrolabe_session/view/drop.rs`), from the agent's folder where the file is in it, in quotes when the name has a space. It takes local files only, and no name with a control or hidden character.
+- Chat types an `@` mention for each at the cursor (`src/fork/astrolabe_session/view/drop.rs`), from the agent's folder where the file is in it, in quotes when the name has a space. It takes local files only, and no name with a quote mark or a control or hidden character.
 - The badge at the pointer reads "3 files" for several, where it named the first and counted the rest.
-- Seams: `src/terminal.rs` (the hint), `crates/herdr-shell/src/drag_paths.rs` (the badge's words), `defaults/mods/files/main.js` (the tree under upstream's themes).
+- Seams: `src/terminal.rs` (the hint), `src/terminal/drag_paths.rs` (its words), `crates/herdr-shell/src/drag_paths.rs` (the badge's words), `defaults/mods/files/main.js` (the tree under upstream's themes).
 
 ## Closing says less, Undo stays longer (`FORK(blank-shell)`, `FORK(undo-line)`)
 

@@ -171,8 +171,9 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
 - A row that is a file or a folder on disk can be dragged: `drag_paths([full path], { on })` on it. Files and Diff do.
 - Every pane that takes files says so while they are held, in words that name what will happen ("Mention it in your
   message"), and the one under the pointer stands out. A native pane draws that with `src/fork/drop_hint.rs`.
-- A drop only types: an `@` mention at the cursor in Chat, a quoted path in a terminal. Nothing is sent, and Return is never pressed.
-- A pane that can't take them says nothing and takes nothing: another machine's files, or a name with a character that hides.
+- A drop types an `@` mention at the cursor in Chat, a quoted path in a terminal. No message is sent, and Return is never pressed.
+  A terminal on another machine gets a copy of the file first, and its hint says so.
+- A pane that can't take them says nothing: Chat with another machine's files, or a name with a quote mark or a character that hides.
 
 ## The keyboard
 

@@ -6,29 +6,29 @@ use herdr_shell::DraggedPaths;
 
 use super::tokens;
 
-/// How many files are over the window, and whether they are over this pane.
-type Over = Option<(usize, bool)>;
+/// What letting go here would do, in words, and whether the pointer is here.
+type Over = Option<(SharedString, bool)>;
 
-/// Lies over a pane that is `.relative()` and takes `DraggedPaths` itself: this only draws, and lets every press through.
+/// Lies over a pane that is `.relative()` and takes `DraggedPaths` itself: this only draws, and lets every press
+/// through. `says` is asked while nothing is said yet; None for files the pane won't take.
 pub fn drop_hint(
     id: impl Into<ElementId>,
-    takes: impl Fn(&DraggedPaths) -> bool + 'static,
-    words: fn(usize) -> String,
+    says: impl Fn(&DraggedPaths) -> Option<String> + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let over = window.use_keyed_state(id, cx, |_, _| Over::None);
-    // Without the drag the last one's place means nothing; the next one's first move says it anew.
+    // Without the drag the last one's words mean nothing; the next one's first move says them anew.
     if !cx.has_active_drag() {
         over.update(cx, |over, _| *over = None);
     }
-    let shown = *over.read(cx);
+    let shown = over.read(cx).clone();
     div()
         .absolute()
         .inset_0()
         .on_drag_move::<DraggedPaths>(move |ev, _, cx| {
-            let paths = ev.drag(cx);
-            let now = takes(paths).then(|| (paths.paths.len(), ev.bounds.contains(&ev.event.position)));
+            let words = over.read(cx).as_ref().map(|(words, _)| words.clone()).or_else(|| says(ev.drag(cx)).map(SharedString::from));
+            let now = words.map(|words| (words, ev.bounds.contains(&ev.event.position)));
             over.update(cx, |over, cx| {
                 if *over != now {
                     *over = now;
@@ -36,7 +36,7 @@ pub fn drop_hint(
                 }
             });
         })
-        .children(shown.map(|(n, here)| {
+        .children(shown.map(|(words, here)| {
             let color = |name| crate::settings::color(name);
             div()
                 .absolute()
@@ -52,6 +52,7 @@ pub fn drop_hint(
                 .text_color(color(if here { "foreground" } else { "dim" }))
                 .border_color(color(if here { "foreground" } else { "border" }))
                 .when(!here, |el| el.border_dashed())
-                .child(SharedString::from(words(n)))
+                .debug_selector(move || if here { "drop-here" } else { "drop-there" }.into())
+                .child(words)
         }))
 }

@@ -5,8 +5,11 @@ use super::*;
 use herdr_shell::DraggedPaths;
 
 pub(super) fn hint(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let words = |n| if n == 1 { "Mention it in your message".to_owned() } else { format!("Mention {n} files in your message") };
-    crate::fork::drop_hint::drop_hint("drop-hint", |paths| dropped_mentions(paths, None).is_some(), words, window, cx)
+    let says = |paths: &DraggedPaths| {
+        let n = paths.paths.len();
+        dropped_mentions(paths, None).map(|_| if n == 1 { "Mention it in your message".to_owned() } else { format!("Mention {n} files in your message") })
+    };
+    crate::fork::drop_hint::drop_hint("drop-hint", says, window, cx)
 }
 
 impl SessionView {
@@ -61,8 +64,12 @@ mod tests {
                 cx.simulate_mouse_move(point(px(40.), px(y)), gpui::MouseButton::Left, Default::default());
                 draw(cx);
             }
+            // Chat says so while they are held, and stands out only under the pointer.
+            let (here, there) = (cx.debug_bounds("drop-here").is_some(), cx.debug_bounds("drop-there").is_some());
+            assert_eq!((here, there), (to > 30., to <= 30.));
             cx.simulate_mouse_up(point(px(40.), px(to + 1.)), gpui::MouseButton::Left, Default::default());
             draw(cx);
+            assert!(cx.debug_bounds("drop-here").is_none() && cx.debug_bounds("drop-there").is_none());
         };
         let draft = |cx: &mut VisualTestContext| chat.read_with(cx, |chat, cx| (chat.store.composer_draft.clone(), chat.composer.read(cx).value().to_string()));
         chat.update_in(cx, |chat, window, cx| chat.composer.update(cx, |input, cx| input.insert("Look at", window, cx)));

@@ -95,7 +95,7 @@ pub fn replace_active_mention(text: &str, path: &str) -> String {
 }
 
 /// Files dropped on Chat, as the mentions typed for them: from `cwd` where they are in it, else whole.
-/// None when one is on another machine than the agent, or has a character that hides or breaks a line:
+/// None when one is on another machine than the agent, or has a character that hides, breaks a line or ends the quotes:
 /// it would read as another file's name, or as words of the person's own.
 pub fn dropped_mentions(dropped: &herdr_shell::DraggedPaths, cwd: Option<&str>) -> Option<String> {
     if dropped.on.is_some() || dropped.paths.is_empty() {
@@ -103,11 +103,14 @@ pub fn dropped_mentions(dropped: &herdr_shell::DraggedPaths, cwd: Option<&str>) 
     }
     let mut out = String::new();
     for path in &dropped.paths {
-        if path.chars().any(|c| c.is_control() || crate::fork::astrolabe_card::hidden(c)) {
+        if path.chars().any(|c| c == '"' || c.is_control() || crate::fork::astrolabe_card::hidden(c)) {
             return None;
         }
         let inside = cwd.map(|cwd| cwd.trim_end_matches(['/', '\\'])).filter(|cwd| !cwd.is_empty()).and_then(|cwd| path.strip_prefix(cwd)?.strip_prefix(['/', '\\']));
         let path = inside.filter(|rest| !rest.is_empty()).unwrap_or(path);
+        // "@~/a" is the home folder, and "@agent-a" an agent.
+        let odd = !path.starts_with('/') && (path.starts_with("agent-") || path.starts_with(|c: char| !c.is_alphanumeric() && !"._".contains(c)));
+        let path = if odd { format!("./{path}") } else { path.to_owned() };
         // A name with a space ends at it unless it is in quotes.
         out += &if path.contains(char::is_whitespace) { format!("@\"{path}\" ") } else { format!("@{path} ") };
     }
@@ -534,9 +537,10 @@ mod tests {
         };
         assert_eq!(says(&["/r/app/src/a.rs", "/r/app/my notes.md"], None).unwrap(), "@src/a.rs @\"my notes.md\" ");
         assert_eq!(says(&["/r/apples/a.rs", "/r/app"], None).unwrap(), "@/r/apples/a.rs @/r/app ");
-        for refused in ["/r/app/a\nb", "/r/app/a\u{202e}b", "/r/app/a\u{200b}b"] {
+        for refused in ["/r/app/a\nb", "/r/app/a\u{202e}b", "/r/app/a\u{200b}b", "/r/app/a\" then \"b"] {
             assert_eq!(says(&["/r/app/a.rs", refused], None), None, "{refused:?}");
         }
+        assert_eq!(says(&["/r/app/~/.x", "/r/app/agent-a", "/r/app/.env.example", "/r/app/_a"], None).unwrap(), "@./~/.x @./agent-a @.env.example @_a ");
         assert_eq!(says(&["/r/app/a.rs"], Some("server")), None);
         assert_eq!(says(&[], None), None);
     }
