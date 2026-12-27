@@ -25,15 +25,16 @@ const plain = (s, max = 80) => {
 const SECRET = /password|passwd|token|secret|(?:api|access|private)[-_]?key|authorization|cookie|credential/i;
 const HIDDEN = "•••";
 function hideSecrets(words) {
-  return words.map((w, i) => {
+  return words.map((raw, i) => {
+    const w = raw.replace(/(:\/\/)[^\s/@]+@/g, `$1${HIDDEN}@`);
     const before = words[i - 1] ?? "";
     // `--token abc`, `-u me:pass`: the word after the flag.
-    if (before.startsWith("-") && !/[=:]/.test(before) && (SECRET.test(before) || (before === "-u" && w.includes(":")))) return HIDDEN;
+    if (/^-[^=:\s]*$|:_authToken$/.test(before) && (SECRET.test(before) || (/^(-u|--user)$/.test(before) && w.includes(":")))) return HIDDEN;
     const name = SECRET.exec(w);
-    const cut = name ? w.slice(name.index).search(/[=:]/) : -1;
-    // `API_KEY=abc`, `Authorization: Bearer abc`: the rest of the word.
+    const cut = name ? w.slice(name.index).search(/[=:\s]/) : -1;
+    // `API_KEY=abc`, `Authorization: Bearer abc`, a quoted "deploy --token abc": the rest of the word.
     if (cut >= 0) return `${w.slice(0, name.index + cut + 1)}${HIDDEN}`;
-    return w.replace(/(:\/\/)[^\s/@]+@/, `$1${HIDDEN}@`);
+    return w;
   });
 }
 
