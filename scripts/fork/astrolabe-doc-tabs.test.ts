@@ -52,6 +52,7 @@ async function pane(tabs: string[], active: number, layout: string, working: any
     ...(await import(new URL("look.js", mods).href)), ...(await import(new URL("phrases.js", mods).href)), ...(await import(new URL("fold.js", mods).href)), ...(await import(new URL("picks.js", mods).href)), shared: () => null, setShared() {},
     mermaidSvg: async (source: string) => { drew.push(source); return "<svg/>"; },
     Picker: class { start() {} focus() {} },
+    Find: class { hear() { return false; } area(shown: any) { return shown; } mark(view: any) { return view; } },
     OtherTabs: (await loadMarks({ div: () => el("div") })).OtherTabs,
   };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));

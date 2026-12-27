@@ -17,12 +17,13 @@ mod fork_mods; // FORK(background-mods): fork mods with no block of their own
 mod fork_notify; // FORK(app-notify): system notifications posted from the CLI
 mod fork_pane_title; // FORK(mod-pane-title): manifest title fallback & per-copy setPaneTitle
 pub(crate) mod fork_session; // FORK(astrolabe-session): flipping a pane between terminal and native session view
+mod fork_find; // FORK(find): ⌘F in a pane that shows text
 mod fork_home; // FORK(astrolabe-home): ⌘W closes Home, not the tab behind it
 mod fork_rows; // FORK(text-menu): the rows of a pane: their menu and keys
 mod fork_stop; // FORK(astrolabe-actions): ⌘. stops the focused pane's work
 mod fork_text_menu; // FORK(text-menu): the right-click menu over text you can read
 pub(crate) use fork_rows::go_to_terminal; // FORK(text-menu)
-pub(crate) use fork_text_menu::text_pressed; // FORK(text-menu)
+pub(crate) use fork_text_menu::{pressed_find, text_pressed}; // FORK(text-menu)
 mod fork_spaces; // FORK(spaces): moving a tab to another space, merging spaces
 mod fork_toasts; // FORK(toasts): where the toast stack hangs
 mod fork_update_line; // FORK(update-line): "Updated to" in the layout's sidebar
@@ -866,6 +867,7 @@ impl AppWindow {
         w.fork_spawn_events(window, cx); // FORK(browser)
         w.fork_tab_keys(window, cx); // FORK(astrolabe-actions)
         w.fork_row_keys(window, cx); // FORK(text-menu)
+        w.fork_find_key(window, cx); // FORK(find)
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while let Ok(req) = requests.recv().await {
                 let req = match req {
@@ -4123,6 +4125,7 @@ impl AppWindow {
                 // FORK(text-menu): the terminal named, else the focused one.
                 match self.fork_terminal_for(name, a, person, window, cx) {
                     Ok(Some(view)) => view.update(cx, |view, cx| view.open_search(window, cx)),
+                    Ok(None) if person && self.fork_find(window, cx) => {} // FORK(find): the focused pane's own
                     Ok(None) => self.fail("no focused terminal to search"),
                     Err(error) => self.fail(error),
                 }

@@ -1,7 +1,7 @@
 // A lazy file browser for the focused pane's folder, with bounded read-only previews.
 import { View, div, svg } from "gpui-kit";
-// FORK(markdown): TextView (the next line) and run (the line after); above, not on the line, so upstream tests that strip import lines still match.
-import { v_flex, h_flex, Editor, EditorState, TextView } from "gpui-base";
+// FORK(markdown): run (the second line down); above, not on the line, so upstream tests that strip import lines still match.
+import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
 import { copyId, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run } from "herdr";
 // FORK(files-look): the pane under a theme with the look's colors.
 import { filesLook, ways } from "./fileslook.js";
@@ -10,7 +10,7 @@ import { folderNote, openNote, settled } from "./reading.js";
 // FORK(astrolabe-actions): Tab and ⌘. reach the pane
 import { commands } from "./actions.js";
 // FORK(text-menu): and the keys and the menu of its rows
-import { fileKeys } from "./filerows.js";
+import { fileKeys, openMarkdown, openText } from "./filerows.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -306,9 +306,9 @@ export default class Files extends View {
         .when(this.markdown != null, el => el.child(div().id("files-open-markdown").px(6).rounded(5).cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover)).on_click(() => { const md = { file: `${this.root}/${this.file}`, on: this.on }; focused()?.pane === null ? run("tab.new", { mod: "markdown", props: md }) : run("pane.split", { direction: "right", mod: "markdown", props: md }); }).child("Open"))))
       .when(!this.file, el => el.child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children([folderNote(this, t, cx)].filter(Boolean)).children(this.rows("", 0, [], t)) // FORK(files-wait)
         .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
-      .when(Boolean(this.file), el => el.child(this.markdown != null ? div().flex_1().min_h(0).p(12).child(TextView.markdown("files-markdown", this.markdown).scrollable(true).selectable(true).size_full()) /* FORK(markdown) */
+      .when(Boolean(this.file), el => el.child(this.markdown != null ? openText(this, div().flex_1().min_h(0).p(12).child(openMarkdown(this, t)), t, cx) /* FORK(markdown), FORK(find) */
         : this.code
-        ? Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)
+        ? openText(this, v_flex().flex_1().min_h(0).child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)), t, cx) // FORK(find)
         : openNote(this, t, cx))); // FORK(files-wait)
   }
 }

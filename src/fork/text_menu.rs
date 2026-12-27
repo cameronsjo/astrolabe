@@ -160,13 +160,16 @@ pub fn offered(offers: Vec<Offer>, words: Option<String>) -> Vec<Entry> {
 pub fn init(cx: &mut App) {
     gpui_base::context_press::set_text_menu(Rc::new(crate::window::text_pressed), cx);
     gpui_base::context_press::set_input_menu(
-        Rc::new(|own, can, at, window, cx| open(input_entries(own, can), at, window, cx)),
+        Rc::new(|own, can, at, window, cx| {
+            let find = (!can.is_editable()).then(|| crate::window::pressed_find(window, cx)).flatten();
+            open(input_entries(own, can, find), at, window, cx);
+        }),
         cx,
     );
 }
 
-/// A text box's menu: spelling first when the press was on a misspelled word.
-fn input_entries(own: NativeMenu, can: InputContextMenuCapabilities) -> Vec<Entry> {
+/// A text box's menu: spelling first when the press was on a misspelled word. `find`: its pane's Find.
+fn input_entries(own: NativeMenu, can: InputContextMenuCapabilities, find: Option<Entry>) -> Vec<Entry> {
     // The field's own list ends in Cut, Copy and Paste after a line; ours replace those.
     let mut entries: Vec<Entry> = own
         .items
@@ -184,8 +187,9 @@ fn input_entries(own: NativeMenu, can: InputContextMenuCapabilities) -> Vec<Entr
         Item::action("Cut", Box::new(Cut)).keys("cmd-x", "ctrl-x").enabled(can.is_editable() && can.is_copyable()).into(),
         Item::action("Copy", Box::new(Copy)).keys("cmd-c", "ctrl-c").enabled(can.is_copyable()).into(),
         Item::action("Paste", Box::new(Paste)).keys("cmd-v", "ctrl-v").enabled(can.is_editable()).into(),
-        Item::action("Select all", Box::new(SelectAll)).keys("cmd-a", "ctrl-a").into(),
     ]);
+    entries.extend(find);
+    entries.push(Item::action("Select all", Box::new(SelectAll)).keys("cmd-a", "ctrl-a").into());
     entries
 }
 
@@ -418,12 +422,12 @@ mod tests {
     #[test]
     fn a_text_box_offers_what_it_can_do() {
         let can = InputContextMenuCapabilities::new().selection(true);
-        assert_eq!(labels(&input_entries(NativeMenu::new(), can)), ["Undo", "-", "Cut", "Copy", "Paste", "Select all"]);
+        assert_eq!(labels(&input_entries(NativeMenu::new(), can, None)), ["Undo", "-", "Cut", "Copy", "Paste", "Select all"]);
         let read = InputContextMenuCapabilities::new().readonly(true);
-        assert_eq!(labels(&input_entries(NativeMenu::new(), read)), ["Undo (off)", "-", "Cut (off)", "Copy (off)", "Paste (off)", "Select all"]);
+        assert_eq!(labels(&input_entries(NativeMenu::new(), read, None)), ["Undo (off)", "-", "Cut (off)", "Copy (off)", "Paste (off)", "Select all"]);
         // A hidden password never reaches the clipboard.
         let hidden = InputContextMenuCapabilities::new().selection(true).masked(true);
-        assert_eq!(labels(&input_entries(NativeMenu::new(), hidden)), ["Undo", "-", "Cut (off)", "Copy (off)", "Paste", "Select all"]);
+        assert_eq!(labels(&input_entries(NativeMenu::new(), hidden, None)), ["Undo", "-", "Cut (off)", "Copy (off)", "Paste", "Select all"]);
     }
 
     #[test]
@@ -446,7 +450,7 @@ mod tests {
     fn a_misspelled_word_puts_its_guesses_first() {
         let own = NativeMenu::new().menu("their", Box::new(Undo)).menu("Learn Spelling", Box::new(Undo)).separator().menu("Cut", Box::new(Cut));
         let can = InputContextMenuCapabilities::new().selection(true);
-        assert_eq!(labels(&input_entries(own, can)), ["their", "Learn Spelling", "-", "Cut", "Copy", "Paste", "Select all"]);
+        assert_eq!(labels(&input_entries(own, can, None)), ["their", "Learn Spelling", "-", "Cut", "Copy", "Paste", "Select all"]);
     }
 
     #[test]

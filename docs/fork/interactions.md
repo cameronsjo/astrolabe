@@ -134,6 +134,17 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
 - The menu is a second way in, so nothing is only there. Web pages keep the Mac's own menu, and a terminal
   program that asked for right-clicks still gets them.
 
+## Find
+
+- ⌘F opens Find in the focused pane, and so does "Find…" in the menu over its text. The bar is `find.js`'s
+  (canonical in `astrolabe-guide`, a byte-for-byte copy in each mod that uses it): don't draw another.
+- It sits at the top right of the text it searches, over it, so nothing moves. It says which place it is at and
+  how many there are ("2 / 7"), or "No matches".
+- Typing goes to the first place on screen or below. Return goes to the next, ⇧Return to the one before, round the
+  ends. Escape closes it and the keyboard goes back to the pane. ⌘F again picks the words, to type others.
+- What is found is what is drawn: a link's address or a heading's `#` is not. Case never matters.
+- A pane whose mod has no `find.js` doesn't take ⌘F.
+
 ## The keyboard
 
 - In a pane with rows, ↑ and ↓ move an outline over them, Return opens one, ⌘C copies it and ⌃Return opens its

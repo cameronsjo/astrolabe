@@ -109,6 +109,7 @@ impl AppWindow {
     }
 
     fn fork_text_menu(&self, press: TextPress, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Entry> {
+        let find = self.find_item(PRESSED.get());
         let mut offers = text_menu::take_offers();
         offers.extend(self.pane_offers());
         let mut entries = Vec::new();
@@ -137,6 +138,7 @@ impl AppWindow {
         }
         entries.extend(offered(offers, words));
         entries.push(Entry::Line);
+        entries.extend(find.map(Entry::from));
         entries.push(Item::new("Select all", move |window, cx| press.select_all(window, cx)).keys("cmd-a", "ctrl-a").into());
         entries
     }
@@ -223,6 +225,12 @@ pub(crate) fn text_pressed(press: TextPress, at: Point<Pixels>, window: &mut Win
     let Some(this) = window.root::<AppWindow>().flatten() else { return };
     let entries = this.update(cx, |this, cx| this.fork_text_menu(press, at, window, cx));
     text_menu::open(entries, at, window, cx);
+}
+
+/// FORK(find): "Find…" for a press in a box that can't be typed in, as an open code file is.
+pub(crate) fn pressed_find(window: &Window, cx: &App) -> Option<Entry> {
+    let this = window.root::<AppWindow>().flatten()?;
+    this.read(cx).find_item(PRESSED.get()).map(Entry::from)
 }
 
 /// The `(label, command)` pairs of a manifest's `text_menu`; anything else in it is skipped.

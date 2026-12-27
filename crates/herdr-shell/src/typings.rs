@@ -3454,6 +3454,14 @@ const BASE: &str = r#"  /** A row. */
      * A second call replaces the marks. Not while rendering.
      */
     mark_lines(ranges: [start: number, count: number][], color: Color): void;
+    /**
+     * FORK(find): marks every place `words` are at, in either case, and goes
+     * to one: with new words the first on screen or below, with `step` 1 or
+     * -1 the next or the one before, round the ends. Returns which one it is
+     * at, from 1, and how many there are. Empty words end it. Not while
+     * rendering.
+     */
+    find(words: string, step?: number): [at: number, count: number];
     /** Frees the state; it can't be read or drawn afterwards. Not a blur. */
     release(): boolean;
   }

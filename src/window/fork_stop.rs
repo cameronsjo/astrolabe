@@ -61,7 +61,7 @@ impl AppWindow {
     }
 
     /// `stop_slot`, when it is drawn: a Chat behind Home is still the focused pane.
-    fn stop_target(&self, window: &Window, cx: &App) -> Option<String> {
+    pub(super) fn stop_target(&self, window: &Window, cx: &App) -> Option<String> {
         self.stop_slot(window, cx).filter(|slot| self.visible().1.iter().any(|(drawn, _)| drawn == slot))
     }
 
@@ -87,7 +87,7 @@ impl AppWindow {
 /// Whether a mod command reads as one of [`send_key`]'s, which a script must not send: the ring decides what Return presses.
 pub(super) fn is_key(command: &str) -> bool {
     command.split_once(':').is_some_and(|(key, when)| {
-        (["stop", "tab", "back"].contains(&key) || key.starts_with("row-")) && !when.is_empty() && when.bytes().all(|b| b.is_ascii_digit())
+        (["stop", "tab", "back", "find"].contains(&key) || key.starts_with("row-")) && !when.is_empty() && when.bytes().all(|b| b.is_ascii_digit())
     })
 }
 

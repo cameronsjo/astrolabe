@@ -26,6 +26,7 @@ import { Marks, OtherTabs } from "./marks.js";
 import { Picker } from "./picker.js";
 import { HEADLINE, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
 import { Review } from "./review.js";
+import { Find } from "./find.js";
 import { action, actions, commands, failure, plain, pulse, waiting } from "./actions.js";
 import { headRow, segments, toolButton, toolRow, topTab } from "./toolbar.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet, reaches, widthClass } from "./tokens.js";
@@ -111,6 +112,7 @@ export default class Doc extends View {
     this.pinched = 0; // how far the fingers have moved since the last level a pinch changed
     this.handle = cx.focus_handle?.() ?? null; // Read's own: a level's click leaves the keys on the text
     this.top = null; // where Read is scrolled, as the view reports it
+    this.find = new Find({ can: () => this.canFind(), code: () => (this.shownMode() === "Edit" ? this.editor : null), go: (offset, cx) => this.jumpTo(offset, "center", cx), top: () => this.top?.offset ?? 0, back: () => this.handle?.focus() });
     this.jump = null; this.jumps = 0; // where the drawn text was last sent, and how many times (each runs once)
     this.comment = InputState.new({ placeholder: COMMENT_HINT });
     this.hint = COMMENT_HINT;
@@ -1239,6 +1241,9 @@ export default class Doc extends View {
     return Boolean(this.file) && !this.picking && this.text !== null && this.shownMode() !== "Edit" && !this.listsChanges();
   }
 
+  // Whether Find has something to look in: the text drawn, or the editor alone in Edit.
+  canFind() { return this.drawsText() || Boolean(this.file && this.text !== null && this.editor && !this.picking && this.shownMode() === "Edit"); }
+
   // Scrolls the drawn text to `offset` in it, once: the reader can scroll away again.
   jumpTo(offset, align, cx) {
     this.jump = { offset, align, request: ++this.jumps };
@@ -1407,7 +1412,8 @@ export default class Doc extends View {
   // ⌘+, ⌘− and ⌘0 (ctrl off a Mac) while a Doc pane has the keyboard (keys.json, "mod:astrolabe-doc").
   sizeKeys(cx) {
     const me = Math.random().toString(36).slice(2);
-    commands(cx, (command) => {
+    commands(cx, (command, cx) => {
+      if (this.find.hear(command, cx)) return;
       if (command === "comment") return this.comment.focus(); // "Add a comment" in the right-click menu (mod.json)
       const now = Date.now();
       const next = answered(shared(STEP_KEY), me, now) ? null : sizeCommand(this.look(), command);
@@ -1775,6 +1781,7 @@ export default class Doc extends View {
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
     if (this.review?.holds(this.file)) view = this.review.mark(view, t); else if (this.marks) view = this.marks.mark(view, t);
     if (track) view = view.page_track(track.line, track.ring, track.ground, HEADLINE.face, t.working, look.size * (HEADS[look.head] ?? 1));
+    view = this.find.mark(view, t, `${this.on ?? ""} ${this.file}`);
     if (this.jump) view = view.scroll_to_offset(this.jump.offset, this.jump.align, this.jump.request);
     const props = this.props ?? [];
     const column = v_flex().id("doc-read").flex_1().min_w(0).min_h(0).gap(12)
@@ -1859,7 +1866,7 @@ export default class Doc extends View {
       .when(plan && Boolean(agent), (el) => el.child(this.approveButton(t, refusal).justify_center()));
   }
 
-  render(_cx) {
+  render(cx) {
     const t = theme();
     // The view forgets which jumps it made once it isn't drawn, so an old one would run again.
     if (!this.drawsText()) this.jump = null;
@@ -1899,9 +1906,9 @@ export default class Doc extends View {
       .when(this.pdfMode && this.text !== null, (el) => el.child(this.pdfBanner(t)))
       .child(h_flex().flex_1().min_h(0).relative()
         .when(this.layout === "wide" && this.railOpen, (el) => el.child(this.nav(t)))
-        .child(v_flex().flex_1().min_w(0).h_full()
+        .child(this.find.area(v_flex().flex_1().min_w(0).h_full()
           .when(this.layout === "medium" && this.railOver, (el) => el.on_mouse_down("left", (_e, cx) => { this.railOver = false; cx.notify(); }))
-          .child(body).when(says !== null, (el) => el.child(div().id("doc-send-says").flex_none().px(16).py(8).border_t(1).border_color(t.border).child(says))).child(this.foot(t)))
+          .child(body).when(says !== null, (el) => el.child(div().id("doc-send-says").flex_none().px(16).py(8).border_t(1).border_color(t.border).child(says))).child(this.foot(t)), t, cx))
         // Medium: the rail opens over the text, so the text keeps its width. Opening a linked note,
         // a press on the text or the rail button closes it.
         .when(this.layout === "medium" && this.railOver, (el) => el.child(this.nav(t).absolute().top(0).left(0).bottom(0).shadow_md()

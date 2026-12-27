@@ -1,7 +1,8 @@
 // FORK(text-menu): the right-click menu and the keys of the Files tree (rowkeys.js), under a theme with the look's colors.
 
-import { ScrollHandle } from "gpui-base";
+import { ScrollHandle, TextView } from "gpui-base";
 import { exec, focused, notify, panes, run, window } from "herdr";
+import { Find } from "./find.js";
 import { LINE, copy, item, open, rows } from "./rowkeys.js";
 
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
@@ -48,5 +49,12 @@ export function fileKeys(view, cx, ways) {
   view.scroll = ScrollHandle.new();
   view.places = new Map(); // path -> its place in the scroll
   view.list = rows(cx, (path) => fileItems(view, path, ways(view)), { moved: (path) => view.scroll.scroll_to_item(view.places.get(path) ?? 0) });
-  return (text, cx) => view.list.hear(text, cx);
+  // FORK(find): in the open file. A code file gets the keyboard back from the bar; drawn markdown can only hand it to the box around it.
+  view.handle = cx.focus_handle();
+  view.find = new Find({ can: () => Boolean(view.file) && (view.markdown != null || Boolean(view.code)), code: () => view.code, back: () => view.handle.focus() });
+  return (text, cx) => view.find.hear(text, cx) || view.list.hear(text, cx);
 }
+
+// FORK(find): the open file, under any theme: `el` holds what is drawn, and Find's bar lies over it.
+export const openText = (view, el, t, cx) => view.find.area(el.track_focus(view.handle), t, cx);
+export const openMarkdown = (view, t) => view.find.mark(TextView.markdown("files-markdown", view.markdown).scrollable(true).selectable(true).size_full(), t, view.file);

@@ -1,0 +1,110 @@
+// FORK(find): the shared Find bar (find.js): what it finds, where it goes, and when a key is dropped.
+import { test, expect } from "bun:test";
+import { readFile, readdir } from "node:fs/promises";
+
+const mods = new URL("../../defaults/mods/", import.meta.url);
+const canonical = await readFile(new URL("astrolabe-guide/find.js", mods), "utf8");
+
+function world(on: any = {}) {
+  let now = 5_000;
+  const fired: any = {}, timers: any[] = [], log: string[] = [];
+  const el = (): any => { const self: any = new Proxy(() => {}, { get: (_t, k) => (k === "when" ? (yes: boolean, f: any) => { if (yes) f(self); return self; } : k === "child" ? (x: any) => { if (typeof x === "string") log.push(x); return self; } : () => self) }); return self; };
+  const box: any = { text: "", on: (k: string, f: any) => { fired[k] = f; }, value: () => box.text, focus: () => log.push("focus"), blur: () => log.push("blur"), set_selected_range() {} };
+  const body = canonical.replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+  const lib = new Function("div", "h_flex", "Input", "InputState", "RADIUS", "STATE", "TEXT", "liftText", "sink", "Date", `${body}; return { Find };`)(el, el, { new: el }, { new: () => box }, {}, {}, {}, () => {}, {}, { now: () => now });
+  const cx = { notify() {}, stop_propagation() {}, timer: { after: (_ms: number, f: any) => timers.push(f) } };
+  const find = new lib.Find({ can: () => true, ...on });
+  return { ...lib, find, cx, log, el, run: () => timers.splice(0).forEach((f) => f()), open: (late = 0) => find.hear(`find:${now - late}`, cx), type: (s: string) => { box.text = s; fired.change(null, cx); }, enter: (shift = false) => fired.submit({ shift }, cx) };
+}
+
+// What the app answers a TextView with.
+function placesIn(text: string, words: string) {
+  const places: number[] = [];
+  for (let i = words ? text.indexOf(words) : -1; i >= 0; i = text.indexOf(words, i + words.length)) places.push(i, i + words.length);
+  return { places, more: false };
+}
+
+// A TextView that records what it was told and answers as the app does.
+function view(w: any, text: string) {
+  const said: any = { marks: [], jumps: [] };
+  const v: any = { on_scroll_change: (f: any) => { said.scroll = f; return v; }, find_words: (s: string) => { said.words = s; return v; }, on_find: (f: any) => { said.tell = f; return v; },
+    highlight_range: (a: number, b: number, c: string) => { said.marks.push([a, b, c]); return v; }, scroll_to_offset: (o: number, _a: string, r: number) => { said.jumps.push([o, r]); return v; } };
+  const draw = (key = "a.md") => { said.marks = []; said.jumps = []; w.find.mark(v, { accent: "#aa0000" }, key); return said; };
+  return { draw, answer: () => said.tell({ words: said.words, ...placesIn(text, said.words) }, w.cx) };
+}
+
+test("find: every copy is the same bytes, and its mod reads the key", async () => {
+  let copies = 0;
+  for (const m of await readdir(mods)) {
+    const copy = await readFile(new URL(`${m}/find.js`, mods), "utf8").catch(() => null);
+    if (copy === null) continue;
+    expect(copy, `${m}/find.js`).toBe(canonical);
+    if (m === "astrolabe-guide") continue;
+    copies++;
+    const all = await Promise.all((await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "find.js").map((f) => readFile(new URL(`${m}/${f}`, mods), "utf8")));
+    for (const call of [/find\.hear\(/, /find\.area\(/]) expect(all.some((s) => call.test(s)), `${m} never calls ${call}`).toBe(true);
+  }
+  expect(copies).toBeGreaterThan(1);
+});
+
+test("find: typing goes to the first place from where the text is scrolled, Return on from there and round", () => {
+  const w = world(), text = "cat dog cat dog cat", v = view(w, text);
+  v.draw().scroll({ offset: 5 });
+  w.open(); w.type("cat");
+  expect(v.draw().jumps).toEqual([]); // not answered yet
+  v.answer();
+  const at = v.draw();
+  expect(at.jumps).toEqual([[8, 1]]);
+  expect(at.marks.map((m: any) => m[2])).toEqual(["#aa000038", "#aa00008c", "#aa000038"]);
+  expect(w.find.says()).toBe("2 / 3");
+  w.enter(); expect(v.draw().jumps).toEqual([[16, 2]]);
+  w.enter(); expect(v.draw().jumps).toEqual([[0, 3]]);
+  w.enter(true); expect(v.draw().jumps).toEqual([[16, 4]]);
+  w.run(); expect(v.draw().jumps).toEqual([]); // asked for once
+  // The same words told again (the text changed): the count follows, the view stays.
+  v.answer(); expect(v.draw().jumps).toEqual([]);
+  expect(w.find.says()).toBe("3 / 3");
+  w.type("cow"); v.draw(); v.answer(); expect(w.find.says()).toBe("No matches");
+  w.enter(); expect(v.draw().jumps).toEqual([]);
+  w.type(""); expect([w.find.says(), v.draw().marks]).toEqual(["", []]);
+});
+
+test("find: an answer about words that were typed over is dropped, and another file is not scrolled", () => {
+  const w = world(), v = view(w, "ab a");
+  w.open(); w.type("a"); v.draw(); const { tell } = v.draw();
+  w.type("ab"); tell({ words: "a", places: [0, 1, 3, 4], more: false }, w.cx);
+  expect(w.find.says()).toBe("");
+  v.draw(); v.answer(); expect(w.find.says()).toBe("1 / 1");
+  expect(v.draw("b.md").jumps).toEqual([]);
+});
+
+test("find: closed, it marks nothing and gives the keyboard back; opened again it keeps the words", () => {
+  const w = world({ back: () => w.log.push("back") }), v = view(w, "a a");
+  w.open(); w.run(); expect(w.log).toContain("focus");
+  w.type("a"); v.draw(); v.answer();
+  w.find.close(w.cx);
+  expect(w.log.at(-1)).toBe("back");
+  expect(v.draw().marks).toEqual([]);
+  w.open(); expect(v.draw().marks.length).toBe(2); expect(w.find.says()).toBe("1 / 2");
+});
+
+test("find: an editor looks and marks by itself, and a new one is asked once it is drawn", async () => {
+  const editor = (name: string, many: number) => ({ focus: () => w.log.push(`${name} focus`), find: (words: string, by = 0) => { w.log.push(`${name} ${words} ${by}`); return words ? [2, many] : [0, 0]; } });
+  const w = world({ code: () => now }), one = editor("one", 3), two = editor("two", 5);
+  let now: any = one;
+  const cx = { ...w.cx, spawned: [] as any[], sleep: async () => {}, spawn(f: any) { cx.spawned.push(f(cx)); } };
+  w.open(); w.type("a"); w.enter(); w.enter(true);
+  expect(w.log).toEqual(["one a 0", "one a 1", "one a -1"]);
+  expect(w.find.says()).toBe("2 / 3");
+  w.find.area(w.el(), {}, cx); expect(cx.spawned.length).toBe(0);
+  now = two; w.find.area(w.el(), {}, cx); await Promise.all(cx.spawned);
+  expect(w.log).toContain("two a 0"); expect(w.find.says()).toBe("2 / 5");
+  w.find.close(w.cx);
+  expect(w.log.slice(-2)).toEqual(["two  0", "two focus"]);
+});
+
+test("find: a key read late, or with nothing to look in, opens nothing", () => {
+  const late = world(); expect(late.open(5_000)).toBe(true); expect(late.find.shown).toBe(false);
+  const none = world({ can: () => false }); none.open(); expect(none.find.shown).toBe(false);
+  expect(none.find.hear("row-down:1", none.cx)).toBe(false);
+});
