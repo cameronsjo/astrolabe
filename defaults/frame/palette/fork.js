@@ -429,23 +429,33 @@ export function extraChatStartRows(data, layoutName) {
   return out;
 }
 
-// FORK(palette-chats): a chat where the person is now, so starting one needs no project in projects.json. The folder is the
-// focused terminal's, else the space's, else home, and the row shows it whole: a terminal's program can report any folder.
+// FORK(palette-chats): a chat in the shown space's folder, so starting one needs no project in projects.json; and one in the
+// folder the relay allows when nobody listed any (relay.rs `default_cwd`; a test holds the two equal), so one always can start.
+// Never the focused terminal's folder: its program reports that, and Claude Code runs a repo's own hooks where it starts.
 // Claude Code, in the mode that asks most. Nothing in shared state picks any of it.
-const shownFolder = (f) => (typeof f === "string" && /^(\/|~(\/|$))/.test(f) && text(f, 1024) === f ? f : null);
-export function chatHereRow(s) {
-  const space = (Array.isArray(s.spaces) ? s.spaces : []).find((x) => x?.active);
+export const RELAY_FOLDER = "~/Projects";
+const HOMES = /^\/(?:Users|home)\/[^/]+(?=\/|$)/;
+function chatFolder(folder) {
+  if (typeof folder !== "string" || text(folder, 1024) !== folder || !/^(\/|~\/)/.test(folder) || /\/\.\.?(\/|$)/.test(folder)) return null;
+  const short = folder.replace(HOMES, "~").replace(/\/+$/, "");
+  return short === "~" || short === "" ? null : { folder, short }; // the relay starts in neither
+}
+export function chatHereRows(all) {
+  const space = (Array.isArray(all) ? all : []).find((x) => x?.active);
   if (!space || space.machine) return []; // a chat starts on this computer only
-  const far = typeof s.focused?.terminal === "string" && s.focused.terminal.includes("/");
-  const folder = shownFolder(far ? null : s.focused?.cwd) ?? shownFolder(space.folder) ?? "~";
-  const args = { harness: "claude-code", folder, permission_mode: "manual" };
-  return [{
-    name: SESSION_START, args, group: "Agent", chatHere: true,
-    title: `Start a chat in ${folder.split("/").filter((x) => x && x !== "~").pop() ?? "your home folder"}`,
-    meta: `Claude Code · ${PROJECT_WORDS.claude.modes.manual} · ${folder}`,
-    words: "new open chat session conversation talk claude",
-    id: `${SESSION_START}:${JSON.stringify(args)}`,
-  }];
+  const mine = chatFolder(space.folder), at = [mine, chatFolder(RELAY_FOLDER)].filter((f, i) => f && (i === 0 || f.short !== mine?.short));
+  return at.map(({ folder, short }) => {
+    const chars = Array.from(short);
+    const args = { harness: "claude-code", folder, permission_mode: "manual" };
+    return {
+      name: SESSION_START, args, group: "Agent", chatHere: true,
+      title: `Start a chat in ${short.split("/").pop()}`,
+      // The row cuts a long line at its end, so a long folder loses its start here instead.
+      meta: `Claude Code · ${PROJECT_WORDS.claude.modes.manual} · ${chars.length > 34 ? `…${chars.slice(-33).join("")}` : short}`,
+      words: "new open chat session conversation talk claude",
+      id: `${SESSION_START}:${JSON.stringify(args)}`,
+    };
+  });
 }
 
 export function entries(list, query, recent = []) {
@@ -455,7 +465,7 @@ export function entries(list, query, recent = []) {
   const base = layoutName === "astrolabe"
     ? list.filter((e) => !(e?.name === "session.flip" && Object.keys(e?.args ?? {}).length === 0))
     : list;
-  const all = [...base, ...fromMods, ...projectStarts(projects, layoutName), ...extraChatStartRows(projects, layoutName), ...(layoutName === "astrolabe" ? chatHereRow({ spaces: spaces(), focused: focused() }) : []), ...liveAgentRows(Boolean(query.trim())), ...liveSessionFlipRow()].filter((e) => shippedCopyUrl(e, fromMods));
+  const all = [...base, ...fromMods, ...projectStarts(projects, layoutName), ...extraChatStartRows(projects, layoutName), ...(layoutName === "astrolabe" ? chatHereRows(spaces()) : []), ...liveAgentRows(Boolean(query.trim())), ...liveSessionFlipRow()].filter((e) => shippedCopyUrl(e, fromMods));
   if (query.trim()) return all;
   // An id is available when an entry has it, or it is a family row with a member listed.
   const available = (id) => all.some((e) => e.id === id || (e.args?.direction && id === `${e.name}:family` && FAMILIES.some((f) => f.name === e.name)));

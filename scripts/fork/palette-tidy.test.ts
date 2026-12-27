@@ -440,30 +440,36 @@ test("chats are only for a project of this computer that is still as it was chec
   }
 });
 
-test("typing chat always finds a way to start one where you are, project or not", () => {
-  const here = (more: any = {}, focus: any = null) => fork.chatHereRow({ spaces: [{ id: "s1", active: true, folder: "~/src/alpha", machine: null, ...more }], focused: focus })[0];
-  spacesNow = () => [{ id: "s1", name: "alpha", active: true, folder: "~/src/alpha", machine: null, tabs: [] }];
+test("typing chat always finds a way to start one where you are, project or not", async () => {
+  spacesNow = () => [{ id: "s1", name: "alpha", active: true, folder: "/Users/me/src/alpha", machine: null, tabs: [] }];
+  const here = (e: any) => e.title.startsWith("Start a chat in");
   try {
     sharedState["astrolabe.projects"] = { projects: [] };
-    const first = open("chat").rows()[0];
-    expect([first.head, first.e.title, first.e.meta]).toEqual(["Do", "Start a chat in alpha", "Claude Code · asks first · ~/src/alpha"]);
-    tidy.choose(open(), first, false, cx);
-    expect(ran.at(-1)).toEqual(["session.start", { harness: "claude-code", folder: "~/src/alpha", permission_mode: "manual" }]);
-    // With nothing typed it stands in for the projects, and gives way to them.
-    expect(titles(open())).toContain("Start a chat in alpha");
+    const found = open("chat").rows();
+    expect(found.slice(0, 2).map((r: any) => [r.head, r.e.title, r.e.meta])).toEqual([
+      ["Do", "Start a chat in alpha", "Claude Code · asks first · ~/src/alpha"],
+      ["Do", "Start a chat in Projects", "Claude Code · asks first · ~/Projects"],
+    ]);
+    tidy.choose(open(), found[0], false, cx);
+    expect(ran.at(-1)).toEqual(["session.start", { harness: "claude-code", folder: "/Users/me/src/alpha", permission_mode: "manual" }]);
+    // With nothing typed one of them stands in for the projects, and gives way to them.
+    expect(open().rows().map((r: any) => r.e).filter(here).length).toBe(1);
     sharedState["astrolabe.projects"] = { projects: [project("beta")] };
-    expect(titles(open())).not.toContain("Start a chat in alpha");
+    expect(open().rows().map((r: any) => r.e).filter(here)).toEqual([]);
     expect(open("chat").rows()[0].e.title).toBe("Start a chat in alpha");
     sharedState.layout = "main";
     expect(fork.entries([], "chat", []).some((e: any) => e.chatHere)).toBe(false);
   } finally { spacesNow = null; }
-  // The focused terminal's folder comes first, shown whole; one that can't be shown as it is, or is on another machine, is not used.
-  const at = (cwd: any, terminal = "a1") => here({}, { cwd, terminal }).args.folder;
-  expect([at("/w/deep"), at("/w/\u202edeep"), at("/w/a\nb"), at("relative"), at("--flag"), at(null), at("/w/far", "box/1")])
-    .toEqual(["/w/deep", ...Array(6).fill("~/src/alpha")]);
-  expect([here({ folder: "" }).title, here({ folder: "" }).args.folder]).toEqual(["Start a chat in your home folder", "~"]);
-  expect(here({ machine: "box" })).toBeUndefined();
-  expect(fork.chatHereRow({ spaces: [], focused: null })).toEqual([]);
+  const folders = (folder: any, more = {}) => fork.chatHereRows([{ id: "s1", active: true, folder, machine: null, ...more }]).map((e: any) => e.args.folder);
+  expect(folders("/w/deep")).toEqual(["/w/deep", "~/Projects"]);
+  for (const f of ["", "~", "/", "/Users/me", "/home/me/", "/w/\u202edeep", "/w/a\nb", "relative", "--flag", "/w/a/..", "/w/../b", null] as any[]) expect([f, folders(f)]).toEqual([f, ["~/Projects"]]);
+  expect(folders("/Users/me/Projects/")).toEqual(["/Users/me/Projects/"]); // the same folder once
+  expect(folders("/w", { machine: "box" })).toEqual([]);
+  expect(fork.chatHereRows([])).toEqual([]);
+  // A long folder keeps its end, the part the drawn line would cut.
+  const long = fork.chatHereRows([{ active: true, folder: "/Users/me/work/one/two/three/four/five/six/alpha", machine: null }])[0].meta;
+  expect(long).toMatch(/ · ….*\/five\/six\/alpha$/);
+  expect(await read("astrolabe/crates/astrolabe-relay/src/relay.rs")).toContain(`default_cwd: home.join("${fork.RELAY_FOLDER.slice(2)}")`);
 });
 
 test("the study agents are the ones session.start allows", async () => {
