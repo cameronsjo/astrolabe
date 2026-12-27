@@ -18,7 +18,10 @@ mod fork_notify; // FORK(app-notify): system notifications posted from the CLI
 mod fork_pane_title; // FORK(mod-pane-title): manifest title fallback & per-copy setPaneTitle
 pub(crate) mod fork_session; // FORK(astrolabe-session): flipping a pane between terminal and native session view
 mod fork_home; // FORK(astrolabe-home): ⌘W closes Home, not the tab behind it
+mod fork_rows; // FORK(text-menu): the rows of a pane: their menu and keys
 mod fork_stop; // FORK(astrolabe-actions): ⌘. stops the focused pane's work
+mod fork_text_menu; // FORK(text-menu): the right-click menu over text you can read
+pub(crate) use fork_text_menu::text_pressed; // FORK(text-menu)
 mod fork_spaces; // FORK(spaces): moving a tab to another space, merging spaces
 mod fork_toasts; // FORK(toasts): where the toast stack hangs
 mod fork_update_line; // FORK(update-line): "Updated to" in the layout's sidebar
@@ -861,6 +864,7 @@ impl AppWindow {
         }
         w.fork_spawn_events(window, cx); // FORK(browser)
         w.fork_tab_keys(window, cx); // FORK(astrolabe-actions)
+        w.fork_row_keys(window, cx); // FORK(text-menu)
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while let Ok(req) = requests.recv().await {
                 let req = match req {
@@ -1946,7 +1950,8 @@ impl AppWindow {
                 TerminalEvent::SelectionChanged => this.publish_selection(&addr, window, cx),
                 TerminalEvent::Ended => this.terminal_ended(&block, window, cx),
                 TerminalEvent::ContextMenu(at) => {
-                    this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr }), Some(*at), window, cx)
+                    this.fork.pressed_terminal = Some(block.clone()); // FORK(text-menu)
+                    this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr, "text": true }), Some(*at), window, cx) // FORK(text-menu): text
                 }
                 TerminalEvent::Notice { title, body } => this.error_notice(title, body, window, cx),
             });
@@ -2102,7 +2107,8 @@ impl AppWindow {
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone());
         // FORK(astrolabe): the open review modal is drawn over every overlay, so it gets the keyboard back first.
-        let dialog = crate::fork::astrolabe_modal::focus_in(window.window_handle().window_id()).or(dialog);
+        let here = window.window_handle().window_id();
+        let dialog = crate::fork::text_menu::focus_in(here).or_else(|| crate::fork::astrolabe_modal::focus_in(here)).or(dialog); // FORK(text-menu)
         // A dialog whose mod already focused something inside it (its input) keeps that:
         // handing the keyboard to the frame would leave typing with nowhere to go.
         if dialog.as_ref().is_some_and(|d| d.contains_focused(window, cx)) {
@@ -3955,6 +3961,8 @@ impl AppWindow {
                 self.model.remove_pane(&pane);
                 self.close_terminals(addr.into_iter().collect(), cx);
             }
+            "terminal.put_path" => self.fork_put_path(a, person, window, cx), // FORK(text-menu)
+            "pane.menu" => self.fork_pane_menu(a, person, window, cx), // FORK(text-menu)
             "pane.stop" => self.fork_stop(person, window, cx), // FORK(astrolabe-actions)
             "pane.zoom" => {
                 if let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) {
@@ -4111,13 +4119,21 @@ impl AppWindow {
                 return;
             }
             "terminal.search" => {
-                let Some(t) = self.focused_terminal(window, cx) else { return self.fail("no focused terminal to search") };
-                t.view.update(cx, |view, cx| view.open_search(window, cx));
+                // FORK(text-menu): the terminal named, else the focused one.
+                match self.fork_terminal_for(name, a, person, window, cx) {
+                    Ok(Some(view)) => view.update(cx, |view, cx| view.open_search(window, cx)),
+                    Ok(None) => self.fail("no focused terminal to search"),
+                    Err(error) => self.fail(error),
+                }
                 return;
             }
             "terminal.copy" | "terminal.paste" | "terminal.paste_image" => {
-                if let Some(t) = self.focused_terminal(window, cx) {
-                    t.view.update(cx, |v, cx| match name {
+                let view = match self.fork_terminal_for(name, a, person, window, cx) { // FORK(text-menu)
+                    Ok(view) => view,
+                    Err(error) => return self.fail(error),
+                };
+                if let Some(view) = view {
+                    view.update(cx, |v, cx| match name {
                         "terminal.paste" => v.paste(cx),
                         "terminal.paste_image" => v.paste_image(cx),
                         // A command, not a key: copy and leave the selection.
@@ -4136,7 +4152,7 @@ impl AppWindow {
             "tab.end" => self.fork_end_tabs(a, person, window, cx), // FORK(held-close)
             "terminal.select_all" => {
                 let view = match Self::owned(a, "terminal") {
-                    Some(address) => self.shown_terminal_view(&address, window, cx),
+                    Some(_) => self.fork_terminal_for(name, a, person, window, cx).and_then(|view| view.ok_or_else(|| "no such terminal".into())), // FORK(text-menu)
                     None => self.focused_terminal(window, cx).map(|t| t.view.clone()).ok_or_else(|| "no focused terminal to select".into()),
                 };
                 match view {
@@ -5739,8 +5755,9 @@ impl AppWindow {
         // keyboard is its own (an editor, a board), like a terminal's.
         let in_pane = self.model.tab_of(slot).is_some();
         match self.copies.get(slot) {
-            Some(Copy { root: Some(root), inst, .. }) => div()
+            Some(Copy { root: Some(root), inst, id, .. }) => div()
                 .size_full()
+                .child(fork_text_menu::note_press(*id)) // FORK(text-menu)
                 .key_context({
                     // The block lets `render` see which mod holds the keyboard.
                     let mut context = key_context("Mod", "mod", &inst.name);
@@ -6896,7 +6913,7 @@ impl Render for AppWindow {
             .font_family(settings::get().ui_font_family.clone())
             .on_action(cx.listener(|this, a: &ShellAction, w, cx| {
                 #[cfg(any(target_os = "macos", test))]
-                if matches!(a.id(), "terminal.copy" | "terminal.paste")
+                if matches!(a.id(), "terminal.copy" | "terminal.paste" | "terminal.select_all") // FORK(text-menu): select_all
                     && crate::macos::dispatch_edit(a, this.terms.values().any(|t| t.view.read(cx).owns_keyboard_focus(w, cx)), w, cx) {
                     return;
                 }
@@ -6966,7 +6983,7 @@ impl Render for AppWindow {
             .children(win_tracker)
             .child(pane_drag)
             .children(self.fork.browsers.frame_end()) // FORK(browser)
-            .children(self.fork_astrolabe_layer(window, cx)) // FORK(astrolabe): the approval modal, above every mod layer
+            .children(self.fork_astrolabe_layer(window, cx)) // FORK(astrolabe): the approval modal and the text menu, above every mod layer
             .child(crate::bench::frame_end())
     }
 }

@@ -8,6 +8,7 @@ import { v_flex, h_flex, Editor, TextView } from "gpui-base";
 import { exec, focused, props, readTextFile, run, settings, shared, spaces, theme } from "herdr";
 import { TEXT, RADIUS, brighten, dimMore, lift, reaches, sink } from "./tokens.js";
 import { look, spaceHue } from "./parts.js";
+import { noteTerminal } from "./filerows.js";
 import { folderNote, insideNote, openNote } from "./reading.js";
 import { READ, branchFiles, changedLines, foldersOf, safeConfig } from "./branch.js";
 
@@ -38,6 +39,22 @@ function readBranch(view, cx) {
   });
 }
 
+// Opened on a file (props().file, from its folder), maybe at a line: once, so what the person opens next stays.
+function startAt(view, cx) {
+  const { file, line } = props() ?? {};
+  if (typeof file !== "string" || !file || /(^|[\\/])\.\.([\\/]|$)/.test(file) || !view.root) return;
+  if (!view.started) { view.started = true; cx.spawn(async (cx) => { await cx.sleep(0); view.show(file, cx); cx.notify(); }); }
+  const code = view.code;
+  if (!code || view.atLine || view.file !== file || !(line > 0)) return;
+  view.atLine = true;
+  cx.spawn(async (cx) => {
+    await cx.sleep(50); // laid out once, so it can scroll there
+    if (view.code !== code) return;
+    const lines = code.value().split("\n"), start = lines.slice(0, line - 1).join("\n").length + (line > 1 ? 1 : 0);
+    if (line <= lines.length) code.set_selected_range({ start, end: start + lines[line - 1].length });
+  });
+}
+
 // The open file's changed lines, once per copy of its text, and only while the disk still holds that
 // text: it is as old as the click that opened it, and a later diff's numbers would not fit it.
 function markLines(view, hue, cx) {
@@ -64,14 +81,15 @@ function rows(view, t, hue, prefix, depth, out, cx) {
     const path = prefix ? `${prefix}/${entry.name}` : entry.name, full = under(view.root, path), open = entry.dir && view.folders.has(path);
     // A folder can be a change itself: a submodule, or a link to a folder.
     const kind = view.branch?.changed.get(full), holds = entry.dir && view.branch?.folders.has(full), on = view.file === path;
-    out.push(h_flex().id(`file-${path}`).h(28).flex_none().px(8).items_center().rounded(RADIUS.control).cursor_pointer().hover(lift(t)).active(sink)
+    view.places.set(path, out.length);
+    out.push(view.list.row(t, path, h_flex().id(`file-${path}`).h(28).flex_none().px(8).items_center().rounded(RADIUS.control).cursor_pointer().hover(lift(t)).active(sink)
       .when(on, (el) => el.bg(t.raised).font_semibold()).tooltip(path)
       .on_click((_e, cx) => { if (entry.dir) view.toggle(path, cx); else { view.show(on ? null : path, cx); cx.notify(); } })
       // A line down from each open folder above.
       .children(Array.from({ length: depth }, () => div().w(STEP).h(28).flex_none().pl(5).child(div().w(1).h(28).bg(t.border))))
       .child(div().w(STEP).flex_none().when(entry.dir, (el) => el.child(svg(`mods/files/chevron-${open ? "down" : "right"}.svg`).size(12).text_color(t.muted))))
       .child(div().flex_1().min_w(0).truncate().text_color(kind || holds || on ? t.foreground : t.dim).child(entry.name))
-      .children([mark(t, hue, kind, holds)].filter(Boolean)));
+      .children([mark(t, hue, kind, holds)].filter(Boolean))));
     if (!open) continue;
     const inside = insideNote(view, cx, path);
     if (inside) out.push(div().h(28).flex_none().pl(8 + STEP * (depth + 2)).flex().items_center().text_size(TEXT.meta).text_color(t.dim).child(inside));
@@ -91,7 +109,10 @@ const dot = (hue) => div().size(8).flex_none().rounded(RADIUS.pill).bg(hue);
 
 // A pane of its own beside this one, or a tab where the focused terminal can't split.
 const open = (direction, mod, props) => (focused()?.pane === null ? run("tab.new", { mod, props }) : run("pane.split", { direction, mod, props }));
-const seeChange = (view) => open("down", "astrolabe-diff", { bare: true, folder: view.root, on: view.on, file: under(view.root, view.file).slice(under(view.branch.repo, "").length) });
+const openBeside = (view, path) => open("right", "markdown", { file: under(view.root, path), on: view.on });
+const seeChange = (view, path) => open("down", "astrolabe-diff", { bare: true, folder: view.root, on: view.on, file: under(view.root, path).slice(under(view.branch.repo, "").length) });
+// The ways on that a row's menu has too (filerows.js).
+export const ways = (view) => ({ beside: (path) => openBeside(view, path), change: (path) => seeChange(view, path) });
 
 function openFile(view, t, alone, cx) {
   const cut = view.file.lastIndexOf("/") + 1, set = settings();
@@ -104,8 +125,8 @@ function openFile(view, t, alone, cx) {
       .child(h_flex().id("files-path").flex_1().min_w(0).font_family(set.font_family).tooltip(view.file)
         .when(!alone, (el) => el.child(div().min_w(0).truncate().child(view.file.slice(0, cut))))
         .child(div().when(alone, (el) => el.min_w(0)).when(!alone, (el) => el.flex_none().max_w(280)).truncate().text_color(t.foreground).child(view.file.slice(cut))))
-      .when(view.markdown != null, (el) => el.child(link("files-open-markdown", "Open", () => open("right", "markdown", place))))
-      .when(Boolean(view.branch?.committed.has(place.file)), (el) => el.child(link("files-see-change", "See the change", () => seeChange(view)))))
+      .when(view.markdown != null, (el) => el.child(link("files-open-markdown", "Open", () => openBeside(view, view.file))))
+      .when(Boolean(view.branch?.committed.has(place.file)), (el) => el.child(link("files-see-change", "See the change", () => seeChange(view, view.file)))))
     .child(view.markdown != null ? div().flex_1().min_h(0).p(12).child(TextView.markdown("files-markdown", view.markdown).scrollable(true).selectable(true).size_full())
       : view.code ? div().flex_1().min_h(0).pl(4).pt(8).child(Editor.new(view.code).font_family(set.font_family).text_size(set.font_size).size_full())
       : openNote(view, t, cx));
@@ -113,7 +134,12 @@ function openFile(view, t, alone, cx) {
 
 // The pane, or null when the theme doesn't name the look's colors.
 export function filesLook(view, cx) {
+  // In every render, also one with no rows: a narrow pane with a file open, or another theme.
+  view.list.start(`${view.on ?? ""} ${view.root}`);
+  view.places.clear();
+  noteTerminal(view);
   const t = theme(), own = look(t);
+  startAt(view, cx);
   if (!own) return null;
   const hue = spaceHue(t, spaces().find((s) => s.active)?.id, shared("space.colors")) ?? own.hues[0], bare = props()?.bare === true;
   readBranch(view, cx);
@@ -122,11 +148,13 @@ export function filesLook(view, cx) {
   view.split = view.width ? reaches(view.width / (settings().zoom || 1), SPLIT_MIN, view.split) : null;
   const alone = Boolean(view.file) && !view.split;
   const note = (words) => div().p(8).text_color(t.dim).child(words);
-  const tree = () => v_flex().id("files-tree").min_h(0).h_full().overflow_y_scrollbar().p(8)
-    .when(Boolean(view.file), (el) => el.w(TREE_W).flex_none().border_r(1).border_color(t.border)).when(!view.file, (el) => el.flex_1())
-    .children([folderNote(view, t, cx)].filter(Boolean)) // over the rows, so a long list can't hide it
-    .children(rows(view, t, hue, "", 0, [], cx))
-    .when(view.limited, (el) => el.child(note("File list limited to 500 entries per folder and 5,000 total")));
+  const tree = () => {
+    const over = [folderNote(view, t, cx)].filter(Boolean); // over the rows, so a long list can't hide it
+    return view.list.area(v_flex().id("files-tree")).min_h(0).h_full().overflow_y_scrollbar().track_scroll(view.scroll).p(8)
+      .when(Boolean(view.file), (el) => el.w(TREE_W).flex_none().border_r(1).border_color(t.border)).when(!view.file, (el) => el.flex_1())
+      .children(rows(view, t, hue, "", 0, over, cx))
+      .when(view.limited, (el) => el.child(note("File list limited to 500 entries per folder and 5,000 total")));
+  };
   return v_flex().id("files").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
     .on_size_change(({ width }, cx) => { if (width !== view.width) { view.width = width; cx.notify(); } })
     .when(!bare, (el) => el.rounded(RADIUS.card).border(1).border_color(t.border))

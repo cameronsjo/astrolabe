@@ -3438,7 +3438,7 @@ test("astrolabe-tabs: a Files or Changes pane a toggle opened stays on the folde
       panes: () => [{ pane: "p9", cwd: null }],
       // The new pane took focus: a mod pane, with no folder of its own.
       focused: () => ({ pane: "p9", terminal: null, cwd: null }),
-      props: () => props,
+      props: () => props, copyId: () => 1,
     });
     const pinned = (await load(mod, ["location"], env({ bare: true, folder: "/repo/a", on: "vps" }))).location();
     expect(`${mod}: ${pinned.cwd} on ${pinned.on}`).toBe(`${mod}: /repo/a on vps`);
@@ -3981,7 +3981,7 @@ test("astrolabe-agents: a row has no pin button; a right-click opens its pane's 
   // CAM-2610: no pin button on any row, hovered or not (the stand-in records no hover).
   expect(scene.nodes.some((n) => /^pin-/.test(n.id))).toBe(false);
   scene.nodes.find((n) => n.id === "ag-c1").handlers.on_mouse_down({}, cx);
-  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-menu", kind: "popup", width: 220, height: 373, props: { tab: "pane", target: { pane: "p-c1", terminal: "c1" } } });
+  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-menu", kind: "popup", width: 220, height: 378, props: { tab: "pane", target: { pane: "p-c1", terminal: "c1" } } });
   // h1 has no pane: its row can't focus one, so it peeks at the terminal.
   scene.nodes.find((n) => n.id === "sub-h1").handlers.on_click({}, cx);
   expect(scene.runs.at(-1)).toEqual(["terminal.peek", { terminal: "h1" }]);
@@ -5242,6 +5242,24 @@ test("astrolabe-menu: a dismissable agent's pane menu starts with Dismiss; other
   expect((await menuOf({ dismissable: "yes" })).map((i: unknown[]) => i[1])).not.toContain("agent.dismiss");
 });
 
+// FORK(text-menu)
+test("astrolabe-menu: a press on a terminal starts with Copy, Paste, Select all and Find, for that terminal", async () => {
+  const menuOf = async (selection: object | null, target: object) => (await load("astrolabe-menu", ["items"], {
+    terminals: () => [{ address: "t1", labels: {}, selection }], panes: () => [{ pane: "p1" }],
+  })).items({ tab: "pane", target: { pane: "p1", terminal: "t1", ...target } }, null);
+  const list = await menuOf(null, { text: true });
+  expect(list.slice(0, 4)).toEqual([
+    ["Copy", "terminal.copy", { terminal: "t1" }, true],
+    ["Paste", "terminal.paste", { terminal: "t1" }],
+    ["Select all", "terminal.select_all", { terminal: "t1" }],
+    ["Find…", "terminal.search", { terminal: "t1" }],
+  ]);
+  expect(list.at(-1)[1]).toBe("pane.close");
+  expect((await menuOf({ start: {}, end: {} }, { text: true }))[0][3]).toBe(false);
+  // The sidebar's row menu has none: its terminal may not be on screen.
+  expect((await menuOf(null, {})).map((i: unknown[]) => i[1])).not.toContain("terminal.paste");
+});
+
 test("astrolabe-menu: a relay-backed terminal pane offers Flip to Chat", async () => {
   const { items } = await load("astrolabe-menu", ["items"], {
     terminals: () => [{ address: "t1", labels: { "astrolabe.session": "sess_abc" } }],
@@ -5260,9 +5278,10 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
     terminals: () => [{ address: "t1", labels: { "astrolabe.session": "sess_1" }, parent: "t0", program: { agent: true } }, { address: "t0", labels: {}, name: "lead" }],
     panes: () => [{ pane: "p1" }],
     props: () => current, theme: () => ({}), keys: () => [], window: () => ({ platform: "linux" }),
-    closeOverlay() {}, openOverlay() {}, run() {},
+    closeOverlay() {}, openOverlay() {}, run: (...args: unknown[]) => { ran.push(args); },
     svg: element, h_flex: element, v_flex: element,
   };
+  const ran: unknown[] = [];
   let current: unknown = null;
   // load() passes a bare `div` stand-in; render needs the element chain.
   const source = inlineTokens((await readFile(new URL("../defaults/mods/astrolabe-menu/main.js", import.meta.url), "utf8")).replace(/\r\n/g, "\n"))
@@ -5275,6 +5294,7 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
     return own + 2 * (n.css.my ?? 0);
   };
   const cases = [
+    { tab: "pane", target: { pane: "p1", terminal: "t1", text: true } },
     { tab: "pane", target: { pane: "p1", terminal: "t1", dismissable: true } },
     { tab: "tab", target: { id: "tab1" } },
     { tab: "space", target: { id: "w1" } },
@@ -5287,13 +5307,29 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
     const root = menu.render({}).node;
     return { tab: c.tab, items: root.children.length, px: tall(root) };
   });
-  // The pane menu: Dismiss (a rule after it), Rename, two splits, Zoom, Flip to Chat, right-click,
-  // Move to, Pin, Send back, Close (a rule before it).
-  expect(drawn[0].items).toBe(11);
-  expect(drawn[0].px).toBe(11 * 31 + 2 * 9 + 8);
+  // A terminal's menu: Copy, Paste, Select all, Find | two splits, Zoom, Flip to Chat | Rename, Move to,
+  // Pin, right-clicks, Send back | Close.
+  expect(drawn[0].items).toBe(14);
+  expect(drawn[0].px).toBe(14 * 31 + 3 * 9 + 8);
+  // A sidebar row's has Dismiss, and no Copy or Paste. astrolabe-agents opens it at 378.
+  expect(drawn[1].px).toBe(11 * 31 + 3 * 9 + 8);
+  // Keys pass over Copy, which is off with nothing selected, and a click on it runs nothing.
+  current = cases[0];
+  const keyed = new Menu();
+  keyed.init({}, { focus_handle: () => ({ focus() {} }) });
+  const press = (key: string) => keyed.render({}).node.handlers.on_key_down({ key }, { notify() {} });
+  expect(keyed.at).toBe(1);
+  press("up");
+  expect(keyed.at).toBe(13);
+  press("down");
+  expect(keyed.at).toBe(1);
+  keyed.choose(0, {});
+  expect(ran).toEqual([]);
+  press("enter");
+  expect(ran).toEqual([["terminal.paste", { terminal: "t1" }]]);
   // It is the tallest; the global menu has eight items and two rules.
   expect(Math.max(...drawn.map((d) => d.px))).toBe(drawn[0].px);
-  expect(drawn[3].px).toBe(8 * 31 + 2 * 9 + 8);
+  expect(drawn[4].px).toBe(8 * 31 + 2 * 9 + 8);
   // The popup draws a 1 px border (`border_1()` in src/window.rs render_overlays), so
   // its content gets height - 2.
   for (const d of drawn) expect({ tab: d.tab, fits: d.px <= height - 2 }).toEqual({ tab: d.tab, fits: true });
@@ -7650,11 +7686,16 @@ test("astrolabe-queue: the pane reaches the app only through its allowed imports
   const queue = code(await read("queue.js"));
   expect(queue).not.toMatch(/\bimport\b/);
   const sources = [...main.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]).sort();
-  expect(sources).toEqual(["./actions.js", "./parts.js", "./queue.js", "./queuelook.js", "./tokens.js", "./toolbar.js", "gpui-base", "gpui-kit", "herdr"]);
+  expect(sources).toEqual(["./actions.js", "./parts.js", "./queue.js", "./queuelook.js", "./queuerows.js", "./tokens.js", "./toolbar.js", "gpui-base", "gpui-kit", "herdr"]);
   // The look's drawing reaches the app only through the callbacks it is given.
   const look = code(await read("queuelook.js"));
   expect([...look.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]).sort()).toEqual(["./parts.js", "./queue.js", "./tokens.js", "gpui-base", "gpui-kit"]);
   expect(look).not.toMatch(/\bimport\(|\b(run|exec|shared|fetch)\(/);
+  // A row's menu and keys open a page beside; starting an agent goes through the pane's own hand().
+  const rows = code(await read("queuerows.js"));
+  expect([...rows.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]).sort()).toEqual(["./queue.js", "./rowkeys.js", "gpui-base", "herdr"]);
+  expect([...rows.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1])).toEqual(["browser.open"]);
+  expect(rows).not.toMatch(/\bimport\(|\b(exec|fetch)\(/);
   const herdr = main.match(/import\s*\{([^}]*)\}\s*from\s*"herdr"/)![1].split(",").map((s) => s.trim()).filter(Boolean).sort();
   expect(herdr).toEqual(["agents", "appHome", "checking", "focused", "props", "readTextFile", "run", "settings", "shared", "theme"]);
   const commands = [...new Set([...main.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1]))].sort();
@@ -8906,7 +8947,7 @@ test("astrolabe-tab-batch: Rename, Pick, Pane actions and Move to space from the
   const store: Record<string, unknown> = { "astrolabe.picked": ["t2", "t3"] };
   const opened: any[] = [];
   let closed = 0;
-  const pane = { mod: "astrolabe-menu", width: 220, height: 373, props: { tab: "pane" } };
+  const pane = { mod: "astrolabe-menu", width: 220, height: 378, props: { tab: "pane" } };
   const { TabBatch } = await tabBatch({
     run: w.run, spaces: w.spaces, shared: (k: string) => store[k], setShared: (k: string, v: unknown) => { store[k] = v; },
     openOverlay: (o: unknown) => opened.push(o), closeOverlay: () => { closed++; },

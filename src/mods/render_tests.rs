@@ -538,7 +538,7 @@ fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx:
     for started in [false, true] {
         for reload in [false, true] {
             let staged = Staged::new();
-            let runtime = ShellRuntime::new_isolated().unwrap();
+            let runtime = ShellRuntime::new_isolated_with_components(crate::browser::element::components()).unwrap(); // FORK(text-menu): Files draws rowSpot
             let files_entry = staged.0.join("mods/files/main.js");
             let files_source = std::fs::read_to_string(&files_entry).unwrap();
             // GPUI advances the timers, so use the same clock for scan timestamps.

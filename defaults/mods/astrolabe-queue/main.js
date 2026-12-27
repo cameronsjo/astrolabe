@@ -16,6 +16,7 @@ import {
 } from "./queue.js";
 import { look, spaceHue } from "./parts.js";
 import { QUEUE_CUTS, queueLook } from "./queuelook.js";
+import { queueKeys } from "./queuerows.js";
 import { actions, commands, failure, load } from "./actions.js";
 import { headRow, mainButton, paneName, segments, toolRow } from "./toolbar.js";
 import { TEXT, RADIUS, lift, sink, dimMore, STATE, brighten, quiet, widthFits } from "./tokens.js";
@@ -30,7 +31,7 @@ const HARNESSES = ["claude", "pi", "codex"];
 
 export default class Queue extends View {
   init(_props, cx) {
-    commands(cx); // Tab and ⌘. reach it from the start
+    commands(cx, queueKeys(this, cx)); // Tab, ⌘. and the rows' keys reach it from the start
     const p = props() ?? {};
     this.folder = typeof p.folder === "string" && ABSOLUTE.test(p.folder) ? p.folder : null;
     this.on = typeof p.on === "string" && p.on ? p.on : null;
@@ -234,7 +235,7 @@ export default class Queue extends View {
     } else if (agent) {
       hand = [this.link(t, `${id}-agent`, agentWords(task, agent), () => this.openAgent(agent))];
     }
-    const el = this.cells(t, id, task, state, hand);
+    const el = this.list.row(t, task.id, this.cells(t, id, task, state, hand));
     return task.state === "ready" ? el : el.bg(t.surface);
   }
 
@@ -250,6 +251,8 @@ export default class Queue extends View {
   }
 
   render(_cx) {
+    this.list.start(this.project ?? "");
+    this.places.clear();
     const t = theme(), own = look(t);
     const skipped = this.dropped > 0 ? `${this.dropped} task${this.dropped === 1 ? "" : "s"} skipped: no id or a state this pane doesn't show.` : null;
     if (own && this.tasks !== null) {
@@ -258,6 +261,7 @@ export default class Queue extends View {
       return v_flex().id("astrolabe-queue").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
         .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
         .child(queueLook(t, {
+          list: this.list, places: this.places, scroll: this.scroll,
           rows: this.rows(t), tasks: this.tasks, only: this.only, all: agents(), foot: skipped,
           fits, mono: settings().font_family ?? "monospace", hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0],
           notes: [this.status && { id: "queue-status", text: this.status.text, error: this.status.level === "error" }].filter(Boolean), stale: this.reads.stale(t),
@@ -268,6 +272,7 @@ export default class Queue extends View {
     if (this.tasks === null) return root.child(this.empty(t));
     const all = agents(), stale = this.reads.stale(t);
     const rows = ordered(this.tasks, this.only);
+    rows.forEach((task, i) => this.places.set(task.id, i));
     return root
       .when(Boolean(this.status), (el) => el.child(div().id("queue-status").flex_none().px(16).py(8).text_size(TEXT.meta)
         .text_color(this.status.level === "error" ? t.blocked : t.dim).child(this.status.text)))
@@ -275,7 +280,7 @@ export default class Queue extends View {
       .child(h_flex().id("queue-cols").gap(12).px(16).py(12).border_b(1).border_color(t.border).text_size(TEXT.meta).text_color(t.dim)
         .child(div().w(90).flex_none().child("Task")).child(div().flex_1().min_w(COL.title).child("Title"))
         .child(div().w(COL.state).min_w(COL.stateMin).flex_shrink(1).child("State")).child(div().w(COL.hand).min_w(COL.handMin).flex_shrink(1).child("Hand to")))
-      .child(v_flex().id("queue-rows").flex_1().min_h(0).overflow_y_scrollbar()
+      .child(this.list.area(v_flex().id("queue-rows")).track_scroll(this.scroll).flex_1().min_h(0).overflow_y_scrollbar()
         .children(rows.length ? rows.map((task) => this.row(t, task, all)) : [div().p(16).text_color(t.dim).child(this.only ? `Nothing ${STATE_LABEL[this.only].toLowerCase()}.` : "No tasks for this project.")])
         .when(skipped !== null, (el) => el.child(div().px(16).py(8).text_size(TEXT.meta).text_color(t.dim).child(skipped))));
   }

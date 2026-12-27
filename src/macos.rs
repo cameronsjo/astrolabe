@@ -52,6 +52,7 @@ pub fn dispatch_edit(action: &ShellAction, terminal_focused: bool, window: &mut 
     let action: Box<dyn Action> = match action.id() {
         "terminal.copy" => Box::new(gpui_base::input::Copy),
         "terminal.paste" => Box::new(gpui_base::input::Paste),
+        "terminal.select_all" => Box::new(gpui_base::input::SelectAll), // FORK(text-menu)
         _ => return false,
     };
     if !window.is_action_available(action.as_ref(), cx) {
@@ -98,8 +99,14 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
             command("Close Space", "space.close"),
         ]),
         Menu::new("Edit").items([
+            // FORK(text-menu): Undo, Redo and Cut are for text boxes only, so they are off elsewhere.
+            MenuItem::os_action("Undo", gpui_base::input::Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", gpui_base::input::Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", gpui_base::input::Cut, OsAction::Cut),
             MenuItem::os_action("Copy", ShellAction::new("terminal.copy"), OsAction::Copy),
             MenuItem::os_action("Paste", ShellAction::new("terminal.paste"), OsAction::Paste),
+            MenuItem::os_action("Select All", ShellAction::new("terminal.select_all"), OsAction::SelectAll), // FORK(text-menu)
             MenuItem::separator(),
             command("Find…", "terminal.search"),
         ]),

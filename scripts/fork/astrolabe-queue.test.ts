@@ -38,9 +38,9 @@ async function pane(theme: any) {
     } });
     return self;
   };
-  const cx: any = { notify() {}, spawn: (f: any) => f(cx), timer: { every() {}, after() {} } };
+  const cx: any = { notify() {}, spawn: (f: any) => f(cx), timer: { every() {}, after() {} }, focus_handle: () => ({}), write_to_clipboard: (s: string) => ran.push(["copied", s]) };
   const env: Record<string, unknown> = {
-    View: class {}, div: el, svg: el, canvas: el, v_flex: el, h_flex: el, agents: () => AGENTS, appHome: () => "/h", checking: () => true, copyId: () => 1, nextCommand: () => new Promise(() => {}), ...run(ran), focused: () => ({ space: "s1" }),
+    ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => ran.push(["scrolled", i]) }) }, rowSpot: el, View: class {}, div: el, svg: el, canvas: el, v_flex: el, h_flex: el, agents: () => AGENTS, appHome: () => "/h", checking: () => true, copyId: () => 1, nextCommand: () => new Promise(() => {}), ...run(ran), focused: () => ({ space: "s1" }),
     props: () => ({ folder: "/r/app" }), readTextFile: async () => answers.setup ?? null, run: (c: string, a: any) => { ran.push([c, a]); }, settings: () => ({ zoom: 1, font_family: "Mono" }), shared: () => null, theme: () => theme,
   };
   const Queue = new Function(...Object.keys(env), `${source}; return Queue;`)(...Object.values(env));
@@ -223,4 +223,30 @@ test("queue: after a setup that couldn't work, the first good setup reads like a
   expect(p.words).toContain("Reading the tracker");
   await rest();
   for (const k of Object.keys(answers)) delete answers[k];
+});
+
+test("queue rows: the menu and the keys do what the row does, and Return never starts an agent", async () => {
+  const p = await pane({ ...THEME, ...LOOK });
+  p.view.tasks = TASKS.map((t) => (t.id === "A-1" ? { ...t, url: "https://linear.app/x/issue/A-1" } : t));
+  p.view.width = 1180; p.draw();
+  const names = (id: string) => {
+    p.ran.length = 0; p.view.list.at = id; p.view.list.show(false);
+    return p.ran.length ? p.ran[0][1].items.map((x: any) => (x === null ? "-" : x.key ? `${x.label} [${x.key}]` : x.label)) : [];
+  };
+  expect(names("A-1")).toEqual(["Start with Claude", "Start with Codex", "Open in Tracker [open]", "-", "Copy link [copy]", "Copy issue number [long]"]);
+  expect(names("A-2")).toEqual(["Write the spec first", "-", "Copy issue number [copy]"]);
+  expect(names("A-3")).toEqual(["Go to agent [open]", "-", "Copy issue number [copy]"]);
+  expect(names("A-4")).toEqual(["Copy issue number [copy]"]);
+  expect(names("A-5")).toEqual(["Go to agent", "Open PR 7 [open]", "-", "Copy link [copy]", "Copy issue number [long]"]);
+  p.ran.length = 0; p.view.list.at = null;
+  const press = (key: string) => { p.view.list.hear(`row-${key}:${Date.now()}`, p.cx); p.draw(); };
+  press("down"); press("down"); press("open"); expect(p.ran).toEqual([["scrolled", 1], ["scrolled", 2]]); // A-2 has no page
+  press("down"); press("down"); press("down"); press("open"); press("copy");
+  expect(p.ran.slice(2)).toEqual([["scrolled", 4], ["scrolled", 5], ["scrolled", 7], ["browser.open", { url: "https://github.com/o/r/pull/7", place: "right" }], ["copied", "https://github.com/o/r/pull/7"]]);
+  // Sent off: it can't be sent twice.
+  p.view.handed.set("A-1", Date.now()); names("A-1");
+  expect(p.ran[0][1].items.slice(0, 2).map((x: any) => x.off)).toEqual([true, true]);
+  // An issue's page is a plain https link, or it isn't one.
+  const url = (u: unknown) => queue.parseTasks(JSON.stringify({ tasks: [{ id: "A-1", title: "x", state: "ready", url: u }] })).tasks[0].url;
+  expect([url("https://linear.app/a/issue/A-1"), url("http://x.y/a"), url("https://a@b.c/"), url("file:///etc"), url("https://x.y/\u202e"), url(7)]).toEqual(["https://linear.app/a/issue/A-1", null, null, null, null, null]);
 });

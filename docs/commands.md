@@ -131,7 +131,7 @@ Put every pane of a tab (the shown one if no id) in one row of equal widths, in 
 
 ## `session.flip`
 
-Flip a pane (default: the focused one) in place between its terminal and its native Astrolabe session view (`astrolabe-session`).
+Flip to Chat or back. Its terminal and its native Astrolabe session view (`astrolabe-session`) take each other's place (default: the focused pane).
 
 | Argument | Required |
 |---|---|
@@ -636,6 +636,17 @@ Stop what the focused pane is doing: a run with a Stop button, or a Chat's agent
 
 No arguments.
 
+## `pane.menu`
+
+Open the app's right-click menu for a row of a mod's pane. A mod calls it through `rowkeys.js`: `copy` is its copyId(), `items` a list of {label, key?, off?, ends?} with null for a line, and the choice comes back as the command `row-pick`. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `copy` | yes |
+| `items` | yes |
+| `token` | no |
+| `row` | no |
+
 ## `terminal.peek`
 
 Peek at a running terminal over the tab, with keep-as-tab and close controls.
@@ -691,9 +702,11 @@ Clear a terminal's selection (default: the focused one).
 
 ## `terminal.copy`
 
-Copy the focused terminal's selection. With nothing selected, that key goes to the program.
+Copy the focused terminal's selection. `terminal`: that one's instead. With nothing selected, that key goes to the program.
 
-No arguments.
+| Argument | Required |
+|---|---|
+| `terminal` | no |
 
 ## `terminal.scroll`
 
@@ -717,9 +730,21 @@ Send one key in keys.json syntax, such as ctrl-b, to a terminal (default: the fo
 
 ## `terminal.paste`
 
-Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it).
+Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it). `terminal`: into that one instead.
 
-No arguments.
+| Argument | Required |
+|---|---|
+| `terminal` | no |
+
+## `terminal.put_path`
+
+Type a file's path at the prompt of the terminal a pane shows, quoted for its shell, without Enter, and focus it. `on` is the path's machine, null for this one, and must be the terminal's. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `path` | yes |
+| `pane` | yes |
+| `on` | no |
 
 ## `terminal.paste_image`
 
@@ -729,9 +754,11 @@ No arguments.
 
 ## `terminal.search`
 
-Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal.
+Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal. `terminal`: search that one instead.
 
-No arguments.
+| Argument | Required |
+|---|---|
+| `terminal` | no |
 
 ## `held.reopen`
 

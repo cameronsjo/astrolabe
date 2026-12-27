@@ -114,8 +114,28 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
   `actions.js` listens for it. A pane with commands of its own reads them with `commands(cx, handler)`,
   never `nextCommand()`: a copy has one queue, and two readers would each miss half of it.
 
+## Right-click menus
+
+- One menu, drawn the same everywhere. Over text it is there already (`src/fork/text_menu.rs`): don't draw
+  another. A pane adds its own items with `"text_menu": [{ "label", "command" }]` in `mod.json` and reads
+  the command with `commands(cx, handler)`.
+- Order: open first, then copy, then the rest. What ends or closes something is last, in red, after a line.
+- Say the verb and the thing ("Copy link", not "Link"). Show the key beside an item that has one.
+- An item that can't work right now is dim. One that never applies there is left out.
+- A menu never holds Approve or Deny. It can open the review.
+- A row in a list gets its menu and its keys from `rowkeys.js` (canonical in `astrolabe-guide`, a byte-for-byte
+  copy in each mod that uses it). A pane lists what a row can do once, and both follow: Return is the item
+  marked `open`, ⌘C the one marked `copy`, ⌥⌘C the longer `copy`. Put the reading in `commands(cx, handler)`,
+  and call `start(what they are rows of)` first in every render, also one that draws no rows.
+  Return never starts an agent, ends or sends anything; those are in the menu alone.
+- The menu is a second way in, so nothing is only there. Web pages keep the Mac's own menu, and a terminal
+  program that asked for right-clicks still gets them.
+
 ## The keyboard
 
+- In a pane with rows, ↑ and ↓ move an outline over them, Return opens one, ⌘C copies it and ⌃Return opens its
+  menu. They work once the pane is focused, with nothing to click first. A text box keeps every key while it is
+  typed in, and Return is the button's while Tab's ring is on one.
 - Tab and Shift-Tab move a ring over the focused pane's buttons, in the order they are drawn, round
   and round. Return or Space presses the one with the ring. The ring is the text color; gold only ever
   means "needs you".

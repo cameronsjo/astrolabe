@@ -1395,11 +1395,11 @@ function cacheShown(a, when, terminalOf, now, ttl) {
 }
 
 // The pane's own menu, as openOverlay takes it: the layout's terminal menu, with the pane's own props. Sized for
-// astrolabe-menu (its mod.json height); the host's right-click reads that file, a mod can't.
+// what astrolabe-menu lists for a row (no Copy or Paste); the host's right-click reads that file, a mod can't.
 // FORK(attention): `dismissable` offers Dismiss for an error or attention note (agent.dismiss).
 function paneMenu(a) {
   const name = layout()?.terminal_menu || "menu";
   const dismissable = a.status === "blocked" && (a.reason === "error" || a.reason === "attention");
   const target = { pane: a.pane, terminal: a.address, ...(dismissable ? { dismissable: true } : {}) };
-  return { mod: name, width: 220, height: 373, props: { tab: "pane", target } };
+  return { mod: name, width: 220, height: 378, props: { tab: "pane", target } };
 }

@@ -11,6 +11,7 @@ import { action, actions, commands, failure, plain, pulse, waiting } from "./act
 import { TEXT, RADIUS, lift, sink, quiet, reaches } from "./tokens.js";
 import { headRow, paneName, segments, toolRow } from "./toolbar.js";
 import { checkWords, diffLook, noteBox } from "./difflook.js";
+import { diffKeys, fileRow, startRows } from "./diffrows.js";
 import { look, spaceHue } from "./parts.js";
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
@@ -76,7 +77,7 @@ function location() {
 
 export default class Diff extends View {
   init(_props, cx) {
-    commands(cx); // Tab and ⌘. reach it from the start
+    commands(cx, diffKeys(this, cx)); // Tab, ⌘. and the lines' keys reach it from the start
     this.mode = "whole"; this.files = []; this.rows = []; this.notes = []; this.nextNote = 1; this.gen = 0; this.diffGen = 0; this.pending = 0;
     this.commits = []; this.commitIndex = 0; this.message = null; this.status = null; this.cut = []; this.handle = cx.focus_handle();
     this.input = InputState.new({ placeholder: "A note for the agent. Enter saves, Esc cancels" });
@@ -411,7 +412,11 @@ export default class Diff extends View {
 
   setLines(lines) {
     this.rowsGen = (this.rowsGen ?? 0) + 1;
-    this.rows = diffRows(lines).map((r) => ({ ...r, text: visible(r.text) }));
+    this.rows = diffRows(lines).map((r, i) => {
+      const code = r.number === undefined ? null : lines[i].slice(1);
+      // raw: the line as it is in the file, for a copy, unless something in it can't be seen.
+      return { ...r, text: visible(r.text), raw: code !== null && visible(untab(code)) === untab(code) ? code : null };
+    });
     // Columns as drawn (tabs expanded, wide characters two), so the row's box fits its text.
     this.longest = Math.max(0, ...this.rows.map((r) => displayWidth(r.text)));
     this.gutterChars = Math.max(4, String(Math.max(0, ...this.rows.map((r) => r.number ?? 0))).length);
@@ -628,6 +633,7 @@ export default class Diff extends View {
   // A click on a row. The list takes one handler for all rows (one inside a row throws, and then
   // nothing draws), so the key says which row, and which lines it was drawn from.
   clickRow(key, cx) {
+    this.list.pressed(key);
     const [gen, i] = key.split(":").map(Number);
     if (gen === this.rowsGen && this.rows[i]) this.startNote(this.rows[i], cx);
   }
@@ -638,7 +644,7 @@ export default class Diff extends View {
     const height = rowHeight(size);
     if (row.kind === "@") return div().id(`r${i}`).w_full().px(16).h(height).flex_none().truncate().text_color(t.dim).child(row.text);
     const add = row.kind === "+", del = row.kind === "-";
-    return h_flex().id(`r${i}`).w_full().h(height).flex_none().gap(12).px(4)
+    return h_flex().id(`r${i}`).relative().children(this.list.mark(t, `${this.rowsGen}:${i}`)).w_full().h(height).flex_none().gap(12).px(4)
       .when(add, (e) => e.bg(t.ansi2 + "22").text_color(t.ansi2))
       .when(del, (e) => e.bg(t.ansi1 + "22").text_color(t.ansi1).when(!look(t), (e) => e.line_through()))
       .when(row.number !== undefined, (e) => e.cursor_pointer().hover(lift(t)).active(sink))
@@ -686,6 +692,7 @@ export default class Diff extends View {
 
   render(cx) {
     const t = theme(), size = settings().font_size ?? 12;
+    startRows(this);
     const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const { notes, editing } = this.fileNotes(), { owner, block } = this.sendGate();
     const unsent = this.unsent(), batch = fixBatch(unsent, this.pr);
@@ -700,7 +707,7 @@ export default class Diff extends View {
         .child(div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + this.gutter(size) + 40)).h_full()
           .child(v_virtual_list("diff-rows", this.rows.length, rowHeight(size), (i) => `${this.rowsGen}:${i}`,
             (range) => this.rows.slice(range.start, range.end).map((row, k) => this.diffRow(row, t, size, range.start + k, row.number !== undefined && noted.has(`${row.side}:${row.number}`))))
-            .on_item_click((key, cx) => this.clickRow(key, cx)).size_full())))
+            .on_item_click((key, cx) => this.clickRow(key, cx)).on_item_secondary_click((key, _e, cx) => this.list.press(key, cx)).track_scroll(this.lineScroll).size_full())))
       .child(Scrollbar.vertical("diff-rows").viewport_from_layout().absolute().inset_0())
       .when(!this.rows.length, (e) => e.child(div().absolute().inset_0().flex().font_family(settings().ui_font_family)
         .child(this.reading() ? waiting(t, "diff-loading", "Reading the change", this.readingAt ?? Date.now())
@@ -744,7 +751,7 @@ export default class Diff extends View {
           rows,
           commits: (this.commits ?? []).map((c) => ({ sha: c.sha, parents: c.parents, subject: visible(c.subject) })), capped: (this.commits?.length ?? 0) >= MAX_COMMITS, lastLook: this.lastLookKnown === false ? null : this.lastLook, picked: this.mode === "commits" ? this.commitIndex : null,
           width, beside, hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0], onCommit: (i, cx) => this.pickCommit(i, cx),
-          files: this.files, totals: `+${add} -${del}`, path: this.open, onFile: (path, cx) => this.pick(path, cx), mono: settings().font_family ?? "JetBrains Mono", show: visible, minCode: DIFF_MIN,
+          files: this.files, totals: `+${add} -${del}`, path: this.open, onFile: (path, cx) => this.pick(path, cx), fileRow: (path, el) => fileRow(this, t, path, el), mono: settings().font_family ?? "JetBrains Mono", show: visible, minCode: DIFF_MIN,
           code, notes: noteList, bar,
         }));
     }
@@ -756,7 +763,7 @@ export default class Diff extends View {
           .child(div().mb(4).text_color(t.muted).child(`${this.files.length} ${this.files.length === 1 ? "file" : "files"} · +${add} -${del}`))
           .child(div().flex_1().min_h(0).relative()
             .child(v_flex().id("diff-files").absolute().inset_0().overflow_y_scroll().gap(2).children(this.files.map((f) =>
-              h_flex().id(`file-${f.path}`).px(8).py(4).gap(8).rounded(RADIUS.control).border_1().border_color("#00000000").cursor_pointer().font_family(settings().font_family ?? "JetBrains Mono")
+              fileRow(this, t, f.path, h_flex().id(`file-${f.path}`)).px(8).py(4).gap(8).rounded(RADIUS.control).border_1().border_color("#00000000").cursor_pointer().font_family(settings().font_family ?? "JetBrains Mono")
                 .when(this.open === f.path, (e) => e.bg(t.selected).border_color(faintAccent(t)).font_medium()).hover(lift(t)).active(sink)
                 .on_click((_e, cx) => this.pick(f.path, cx)).tooltip(visible(f.path))
                 .child(div().flex_1().min_w(0).truncate().child(visible(f.path)))
