@@ -746,6 +746,12 @@ setup tab.new "{\"mod\":\"astrolabe-range\",\"props\":{\"bare\":true,\"folder\":
 sleep 9
 step astrolabe-dark-range                                                          # the stop that looks most like a mistake
 setup tab.close
+# FORK(astrolabe-xray): a made-up project of skills, opened on the line the most places copy.
+python3 "$fixtures/xray.py" "$user/Projects/desk"
+setup tab.new "{\"mod\":\"astrolabe-xray\",\"props\":{\"bare\":true,\"folder\":\"$user/Projects/desk\",\"skill\":\"wrap-up\"}}"
+sleep 3
+step astrolabe-dark-xray
+setup tab.close
 step astrolabe-dark-studio tab.new '{"mod":"astrolabe-studio","props":{"bare":true}}'  # FORK(astrolabe-studio): a board of parts and wires
 setup tab.close
 step astrolabe-dark-studio-wires tab.new '{"mod":"astrolabe-studio","props":{"bare":true,"board":"studio-looks"}}'  # FORK(astrolabe-studio): every way a wire is drawn
@@ -781,6 +787,8 @@ setup pane.resize '{"direction":"right","px":180}'
 sleep 9
 step narrow-range
 setup pane.close
+narrow narrow-xray "{\"direction\":\"right\",\"mod\":\"astrolabe-xray\",\"props\":{\"bare\":true,\"folder\":\"$user/Projects/desk\",\"skill\":\"wrap-up\"}}"
+setup pane.close
 narrow narrow-folio "$(pane_mod astrolabe-folio)"
 step narrow-folio-open - click 1100 155                                          # the brief, in the shelf's place
 setup pane.close
@@ -791,6 +799,10 @@ step astrolabe-light-guide
 setup tab.new "{\"mod\":\"astrolabe-range\",\"props\":{\"bare\":true,\"folder\":\"$alpha\"}}"
 sleep 9
 step astrolabe-light-range
+setup tab.close
+setup tab.new "{\"mod\":\"astrolabe-xray\",\"props\":{\"bare\":true,\"folder\":\"$user/Projects/desk\",\"skill\":\"wrap-up\"}}"
+sleep 3
+step astrolabe-light-xray
 setup tab.close
 setup tab.close
 appearance dark

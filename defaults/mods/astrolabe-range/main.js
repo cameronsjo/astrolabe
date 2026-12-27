@@ -22,7 +22,7 @@ import { copy, open, rows } from "./rowkeys.js";
 import { headRow, paneName, segments, toolButton, toolRow } from "./toolbar.js";
 import { TEXT, RADIUS, lift, sink, quiet, widthFits } from "./tokens.js";
 
-const CUTS = Object.freeze({ beside: 760 });
+const CUTS = Object.freeze({ beside: 760, chips: 480 });
 const ABSOLUTE = /^\//;
 const CHIPS = 3; // the newest sessions, one press away
 const BAR = { stop: 44, ask: 32, tip: 26, none: 8 };
@@ -149,7 +149,7 @@ export default class GuardRange extends View {
     const s = this.session, all = this.sessions ?? [], bad = badCalls(this.calls).length;
     const head = headRow(t, "range-head").children(paneName(t, "Guard Range", s ? s.name : "", s?.folder ? base(s.folder) : null, s?.folder));
     if (!all.length && !s) return [head];
-    const chips = all.slice(0, CHIPS);
+    const chips = all.slice(0, this.fits?.chips === false ? CHIPS - 1 : CHIPS);
     if (s && !chips.includes(s)) chips[Math.max(0, chips.length - 1)] = s;
     const show = (x, i) => ({ id: `range-session-${i}`, label: oneLine(x.name, 24), tip: x.at ? `${x.name}: ${plural(x.commands, "command")}, ${day(x.at, Date.now())}` : x.name, on: x === s && !this.picking, press: (cx) => this.show(x, cx) });
     const more = all.length > chips.length && reach(toolButton(t, "range-more", this.picking).tooltip(this.picking ? "Close the list" : `All ${all.length} sessions`).on_click((_e, cx) => { this.picking = !this.picking; cx.notify(); }), t, "range-more", "More…", true);
@@ -179,7 +179,7 @@ export default class GuardRange extends View {
           .child(div().w_full().h(BAR[b.freed ? "tip" : b.verdict]).rounded_t(RADIUS.mark).bg(hue));
       })))
       .child(h_flex().justify_between().gap(12).text_size(TEXT.meta).text_color(t.dim).child(div().flex_none().child("Start"))
-        .child(div().min_w(0).truncate().child("Each bar is a command. Tall ones are where a guard spoke up.")).child(div().flex_none().child("End")));
+        .child(div().min_w(0).truncate().child("Tall bars: a guard spoke up")).child(div().flex_none().child("End")));
   }
 
   // A command in the terminal's font, the words the guard named lit.

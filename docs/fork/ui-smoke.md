@@ -53,6 +53,7 @@ shots and `steps.tsv` are numbered through all parts, in this order.
 | Timeline pane | `scripts/fork/ui-smoke-fixtures/transcript.py` writes a small Claude Code transcript under the sandbox user's `.claude/projects/`. The stand-in's `--transcript=<path>` sets its terminal's `transcript_path` label with `hc label`, as a status line does |
 | Studio pane | `scripts/fork/ui-smoke-fixtures/studio-board.json`, copied to `<app home>/astrolabe/studio/boards/build-loop.json`, and `studio-suggest.json`, what an agent suggested for it |
 | Guard Range pane | `scripts/fork/ui-smoke-fixtures/range.py` writes three old sessions and a plugin whose hooks name the guards; `cadence-hooks` beside it is a stand-in for the real program, on the window's PATH |
+| Skill X-ray pane | `scripts/fork/ui-smoke-fixtures/xray.py` writes a small project of made-up skills whose rules repeat |
 | Diff and Doc panes | The `beta` project is a git repo on branch `retry-backoff`, two commits past `main` (the Diff pane lists `README.md` and `retry.js`), with one uncommitted change and a `plan.md`. The Doc pane reads `alpha/docs`: five notes, one with a very long name |
 | Theme | The first-open screen is shot in the default theme. The script then sets settings.json `appearance` to `dark` (the app reloads it) and every later step runs in `artificer-dark`: `app.theme` alone only sets the dark half, and CI's system is light. Near the end, `astrolabe-dark` and `astrolabe-light` shoot the same window in the second theme pair |
 

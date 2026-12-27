@@ -295,6 +295,16 @@ Added 2026-12-27. The `astrolabe-range` mod replays an old Claude Code session a
 - Seam: `astrolabe-range` in `OWN_HEAD` (`src/window/fork_browser.rs`, a fork file).
 - Pins: `scripts/fork/astrolabe-range.test.ts`, which runs the replay against `ui-smoke-fixtures/cadence-hooks`, a stand-in; `ui-smoke` steps `astrolabe-dark-range`, `astrolabe-light-range`, `narrow-range`.
 
+## Skill X-ray (`FORK(astrolabe-xray)`)
+
+Added 2026-12-27. The `astrolabe-xray` mod shows, for each line of a skill, the other places that rely on it, and brings them along when the line changes ([skill-xray.md](skill-xray.md)). It opens from the palette.
+
+- `scan.js` holds a Python 3 program (stdlib only) that reads the project's instruction files, tests and scripts and finds four kinds of tie: the same sentence, a sentence that says it in other words (rare words weighted, `NEAR` 0.42), a test's string, and a link to the skill or a heading. It writes nothing.
+- `xray.js` has the rules: which places an edit leaves behind, what Update can put there without rewording, and how a save applies. Edits wait in the pane. Save checks every file against what the scan read before it writes the first.
+- "Reword with Claude" runs `claude -p` with no tools, as the Timeline's Recap does. Its answer waits for Save like any other edit.
+- Seam: `astrolabe-xray` in `OWN_HEAD` (`src/window/fork_browser.rs`, a fork file).
+- Pins: `scripts/fork/astrolabe-xray.test.ts`, which edits and saves a real folder through the pane; `ui-smoke` steps `astrolabe-dark-xray`, `astrolabe-light-xray`, `narrow-xray`.
+
 ## Study Folio shelf, `astrolabe-ctl mcp`, and ACP project starts (`FORK(astrolabe-folio)`, `CAM-3631`)
 
 Added 2026-12-25 (part of `CAM-3627`, `CAM-3631`, `CAM-3673`). Adds the `study-folio` and `study-panes` stdio MCP servers inside `astrolabe-ctl` (`astrolabe-ctl mcp --role <folio|panes>`), `builtin_connectors` support in `acp-study.json`, optional `SessionEntry.node_id` / `LOCAL_NODE_ID` in `astrolabe-protocol`, `opt("preset")` on `session.start` (`src/commands.rs`, `defaults/AGENTS.md`, `defaults/COMMANDS.md`, `docs/commands.md`), Chat-only `"acp"` support in `astrolabe-projects` (`projects.js`, `projects.schema.json`, `defaults/frame/palette/fork.js`), and the `astrolabe-folio` shelf mod + `chip_folio` tab toggle (`defaults/mods/astrolabe-folio/`, `defaults/mods/astrolabe-tabs/toggles.js`, `defaults/layouts/astrolabe.json`).
