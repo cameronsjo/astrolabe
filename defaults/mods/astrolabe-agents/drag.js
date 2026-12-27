@@ -6,7 +6,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { notify, run, setShared, settings, shared, spaces } from "herdr";
+import { agents, notify, run, setShared, settings, shared, spaces } from "herdr";
 import { TEXT, RADIUS } from "./tokens.js";
 import { UNDO_KEY, undoRecord } from "./undo.js";
 
@@ -25,12 +25,13 @@ const homeOf = (tab) => spaces().find((s) => (s.tabs ?? []).some((c) => c.id ===
 export const pickFill = (t, strong = false) => (/^#[0-9a-f]{6}$/i.test(t.ansi13 ?? "") ? `${t.ansi13}${strong ? "55" : "40"}` : t.selected);
 
 export class RowDrag {
-  constructor(unpick) {
+  constructor(unpick, readsTab = () => null) {
     this.unpick = unpick; // takes tabs that moved out of the picks
+    this.readsTab = readsTab; // the pane that reads a tab's name, which a join would take from it: { pane, name }
     this.at = null; // { tabs, name, from, x, y, wide, live, over, row, hit } from the press to the release
     this.ended = 0;
     this.moves = new Map(); // what each notice's Undo puts back: number -> { to, tabs: [{ id, space, index }] }
-    this.joins = new Map(); // what each join's Undo takes apart: number -> { into, tabs: [id] }
+    this.joins = new Map(); // what each join's Undo takes apart: number -> { into, tabs: [id], named: Map(id -> { pane, name }) }
     this.count = 0;
   }
 
@@ -124,6 +125,7 @@ export class RowDrag {
   async join(cx, tabs, what, into, name) {
     run("astrolabe-projects.main", {}); // Home lets go, so what joined is in sight
     const was = new Map(tabs.map((x) => [x, homeOf(x)]));
+    const reads = new Map(tabs.map((x) => [x, this.readsTab(x)]));
     for (const from of tabs) run("tab.arrange", { id: into, from, how: "side-by-side" });
     const joined = () => (homeOf(into) ? tabs.filter((x) => !homeOf(x)) : []);
     for (let left = LAND_MS; left > 0 && joined().length < tabs.length; left -= POLL_MS) await cx.sleep(POLL_MS);
@@ -132,7 +134,10 @@ export class RowDrag {
     if (!done.length) return notify({ title: `Nothing joined ${name}`, body: "A terminal there may still be opening or closing. Drag it again to retry.", level: "warning" });
     const key = String(++this.count);
     const undo = `astrolabe-agents.unjoin:${key}`;
-    this.joins.set(key, { into, tabs: done });
+    // A session keeps the name it went by, so two side by side don't read alike.
+    const named = new Map(done.filter((x) => reads.get(x)).map((x) => [x, reads.get(x)]));
+    for (const { pane, name } of named.values()) run("pane.rename", { pane, name });
+    this.joins.set(key, { into, tabs: done, named });
     for (const old of [...this.joins.keys()].slice(0, -20)) this.joins.delete(old);
     setShared(UNDO_KEY, undoRecord(`Joined ${plural(done.length)}`, undo));
     const all = done.length === tabs.length;
@@ -161,8 +166,12 @@ export class RowDrag {
     const still = () => join.tabs.filter((x) => !homeOf(x));
     for (let left = LAND_MS; left > 0 && still().length; left -= POLL_MS) await cx.sleep(POLL_MS);
     const rest = still();
+    // Back in its own tab it reads that tab's name again. One renamed since keeps its new name.
+    for (const [x, { pane, name }] of join.named) {
+      if (!rest.includes(x) && agents().some((a) => a.pane === pane && a.pane_name === name)) run("pane.rename", { pane, name: "" });
+    }
     if (!rest.length) return;
-    this.joins.set(key, { into: join.into, tabs: rest });
+    this.joins.set(key, { into: join.into, tabs: rest, named: new Map([...join.named].filter(([x]) => rest.includes(x))) });
     const undo = `astrolabe-agents.unjoin:${key}`;
     if (!shared(UNDO_KEY)) setShared(UNDO_KEY, undoRecord(`Joined ${plural(rest.length)}`, undo)); // a newer one keeps the line
     notify({ title: `${plural(rest.length)} not taken apart`, body: "Still settling in, closed since, or the only one left in its tab.", level: "warning", timeout: UNDO_MS, verb: "Undo", action: { name: undo } });

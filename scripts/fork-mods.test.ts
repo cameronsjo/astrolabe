@@ -3809,7 +3809,7 @@ async function treeScene(opts: { theme?: Record<string, string>; width?: number;
   const read = (name: string) => { reads[name] = (reads[name] ?? 0) + 1; };
   const globals: Record<string, unknown> = {
     View: class {}, localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
-    props: () => ({}), run: (command: string, args: unknown) => { runs.push([command, args]); if (command === "tab.move_to_space") moveTab(args); if (command === "tab.arrange") arrange(args); return null; }, agents: () => list, terminals: () => terminals,
+    props: () => ({}), run: (command: string, args: unknown) => { runs.push([command, args]); if (command === "tab.move_to_space") moveTab(args); if (command === "tab.arrange") arrange(args); if (command === "pane.rename") { const own: any = list.find((a: any) => a.pane === (args as any).pane); if (own) own.pane_name = (args as any).name || null; } return null; }, agents: () => list, terminals: () => terminals,
     focused: () => null, spaces: () => sp, settings: () => ({ zoom: 1 }), notify: (n: unknown) => { notes.push(n); }, theme: () => opts.theme ?? {},
     shared: (k: string) => (read(`shared:${k}`), k === "fork.outside-agents" ? opts.outside ?? [] : k === "astrolabe.trouble" ? opts.trouble :  k === "layout" ? "astrolabe" : k === "astrolabe.projects" ? opts.projects : k === "astrolabe.sessions" ? opts.sessions : written[k]),
     home: () => "/home/me",
@@ -5267,8 +5267,8 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(imports(await read("terminals.js"))).toEqual([]);
   // FORK(tab-batch): drag.js moves tabs between spaces, or joins them (FORK(tab-join)), and says so, nothing more.
   const drag = await read("drag.js");
-  expect(herdrNames(drag).sort()).toEqual(["notify", "run", "setShared", "settings", "shared", "spaces"]);
-  expect([...new Set([...drag.matchAll(/\brun\(\s*([^\s,)]+)/g)].map((m) => m[1]))].sort()).toEqual(['"astrolabe-projects.main"', '"tab.arrange"', '"tab.move_to_space"']);
+  expect(herdrNames(drag).sort()).toEqual(["agents", "notify", "run", "setShared", "settings", "shared", "spaces"]);
+  expect([...new Set([...drag.matchAll(/\brun\(\s*([^\s,)]+)/g)].map((m) => m[1]))].sort()).toEqual(['"astrolabe-projects.main"', '"pane.rename"', '"tab.arrange"', '"tab.move_to_space"']);
   // FORK(astrolabe-steps): steps.js only reads files: `fs`, and only to list and read.
   const steps = await read("steps.js");
   expect(imports(steps)).toEqual(['import * as fs from "fs/promises";']);
@@ -8983,7 +8983,11 @@ test("astrolabe-agents: a row dropped on an agent's row joins its tab, picked on
   expect(note.title).toMatch(/^Docs joined /);
   expect(scene.written["astrolabe.undo"]).toMatchObject({ action: "astrolabe-agents.unjoin:1" });
   expect(textOf(at(scene.redraw().nodes, "undo-line"))).toBe("Joined 1 tab · Undo");
+  // Alone in a tab named Docs, the session read that name; it keeps it beside another one.
+  const renames = () => scene.runs.filter(([c]: any) => c === "pane.rename").map(([, a]: any) => a);
+  expect(renames()).toEqual([{ pane: "p-d1", name: "Docs" }]);
   await scene.view.drag.unjoin("1", cx);
+  expect(renames().at(-1)).toEqual({ pane: "p-d1", name: "" });
   expect([homes(), scene.written["astrolabe.undo"]]).toEqual([start, null]);
   // Two picks join together and come apart together, the last first. A tab that can't leave is named.
   scene.written["astrolabe.picked"] = ["tB", "tA"];
@@ -9017,6 +9021,14 @@ test("astrolabe-agents: a row dropped on an agent's row joins its tab, picked on
   // A project's last tab closes it: the notice says where Undo puts the tab.
   await scene.view.drag.join(cx, ["tA", "tB", "tE"], "Docs", "tO", "Deploy");
   expect(scene.notes.at(-1).body).toBe("Work had no tab left and closed, so Undo puts its tab in Other.");
+  // Two agents in one tab never read its name, so neither takes it. One renamed since keeps the new name.
+  expect(renames().filter((r: any) => r.pane !== "p-d1")).toEqual([]);
+  const own = await treeScene({ folded: [] });
+  await own.view.drag.join(cx, ["tB"], "Docs", "tO", "Deploy");
+  const docs: any = own.list.find((a: any) => a.pane === "p-d1");
+  docs.pane_name = "mine";
+  await own.view.drag.unjoin("1", cx);
+  expect([docs.pane_name, own.runs.at(-1)![0]]).toEqual(["mine", "tab.arrange"]);
   // Tabs don't cross machines.
   const far = await treeScene({ folded: [], otherMachine: "vps" });
   // A tab with no agent takes none in.

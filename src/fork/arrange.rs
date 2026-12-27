@@ -110,18 +110,11 @@ pub fn join(m: &mut Model, from: &str, into: &str) -> Result<Joined, String> {
         space.active = space.tabs.get(index).or(space.tabs.last()).map(|c| c.id.clone());
     }
     let (id, closed) = (space.id.clone(), space.tabs.is_empty());
-    // A pane with no name of its own reads its tab's, so without this it would read the other tab's.
-    let mut root = tab.root.clone();
-    for p in tab.root.panes().iter().filter(|p| p.title.is_none() && !tab.name.is_empty()) {
-        if let Some(n) = root.find_mut(&p.id) {
-            n.title = Some(tab.name.clone());
-        }
-    }
     if closed {
         super::spaces::drop_space(m, at);
     }
     if let Some(t) = m.tab_mut(into) {
-        t.root = Node::container(into, Axis::Row, vec![cell(&t.root, left), cell(&root, right)]);
+        t.root = Node::container(into, Axis::Row, vec![cell(&t.root, left), cell(&tab.root, right)]);
         t.zoomed = None;
     }
     m.select_tab(into);
@@ -172,10 +165,8 @@ pub fn apart(m: &mut Model, joined: &Joined) -> Result<String, String> {
         // The pane as it is now: its terminal's status is in it.
         match target_pane(m, &joined.into, &pane.id) {
             Some(now) => {
-                // The name the join gave it goes; one the person gave it since stays.
-                let title = now.title.clone().filter(|t| pane.title.is_some() || *t != joined.tab.name);
                 if let Some(n) = tab.root.find_mut(&pane.id) {
-                    *n = Node { size: n.size, title, ..now };
+                    *n = Node { size: n.size, ..now };
                 }
                 m.remove_pane(&pane.id);
             }
@@ -242,9 +233,6 @@ mod tests {
         assert_eq!((t.root.id.as_str(), ids(&t.root)), ("t2", vec!["d".to_owned(), "a".into(), "b".into(), "c".into()]));
         assert_eq!(weights(&t.root), [Some(1.0), Some(2.0)]);
         assert_eq!((t.name.as_str(), t.focused.as_deref()), ("two", Some("d")));
-        // What came along keeps reading its old tab's name; the tab's own pane still reads the tab's.
-        let titles = |m: &Model, tab: &str| m.tab(tab).unwrap().root.panes().iter().map(|p| p.title.clone()).collect::<Vec<_>>();
-        assert_eq!(titles(&m, "t2"), [None, Some("one".into()), Some("one".into()), Some("one".into())]);
         assert_eq!(m.active_tab().unwrap().id, "t2");
         assert_eq!(apart(&mut m, &j).unwrap(), "p1");
         assert_eq!(ids(&m.tab("t1").unwrap().root), ids(&before.0));
@@ -252,11 +240,6 @@ mod tests {
         assert_eq!(ids(&m.tab("t2").unwrap().root), ids(&before.1));
         assert_eq!(m.space("p1").unwrap().tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["t1", "t2"]);
         assert!(apart(&mut m, &j).is_err(), "only once");
-        // Renamed while joined: that name is the person's.
-        let j = join(&mut m, "t1", "t2").unwrap();
-        m.tab_mut("t2").unwrap().root.find_mut("b").unwrap().title = Some("mine".into());
-        apart(&mut m, &j).unwrap();
-        assert_eq!(titles(&m, "t1"), [None, Some("mine".into()), None]);
     }
 
     #[test]
