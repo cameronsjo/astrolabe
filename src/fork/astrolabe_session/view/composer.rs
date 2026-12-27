@@ -1,5 +1,6 @@
 //! FORK(astrolabe-session): Docked composer: notices, queue, popups, draft, and controls.
 
+use crate::fork::look::{icon, Icon};
 use super::menus::{ChipMenu, effort_chip_label, mode_chip_label};
 use super::*;
 
@@ -104,7 +105,7 @@ impl SessionView {
             );
         }
 
-        // Queued / steering messages: one quiet row each, removed with ✕.
+        // Queued / steering messages: one quiet row each, removed with its close button.
         if !self.store.queued_messages.is_empty() {
             let mut tray = div().w_full().flex().flex_col().gap(px(4.));
             for q in &self.store.queued_messages {
@@ -119,7 +120,6 @@ impl SessionView {
                         .py(px(5.))
                         .rounded(tokens::radius::CONTROL)
                         .bg(hover)
-                        .child(div().flex_none().text_size(tokens::text::META).text_color(accent).child("↳"))
                         .child(
                             div()
                                 .flex_1()
@@ -132,18 +132,17 @@ impl SessionView {
                         .child(
                             div()
                                 .id(ElementId::Name(format!("as-withdraw-{}", q.client_id).into()))
+                                .group("as-withdraw")
+                                .aria_label("Take back this message")
                                 .flex_none()
-                                .px(px(6.))
+                                .p(px(4.))
                                 .rounded(tokens::radius::CONTROL)
                                 .cursor_pointer()
-                                .text_size(tokens::text::META)
-                                .text_color(dim)
-                                .hover(|h| h.text_color(blocked))
                                 .active(|s| s.opacity(tokens::state::PRESS))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.withdraw_message(&cid, cx);
                                 }))
-                                .child("✕"),
+                                .child(icon(Icon::Close, px(12.), dim).group_hover("as-withdraw", move |s| s.text_color(blocked))),
                         ),
                 );
             }
@@ -288,18 +287,17 @@ impl SessionView {
                         .child(
                             div()
                                 .id(ElementId::Name(format!("as-att-rm-{att_id}").into()))
+                                .group("as-att-rm")
+                                .aria_label("Remove this file")
                                 .cursor_pointer()
-                                .px(px(2.))
-                                .text_size(tokens::text::META)
-                                .text_color(dim)
-                                .hover(|h| h.text_color(blocked))
+                                .p(px(2.))
                                 .active(|s| s.opacity(tokens::state::PRESS))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if remove_attachment(&mut this.attachments, att_id) {
                                         cx.notify();
                                     }
                                 }))
-                                .child("×"),
+                                .child(icon(Icon::Close, px(12.), dim).group_hover("as-att-rm", move |s| s.text_color(blocked))),
                         ),
                 );
             }
@@ -340,7 +338,7 @@ impl SessionView {
         let effort_label = effort_chip_label(self.store.plan.effort.as_deref());
         let actual_perm = self.store.plan.permission_mode.as_deref().unwrap_or("manual");
         let perm_label = match self.pending_permission_mode.as_deref() {
-            Some(p) if p != actual_perm => format!("{} → {}…", mode_chip_label(actual_perm), mode_chip_label(p)),
+            Some(p) if p != actual_perm => format!("Switching to {}…", mode_chip_label(p)),
             _ => mode_chip_label(actual_perm),
         };
         // While the agent is being ended, a message starts the next one: it steers nothing.
@@ -402,7 +400,8 @@ impl SessionView {
                     .bg(send)
                     .text_color(send_ink)
                     .on_click(cx.listener(|this, _, window, cx| this.submit_composer(None, window, cx)))
-                    .child(if busy { "Steer" } else { "↑" }),
+                    .aria_label(if busy { "Steer" } else { "Send" })
+                    .map(|d| if busy { d.child("Steer") } else { d.child(icon(Icon::ArrowUp, px(18.), send_ink)) }),
             );
 
         box_el.child(
@@ -446,11 +445,12 @@ impl SessionView {
                 }))
                 .child(
                     round_btn("as-add-file")
-                        .text_color(dim)
-                        .hover(|h| h.bg(hover).text_color(fg))
+                        .group("as-add-file")
+                        .aria_label("Mention a file")
+                        .hover(|h| h.bg(hover))
                         .active(|s| s.bg(tokens::press()))
                         .on_click(cx.listener(|this, _, window, cx| this.add_file(window, cx)))
-                        .child("+"),
+                        .child(icon(Icon::Plus, px(18.), dim).group_hover("as-add-file", move |s| s.text_color(fg))),
                 )
                 .child({
                     // Little text shares the line with the words; more of it takes the width. A pane

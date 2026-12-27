@@ -717,7 +717,7 @@ impl Render for SessionView {
                                 .text_size(tokens::text::META)
                                 .font_weight(FontWeight::MEDIUM)
                                 .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx)))
-                                .child("↓ Jump to latest"),
+                                .child("Jump to latest"),
                         )
                     })
                     .children(self.render_find(cx))

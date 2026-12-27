@@ -450,6 +450,7 @@ Changed 2026-12-27, for every theme; it replaces the chat on a track (2026-12-24
 
 - `astrolabe_session/view/bubble.rs` draws a bubble. Words run at most 680 px wide; an answer with a code block or a table gets the pane's width. With a theme that names the look, your bubble takes the project's color, else the accent.
 - `src/fork/look.rs` is the native twin of `parts.js` `look`: the theme's colors, the project's hue (from shared `space.colors`; `reconcile_window` notes which space shows which session) and the drawn parts.
+- Marks are SVG icons (`icon` in `src/fork/look.rs`; `src/fork/icons/` holds the two no mod ships), never typed characters.
 - With those colors the plan still shows in the header as named steps, as many as the pane has room for, and its next step under the last row (`astrolabe_session/view/plan_line.rs`).
 - An approval card has the needs-you color for its label and no outline with those colors, wherever it shows.
 - The UI check seeds one short conversation from a stand-in relay (`scripts/fork/ui-smoke-fixtures/relay.py`), in CI only.

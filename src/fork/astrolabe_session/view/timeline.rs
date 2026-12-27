@@ -141,7 +141,7 @@ impl SessionView {
             .flex()
             .flex_col()
             .child(
-                step_row(ElementId::Name(format!("as-think-{row_key}").into()), open, "…", label.into(), state)
+                step_row(ElementId::Name(format!("as-think-{row_key}").into()), open, true, label.into(), state)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_step(ix, &key_owned, false, false);
                         cx.notify();
@@ -178,7 +178,7 @@ impl SessionView {
         let key_owned = row_key.to_owned();
 
         let mut group = div().w_full().flex().flex_col().child(
-            step_row(ElementId::Name(format!("as-grp-{row_key}").into()), open, "≡", label.into(), state)
+            step_row(ElementId::Name(format!("as-grp-{row_key}").into()), open, true, label.into(), state)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_step(ix, &key_owned, false, false);
                     cx.notify();

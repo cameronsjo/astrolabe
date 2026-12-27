@@ -79,6 +79,34 @@ pub fn star(size: f32, color: Hsla) -> gpui::Svg {
     gpui::svg().data(include_bytes!("../../defaults/mods/astrolabe-agents/star.svg")).flex_none().size(px(size)).text_color(color)
 }
 
+/// The app's own icons for the native chat: a typed character would change with the font.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    ArrowUp,
+    Check,
+    ChevronDown,
+    ChevronRight,
+    ChevronUp,
+    Close,
+    Plus,
+    Puzzle,
+}
+
+/// An icon in one color. It doesn't take its parent's: in a button, give the button a `group` and the icon a `group_hover`.
+pub fn icon(icon: Icon, size: gpui::Pixels, color: Hsla) -> gpui::Svg {
+    let data: &'static [u8] = match icon {
+        Icon::ArrowUp => include_bytes!("icons/arrow-up.svg"),
+        Icon::Check => include_bytes!("../../defaults/mods/workspace-chrome/check.svg"),
+        Icon::ChevronDown => include_bytes!("../../defaults/mods/workspace-chrome/chevron-down.svg"),
+        Icon::ChevronRight => include_bytes!("../../defaults/mods/workspace-chrome/chevron-right.svg"),
+        Icon::ChevronUp => include_bytes!("icons/chevron-up.svg"),
+        Icon::Close => include_bytes!("../../defaults/mods/workspace-chrome/x.svg"),
+        Icon::Plus => include_bytes!("../../defaults/mods/workspace-chrome/plus.svg"),
+        Icon::Puzzle => include_bytes!("../../defaults/mods/pane/puzzle.svg"),
+    };
+    gpui::svg().data(data).flex_none().size(size).text_color(color)
+}
+
 /// Where a step of a plan stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StepAt {

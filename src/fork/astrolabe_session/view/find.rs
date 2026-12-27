@@ -5,6 +5,7 @@
 //! main thread, once a piece: a long chat has thousands. What the agent is still writing is found once its
 //! paragraph is done.
 
+use crate::fork::look::{icon, Icon};
 use super::super::{markdown::MarkdownChunks, store::BlockState};
 use super::*;
 use gpui::{StyledText, Task};
@@ -321,10 +322,10 @@ impl SessionView {
         let input = self.find.input.as_ref().filter(|_| self.find.shown)?;
         let (dim, fg, hover) = (crate::settings::color("dim"), crate::settings::color("foreground"), crate::settings::color("hover"));
         let off = self.find.count() == 0;
-        let key = |id: &'static str, glyph: &'static str, name: &'static str| {
-            div().id(id).size(px(24.)).flex_none().flex().items_center().justify_center().rounded(tokens::radius::CONTROL).text_color(dim).aria_label(name).child(glyph)
+        let key = |id: &'static str, mark: Icon, name: &'static str| {
+            div().id(id).group(id).size(px(24.)).flex_none().flex().items_center().justify_center().rounded(tokens::radius::CONTROL).aria_label(name).child(icon(mark, px(14.), dim).when(!off || mark == Icon::Close, |i| i.group_hover(id, move |s| s.text_color(fg))))
         };
-        let live = |el: gpui::Stateful<gpui::Div>| el.cursor_pointer().hover(move |s| s.bg(hover).text_color(fg)).active(|s| s.bg(tokens::press()));
+        let live = |el: gpui::Stateful<gpui::Div>| el.cursor_pointer().hover(move |s| s.bg(hover)).active(|s| s.bg(tokens::press()));
         let step = |el: gpui::Stateful<gpui::Div>, on: bool, cx: &mut Context<Self>| {
             if off {
                 return el.opacity(tokens::state::DISABLED);
@@ -359,9 +360,9 @@ impl SessionView {
                     .text_color(fg)
                     .child(div().flex_1().min_w(px(0.)).child(Input::new(input)))
                     .child(div().flex_none().text_size(tokens::text::META).text_color(dim).child(SharedString::from(self.find.says())))
-                    .child(step(key("find-previous", "↑", "Previous"), false, cx))
-                    .child(step(key("find-next", "↓", "Next"), true, cx))
-                    .child(live(key("find-close", "✕", "Close")).on_click(cx.listener(|this, _, window, cx| {
+                    .child(step(key("find-previous", Icon::ChevronUp, "Previous"), false, cx))
+                    .child(step(key("find-next", Icon::ChevronDown, "Next"), true, cx))
+                    .child(live(key("find-close", Icon::Close, "Close")).on_click(cx.listener(|this, _, window, cx| {
                         this.close_find(window, cx);
                     }))),
             ),

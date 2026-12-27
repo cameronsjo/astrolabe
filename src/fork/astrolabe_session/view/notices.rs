@@ -137,7 +137,7 @@ impl SessionView {
     /// A step's line that opens and closes `row_key`, in the list's row `ix`.
     fn fold_row(&self, ix: usize, row_key: &str, open: bool, label: String, state: StepState, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let key = row_key.to_owned();
-        step_row(ElementId::Name(format!("as-fold-{row_key}").into()), open, "·", label.into(), state).on_click(cx.listener(move |this, _, _, cx| {
+        step_row(ElementId::Name(format!("as-fold-{row_key}").into()), open, true, label.into(), state).on_click(cx.listener(move |this, _, _, cx| {
             this.toggle_step(ix, &key, false, false);
             cx.notify();
         }))

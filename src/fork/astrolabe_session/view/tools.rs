@@ -26,10 +26,10 @@ impl SessionView {
         let key_owned = row_key.to_owned();
 
         let state = StepState::of_tool(node);
-        let (icon, title) = tool_title(&node.name, &node.target_summary().unwrap_or_default());
+        let (known, title) = tool_title(&node.name, &node.target_summary().unwrap_or_default());
 
         let mut card = div().w_full().flex().flex_col().child(
-            step_row(ElementId::Name(format!("as-tool-{row_key}").into()), open, icon, title.into(), state)
+            step_row(ElementId::Name(format!("as-tool-{row_key}").into()), open, known, title.into(), state)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_step(ix, &key_owned, default_open, has_active_nested);
                     cx.notify();
