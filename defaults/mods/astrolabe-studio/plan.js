@@ -2,6 +2,8 @@
 // is under the pointer, and the view that shows it all. Pure, tested with board.js.
 
 import { FINE, cells, isBox, nudge, wireLook } from "./core-board.js";
+import { tidyUp } from "./core-board.js";
+import { planTidy } from "./core-tidy.js";
 import { along, routeWires } from "./core-wires.js";
 
 export const CELL = { w: 150, h: 156 };
@@ -16,6 +18,8 @@ const SIZE = { step: [STEP.x, STEP.y], head: BOX_HEAD - 8, port: 11, margin: 8, 
 // Wires times parts. Past the first, a drag finds a new way only for the wires it pulls along; past the second, none
 // goes around a part in its way.
 const BUSY = 1500, FULL = 45000;
+const APART = [CELL.w - PART.wire * 2, CELL.h - PART.wire - PART.below]; // what is empty between two parts, side by side and one above the other
+const NAMED = 1; // the quarter cells a tidied box keeps free for its name
 const PULL = 0.75; // a part let go this near a whole cell, in quarters, lands on it
 
 // A node's place. Parts: { x, y } is the middle of the picture. Boxes: the frame. `shift`: { ids, dx, dy }
@@ -55,6 +59,12 @@ function routed(board, links, shift) {
     const { steps, mid, axis, words } = way, half = (wordsOf(link)?.w ?? 0) / 2;
     return [[link.id, { link, look: looks.get(link.id), steps, mid, axis, x: words.x + (words.anchor === "start" ? half : words.anchor === "end" ? -half : 0), y: words.y }]];
   }));
+}
+
+// The whole board tidied, or only the picked nodes, for a window of width by height pixels: core-board.js tidyUp.
+export function tidied(board, ids, width, height) {
+  const links = board.links.map((l) => ({ from: l.from, to: l.to, words: wordsOf(l)?.w ?? 0 }));
+  return tidyUp(board, ids, (nodes) => planTidy(nodes, links, { w: width, h: height }, { step: [STEP.x, STEP.y], gap: APART, head: NAMED }));
 }
 
 // Every wire that can be drawn: { link, look, steps, x, y, mid, axis }: its look (core-board.js wireLook), its way, where

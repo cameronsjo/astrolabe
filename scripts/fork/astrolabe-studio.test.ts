@@ -114,6 +114,22 @@ test("plan: wires run ahead, side by side when they go both ways, and around a p
   expect(held.steps[0][2]).toBeLessThan(way("l1").steps[0][2]);
 });
 
+test("plan: tidying lays the board out once, keeps every part in its box, and clears the box's name", () => {
+  const node = (id: string, x: number, y: number, more = {}) => ({ id, kind: "step", label: id, state: "idle", x, y, ...more });
+  const board = { ...sample(), nodes: [node("box", 1, 0, { w: 4, h: 3 }), node("a", 3, 2), node("b", 1, 0), node("out", 0, 4)], links: [{ id: "1", from: "a", to: "b" }, { id: "2", from: "b", to: "out" }] };
+  const made = P.tidied(board, null, 900, 600), at = (id: string) => P.placeOf(made.board.nodes.find((n: any) => n.id === id));
+  expect(core.within(made.board, "box").sort()).toEqual(["a", "b"]);
+  expect(at("a").x).toBeLessThan(at("b").x);
+  expect(at("b").x).toBeLessThan(at("out").x);
+  expect(at("a").y - P.PART.half).toBeGreaterThan(at("box").y + P.BOX_HEAD);
+  expect(P.tidied(made.board, null, 900, 600).board).toBe(made.board);
+  expect(board.nodes[1]).toEqual(node("a", 3, 2)); // the board it was given stays as it was
+  // Picked parts move about their own middle, and nothing else does.
+  const some = P.tidied(board, ["box"], 900, 600).board;
+  expect(some.nodes.find((n: any) => n.id === "out")).toEqual(board.nodes[3]);
+  expect(P.tidied(board, ["a"], 900, 600).board).toBe(board);
+});
+
 test("plan: a press finds the port, the part, the wire and the box's heading, in that order", () => {
   const b = sample(), at = (x: number, y: number, more = {}) => { const h = P.hit(b, x, y, more); return h && `${h.type} ${h.id}`; };
   expect(at(75, 218)).toBe("part idea");
@@ -317,6 +333,15 @@ test("pane: the keys walk the parts, move one and let go", async () => {
   expect((await p.file()).nodes.find((n: any) => n.id === "idea").y).toBe(3);
   p.key("escape"); expect(p.view.sel).toBeNull();
   p.key("shift-tab"); expect(p.view.sel).toBe("idea");
+});
+
+test("pane: T tidies the whole board as one edit, and says so when there is nothing to do", async () => {
+  const p = await pane();
+  const before = p.view.board;
+  p.key("t"); expect(p.view.board).not.toBe(before);
+  const tidy = p.view.board;
+  p.key("t"); expect(p.view.board).toBe(tidy); expect(p.view.said.text).toBe("Already tidy.");
+  p.key("cmd-z"); expect(p.view.board).toEqual(before); expect(p.view.said).toBeNull();
 });
 
 test("pane: a double-click on an empty spot asks for a part there; a press let go outside does nothing", async () => {

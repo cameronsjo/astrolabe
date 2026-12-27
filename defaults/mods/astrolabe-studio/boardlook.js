@@ -325,8 +325,9 @@ export function wireCard(t, { link, roomy, input, act }) {
 }
 
 // The head: which board, and what acts on all of it.
+//   tidy: what Tidy says, null while there is nothing to tidy.
 //   send: null without an agent, else { label, busy, onClick }. start: the same, while live and a part is free.
-export function head(t, { title, open, undo, fit, start, send, live, narrow, onBoards, onUndo, onFit, onLive }) {
+export function head(t, { title, open, undo, tidy: tidyLabel, fit, start, send, live, narrow, onBoards, onUndo, onTidy, onFit, onLive }) {
   const quiet = (id, label, onClick, on = true) => div().id(id).flex_none().h(28).px(8).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta).font_semibold().text_color(t.dim)
     .when(on, (el) => el.cursor_pointer().hover(liftText(t)).active(sink).on_click((_e, cx) => onClick(cx))).when(!on, (el) => el.opacity(STATE.disabled)).child(label);
   return h_flex().id("studio-head").flex_none().h(44).px(8).gap(4).items_center().border_b(1).border_color(t.border)
@@ -338,6 +339,7 @@ export function head(t, { title, open, undo, fit, start, send, live, narrow, onB
         .on_click((_e, cx) => onLive(on, cx)).child(label)))))
     .child(div().flex_1())
     .when(fit !== null && !live && !(narrow && !undo), (el) => el.child(quiet("studio-undo", "Undo", onUndo, undo)))
+    .when(Boolean(tidyLabel), (el) => el.child(quiet("studio-tidy", narrow ? "Tidy" : tidyLabel, onTidy)))
     .when(fit !== null && !(narrow && !fit), (el) => el.child(quiet("studio-fit", "Fit", onFit, fit)))
     .when(Boolean(start), (el) => el.child(start.busy ? button(t, "studio-start", start.label, () => {}).opacity(STATE.disabled) : button(t, "studio-start", start.label, start.onClick)))
     .when(Boolean(send), (el) => el.child(send.busy ? button(t, "studio-send", send.label, () => {}, { solid: true }).opacity(STATE.disabled) : button(t, "studio-send", send.label, send.onClick, { solid: true })));

@@ -228,6 +228,21 @@ export function placeAll(board, places, { near = false } = {}) {
   return near && first.error ? nearest(first, FINE, at) : first;
 }
 
+// Tidies the picked nodes, or with `ids` null the whole board. `plan(nodes)` says where they go, counted from its own
+// corner (core-tidy.js planTidy): { w, h, spots }. What is picked stays around its own middle; a whole board keeps
+// its top left corner.
+export function tidyUp(board, ids, plan) {
+  const on = ids && new Set([...ids].flatMap((id) => [id, ...within(board, id)])), { parent } = nesting(board.nodes), hold = (id) => id !== undefined && (!on || on.has(id));
+  const nodes = board.nodes.filter((n) => cells(n) && hold(n.id)).map((n) => ({ id: n.id, ...quarters(n), w: span(n.w), h: span(n.h), box: isBox(n), inside: hold(parent.get(n.id)) ? parent.get(n.id) : null, name: Array.from(String(n.label ?? "")).length }));
+  if (nodes.length < 2) return { board };
+  const made = plan(nodes), top = nodes.filter((n) => n.inside === null);
+  const at = [["x", "w"], ["y", "h"]].map(([axis, size]) => {
+    const lo = Math.min(...top.map((n) => n[axis])), hi = Math.max(...top.map((n) => n[axis] + n[size] * FINE));
+    return on && top.length > 1 ? Math.round((lo + hi - made[size]) / (2 * FINE)) * FINE : Math.floor(lo / FINE) * FINE;
+  });
+  return placeAll(board, new Map([...made.spots].map(([id, p]) => [id, { ...p, x: at[0] + p.x, y: at[1] + p.y }])), { near: on !== null });
+}
+
 // Lines nodes up. "row", "column": in one line, none on another, the first staying. "across", "down": equal
 // gaps, the outermost staying. "center-x", "center-y": their middles above each other, or side by side.
 // "inside": in the middle of the box that holds them, or for one box, what it holds in the middle of it.
