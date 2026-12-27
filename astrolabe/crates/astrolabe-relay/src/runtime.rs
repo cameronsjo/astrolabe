@@ -295,6 +295,8 @@ pub enum RuntimeNotice {
         generation: u64,
         identity: HarnessIdentity,
     },
+    /// The child refused the permission mode it was asked for.
+    ModeRefused { session_id: String, generation: u64 },
     /// The child's model, effort or permission mode changed; `None` for what did not.
     Settings {
         session_id: String,
@@ -939,6 +941,15 @@ impl LineProcessor {
                     session_id: self.sid.clone(),
                     generation: self.generation,
                     state: (*status).into(),
+                });
+            }
+            if let RelayEvent::SystemNotice { subtype, message, .. } = &ev
+                && subtype == "setting_refused"
+                && message.contains("permission mode")
+            {
+                let _ = self.notice_tx.send(RuntimeNotice::ModeRefused {
+                    session_id: self.sid.clone(),
+                    generation: self.generation,
                 });
             }
             if let RelayEvent::SessionCapabilities { model, effort, permission_mode, .. } = &ev
