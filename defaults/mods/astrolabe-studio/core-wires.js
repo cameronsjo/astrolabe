@@ -65,7 +65,8 @@ function corners(pts, corner) {
   return [...out, ["L", ...way[way.length - 1]]];
 }
 
-// The way from p to q: { steps, mid, axis }, mid the point a hand can pull to bend it and axis which way that goes.
+// The way from p to q: { steps, mid, axis }, mid the point a hand can pull to bend it and axis which way that goes, null for a corner that
+// can't bend.
 //   shape: core-board.js ROUTES. bend: quarter cells. around: how far out a wire runs that leaves and arrives by the
 //   same side, or null.
 function wayOf(shape, p, out, q, into, bend, around, size) {
@@ -81,9 +82,8 @@ function wayOf(shape, p, out, q, into, bend, around, size) {
     if (level(out) !== level(into)) { const at = level(out) ? [q[0], p[1]] : [p[0], q[1]]; return { steps: turn([p, at, q]), mid: at, axis: null }; }
     return flat ? byX(half[0] + bend * size.step[0]) : byY(half[1] + bend * size.step[1]);
   }
-  const mid = [...half];
-  if ((level(out) && Math.abs(q[0] - p[0]) >= Math.abs(q[1] - p[1])) || flat) mid[1] += bend * size.step[1]; else mid[0] += bend * size.step[0];
-  const axis = mid[1] !== half[1] || (bend === 0 && flat) ? "y" : "x", start = ["M", ...p];
+  const upright = flat || (level(out) && Math.abs(q[0] - p[0]) >= Math.abs(q[1] - p[1])), axis = upright ? "y" : "x", start = ["M", ...p];
+  const mid = upright ? [half[0], half[1] + bend * size.step[1]] : [half[0] + bend * size.step[0], half[1]];
   if (shape === "straight") return { steps: [start, ...(bend ? [["L", ...mid]] : []), ["L", ...q]], mid, axis };
   if (!bend) return { steps: [start, ["C", ...pulls(p, out, q, into), ...q]], mid, axis };
   // Through the bend, level there with the line between the ends.

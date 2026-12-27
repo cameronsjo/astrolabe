@@ -730,7 +730,7 @@ export default class Studio extends View {
     else if (e.keystroke === "cmd-shift-z" || e.keystroke === "ctrl-shift-z") this.undo(cx, true);
     else if (e.keystroke === "escape") { if (this.gesture) this.gesture = null; else if (this.menu) this.menu = null; else this.pick(null); }
     else if (e.keystroke === "backspace" || e.keystroke === "delete") this.removePicked(cx);
-    else if (e.keystroke === "t") this.tidyUp(cx);
+    else if (e.keystroke === "t") { if (!this.gesture) this.tidyUp(cx); } // what is held would jump
     else if (e.keystroke === "enter" && this.name && this.name.kind !== "board") this.name.input.focus();
     else if (step && picked && !this.live) { this.walk(step, fine, cx); show(picked.id); }
     else if (/^(cmd|ctrl)-[acdvx]$/.test(e.keystroke)) {
@@ -863,7 +863,7 @@ export default class Studio extends View {
     const pulled = g?.moved ? this.pulled(g) : null, by = pulled && g.ids ? this.step(g, pulled) : null;
     // What is held draws where it will land.
     const shift = by && { ids: g.ids, dx: by[0] * STEP.x, dy: by[1] * STEP.y }, shown = pulled ? this.tried(g, pulled) : board;
-    const drawn = wires(shown, shift), lines = by ? this.lines(g, shift) : {};
+    const drawn = wires(shown, shift, board), lines = by ? this.lines(g, shift) : {};
     const surface = div().id("studio-board").absolute().top(0).left(0).size_full().track_focus(this.keys)
       .on_key_down((e, cx) => this.key(e, cx)).on_mouse_down("left", (e, cx) => this.down(e, cx)).on_mouse_down("right", (e, cx) => this.downRight(e, cx)).on_mouse_move((e, cx) => this.over(e, cx))
       .on_window_mouse_move((e, cx) => this.drag(e, cx)).on_window_mouse_up("left", (_e, cx) => this.up(cx))

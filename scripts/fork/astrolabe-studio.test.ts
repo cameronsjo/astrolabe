@@ -130,6 +130,32 @@ test("plan: tidying lays the board out once, keeps every part in its box, and cl
   expect(P.tidied(board, ["a"], 900, 600).board).toBe(board);
 });
 
+test("plan: parts picked in two boxes are tidied each in their own", () => {
+  const node = (id: string, x: number, y: number, more = {}) => ({ id, kind: "step", label: id, state: "idle", x, y, ...more });
+  const board = { ...sample(), nodes: [node("A", 0, 0, { w: 8, h: 8 }), node("a1", 3, 3), node("a2", 1, 6), node("B", 20, 0, { w: 8, h: 8 }), node("b1", 23, 4)], links: [{ id: "1", from: "a1", to: "b1" }, { id: "2", from: "a1", to: "a2" }] };
+  const made = P.tidied(board, ["a1", "a2", "b1"], 900, 600).board;
+  expect([core.within(made, "A").sort(), core.within(made, "B")]).toEqual([["a1", "a2"], ["b1"]]);
+  expect(made).not.toBe(board);
+  expect(made.nodes[4]).toEqual(board.nodes[4]); // alone in its box
+});
+
+test("plan: bending one wire on a busy board leaves the others as they were drawn", () => {
+  const nodes = Array.from({ length: 60 }, (_v, i) => ({ id: `n${i}`, kind: "step", label: "x", state: "idle", x: i % 10, y: Math.floor(i / 10) })), links = Array.from({ length: 59 }, (_v, i) => ({ id: `l${i}`, from: `n${i}`, to: `n${i + 1}` }));
+  const board = { ...sample(), nodes, links }, before = P.wires(board), after = P.wires({ ...board, links: links.map((l, i) => (i === 3 ? { ...l, bend: 4 } : l)) }, null, board);
+  expect(after).toHaveLength(59);
+  expect(after.filter((w: any, i: number) => w !== before[i]).map((w: any) => w.link.id)).toEqual(["l3"]);
+  const held = P.wires(board, { ids: new Set(["n5"]), dx: 9, dy: 0 });
+  expect(held.filter((w: any, i: number) => w !== before[i]).map((w: any) => w.link.id)).toEqual(["l4", "l5"]);
+});
+
+test("plan: a pulled wire's middle goes the way of the hand", () => {
+  for (const [from, to] of [[[0, 3], [5, 0]], [[0, 0], [1, 4]], [[0, 0], [4, 1]]]) for (const route of ["curved", "straight", "elbow"]) for (const bend of [0, 2]) {
+    const nodes = [from, to].map(([x, y], i) => ({ id: `n${i}`, kind: "step", label: "x", state: "idle", x, y })), way = (b: number) => P.wires({ ...sample(), nodes, links: [{ id: "l", from: "n0", to: "n1", route, bend: b || undefined }] })[0];
+    const w = way(bend), next = way(P.bendBy(w, 80, 80, 8)), moved = [0, 1].map((i) => Math.round(next.mid[i] - w.mid[i]));
+    expect(moved).toEqual(w.axis === "x" ? [75, 0] : w.axis === "y" ? [0, 78] : [0, 0]);
+  }
+});
+
 test("plan: a press finds the port, the part, the wire and the box's heading, in that order", () => {
   const b = sample(), at = (x: number, y: number, more = {}) => { const h = P.hit(b, x, y, more); return h && `${h.type} ${h.id}`; };
   expect(at(75, 218)).toBe("part idea");
@@ -342,6 +368,8 @@ test("pane: T tidies the whole board as one edit, and says so when there is noth
   const tidy = p.view.board;
   p.key("t"); expect(p.view.board).toBe(tidy); expect(p.view.said.text).toBe("Already tidy.");
   p.key("cmd-z"); expect(p.view.board).toEqual(before); expect(p.view.said).toBeNull();
+  const back = p.view.board;
+  p.view.gesture = { type: "pan" }; p.key("t"); expect(p.view.board).toBe(back); // not under a held part
 });
 
 test("pane: a double-click on an empty spot asks for a part there; a press let go outside does nothing", async () => {

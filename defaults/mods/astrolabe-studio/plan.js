@@ -67,14 +67,22 @@ export function tidied(board, ids, width, height) {
   return tidyUp(board, ids, (nodes) => planTidy(nodes, links, { w: width, h: height }, { step: [STEP.x, STEP.y], gap: APART, head: NAMED }));
 }
 
+const busy = (board) => board.links.length * board.nodes.length > BUSY;
+
 // Every wire that can be drawn: { link, look, steps, x, y, mid, axis }: its look (core-board.js wireLook), its way, where
 // its words go, and its middle, which a hand can pull to bend it (`axis`: which way). One with an end that is gone or
 // has no place can't be drawn.
-export function wires(board, shift = null) {
+// `base`: the board before a drag that gives a new one each time it moves, as bending a wire does.
+export function wires(board, shift = null, base = board) {
   let rest = drawnBy.get(board);
+  if (!rest && busy(board) && drawnBy.has(base)) {
+    const was = new Set([...base.links, ...base.nodes]), stays = new Set(board.nodes.filter((n) => was.has(n)).map((n) => n.id)), old = drawnBy.get(base);
+    const now = routed(board, board.links.filter((l) => !was.has(l) || !stays.has(l.from) || !stays.has(l.to)), null);
+    return board.links.flatMap((l) => now.get(l.id) ?? old.get(l.id) ?? []);
+  }
   if (!rest) drawnBy.set(board, rest = routed(board, board.links, null));
   if (!shift) return [...rest.values()];
-  const all = board.links.length * board.nodes.length <= BUSY, moved = all ? board.links : board.links.filter((l) => shift.ids.has(l.from) || shift.ids.has(l.to));
+  const moved = !busy(board) ? board.links : board.links.filter((l) => shift.ids.has(l.from) || shift.ids.has(l.to));
   const now = routed(board, moved, shift);
   return board.links.flatMap((l) => now.get(l.id) ?? rest.get(l.id) ?? []);
 }
@@ -89,8 +97,8 @@ export function waysOf(board, links) {
 // What a hand can pull on a picked wire: its two ends and its middle, [x, y] each.
 export const knobsOf = (w) => ({ from: w.steps[0].slice(-2), mid: w.mid, to: w.steps[w.steps.length - 1].slice(-2) });
 
-// The bend a wire takes when its middle is pulled by (dx, dy) board pixels.
-export const bendBy = (w, dx, dy, most) => Math.max(-most, Math.min(most, w.look.bend + Math.round(w.axis === "x" ? dx / STEP.x : dy / STEP.y))) + 0;
+// The bend a wire takes when its middle is pulled by (dx, dy) board pixels. A corner has none.
+export const bendBy = (w, dx, dy, most) => Math.max(-most, Math.min(most, w.look.bend + Math.round(w.axis === "x" ? dx / STEP.x : w.axis === "y" ? dy / STEP.y : 0))) + 0;
 
 // The rectangle a way stays in: [left, top, right, bottom].
 export function bounds(steps) {

@@ -7,7 +7,8 @@
 const CELL = 4, SPAN_MAX = 12;
 const WORDS_ROOM = 24; // px kept free around the words on a wire
 const WORDS_TALL = 34; // px two lines of those words take
-const SWEEPS = 12, STACK_MAX = 8, NAME_CELLS_MAX = 3;
+const SWEEPS = 12, FEWER = 6, LANES = 2500; // rounds of putting a step in order, and with more parts and lanes than that
+const STACK_MAX = 8, NAME_CELLS_MAX = 3;
 const TURNED_PULL = 0.05; // a wire that runs back hardly moves the parts it joins
 const KEEP_WAY = 1.25, ACROSS = 1.1; // how much better the other direction has to fit before the board turns
 
@@ -38,6 +39,17 @@ function settle(want, room) {
     out.push(blocks[k].total / blocks[k].n + at);
   });
   return out;
+}
+
+// How many pairs of a list are in falling order, counted while it is sorted, so that a full board stays quick.
+function turned(list) {
+  if (list.length < 2) return 0;
+  const half = list.length >> 1, a = list.slice(0, half), b = list.slice(half);
+  let n = turned(a) + turned(b), i = 0, j = 0, k = 0;
+  while (i < a.length && j < b.length) if (b[j] < a[i]) { n += a.length - i; list[k++] = b[j++]; } else list[k++] = a[i++];
+  while (i < a.length) list[k++] = a[i++];
+  while (j < b.length) list[k++] = b[j++];
+  return n;
 }
 
 // ---------- one connected group, in steps ----------
@@ -104,6 +116,7 @@ function steps(items, edges, gaps) {
   joins.forEach((j) => { j.by = j.level ? (j.p.c - j.q.c) / 2 : j.op - j.oq; });
   joins.forEach((j) => { j.p.down.push(j); j.q.up.push(j); });
 
+  const rounds = sum(columns.map((col) => col.length)) > LANES ? FEWER : SWEEPS;
   // ----- the order inside each step -----
   columns.forEach((col) => { col.sort((p, q) => p.want - q.want || cmp(p.key, q.key)); });
   const number = () => { columns.forEach((col) => { col.forEach((cell, i) => { cell.i = i; }); }); };
@@ -112,13 +125,13 @@ function steps(items, edges, gaps) {
     columns.forEach((col) => {
       const list = [];
       col.forEach((cell) => { cell.down.forEach((j) => { list.push([cell.i + j.op / (cell.c + 1), j.q.i + j.oq / (j.q.c + 1)]); }); });
-      for (let x = 0; x < list.length; x++) for (let y = x + 1; y < list.length; y++) if ((list[x][0] - list[y][0]) * (list[x][1] - list[y][1]) < 0) n++;
+      n += turned(list.sort((p, q) => p[0] - q[0] || p[1] - q[1]).map((v) => v[1]));
     });
     return n;
   };
   number();
   let best = columns.map((col) => col.slice()), fewest = crossings();
-  for (let s = 0; s < SWEEPS && fewest > 0; s++) {
+  for (let s = 0; s < rounds && fewest > 0; s++) {
     const down = s % 2 === 0;
     for (let x = 1; x < columns.length; x++) {
       const col = columns[down ? x : columns.length - 1 - x];
@@ -149,9 +162,9 @@ function steps(items, edges, gaps) {
     settle(columns[k].map((cell) => wish(cell, sides)), rooms[k]).forEach((at, i) => { columns[k][i].at = at; });
   };
   let last = columns.length - 1, k;
-  for (let r = 0; r < SWEEPS; r++) {
-    if (r % 2 === 0) for (k = 1; k <= last; k++) place(k, r < SWEEPS - 4 ? "up" : "both");
-    else for (k = last - 1; k >= 0; k--) place(k, r < SWEEPS - 4 ? "down" : "both");
+  for (let r = 0; r < rounds; r++) {
+    if (r % 2 === 0) for (k = 1; k <= last; k++) place(k, r < rounds - 4 ? "up" : "both");
+    else for (k = last - 1; k >= 0; k--) place(k, r < rounds - 4 ? "down" : "both");
   }
   // Onto the grid: the steps with a box first, on whole cells, then the rest around them.
   const held = columns.map((col) => col.some((cell) => cell.it && cell.it.box));
