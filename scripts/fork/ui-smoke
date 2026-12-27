@@ -535,6 +535,12 @@ sleep "$settle"
 sleep "$settle"
 step palette-chats - key Tab
 close_overlays
+# "chat" lists the open folders; Return lists who to chat with in the first one.
+setup app.palette
+sleep "$settle"
+step palette-chat-folders - type chat
+step palette-chat-agents - key Return
+close_overlays
 for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"extra $i\"]}"; done
 step tab-overflow                                                              # the last tab shown: a fade on the left, "N tabs"
 # CAM-2811: a tab in the middle of the overflowing row, so both ends fade.
@@ -560,6 +566,9 @@ step move-pane mod.open '{"name":"move-pane"}'
 close_overlays
 # FORK(browser-profiles): the browser bar's profile menu. No engine here keeps named profiles, so it lists Personal alone.
 step browser-profiles mod.open '{"name":"browser-profiles"}'
+close_overlays
+# FORK(browser): the bar's zoom and page size menu. With no page behind it, its buttons are dim.
+step browser-zoom mod.open '{"name":"browser-zoom"}'
 close_overlays
 # FORK(parked-end): parking a shell nobody used closes it, so Home's Parked list has the server alone.
 # Its buttons show under the pointer, and End asks in the row's place.
@@ -756,6 +765,9 @@ step astrolabe-dark-studio-live tab.new '{"mod":"astrolabe-studio","props":{"bar
 setup tab.close
 # FORK(astrolabe-widths): each pane at about 320 px, half the window with its divider dragged over.
 folio=$user/.local/state/astrolabe/folio
+step astrolabe-dark-folio-empty tab.new '{"mod":"astrolabe-folio","props":{"bare":true}}'  # FORK(astrolabe-folio): nothing in it yet, and what to do
+step astrolabe-dark-folio-connect - click 490 494                                  # FORK(astrolabe-folio): the command Connect runs
+setup tab.close
 mkdir -p "$folio"
 printf '{"items":[{"id":"retry-brief","kind":"brief","title":"Retry failed webhooks, a brief","summary":"What changes and who needs to know.","version":2,"updatedAtMs":%s000},{"id":"schema-walk","kind":"walkthrough","title":"The event table, walked through","summary":"Each column and why it is there.","version":1,"updatedAtMs":%s000,"nodeId":"harbor"}]}' "$(($(date +%s) - 500))" "$(($(date +%s) - 9000))" >"$folio/index.json"
 printf '# Retry failed webhooks\n\nThe worker waits and sends the event again. After six tries it stops and flags the event.\n' >"$folio/retry-brief.md"

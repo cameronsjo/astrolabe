@@ -89,7 +89,7 @@ fn a_browser_pane_gets_the_browser_bar(cx: &mut TestAppContext) {
     assert!(tree.contains("pb-p1"), "{tree}");
     assert!(tree.contains("mods/pane/back.svg"), "{tree}");
     assert!(!tree.contains("~/project"), "the bar takes the folder's place: {tree}");
-    assert!(!tree.contains("mods/pane/viewport.svg"), "the viewport button shows only on hover: {tree}");
+    assert!(tree.contains("pb-zoom-p1") && !tree.contains("mods/pane/zoom-out.svg"), "one magnifier for zoom and page size: {tree}");
     assert!(tree.contains("mods/pane/markdown.svg"), "copy as markdown always shows (CAM-2836): {tree}");
     assert!(!tree.contains("ph-r-p1"), "{tree}");
 }
@@ -289,10 +289,9 @@ fn a_mod_pane_shows_its_title_unless_renamed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_hovered_browser_pane_passes_the_hover_to_its_bar_and_has_no_move_button(cx: &mut TestAppContext) {
+fn a_hovered_browser_pane_gets_the_hover_buttons_but_no_move_button(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let tree = head(cx, browser_values(), Some(HOVERED));
-    assert!(tree.contains("mods/pane/viewport.svg"), "the bar sees the header's hover: {tree}");
     for id in ["ph-r-p1", "ph-d-p1", "ph-z-p1", "ph-x-p1"] {
         assert!(tree.contains(id), "missing {id}: {tree}");
     }

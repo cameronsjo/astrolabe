@@ -2265,7 +2265,7 @@ async function barHarness() {
   const cx = { notify() {}, stop_propagation() {}, timer: { after(_ms: number, f: () => void) { f(); } } };
   const theme = new Proxy({}, { get: () => "#000000" });
   const bar = new BrowserBar();
-  const draw = (rows = false, pane = {}) => { for (const k of Object.keys(byId)) delete byId[k]; bar.render(theme, { browser: "b1", pane: "p1", ...pane }, cx, false, rows); };
+  const draw = (rows = false, pane = {}, beside = 0) => { for (const k of Object.keys(byId)) delete byId[k]; bar.render(theme, { browser: "b1", pane: "p1", ...pane }, cx, rows, beside); };
   const fire = (name: string) => bar.input.on_[name]({}, cx);
   const navigates = () => runs.filter(([name]) => name === "browser.navigate");
   const text = (n: any): string[] => n.children.flatMap((c: any) => (typeof c === "string" ? [c] : c?.children ? text(c) : []));
@@ -2300,7 +2300,7 @@ test("browser bar: the first measurement goes by the cut, then the bar holds unt
     const { bar, byId, cx, draw, settings } = await barHarness();
     settings.zoom = zoom;
     draw();
-    const over = (width: number) => { byId["pb-p1"].handlers.on_mouse_move({ bounds: { width: width * zoom } }, cx); return bar.narrow; };
+    const over = (width: number) => { byId["pb-p1"].handlers.on_size_change({ width: width * zoom }, cx); return bar.narrow; };
     expect(over(342)).toBe(false);
     expect(over(334)).toBe(false);
     expect(over(330)).toBe(true);
@@ -2309,9 +2309,18 @@ test("browser bar: the first measurement goes by the cut, then the bar holds unt
   }
 });
 
+// The buttons that come beside the bar under the pointer take 112 px of it.
+test("browser bar: what it shows is the same before the pointer comes and under it", async () => {
+  for (const [width, narrow] of [[440, true], [470, false]] as const) {
+    const { bar, byId, cx, draw } = await barHarness();
+    const over = (w: number, beside: number) => { draw(false, {}, beside); byId["pb-p1"].handlers.on_size_change({ width: w }, cx); return bar.narrow; };
+    expect([over(width, 112), over(width - 112, 0), over(width, 112)]).toEqual([narrow, narrow, narrow]);
+  }
+});
+
 // FORK(browser-profiles): the button names the page's profile, and an agent's page has none.
 test("browser bar: the profile button names the page's profile and opens the menu on it", async () => {
-  const { bar, byId, cx, page, draw, text, opened, profiles } = await barHarness();
+  const { byId, cx, page, draw, text, opened, profiles } = await barHarness();
   page.profile = "person";
   page.profile_id = null;
   draw();
@@ -2322,22 +2331,102 @@ test("browser bar: the profile button names the page's profile and opens the men
   byId["pb-prof-p1"].handlers.on_click({}, cx);
   expect(opened).toEqual([{ mod: "browser-profiles", kind: "popup", width: 276, props: { browser: "b1" } }]);
   profiles.list = [{ id: "A", name: "Work" }];
-  bar.narrow = false;
   draw();
-  expect(text(byId["pb-prof-p1"])).toEqual(["(P)", "Personal"]);
+  expect(text(byId["pb-prof-p1"])).toEqual(["(P)"]); // the letter alone, at any width
   page.profile_id = "A";
-  draw();
-  expect(text(byId["pb-prof-p1"])).toEqual(["(W)", "Work"]);
-  bar.narrow = true;
   draw();
   expect(text(byId["pb-prof-p1"])).toEqual(["(W)"]);
   page.profile_id = "gone";
-  bar.narrow = false;
   draw();
-  expect(text(byId["pb-prof-p1"])).toEqual(["(R)", "Removed profile"]);
+  expect(text(byId["pb-prof-p1"])).toEqual(["(R)"]);
   page.profile = "agent";
   draw();
   expect(byId["pb-prof-p1"]).toBeUndefined();
+});
+
+test("browser bar: one magnifier opens the zoom menu, and says what isn't at its default", async () => {
+  const { bar, byId, cx, page, draw, text, opened, runs } = await barHarness();
+  const says = () => { draw(); return text(byId["pb-zoom-p1"]).join(""); };
+  expect(says()).toBe("");
+  byId["pb-zoom-p1"].handlers.on_click({}, cx);
+  expect(opened).toEqual([{ mod: "browser-zoom", kind: "popup", width: 272, props: { browser: "b1" } }]);
+  expect(runs).toEqual([]);
+  page.zoom = 125;
+  page.viewport = { preset: "phone" };
+  expect(says()).toBe("125%"); // narrow until it is measured
+  expect(byId["pb-ext-p1"]).toBeUndefined();
+  bar.narrow = false;
+  expect(says()).toBe("125% · Phone");
+  expect(byId["pb-ext-p1"]).toBeDefined(); // without the pointer over the bar
+  page.zoom = 100;
+  page.viewport = { preset: null, width: 800, height: 600 };
+  expect(says()).toBe("800×600");
+});
+
+test("the zoom menu: its keys change its own page and leave it open", async () => {
+  const src = (await readFile(new URL("../defaults/mods/browser-zoom/main.js", import.meta.url), "utf8"))
+    .replace(/^import [^\n]*\n/gm, "").replace("export default class", "class").replace(/^export /gm, "");
+  const ran: any[] = [];
+  let closed = 0;
+  let page: any = { browser: "b1", zoom: 100, viewport: null };
+  const Menu = new Function("View", "browsers", "closeOverlay", "props", "run", `${src}; return ZoomMenu;`)(
+    class {}, () => [{ browser: "b0" }, page].filter(Boolean), () => closed++, () => ({ browser: "b1", overlay: "o1" }), (...a: any[]) => ran.push(a));
+  const cx = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }) };
+  const menu = new Menu();
+  menu.init({}, cx);
+  const press = (...keys: string[]) => { for (const key of keys) menu.key({ key }, cx); return ran.splice(0); };
+  const zoom = (step: string) => ["browser.zoom", { browser: "b1", step }];
+  const size = (preset: string) => ["browser.viewport", { browser: "b1", preset }];
+  expect(press("right", "left", "0", "enter")).toEqual([zoom("in"), zoom("out"), zoom("reset"), zoom("reset")]);
+  expect(press("down", "right", "left", "enter")).toEqual([size("phone"), size("fit")]);
+  page.viewport = { preset: "tablet" };
+  expect(press("right", "left")).toEqual([size("tablet"), size("phone")]);
+  page.viewport = { preset: null, width: 800, height: 600 };
+  expect(press("right")).toEqual([size("fit")]);
+  menu.key({ key: "right", modifiers: { platform: true } }, cx); // some other shortcut
+  expect(ran).toEqual([]);
+  expect(closed).toBe(0);
+  page = null; // the page closed under it
+  expect(press("up", "right")).toEqual([]);
+  press("escape");
+  expect(closed).toBe(1);
+});
+
+test("the zoom menu: each button does what it shows, and none works past the ends or without a page", async () => {
+  const src = (await readFile(new URL("../defaults/mods/browser-zoom/main.js", import.meta.url), "utf8"))
+    .replace(/^import [^\n]*\n/gm, "").replace("export default class", "class").replace(/^export /gm, "");
+  const byId: Record<string, any> = {};
+  const el = () => {
+    const e: any = { calls: {} };
+    const proxy: any = new Proxy(e, { get: (_t, name: string) => name === "calls" ? e.calls : (...a: any[]) => {
+      if (name === "when") { if (a[0]) a[1](proxy); } else e.calls[name] = a;
+      if (name === "id") byId[a[0]] = e.calls;
+      return proxy;
+    } });
+    return proxy;
+  };
+  const ran: any[] = [];
+  let page: any = { browser: "b1", zoom: 100, viewport: { preset: "phone" } };
+  const Menu = new Function("View", "browsers", "closeOverlay", "props", "run", "theme", "div", "svg", "v_flex", "h_flex", "liftText", "sink", "TEXT", "RADIUS", "STATE",
+    `${src}; return ZoomMenu;`)(class {}, () => [page].filter(Boolean), () => {}, () => ({ browser: "b1" }), (...a: any[]) => ran.push(a),
+    () => ({ foreground: "f", muted: "m", hover: "h", surface: "s", selected: "x", popover: "p" }), el, el, el, el, () => {}, () => {}, {}, {}, {});
+  const cx = { notify() {}, focus_handle: () => ({ focus() {} }) };
+  const menu = new Menu();
+  menu.init({}, cx);
+  const click = (id: string) => { for (const k in byId) delete byId[k]; menu.render(cx); byId[id].on_click?.[0]({}, cx); return ran.splice(0).map(([c, a]) => [c, a.step ?? a.preset, a.browser]); };
+  expect(click("bz-out")).toEqual([["browser.zoom", "out", "b1"]]);
+  expect(click("bz-reset")).toEqual([["browser.zoom", "reset", "b1"]]);
+  expect(click("bz-in")).toEqual([["browser.zoom", "in", "b1"]]);
+  expect(click("bz-fit")).toEqual([["browser.viewport", "fit", "b1"]]);
+  expect(click("bz-tablet")).toEqual([["browser.viewport", "tablet", "b1"]]);
+  expect(click("bz-phone")).toEqual([]); // the one it has
+  expect(byId["bz-phone"].bg).toEqual(["x"]);
+  page.zoom = 500;
+  expect(click("bz-in")).toEqual([]);
+  page.zoom = 25;
+  expect(click("bz-out")).toEqual([]);
+  page = null;
+  for (const id of ["bz-out", "bz-reset", "bz-in", "bz-fit", "bz-phone", "bz-tablet"]) expect(click(id)).toEqual([]);
 });
 
 test("browser bar: Enter holds a token, only Search sends it, Esc and typing clear the hold", async () => {
@@ -2557,7 +2646,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   const COMMANDS = [
     "pane.focus", "pane.split", "pane.zoom", "pane.close",
     "browser.navigate", "browser.back", "browser.forward", "browser.reload",
-    "browser.zoom", "browser.viewport", "browser.open_external", "browser.devtools",
+    "browser.open_external", "browser.devtools",
     "browser.markdown", // CAM-2836: the page as markdown on the clipboard
     "browser.page_new", // FORK(browser-tabs): the + button
     "browser.page_show", "browser.page_close", "browser.page_to_tab", // FORK(browser-tabs): the page tabs (strip.js)
@@ -2600,8 +2689,8 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     if (f !== "trouble.js") expect(src).not.toContain("astrolabe-trouble.");
     // The only overlay is the move dialog.
     const overlays = [...src.matchAll(/\bopenOverlay\(([^)]*)/g)].map((m) => m[1]);
-    // CAM-2836: and the bar's markdown menu. FORK(browser-profiles): and its profile menu.
-    for (const o of overlays) expect(o).toMatch(/^\{\s*mod:\s*"(move-pane|browser-markdown|browser-profiles)"/);
+    // CAM-2836: and the bar's markdown menu. FORK(browser-profiles): and its profile menu. And its zoom menu.
+    for (const o of overlays) expect(o).toMatch(/^\{\s*mod:\s*"(move-pane|browser-markdown|browser-profiles|browser-zoom)"/);
   }
   // The one key trouble.js sends is Escape, to the pane's own terminal: never Enter, never a letter.
   expect([...files["trouble.js"].matchAll(/run\("terminal\.send_key",\s*(\{[^}]*\})/g)].map((m) => m[1])).toEqual(["{ keys: \"escape\", terminal: p.terminal }"]);
@@ -5495,7 +5584,8 @@ test("no shipped mod execs astrolabe-ctl to approve or deny, or talks to operato
   expect(files.length).toBeGreaterThan(30);
   const bad: string[] = [];
   for (const f of files) {
-    const source = await readFile(new URL(String(f), root), "utf8");
+    // Folio's Connect page tells the person this, beside the command it runs.
+    const source = (await readFile(new URL(String(f), root), "utf8")).replace("It can’t run commands or approve anything through it.", "");
     if (source.includes("operator.sock")) bad.push(`${f}: names operator.sock`);
     if (/exec\w*\(\s*["'`]astrolabe-ctl["'`][\s\S]{0,200}?["'`](approve|deny)["'`]/.test(source)) bad.push(`${f}: execs astrolabe-ctl approve/deny`);
     if (/astrolabe-ctl/.test(source) && /\b(approve|deny)\b/.test(source)) bad.push(`${f}: names astrolabe-ctl and the word approve/deny`);
