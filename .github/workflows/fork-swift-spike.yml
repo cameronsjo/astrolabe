@@ -57,7 +57,12 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag=$(gh api "repos/$REPO/releases?per_page=30" --jq '[.[] | select((.tag_name | startswith("browser-")) and ([.assets[].name] | index("herdr-browser-webkit.zip.sha256")))][0].tag_name')
+          # The newest finished build. A release still being uploaded holds some of its files only,
+          # and the list isn't in date order.
+          tag=$(gh api "repos/$REPO/releases?per_page=100" --jq '
+            ["herdr-browser-webkit.zip", "astrolabe-macos-aarch64.tar.gz", "herdr-core-macos-aarch64.tar.gz"] as $files
+            | [.[] | select(.draft == false and (.tag_name | startswith("browser-")) and (([$files[] | ., . + ".sha256"] - [.assets[].name]) == []))]
+            | max_by(.created_at).tag_name // ""')
           [[ $tag == browser-* ]] || { echo "::error::no browser build is published"; exit 1; }
           echo "Comparing with $tag"
           mkdir -p "$RUNNER_TEMP/shipped/bin"
