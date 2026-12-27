@@ -1,6 +1,8 @@
 // FORK(tab-batch): drag a sidebar row onto a project to move its tab there; a picked row takes every
 // pick along. A row stands for its tab, and a tab moves whole, its agents still running. Letting go
 // anywhere else moves nothing. The move happens at once, and its notice offers Undo.
+// FORK(tab-join): dropped on an agent's row instead, the tab joins that agent's, side by side (Cameron,
+// 2026-12-27).
 
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
@@ -25,9 +27,10 @@ export const pickFill = (t, strong = false) => (/^#[0-9a-f]{6}$/i.test(t.ansi13 
 export class RowDrag {
   constructor(unpick) {
     this.unpick = unpick; // takes tabs that moved out of the picks
-    this.at = null; // { tabs, name, from, x, y, wide, live, over, hit } from the press to the release
+    this.at = null; // { tabs, name, from, x, y, wide, live, over, row, hit } from the press to the release
     this.ended = 0;
     this.moves = new Map(); // what each notice's Undo puts back: number -> { to, tabs: [{ id, space, index }] }
+    this.joins = new Map(); // what each join's Undo takes apart: number -> { into, tabs: [id] }
     this.count = 0;
   }
 
@@ -39,7 +42,7 @@ export class RowDrag {
 
   // A press on a row: `tabs` go if it turns into a drag. Nothing shows until the pointer moves.
   press(tabs, name) {
-    return (e) => { this.at = e?.position && tabs.length ? { tabs, name, from: e.position, x: 0, y: 0, wide: 0, live: false, over: null, hit: false } : null; };
+    return (e) => { this.at = e?.position && tabs.length ? { tabs, name, from: e.position, x: 0, y: 0, wide: 0, live: false, over: null, row: null, hit: false } : null; };
   }
 
   // Every move of the pointer in the window; `e` measures from the sidebar's own corner.
@@ -53,7 +56,7 @@ export class RowDrag {
     d.x = (e.local_position?.x ?? 0) / z;
     d.y = (e.local_position?.y ?? 0) / z;
     d.wide = (e.bounds?.width ?? 0) / z;
-    if (this.outside(e)) d.over = null;
+    if (this.outside(e)) d.over = d.row = null;
     cx.notify();
   }
 
@@ -78,9 +81,78 @@ export class RowDrag {
         this.at.hit = true;
         if (this.at.over === id) return;
         this.at.over = id;
+        this.at.row = null;
         cx.notify();
       })
       .on_mouse_up("left", (_e, cx) => this.drop(id, cx));
+  }
+
+  // FORK(tab-join): whether the dragged tabs can join `tab`: on its machine, and it isn't one of them.
+  canJoin(tab) {
+    const to = homeOf(tab);
+    const homes = (this.at?.tabs ?? []).map(homeOf).filter(Boolean);
+    return Boolean(to) && homes.length > 0 && !this.has(tab) && homes.every((s) => (s.machine ?? null) === (to.machine ?? null));
+  }
+
+  // Makes `el`, row `key` of an agent's tab, a place to join that tab. Only during a drag. `name`: what
+  // the row reads.
+  onto(el, tab, key, name) {
+    if (!this.live || !this.canJoin(tab)) return null;
+    return el
+      .on_mouse_move((_e, cx) => {
+        if (!this.live) return;
+        this.at.hit = true;
+        if (this.at.row === key) return;
+        this.at.over = `tab:${tab}`;
+        this.at.row = key;
+        cx.notify();
+      })
+      .on_mouse_up("left", (_e, cx) => this.dropOnto(tab, key, name, cx));
+  }
+
+  // The row that says "Join this tab".
+  joining(key) { return this.live && this.at.row === key; }
+
+  dropOnto(tab, key, name, cx) {
+    // Only the row that says it: rows can shift under a still pointer.
+    if (!this.joining(key) || !this.canJoin(tab)) return this.end(cx);
+    const { tabs, name: what } = this.at;
+    this.end(cx);
+    cx.spawn((cx) => this.join(cx, tabs.filter((x) => homeOf(x)), what, tab, name));
+  }
+
+  async join(cx, tabs, what, into, name) {
+    run("astrolabe-projects.main", {}); // Home lets go, so what joined is in sight
+    for (const from of tabs) run("tab.arrange", { id: into, from, how: "side-by-side" });
+    const joined = () => (homeOf(into) ? tabs.filter((x) => !homeOf(x)) : []);
+    for (let left = LAND_MS; left > 0 && joined().length < tabs.length; left -= POLL_MS) await cx.sleep(POLL_MS);
+    const done = joined();
+    this.unpick(done);
+    if (!done.length) return notify({ title: `Nothing joined ${name}`, body: "A terminal there may still be opening or closing. Drag it again to retry.", level: "warning" });
+    const key = String(++this.count);
+    const undo = `astrolabe-agents.unjoin:${key}`;
+    this.joins.set(key, { into, tabs: done });
+    for (const old of [...this.joins.keys()].slice(0, -20)) this.joins.delete(old);
+    setShared(UNDO_KEY, undoRecord(`Joined ${plural(done.length)}`, undo));
+    const all = done.length === tabs.length;
+    notify({
+      title: !all ? `Joined ${done.length} of ${plural(tabs.length)} to ${name}` : tabs.length === 1 ? `${what} joined ${name}` : `${plural(tabs.length)} joined ${name}`,
+      level: all ? "success" : "warning",
+      ...(all ? {} : { body: "The rest stayed where they were. Drag them again to retry." }),
+      timeout: UNDO_MS, verb: "Undo", action: { name: undo },
+    });
+  }
+
+  // A join notice's Undo: each tab on its own again, the last to join first.
+  async unjoin(key, cx) {
+    const join = this.joins.get(key);
+    if (!join) return;
+    this.joins.delete(key);
+    if (shared(UNDO_KEY)?.action === `astrolabe-agents.unjoin:${key}`) setShared(UNDO_KEY, null);
+    for (const from of [...join.tabs].reverse()) run("tab.arrange", { id: join.into, from, how: "apart" });
+    const still = () => join.tabs.filter((x) => !homeOf(x)).length;
+    for (let left = LAND_MS; left > 0 && still(); left -= POLL_MS) await cx.sleep(POLL_MS);
+    if (still()) notify({ title: `${plural(still())} not taken apart`, body: "Closed since, or the only one left in its tab.", level: "warning" });
   }
 
   // The sidebar around the rows. It hears a move after the row under the pointer does, so a move no
@@ -92,7 +164,7 @@ export class RowDrag {
       .on_mouse_move((_e, cx) => {
         const d = this.at;
         if (!d) return;
-        if (!d.hit && d.over !== null) { d.over = null; cx.notify(); }
+        if (!d.hit && d.over !== null) { d.over = d.row = null; cx.notify(); }
         d.hit = false;
       })
       .on_mouse_up("left", (_e, cx) => this.end(cx)));

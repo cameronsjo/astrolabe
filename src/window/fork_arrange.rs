@@ -4,11 +4,21 @@
 
 use super::*;
 use crate::fork::arrange;
+use std::sync::Mutex;
+
+/// The last joins, newest last, so one can be taken apart. They end with the app.
+static JOINED: Mutex<Vec<arrange::Joined>> = Mutex::new(Vec::new());
+const KEPT: usize = 40;
 
 impl AppWindow {
-    pub(super) fn fork_arrange(&mut self, a: &Value, active_ctx: Option<String>, _cx: &mut Context<Self>) {
-        if Self::arg(a, "how") != Some("side-by-side") {
+    pub(super) fn fork_arrange(&mut self, a: &Value, active_ctx: Option<String>, cx: &mut Context<Self>) {
+        let apart = Self::arg(a, "how") == Some("apart");
+        if !apart && Self::arg(a, "how") != Some("side-by-side") {
             return self.fail("tab.arrange: how must be \"side-by-side\"");
+        }
+        let from = Self::owned(a, "from");
+        if apart && from.is_none() {
+            return self.fail("tab.arrange: apart needs from, the tab that joined");
         }
         let Some(id) = Self::owned(a, "id").or(active_ctx) else {
             return self.fail("no tab to arrange");
@@ -28,6 +38,9 @@ impl AppWindow {
         {
             return self.fail("a terminal is still being given a pane here; try again in a moment");
         }
+        if let Some(from) = from {
+            return self.fork_join(&from, &id, apart, cx);
+        }
         let Some(tab) = self.model.tab_mut(&id) else {
             return self.fail(format!("no tab {id:?}"));
         };
@@ -40,6 +53,55 @@ impl AppWindow {
                 self.answer(Ok(json!({ "ok": true, "changed": true })));
             }
         }
+    }
+}
+
+impl AppWindow {
+    /// Puts tab `from`'s panes beside tab `into`'s, or (`apart`) back in a tab of their own.
+    fn fork_join(&mut self, from: &str, into: &str, apart: bool, cx: &mut Context<Self>) {
+        let mut kept = JOINED.lock().unwrap_or_else(|e| e.into_inner());
+        let undo = kept.iter().rposition(|j| j.into == into && j.tab.id == from);
+        // The terminals whose tab changes, and the ones labeled for it that have no pane yet.
+        let mut terminals: Vec<String> = match (apart, undo) {
+            (true, None) => return self.fail("nothing to take apart: that tab didn't join this one, or the app restarted since"),
+            (true, Some(i)) => model::addresses(&kept[i].tab.root).into_iter().filter(|t| self.model.pane_of(t).is_some()).collect(),
+            (false, _) => match self.model.tab(from) {
+                Some(tab) => model::addresses(&tab.root),
+                None => return self.fail(format!("no tab {from:?}")),
+            },
+        };
+        if !apart {
+            terminals.extend(self.labeled_for(&[from.to_owned()]));
+        }
+        // As for a tab that moves to another space: one getting or losing its pane is labeled when that ends.
+        let keeping = self.pending_terminals.values().any(|p| matches!(&p.change, TerminalChange::Keep { tab, .. } if tab == from));
+        if keeping || terminals.iter().any(|t| self.changing_terminals.contains(t)) {
+            return self.fail("a terminal here is still getting or losing its pane; try again in a moment");
+        }
+        let (tab, space, closed) = if let (true, Some(i)) = (apart, undo) {
+            match arrange::apart(&mut self.model, &kept[i]) {
+                Ok(space) => {
+                    kept.remove(i);
+                    (from, space, None)
+                }
+                Err(e) => return self.fail(e),
+            }
+        } else {
+            let space = self.model.space_of(into).map(|s| s.id.clone()).unwrap_or_default();
+            match arrange::join(&mut self.model, from, into) {
+                Ok(j) => {
+                    let closed = j.closed.then(|| j.space.clone());
+                    kept.push(j);
+                    let over = kept.len().saturating_sub(KEPT);
+                    kept.drain(..over);
+                    (into, space, closed)
+                }
+                Err(e) => return self.fail(e),
+            }
+        };
+        drop(kept);
+        self.relabel(terminals, &space, Some(tab), cx);
+        self.answer(Ok(json!({ "ok": true, "changed": true, "space": space, "closed": closed })));
     }
 }
 
@@ -86,6 +148,45 @@ mod tests {
     #[test]
     fn refuses_while_a_keep_is_pending() {
         alone("keep_pending");
+    }
+
+    #[test]
+    fn a_tab_joins_another_and_comes_apart() {
+        alone("join_apart");
+    }
+
+    #[gpui::test]
+    fn join_apart(cx: &mut gpui::TestAppContext) {
+        if std::env::var("HERDR_TEST_WINDOW").as_deref() != Ok("fork_join_apart") {
+            return;
+        }
+        let (view, cx) = three_panes(cx);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_tab_unselected("s1", super::Tab::new("t2", "two", "d", "term-d"));
+            this.live.insert("term-d".into(), json!({ "state": "live" }));
+            let join = json!({ "id": "t2", "from": "t1", "how": "side-by-side" });
+            let apart = json!({ "id": "t2", "from": "t1", "how": "apart" });
+            let out = this.run_as("tab.arrange", apart.clone(), false, window, cx);
+            assert!(out.get("error").is_some(), "nothing joined yet: {out}");
+            this.changing_terminals.insert("term-b".into());
+            let out = this.run_as("tab.arrange", join.clone(), false, window, cx);
+            assert!(out.get("error").is_some() && this.model.tab("t1").is_some(), "waits for a terminal on the move: {out}");
+            this.changing_terminals.clear();
+            let out = this.run_as("tab.arrange", join, false, window, cx);
+            assert_eq!(out, json!({ "ok": true, "changed": true, "space": "s1", "closed": null }), "{out}");
+            assert!(this.model.tab("t1").is_none());
+            assert_eq!(this.model.active_tab().unwrap().id, "t2");
+            assert_eq!(this.model.tab("t2").unwrap().root.panes().len(), 4);
+            // Their labels name the tab they are in now, until that is written they count as changing.
+            assert!(["term-a", "term-b", "term-c"].iter().all(|t| this.changing_terminals.contains(*t)));
+            this.changing_terminals.clear();
+            let out = this.run_as("tab.arrange", apart.clone(), false, window, cx);
+            assert_eq!(out, json!({ "ok": true, "changed": true, "space": "s1", "closed": null }), "{out}");
+            assert_eq!(pane_ids(this), ["a", "b", "c"]);
+            this.changing_terminals.clear();
+            let out = this.run_as("tab.arrange", apart, false, window, cx);
+            assert!(out.get("error").is_some(), "once: {out}");
+        });
     }
 
     /// A window with space s1, tab t1 shown: Row(a, Column(b, c)), a focused.

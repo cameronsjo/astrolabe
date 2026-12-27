@@ -544,6 +544,10 @@ tab_ids() { app ls 2>/dev/null | python3 -c 'import json,sys; print(next(("%s\t%
 show_space_of() { local ids; ids=$(tab_ids "$1"); setup space.select "{\"id\":\"${ids%%$'\t'*}\"}"; tab_json="{\"id\":\"${ids#*$'\t'}\"}"; }
 show_space_of "extra tab 6"
 step tab-overflow-middle tab.select "$tab_json"
+# FORK(tab-join): a second tab joins the shown one, side by side; then it is taken apart, as the sidebar's Undo does.
+into=$(tab_ids "extra tab 6"); into=${into#*$'\t'}; from=$(tab_ids "extra tab 7"); from=${from#*$'\t'}
+step tab-joined tab.arrange "{\"id\":\"$into\",\"from\":\"$from\",\"how\":\"side-by-side\"}"
+step tab-apart tab.arrange "{\"id\":\"$into\",\"from\":\"$from\",\"how\":\"apart\"}"
 step settings app.settings
 # FORK(browser-links): Settings > Browser, where web links from terminals open.
 step settings-browser app.settings '{"section":"browser"}'
