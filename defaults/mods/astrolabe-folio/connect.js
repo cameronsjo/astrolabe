@@ -44,7 +44,7 @@ export function connection(home) {
       // With nothing to read it starts and ends at once. A missing one, or one from before it had Folio, fails.
       const helper = `${home}/.local/bin/astrolabe-ctl`;
       const works = await go.exec("sh", ["-c", '"$0" mcp --role folio </dev/null', helper]);
-      if (works.code !== 0) throw failure("Astrolabe's helper is missing or too old. Quit and reopen Astrolabe, then try again.", works.stderr.trim());
+      if (works.code !== 0) throw failure("Astrolabe's helper is missing or too old. Starting a chat installs the current one; then try again.", works.stderr.trim());
     } }, addArgs(home), "Claude Code couldn't add Folio."),
     disconnect: change({ id: "folio-disconnect", label: "Disconnect", doing: "Disconnecting", want: false }, ["mcp", "remove", "--scope", "user", SERVER], "Claude Code couldn't remove Folio."),
   };

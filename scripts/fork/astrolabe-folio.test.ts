@@ -386,6 +386,17 @@ test("folio: a piece an agent opens shows over the Connect page", async () => {
   expect(p.words).toContain("Connect Claude Code to Folio");
   p.view.show("crew", p.cx); await settle(p);
   expect(p.words).not.toContain("Connect Claude Code to Folio"); expect(p.words.join()).toContain("Crew list");
+  // Pieces read while Claude Code is still adding don't make the page forget it.
+  let go: any;
+  p.view.connect(p.cx); await settle(p);
+  c.state.hold = new Promise((r) => { go = r; });
+  p.clicks.get("folio-connect")({}, p.cx); await settle(p);
+  for (const id of ["wait", "crew"]) p.view.show(id, p.cx);
+  p.view.connect(p.cx); p.draw();
+  expect(p.words).toContain("Back to Folio"); expect(p.words).not.toContain("Cancel");
+  go(); await settle(p);
+  expect(p.words).toContain("Connected");
+  expect(c.asked.filter((a) => a.includes("mcp add")).length).toBe(1);
 });
 
 test("folio: a server of the same name in one project is not the person's own", async () => {

@@ -247,7 +247,8 @@ export default class Folio extends View {
   }
 
   leaveConnect() {
-    this.claude?.leave();
+    if (!this.claude) return; // not up: a change still running stays remembered
+    this.claude.leave();
     this.changing = this.claude;
     this.claude = null;
   }
