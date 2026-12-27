@@ -108,7 +108,7 @@ impl AppWindow {
     }
 
     /// The view a copy, paste, select all or search is for: of the terminal named, else the
-    /// focused one, or none. One named that isn't shown is an error, never the focused one, so
+    /// focused one, or none. One named that has no view here is an error, never the focused one, so
     /// a paste can't land in another agent.
     ///
     /// A terminal can be on screen twice (a peek over its own pane), so its menu's command goes
@@ -119,13 +119,27 @@ impl AppWindow {
             Some(Value::String(address)) => address,
             Some(_) => return Err(format!("{name} terminal must be a terminal address")),
         };
-        let pressed = person.then(|| self.fork.pressed_terminal.take()).flatten().and_then(|slot| self.terms.get(&slot)).filter(|t| t.address == *address);
-        let Some((view, focus)) = pressed.map(|t| (t.view.clone(), t.focus.clone())) else {
+        let pressed = person.then(|| self.fork.pressed_terminal.take()).flatten().and_then(|slot| {
+            let term = self.terms.get(&slot).filter(|t| t.address == *address && t.view.read(cx).on_screen_this_frame())?;
+            Some((term.view.clone(), term.focus.clone(), slot))
+        });
+        let Some((view, focus, slot)) = pressed else {
             return self.shown_terminal_view(address, window, cx).map(Some);
         };
         if name != "terminal.copy" {
             self.focused_block = None;
             focus.focus(window, cx);
+            // Its pane too: drawing does that for a pane's own terminal, not for a swapped-in one
+            // or one whose Find has the keyboard, and Close would then close another pane.
+            let pane = slot.strip_suffix(super::SWAP).unwrap_or(&slot);
+            if self.focused_pane.as_deref() != Some(pane) && (self.model.tab_of(pane).is_some() || super::terminal_block(self.shown_chrome(), Some(pane)).is_some()) {
+                self.model.focus_pane(pane);
+                self.focused_pane = Some(pane.to_owned());
+                self.synced_model_pane = self.model.focused_pane();
+                self.publish(cx);
+                self.save();
+                cx.notify();
+            }
         }
         Ok(Some(view))
     }
@@ -234,6 +248,46 @@ mod tests {
                 assert!(ask(serde_json::json!({ "terminal": "gone" })).is_err());
                 assert!(ask(serde_json::json!({ "terminal": 7 })).is_err());
             })
+        });
+    }
+
+    #[test]
+    fn a_swapped_in_terminals_menu_focuses_its_pane_and_keeps_the_swap() {
+        crate::window::fork_mods::tests::in_own_process("window::fork_text_menu::tests", "pressed_swap");
+    }
+
+    #[gpui::test]
+    fn pressed_swap(cx: &mut gpui::TestAppContext) {
+        use crate::window::{Axis, Tab};
+        if !crate::window::fork_mods::tests::running_alone("pressed_swap") {
+            return;
+        }
+        let layout = serde_json::json!({ "id": "context", "type": "block", "content": { "tab": "active" } });
+        let (view, cx) = crate::window::tests::open_window(cx, "unused", "export default () => null;", layout);
+        view.update_in(cx, |this, window, cx| {
+            this.model = crate::model::Model::default();
+            let mut tab = Tab::new("tab", "", "a", "probe-a");
+            tab.root.split("a", Axis::Row, crate::model::pane("b", "probe-b"), "split".into());
+            this.model.add_space("space", "test", "/", tab);
+            this.model.focus_pane("a");
+            this.live.insert("probe-c".into(), serde_json::json!({ "state": "live" }));
+            this.swapped.insert("b".into(), "probe-c".into());
+            this.sync(window, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, window, cx| {
+            this.focused_pane = Some("a".into());
+            let named = serde_json::json!({ "terminal": "probe-c" });
+            this.fork.pressed_terminal = Some("b#swap".into());
+            this.fork_terminal_for("terminal.copy", &named, true, window, cx).unwrap().unwrap();
+            assert_eq!(this.focused_pane.as_deref(), Some("a"), "Copy leaves the keyboard where it was");
+            this.fork.pressed_terminal = Some("b#swap".into());
+            let found = this.fork_terminal_for("terminal.paste", &named, true, window, cx).unwrap().unwrap();
+            assert_eq!(found, this.terms["b#swap"].view);
+            assert!(this.terms["b#swap"].focus.is_focused(window));
+            assert_eq!(this.focused_pane.as_deref(), Some("b"));
+            assert_eq!(this.model.focused_pane().as_deref(), Some("b"));
+            assert!(this.swapped.contains_key("b"));
         });
     }
 
