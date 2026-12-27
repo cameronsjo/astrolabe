@@ -236,7 +236,7 @@ function home(view, all) {
   const browse = CATEGORIES.filter((c) => (c.cat === "projects" ? starts.length > PROJECTS_MAX : true)).map((c) => ({ ...c, id: `category:${c.cat}`, browse: true }));
   const under = (head) => (e) => ({ e, head });
   // FORK(palette-chats): with no project to start in, a chat where you are.
-  if (!starts.length) starts.push(...list.filter((e) => e.chatHere).slice(0, 1).filter((e) => !recent.includes(e)));
+  if (!starts.length) starts.push(...list.filter((e) => e.chatHere && !recent.includes(e)));
   return [...recent.map(under("Recent")), ...mine.map(under("This agent")), ...starts.slice(0, PROJECTS_MAX).map(under("Start an agent in")), ...browse.map(under("Browse"))];
 }
 

@@ -430,11 +430,12 @@ export function extraChatStartRows(data, layoutName) {
 }
 
 // FORK(palette-chats): a chat in the shown space's folder, so starting one needs no project in projects.json; and one in the
-// folder the relay allows when nobody listed any (relay.rs `default_cwd`; a test holds the two equal), so one always can start.
-// Never the focused terminal's folder: its program reports that, and Claude Code runs a repo's own hooks where it starts.
+// folder the relay allows when allowed-roots.json lists none (relay.rs `default_cwd`; a test holds the two equal).
+// Not where the focused terminal is now: its program reports that, and Claude Code runs a repo's own hooks where it starts. A
+// space made with no folder keeps the one its terminal was in then; the row names it, and the relay checks it.
 // Claude Code, in the mode that asks most. Nothing in shared state picks any of it.
 export const RELAY_FOLDER = "~/Projects";
-const HOMES = /^\/(?:Users|home)\/[^/]+(?=\/|$)/;
+const HOMES = /^\/(?:Users|home)\/(?!Shared(?:\/|$))[^/]+(?=\/|$)/;
 function chatFolder(folder) {
   if (typeof folder !== "string" || text(folder, 1024) !== folder || !/^(\/|~\/)/.test(folder) || /\/\.\.?(\/|$)/.test(folder)) return null;
   const short = folder.replace(HOMES, "~").replace(/\/+$/, "");

@@ -452,8 +452,8 @@ test("typing chat always finds a way to start one where you are, project or not"
     ]);
     tidy.choose(open(), found[0], false, cx);
     expect(ran.at(-1)).toEqual(["session.start", { harness: "claude-code", folder: "/Users/me/src/alpha", permission_mode: "manual" }]);
-    // With nothing typed one of them stands in for the projects, and gives way to them.
-    expect(open().rows().map((r: any) => r.e).filter(here).length).toBe(1);
+    // With nothing typed they stand in for the projects, and give way to them.
+    expect(open().rows().map((r: any) => r.e).filter(here).length).toBe(2);
     sharedState["astrolabe.projects"] = { projects: [project("beta")] };
     expect(open().rows().map((r: any) => r.e).filter(here)).toEqual([]);
     expect(open("chat").rows()[0].e.title).toBe("Start a chat in alpha");
@@ -466,6 +466,7 @@ test("typing chat always finds a way to start one where you are, project or not"
   expect(folders("/Users/me/Projects/")).toEqual(["/Users/me/Projects/"]); // the same folder once
   expect(folders("/w", { machine: "box" })).toEqual([]);
   expect(fork.chatHereRows([])).toEqual([]);
+  expect(fork.chatHereRows([{ active: true, folder: "/Users/Shared/Projects", machine: null }]).length).toBe(2); // not this person's home
   // A long folder keeps its end, the part the drawn line would cut.
   const long = fork.chatHereRows([{ active: true, folder: "/Users/me/work/one/two/three/four/five/six/alpha", machine: null }])[0].meta;
   expect(long).toMatch(/ · ….*\/five\/six\/alpha$/);
