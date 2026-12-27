@@ -30,6 +30,11 @@ const BATCH_END = { width: 400, height: 260 };
 // asked for it closes and the app hands the keyboard back to the pane.
 const RENAME_HOLD_MS = 500;
 
+// FORK(terminal-rows): a terminal's two-line row, and how many show before their list scrolls: the half
+// row says that there are more.
+const TERM_ROW_H = 42;
+const TERM_ROWS = 4.5;
+
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
 const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
 
@@ -210,6 +215,8 @@ export default class Agents extends View {
     this.overBox = null;
     this.drawnRows = new Set(); // the keys `overBox` can hold, filled as rows draw
     this.overRun = null;
+    this.termScroll = ScrollHandle.new(); // FORK(terminal-rows): their list's own scroll, and the row it last scrolled to
+    this.shownTerm = null;
     // FORK(terminal-rows): what each plain terminal does and since when, kept across restarts.
     let seen = null;
     try { seen = JSON.parse(localStorage.getItem("terminals") ?? "null"); } catch { /* as with none kept */ }
@@ -1074,7 +1081,7 @@ export default class Agents extends View {
       return h_flex()
         .id(`term-${id}`)
         .px(8)
-        .h(42)
+        .h(TERM_ROW_H)
         .flex_none()
         .rounded(RADIUS.card)
         .items_center()
@@ -1277,11 +1284,22 @@ export default class Agents extends View {
       rows.push(...drawn.map((s) => this.subRow(t, open ? s : { t: s.t, lines: [] }, shown, false)));
     }
     if (!collapsed) rows.push(...this.chats(t, all, sp, ps)); // FORK(astrolabe-sessions): the relay's live sessions
-    // FORK(terminal-rows): the plain terminals, in either view, under one heading that folds.
+    // FORK(terminal-rows): the plain terminals, in either view, under one heading that folds. They stand
+    // under the scrolling tree, so a long list of agents never hides them, and scroll on their own.
+    let terms = null;
     if (termTabs.length && !collapsed) {
-      rows.push(div().id("terminals-rule").mt(8).mx(8).h(1).flex_none().bg(t.border));
-      rows.push(heading({ status: "terminals", items: termTabs.map((x) => ({ group: { tab: x.tab, members: [] } })) }));
-      if (!this.runsFolded.has("terminals")) rows.push(...termTabs.map(terminalRow));
+      const open = !this.runsFolded.has("terminals");
+      terms = v_flex().id("terminals").flex_none().px(8).pb(4)
+        .child(div().mx(8).h(1).flex_none().bg(t.border))
+        .child(heading({ status: "terminals", items: termTabs.map((x) => ({ group: { tab: x.tab, members: [] } })) }))
+        .when(open, (el) => el.child(v_flex().id("term-list").h(TERM_ROW_H * Math.min(termTabs.length, TERM_ROWS)).flex_none().overflow_y_scrollbar().track_scroll(this.termScroll).children(termTabs.map(terminalRow))));
+      // The shown one scrolls into sight when it changes.
+      const at = termTabs.findIndex((x) => x.shown);
+      const shownTerm = termTabs[at]?.tab.id ?? null;
+      if (open && shownTerm !== this.shownTerm) {
+        this.shownTerm = shownTerm;
+        if (at >= 0) this.termScroll.scroll_to_item(at);
+      }
     }
     if (this.clocks.written(terminalOf, now)) localStorage.setItem("terminals", JSON.stringify(this.clocks.seen));
     rows.push(...fork.outside(t, "tree", collapsed, shared("fork.outside-agents"), (a) => this.status(t, { status: a.status, reason: a.reason }))); // FORK(outside-agents)
@@ -1401,6 +1419,7 @@ export default class Agents extends View {
             .child(label)))),
       ))
       .child(v_flex().id("ag-list").flex_1().min_h(0).pt(collapsed ? 0 : 8).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").track_scroll(this.scroll).children(rows))
+      .when(Boolean(terms), (el) => el.child(terms)) // FORK(terminal-rows)
       // FORK(tab-batch): while rows are picked, how many, what can be done with them, and the way out.
       .when(!collapsed && picks.length > 0, (el) => {
         const act = (id, press) => h_flex().id(id).flex_none().h(24).px(8).items_center().rounded(RADIUS.control).text_color(t.ansi13 ?? t.foreground).cursor_pointer().hover(lift(t)).active(sink).on_click(press);

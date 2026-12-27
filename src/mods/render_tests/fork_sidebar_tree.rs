@@ -167,6 +167,8 @@ fn a_tab_with_only_a_terminal_is_listed_under_terminals(cx: &mut TestAppContext)
     values.get_mut("panes").unwrap().as_array_mut().unwrap().push(json!({"pane":"p-z1","terminal":"z1","tab":"empty","title":"zsh","cwd":"/fixture/work/api","branch":null,"status":null,"app":null,"program":zsh,"focused":false,"zoomed":false}));
     let tree = describe_with_values(cx, &staged, "", values, None).unwrap();
     assert!(at(&tree, "ag-o1") < at(&tree, "run-terminals") && at(&tree, "run-terminals") < at(&tree, "term-empty"), "{tree}");
+    // Their list stands beside the scrolling tree, not in it, so a long one never hides it.
+    assert!(node(&tree, "terminals").contains("\"term-empty\""), "{tree}");
     let row = node(&tree, "term-empty");
     assert!(row.contains("\"Empty\"") && row.contains("Work · ~/work/api · opened by Settle the bucket layout"), "{row}");
     // Not a name row under its project, nor a helper of the agent that opened it.
