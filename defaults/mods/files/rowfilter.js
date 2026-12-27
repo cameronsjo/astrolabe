@@ -17,11 +17,15 @@
 
 import { div } from "gpui-kit";
 import { Input, InputState, h_flex } from "gpui-base";
-import { focused } from "herdr";
+import { focused, panes } from "herdr";
 import { RADIUS, TEXT, liftText, sink } from "./tokens.js";
 
 const SOON = 400; // a key read later than this was for something else
 const TRIES = 8; // Return waits this many times 50 ms for the rows of the words just typed
+
+// Whether a terminal is the focused pane, as when the list is in a side panel. No box opens there: one that goes
+// while someone types in it hands the keyboard, and the next letter, to that terminal, where an agent may be asking.
+const besideTerminal = () => { const at = focused()?.pane, pane = panes().find((p) => p.pane === at); return Boolean(pane?.terminal) && !pane.mod; };
 
 export class Filter {
   constructor(on) {
@@ -36,9 +40,11 @@ export class Filter {
 
   // Takes what the app sent for the filter; false when it was something else.
   hear(text, cx) {
+    // Return on the heels of a letter, before the box had the keyboard.
+    if (this.shown && this.words !== this.led && text.startsWith("row-open:")) { this.key("open", cx); return true; }
     const [, key, code, when] = /^(filter-([0-9a-f]+)|find):(\d+)$/.exec(text) ?? [];
     if (!key || (key === "find" && this.on.finds && !this.on.finds())) return false;
-    if (Date.now() - Number(when) <= SOON && this.on.can()) this.open(code ? String.fromCodePoint(parseInt(code, 16)) : "", cx);
+    if (Date.now() - Number(when) <= SOON && this.on.can() && !besideTerminal()) this.open(code ? String.fromCodePoint(parseInt(code, 16)) : "", cx);
     return true;
   }
 
@@ -65,7 +71,12 @@ export class Filter {
 
   look(cx) {
     const words = this.input.value().trim().toLowerCase();
-    if (words !== this.words) { this.words = words; this.on.typed?.(cx); }
+    if (words !== this.words) {
+      this.words = words;
+      this.led = undefined;
+      this.on.list.opened = 0; // a Return after typing is a new one
+      this.on.typed?.(cx);
+    }
     cx.notify();
   }
 
@@ -89,7 +100,7 @@ export class Filter {
   // words while nobody has moved off that one. words: those the ids are for, when they are looked for in the background.
   settle(ids, words = this.words) {
     const { list } = this.on, first = ids[0] ?? null;
-    if (!words || (words === this.led && (list.at !== this.lead || first === this.lead))) return;
+    if (!words || words !== this.words || (words === this.led && (list.at !== this.lead || first === this.lead))) return;
     this.led = words;
     this.lead = list.at = first;
     list.shown = true;

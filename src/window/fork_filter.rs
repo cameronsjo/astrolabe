@@ -56,7 +56,13 @@ mod tests {
         for other in ["space", "enter", "escape", "up", "tab", "backspace", "f1", "cmd-r", "ctrl-r", "alt-r"] {
             assert_eq!(key(other), None, "{other}");
         }
-        let typed = |key: &str, char: &str| letter(&gpui::Keystroke { key: key.into(), key_char: Some(char.into()), modifiers: gpui::Modifiers { shift: true, ..Default::default() } });
+        let typed = |key: &'static str, char: &str| {
+            // Its fields differ on a Mac.
+            let mut stroke = gpui::Keystroke::parse(key).unwrap();
+            stroke.modifiers.shift = true;
+            stroke.key_char = Some(char.into());
+            letter(&stroke)
+        };
         assert_eq!([typed("r", "R"), typed("1", "é"), typed("enter", "\n"), typed("tab", "\t")], [Some('R'), Some('é'), None, None]);
     }
 

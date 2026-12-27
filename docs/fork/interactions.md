@@ -161,6 +161,8 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
 - The box stands over the rows and says how many are left ("3 of 12"). The words are marked in each row. Case never matters.
 - New words pick the first row. ↑, ↓ and Return go on working the rows from the box. Opening one keeps the filter. Return waits for the rows of the words typed, and never reaches a terminal it opens.
 - Escape or ✕ brings every row back, and the keyboard goes to the pane. Another folder turns it off. It is never saved.
+- It opens in a pane of a tab only. In a side panel the focused pane is a terminal, and a box that went away while someone typed
+  would hand that terminal the next letter.
 - It hides rows only. Counts and buttons that are about all of them (Diff's Merge, Queue's Start next) don't change.
 - Files looks in every folder, opened or not, for names git doesn't ignore; a match in the name goes before one in its folder.
 

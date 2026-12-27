@@ -1393,6 +1393,9 @@ test("astrolabe-diff: typing filters the files; the arrows and Return go over wh
   expect([p.view.shownFiles.map((f: any) => f.path), p.view.list.at]).toEqual([["docs/B.md", "src/b.ts"], "file:docs/B.md"]);
   send("row-down"); send("row-open"); p.view.render(p.cx);
   expect([p.view.open, p.view.list.at, p.view.files.length]).toEqual(["src/b.ts", "file:src/b.ts", 3]); // opening one keeps the place
+  p.view.setLines(["@@ -8 +8,2 @@", "+x", "+y"]); p.view.render(p.cx); const line = p.view.lineIds.ids[0];
+  p.view.list.pressed(line); p.view.render(p.cx); send("row-down"); // a line pressed has the keys, with the filter still on
+  expect([p.view.list.at, p.view.shownFiles.length]).toEqual([p.view.lineIds.ids[1], 2]);
   p.view.filter.close(cx); p.view.render(p.cx);
   expect([p.view.shownFiles.length, p.view.list.at]).toEqual([3, null]);
 });

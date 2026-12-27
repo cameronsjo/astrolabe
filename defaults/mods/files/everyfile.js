@@ -9,8 +9,10 @@ export const SHOWN = 500; // rows drawn
 const MOST = 50_000; // files looked through
 const SLICE = 5_000; // at a time: one turn of a mod is short
 
-// A name as it is drawn: a mark that hides or turns the text around it would make it read as another file's.
-export const plain = (name) => name.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, "\ufffd");
+// A name as it is drawn: a character that hides, or turns the text around it, would make it read as another file's.
+// The list is astrolabe-diff's (review.js).
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\u{16fe4}\u{1d159}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u2800\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8\u{e0000}-\u{e0fff}]/gu;
+export const plain = (name) => name.replace(HIDDEN, (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
 
 // What `ls-files --stage` and `ls-files --others` say -> the paths. A submodule (mode 160000) and a nested repo (it
 // ends in "/") are folders; a file in a conflict is listed once per side; an answer cut short ends inside a name.

@@ -95,14 +95,14 @@ export function startRows(view) {
   const { filter } = view, place = `${view.on ?? ""} ${view.root ?? ""}`;
   filter.keep(place);
   view.shownFiles = filter.words ? view.files.filter((f) => filter.has(visible(f.path))) : view.files;
+  if (!view.lineIds || view.lineIds.gen !== view.rowsGen) view.lineIds = { gen: view.rowsGen, ids: view.rows.flatMap((row, i) => (row.number === undefined ? [] : [`${view.rowsGen}:${i}`])) };
   if (filter.words) {
     const ids = view.shownFiles.map((f) => FILE + f.path);
     view.list.start(`${place} files`);
     filter.settle(ids);
-    view.list.hold(ids);
+    view.list.hold(view.list.at?.startsWith(`${view.rowsGen}:`) ? view.lineIds.ids : ids); // a line pressed since has the keys
     return;
   }
   view.list.start(`${view.on ?? ""} ${view.root ?? ""} ${view.rowsGen ?? 0}`);
-  if (!view.lineIds || view.lineIds.gen !== view.rowsGen) view.lineIds = { gen: view.rowsGen, ids: view.rows.flatMap((row, i) => (row.number === undefined ? [] : [`${view.rowsGen}:${i}`])) };
   view.list.hold(view.lineIds.ids);
 }

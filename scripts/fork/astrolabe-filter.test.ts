@@ -12,7 +12,7 @@ function world(on: any = {}) {
   let now = 5_000, at = "p1";
   const fired: any = {}, timers: any[] = [], log: string[] = [];
   const box: any = { text: "", on: (k: string, f: any) => { fired[k] = f; }, value: () => box.text, set_value: (s: string) => { box.text = s; }, focus: () => log.push("focus"), set_selected_range: (r: any) => log.push(`${r.start}-${r.end}`) };
-  const Filter = new Function("div", "h_flex", "Input", "InputState", "RADIUS", "TEXT", "liftText", "sink", "focused", "Date", `${bare(canonical)}; return Filter;`)(null, null, null, { new: () => box }, {}, {}, null, null, () => ({ pane: at }), { now: () => now });
+  const Filter = new Function("div", "h_flex", "Input", "InputState", "RADIUS", "TEXT", "liftText", "sink", "focused", "panes", "Date", `${bare(canonical)}; return Filter;`)(null, null, null, { new: () => box }, {}, {}, null, null, () => ({ pane: at }), () => [{ pane: "p1", mod: "files", terminal: null }, { pane: "p2", mod: null, terminal: "t1" }], { now: () => now });
   const list: any = { at: null, shown: false, heard: [], hear: (text: string) => list.heard.push(text) };
   const cx: any = { notify() {}, timer: { after: (_ms: number, f: any) => timers.push(f) } };
   const filter = new Filter({ list, can: () => true, top: () => log.push("top"), back: () => log.push("back"), ...on });
@@ -71,6 +71,25 @@ test("filter: rows that come later for the same words are led by their best, unl
   expect(w.log.filter((x) => x === "top").length).toBe(2);
 });
 
+test("filter: the same words typed again pick the first row again", () => {
+  const w = world();
+  w.letter("r"); w.filter.settle(["a", "b"]); w.type(""); w.list.at = null; w.type("r"); w.filter.settle(["a", "b"]);
+  expect(w.list.at).toBe("a");
+  w.type("re"); w.filter.settle(["z"], "r"); expect(w.list.at).toBe("a"); // the last words' rows, still on screen
+});
+
+test("filter: with a terminal as the focused pane (a list in a side panel) no box opens", () => {
+  const w = world(); w.go("p2");
+  expect([w.letter("r"), w.find(), w.filter.shown]).toEqual([true, true, false]);
+});
+
+test("filter: Return before the box has the keyboard waits for the rows too", () => {
+  const w = world(); w.letter("r"); w.list.at = "old";
+  expect(w.filter.hear("row-open:5000", w.cx)).toBe(true); expect(w.list.heard).toEqual([]);
+  w.filter.settle(["a"]); w.run(); expect([w.list.at, w.list.heard]).toEqual(["a", ["row-open:5000"]]);
+  expect(w.filter.hear("row-open:5000", w.cx)).toBe(false);
+});
+
 test("filter: Return waits for the rows of the words in the box, and not for ever", () => {
   const w = world();
   w.letter("r"); w.filter.settle(["a"]); w.type("re"); w.run(); w.enter();
@@ -97,7 +116,7 @@ test("files: git's list keeps odd names, drops nested repos and twins, and a nam
   expect(parseFiles(s("lib/x.rs") + s("lib/x.rs") + s("vendor/g", "160000") + s("t\tb") + "100644 aa 0\thalf", "a b\n.md\0sub/\0")).toEqual({ paths: ["a b\n.md", "lib/x.rs", "t\tb"], more: true });
   expect(parseFiles("", "a\0")).toEqual({ paths: ["a"], more: false });
   expect(parseFiles("", "")).toEqual({ paths: [], more: false });
-  expect(plain("a\u202eb\nc")).toBe("a\ufffdb\ufffdc");
+  expect(plain("a\u202eb\nc\u200bé 中.md")).toBe("a\\u{202e}b\\u{a}c\\u{200b}é 中.md");
 });
 
 test("files: git is asked with the read-only flags, never in a repo whose config could fetch, and says why it can't", async () => {
