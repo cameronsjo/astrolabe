@@ -338,7 +338,7 @@ impl SessionView {
         let effort_label = effort_chip_label(self.store.plan.effort.as_deref());
         let actual_perm = self.store.plan.permission_mode.as_deref().unwrap_or("manual");
         let perm_label = match self.pending_permission_mode.as_deref() {
-            Some(p) if p != actual_perm => format!("{}, switching to {}…", mode_chip_label(actual_perm), mode_chip_label(p)),
+            Some(p) if p != actual_perm => format!("Switching to {}…", mode_chip_label(p)),
             _ => mode_chip_label(actual_perm),
         };
         // While the agent is being ended, a message starts the next one: it steers nothing.
