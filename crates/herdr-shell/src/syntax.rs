@@ -365,25 +365,50 @@ pub(crate) fn highlight_code_block_with(
     else {
         return Vec::new();
     };
+    // Same two passes as `SyntectHighlighter::reparse`: later lines can correct
+    // earlier ones (`replayed`), and a line that fails or is skipped resets the
+    // parser and the scopes, since its state isn't meaningful to continue from.
+    let limit = NonZeroUsize::new(MAX_TOKENS_PER_LINE);
     let mut parser = ParseState::new(hl.syntax);
-    let mut scopes = ScopeStack::new();
-    let mut offset = 0;
+    let mut lines = Vec::new();
+    let mut base = 0;
     for line in LinesWithEndings::from(code.as_ref()) {
         if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
             break;
         }
-        if line.len() <= MAX_CODE_LINE_BYTES
-            && let Ok(parsed) = parser.parse_line_with_limit(line, &SYNTAX_SET, NonZeroUsize::new(MAX_TOKENS_PER_LINE))
-        {
+        let parsed = (line.len() <= MAX_CODE_LINE_BYTES)
+            .then(|| parser.parse_line_with_limit(line, &SYNTAX_SET, limit).ok())
+            .flatten();
+        if let Some(parsed) = parsed {
+            for (number, ops) in parsed.replayed {
+                if let Some(index) = number.checked_sub(1)
+                    && let Some((_, previous)) = lines.get_mut(base + index)
+                {
+                    *previous = Some(ops);
+                }
+            }
+            lines.push((line.len(), Some(parsed.ops)));
+        } else {
+            lines.push((line.len(), None));
+            parser = ParseState::new(hl.syntax);
+            base = lines.len();
+        }
+    }
+    let mut scopes = ScopeStack::new();
+    let mut offset = 0;
+    for (len, ops) in lines {
+        if let Some(ops) = ops {
             let mut cursor = 0;
-            for (index, operation) in parsed.ops {
+            for (index, operation) in ops {
                 hl.push_highlight(offset + cursor..offset + index, &scopes);
                 let _ = scopes.apply(&operation);
                 cursor = index;
             }
-            hl.push_highlight(offset + cursor..offset + line.len(), &scopes);
+            hl.push_highlight(offset + cursor..offset + len, &scopes);
+        } else {
+            scopes = ScopeStack::new();
         }
-        offset += line.len();
+        offset += len;
     }
     resolve_styles(&hl.highlights, &(0..code.len()), styles)
 }
