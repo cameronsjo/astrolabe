@@ -36,11 +36,11 @@ const fileItems = (view, path) => [
 
 const prItems = (view) => {
   const url = githubUrl(view.pr?.url);
-  return url ? [open(() => view.openOnGithub(), "Open on GitHub"), LINE, copy("Copy link", url)] : [];
+  return url ? [open(() => run("browser.open", { url, place: "right" }), "Open on GitHub"), LINE, copy("Copy link", url)] : [];
 };
 
-// The pane's top row, which names the pull request on review.
-export const prRow = (view, t, el) => view.list.row(t, PR, el, { keys: false, out: null });
+// The pane's top row, which names the pull request on review. A click on it leaves the keys on their line.
+export const prRow = (view, t, el) => el.relative().on_mouse_down("right", (_e, cx) => view.list.press(PR, cx)).children(view.list.mark(t, PR, null));
 export const fileRow = (view, t, path, el) => view.list.row(t, FILE + path, el, { keys: false });
 
 // In init(): the rows, and what hears their keys.

@@ -8962,7 +8962,7 @@ test("astrolabe-tab-batch: Rename, Pick, Pane actions and Move to space from the
   expect(opened).toEqual([{ ...pane, kind: "popup" }]);
   const copied: string[] = [];
   cx.write_to_clipboard = (text: string) => copied.push(text);
-  Object.assign(menu(), { name: "Fix\nlogin" }).pickMenu({ act: "copy-name" }, cx);
+  Object.assign(menu(), { name: "Fix\nlog\u202ein" }).pickMenu({ act: "copy-name" }, cx);
   expect([copied, store["astrolabe.picked"]]).toEqual([["Fixlogin"], ["t2", "t3"]]); // the picks stay
   press(menu(), "pick");
   expect(store["astrolabe.picked"]).toEqual(["t2", "t3", "t1"]);

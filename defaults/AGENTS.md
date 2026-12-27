@@ -1248,6 +1248,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   Without this opt-in, navigation and clicks stay unchanged.
 
 - `"text_menu": [{ "label": "Add a comment", "command": "comment" }]` in `mod.json` adds up to four items to the right-click menu over the mod's selectable text; the pane pressed gets the command from `nextCommand()`. <!-- FORK(text-menu) -->
+- A right press that nothing in a pane takes opens the pane's menu (Split, Zoom, Close). A mod with its own use for it calls `cx.stop_propagation()`, opens its menu within 30 ms, or sets `"pane_menu": false` in `mod.json`. <!-- FORK(text-menu) -->
 - `"palette"` in `mod.json` adds entries each time the command palette opens.
   For example, `"palette": [{ "title": "TUI sessions", "command": "mod.open", "args": { "name": "tui-sessions" }, "words": "agents" }]`.
   Use an app command with its required arguments in `args`, or this mod's own

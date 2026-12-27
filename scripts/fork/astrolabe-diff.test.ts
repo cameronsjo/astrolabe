@@ -191,7 +191,7 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   // A row's menu and keys open a file beside, and nothing else.
   const rows = code(await readFile(new URL("diffrows.js", dir), "utf8"));
   expect((rows.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.trim())).toEqual(['import { VirtualListScrollHandle } from "gpui-base";', 'import { run } from "herdr";', 'import { githubUrl } from "./review.js";', 'import { LINE, copy, item, open, rows } from "./rowkeys.js";']);
-  expect([...rows.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1])).toEqual(["pane.split"]);
+  expect([...rows.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1])).toEqual(["pane.split", "browser.open"]);
   expect(rows).not.toMatch(/\bimport\s*\(|\b(?:exec|hc|send|fetch|merge)\(/);
   expect(code(await readFile(new URL("stops.js", dir), "utf8"))).not.toMatch(/\bimport\b/);
   const herdr = imports[2].match(/\{([^}]*)\}/)![1].split(",").map((s) => s.trim());

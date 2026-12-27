@@ -98,7 +98,8 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(OWN_MENU).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let another = text_menu::open_in(window.window_handle().window_id()) || this.overlays.iter().any(|o| matches!(o.kind, OverlayKind::Popup | OverlayKind::Dialog));
+                let here = window.window_handle().window_id();
+                let another = text_menu::open_in(here) || crate::fork::astrolabe_modal::open_in(here) || this.overlays.iter().any(|o| matches!(o.kind, OverlayKind::Popup | OverlayKind::Dialog));
                 if !another && this.model.tab_of(&pane).is_some() {
                     this.open_menu("pane", json!({ "pane": pane }), Some(at), window, cx);
                 }

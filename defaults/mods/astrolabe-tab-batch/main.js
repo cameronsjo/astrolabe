@@ -265,7 +265,7 @@ export default class TabBatch extends View {
     }
     if (item.act === "copy-name") {
       const [tab] = this.batch();
-      if (tab) cx.write_to_clipboard((this.name ?? tab.name).replace(/\p{Cc}/gu, ""));
+      if (tab) cx.write_to_clipboard((this.name ?? tab.name).replace(/[\p{Cc}\u200b\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu, ""));
       return this.leave();
     }
     if (item.act === "pick" || item.act === "unpick") {
@@ -374,7 +374,10 @@ export default class TabBatch extends View {
           if (e.is_held) return; // a held key would arm and close in one press
           this.pickMenu(list[this.at], cx);
         }
-        else if (e.key === "c" && (e.modifiers?.platform || e.modifiers?.control)) this.pickMenu(list.find((it) => it.act === "copy-name"), cx);
+        else if (e.key === "c" && (e.modifiers?.platform || e.modifiers?.control)) {
+          cx.stop_propagation?.();
+          this.pickMenu(list.find((it) => it.act === "copy-name"), cx);
+        }
         else if (e.key === "right" && list[this.at]?.more) this.pickMenu(list[this.at], cx);
         else if (e.key === "left" && this.listing && !this.busy) this.back(cx);
         else if (e.key === "escape") {
