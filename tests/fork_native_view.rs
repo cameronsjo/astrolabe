@@ -158,8 +158,9 @@ mod spike {
                         .children(PAGE_VIEW.with_borrow(Clone::clone))
                         .child(div().absolute().left(px(bx)).top(px(by)).size(px(bs)).bg(rgb(BADGE_COLOR))),
                 )
-                // Painted last, across the sidebar and the page.
-                .child(div().absolute().left(px(mx)).top(px(my)).w(px(mw)).h(px(mh)).bg(rgb(MENU_COLOR)))
+                // Painted last, across the sidebar and the page. It takes the mouse, as
+                // the app's menus do: one that didn't would leave its points to the page.
+                .child(div().occlude().absolute().left(px(mx)).top(px(my)).w(px(mw)).h(px(mh)).bg(rgb(MENU_COLOR)))
         }
     }
 
