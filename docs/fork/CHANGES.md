@@ -1504,3 +1504,13 @@ Added 2026-12-26. Every full screen the app shows stands in the astrolabe layout
 - `tab.close` and `pane.close` from a key or the menu close Home while it is in front (`src/window/fork_home.rs`, reached from the fork's `page_key`). Before, they closed the hidden tab or pane behind it. One that names its tab or pane is unchanged. The palette's Close tab and Close pane do the same (`go` in `defaults/frame/palette/fork.js`). Seam: the `mod fork_home` line in `src/window.rs`.
 - Pins: `scripts/fork-mods.test.ts`, `scripts/fork/astrolabe-projects.test.ts`, `src/mods/render_tests/fork_tab_row.rs`, `fork_home.rs`, and the `ui-smoke` step `astrolabe-dark-home-closed`.
 - Each of the space's tabs has a ✕ too. It asks in the sidebar's End dialog (`astrolabe-tab-batch`, `part: "end"`) when the tab holds an agent, or anything but a shell at its prompt (`idle.js`, `parked-end`'s rule; a script, a helper agent or a terminal the app knows nothing about counts as running); else it closes the tab, and the app asks about a space's last one. A tab squeezed by a narrow window has none. A release on a tab selects it only after a press on a tab, so letting go of the ✕ selects nothing.
+
+## Right-click menus over text (`FORK(text-menu)`)
+
+Added 2026-12-27. A right-click on any text box, and on text you can select in a Doc, a Chat or a mod, opens the app's own menu. The rules for menus are in `docs/fork/interactions.md` (Right-click menus).
+
+- `src/fork/text_menu.rs` draws the one menu, above every other layer, and gives the keyboard back when it closes. `gpui_base::context_press` (vendor patch B33) tells it what was pressed. A misspelled word's guesses and Learn Spelling, which were in a native Mac menu, come first in this one. A web page keeps the Mac's menu.
+- `src/window/fork_text_menu.rs` builds the menu over text you can read: a link's items, Copy, Copy as markdown, Select all. A right-click selects the word under it, unless it lands on what is already selected.
+- A mod adds items with `"text_menu": [{ "label", "command" }]` in its `mod.json`; the command goes to the pane that was pressed. Doc adds Add a comment. Chat adds Copy message and Quote in reply, which puts the words under the draft and sends nothing.
+- The Mac's Edit menu gained Undo, Redo, Cut and Select All. The first three are off unless a text box has the keyboard. Select All goes to the text box that has it, else to the terminal, as Copy and Paste do.
+- Seams: `src/window.rs` (the module, the root's right press, `restore_focus`, the Edit actions' guard), `src/mods.rs` (`init`) and `src/macos.rs`.

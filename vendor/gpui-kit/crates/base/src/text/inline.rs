@@ -1416,15 +1416,44 @@ impl Element for Inline {
                 let paragraph_rows = self
                     .paragraph_rows
                     .or_else(|| line_bounds.map(ParagraphRows::single));
+                // FORK(text-menu)
+                let links = self.links.clone();
+                let link_click_handler = self.link_click_handler.clone();
                 move |event: &MouseDownEvent, phase, window, cx| {
+                    // FORK(text-menu): a right press selects the word under it, for the host's menu.
+                    let right = event.button == MouseButton::Right;
                     if !phase.bubble()
                         || !hitbox.is_hovered(window)
-                        || event.button != MouseButton::Left
+                        || (event.button != MouseButton::Left && !right)
                     {
                         return;
                     }
+                    if right {
+                        let kept = text_view_state
+                            .as_ref()
+                            .is_some_and(|view| view.read(cx).is_all_selected())
+                            || text_layout.index_for_position(event.position).is_ok_and(|at| {
+                                inline_state.lock().is_ok_and(|state| {
+                                    state.selection.as_ref().is_some_and(|s| (s.start..s.end).contains(&at))
+                                })
+                            });
+                        let link = Self::link_for_position(&text_layout, &links, event.position)
+                            .map(|link| crate::context_press::PressedLink {
+                                url: link.url,
+                                handler: link_click_handler.clone(),
+                            });
+                        let view = text_view_state.as_ref().map(|view| view.downgrade());
+                        crate::context_press::record_text_press(
+                            crate::context_press::TextPress { view, link, kept },
+                            cx,
+                        );
+                        if kept {
+                            return;
+                        }
+                        TextSelection::clear(window, cx);
+                    }
 
-                    if event.click_count == 3
+                    if !right && event.click_count == 3
                         && let Some(rows) = paragraph_rows
                     {
                         GlobalState::suppress_text_selection(cx);
@@ -1439,12 +1468,13 @@ impl Element for Inline {
                     // a double tap selects nothing here, neither the mouse's
                     // plain word nor the window layer's touch selection. The
                     // handles and the menu on a double tap belong to `Input`.
-                    if event.click_count == 2 && GlobalState::is_touch_press(cx) {
+                    if !right && event.click_count == 2 && GlobalState::is_touch_press(cx) {
                         GlobalState::suppress_text_selection(cx);
                         return;
                     }
 
                     let kind = match event.click_count {
+                        _ if right => TextViewMultiClickKind::Word, // FORK(text-menu)
                         2 => TextViewMultiClickKind::Word,
                         3 => TextViewMultiClickKind::Paragraph,
                         _ => return,
@@ -1467,7 +1497,9 @@ impl Element for Inline {
 
                     // This renderer owns multi-click selection. Prevent the
                     // window selection layer from handling the same press.
-                    GlobalState::suppress_text_selection(cx);
+                    if !right {
+                        GlobalState::suppress_text_selection(cx);
+                    }
 
                     if let Ok(mut inline_state) = inline_state.lock() {
                         inline_state.selection = Some(range.into());

@@ -4679,6 +4679,11 @@ mod tests {
             assert_eq!(root.input.read(app).value().as_str(), "pastedtext");
             assert!(root.terminal.read(app).typed_at.get().is_none(), "paste reached the terminal behind the field");
         });
+        // FORK(text-menu)
+        cx.dispatch_action(menu_action("Select All"));
+        cx.dispatch_action(menu_action("Copy"));
+        cx.run_until_parked();
+        cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some("pastedtext"), "Select All took the field, not the terminal"));
 
         for from_menu in [true, false] {
             cx.update(|window, app| root.update(app, |root, app| {

@@ -48,6 +48,7 @@ pub mod spend; // FORK(spend)
 pub mod terminal_perf; // FORK(terminal-perf): VT/renderer benchmark & fast paths
 pub mod test_pointer; // FORK(test-pointer)
 pub mod text_look; // FORK(text-look)
+pub mod text_menu; // FORK(text-menu)
 pub mod tokens;
 #[cfg(test)]
 mod ui_fonts; // FORK(ui-fonts)

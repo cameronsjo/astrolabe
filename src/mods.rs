@@ -1805,6 +1805,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
 /// The runtime's base layer, themed from settings.json.
 pub fn init(cx: &mut App) {
     herdr_shell::init(cx);
+    crate::fork::text_menu::init(cx); // FORK(text-menu)
     apply_theme(cx);
 }
 

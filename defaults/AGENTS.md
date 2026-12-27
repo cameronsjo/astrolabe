@@ -1237,6 +1237,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   again after a popup over it closes. Leave with `run("pane.go", {direction})`.
   Without this opt-in, navigation and clicks stay unchanged.
 
+- `"text_menu": [{ "label": "Add a comment", "command": "comment" }]` in `mod.json` adds up to four items to the right-click menu over the mod's selectable text; the pane pressed gets the command from `nextCommand()`. <!-- FORK(text-menu) -->
 - `"palette"` in `mod.json` adds entries each time the command palette opens.
   For example, `"palette": [{ "title": "TUI sessions", "command": "mod.open", "args": { "name": "tui-sessions" }, "words": "agents" }]`.
   Use an app command with its required arguments in `args`, or this mod's own

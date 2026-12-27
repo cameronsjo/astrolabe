@@ -21,6 +21,7 @@ mod state;
 mod stream_fade;
 mod style;
 mod text_view;
+pub(crate) use text_view::{LinkClickHandlerFn, handle_link_click}; // FORK(text-menu)
 mod utils;
 
 use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString, Window};

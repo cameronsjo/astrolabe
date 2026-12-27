@@ -574,9 +574,11 @@ impl AppWindow {
     /// button, Escape, Deny, the item going away), so without this a page
     /// would keep the keys under a modal that just opened, or the focused
     /// page wouldn't get them back until the next press.
-    pub(super) fn fork_astrolabe_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let layer = crate::fork::astrolabe_modal::layer(window);
-        let open = crate::fork::astrolabe_modal::open_in(window.window_handle().window_id());
+    pub(super) fn fork_astrolabe_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // The menu last: it can open over the modal's own text.
+        let layer = crate::fork::astrolabe_modal::layer(window).into_iter().chain(crate::fork::text_menu::layer(window)).collect();
+        let here = window.window_handle().window_id();
+        let open = crate::fork::astrolabe_modal::open_in(here) || crate::fork::text_menu::open_in(here);
         if open != self.fork.modal_open {
             self.fork.modal_open = open;
             cx.defer_in(window, |this, window, cx| this.sync_browser_keys(window, cx));
@@ -595,9 +597,11 @@ impl AppWindow {
     /// `restore_focus` picks (never a page, so this ends there).
     pub(super) fn sync_browser_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The Astrolabe review modal is no overlay, but it holds the keyboard the same way.
-        let dialog = crate::fork::astrolabe_modal::holds_keys(self.overlays.iter().any(|o| o.kind.modal_keys()), window.window_handle().window_id());
+        let here = window.window_handle().window_id();
+        let dialog = crate::fork::astrolabe_modal::holds_keys(self.overlays.iter().any(|o| o.kind.modal_keys()), here) || crate::fork::text_menu::open_in(here);
         let control = self.fork.control_focus.as_ref().is_some_and(|f| f.is_focused(window));
-        if !control {
+        // A text menu gives the keyboard back to that control when it closes.
+        if !control && !crate::fork::text_menu::open_in(here) {
             self.fork.control_focus = None;
         }
         // An overlay that holds GPUI's focus (a Window overlay's mod focused its

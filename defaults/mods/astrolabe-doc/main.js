@@ -1408,6 +1408,7 @@ export default class Doc extends View {
   sizeKeys(cx) {
     const me = Math.random().toString(36).slice(2);
     commands(cx, (command) => {
+      if (command === "comment") return this.comment.focus(); // "Add a comment" in the right-click menu (mod.json)
       const now = Date.now();
       const next = answered(shared(STEP_KEY), me, now) ? null : sizeCommand(this.look(), command);
       if (!next) return;

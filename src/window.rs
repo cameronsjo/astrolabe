@@ -19,6 +19,7 @@ mod fork_pane_title; // FORK(mod-pane-title): manifest title fallback & per-copy
 pub(crate) mod fork_session; // FORK(astrolabe-session): flipping a pane between terminal and native session view
 mod fork_home; // FORK(astrolabe-home): ⌘W closes Home, not the tab behind it
 mod fork_stop; // FORK(astrolabe-actions): ⌘. stops the focused pane's work
+mod fork_text_menu; // FORK(text-menu): the right-click menu over text you can read
 mod fork_spaces; // FORK(spaces): moving a tab to another space, merging spaces
 mod fork_toasts; // FORK(toasts): where the toast stack hangs
 mod fork_update_line; // FORK(update-line): "Updated to" in the layout's sidebar
@@ -2099,7 +2100,8 @@ impl AppWindow {
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone());
         // FORK(astrolabe): the open review modal is drawn over every overlay, so it gets the keyboard back first.
-        let dialog = crate::fork::astrolabe_modal::focus_in(window.window_handle().window_id()).or(dialog);
+        let here = window.window_handle().window_id();
+        let dialog = crate::fork::text_menu::focus_in(here).or_else(|| crate::fork::astrolabe_modal::focus_in(here)).or(dialog); // FORK(text-menu)
         // A dialog whose mod already focused something inside it (its input) keeps that:
         // handing the keyboard to the frame would leave typing with nowhere to go.
         if dialog.as_ref().is_some_and(|d| d.contains_focused(window, cx)) {
@@ -6893,7 +6895,7 @@ impl Render for AppWindow {
             .font_family(settings::get().ui_font_family.clone())
             .on_action(cx.listener(|this, a: &ShellAction, w, cx| {
                 #[cfg(any(target_os = "macos", test))]
-                if matches!(a.id(), "terminal.copy" | "terminal.paste")
+                if matches!(a.id(), "terminal.copy" | "terminal.paste" | "terminal.select_all") // FORK(text-menu): select_all
                     && crate::macos::dispatch_edit(a, this.terms.values().any(|t| t.view.read(cx).owns_keyboard_focus(w, cx)), w, cx) {
                     return;
                 }
@@ -6938,6 +6940,7 @@ impl Render for AppWindow {
                 }
             }))
             .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| this.pointer = ev.position))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::fork_text_press)) // FORK(text-menu)
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
                 if this.drag.is_none() {
@@ -6963,7 +6966,7 @@ impl Render for AppWindow {
             .children(win_tracker)
             .child(pane_drag)
             .children(self.fork.browsers.frame_end()) // FORK(browser)
-            .children(self.fork_astrolabe_layer(window, cx)) // FORK(astrolabe): the approval modal, above every mod layer
+            .children(self.fork_astrolabe_layer(window, cx)) // FORK(astrolabe): the approval modal and the text menu, above every mod layer
             .child(crate::bench::frame_end())
     }
 }
