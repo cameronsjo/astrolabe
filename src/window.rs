@@ -10222,9 +10222,10 @@ export default class Probe extends View {
         assert!(!has_keys(cx, "pa"), "the click on the floating button left the keyboard there");
 
         // Carrying the block is not typing: dropping it gives the keyboard back to the pane.
-        cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
+        // A drag that starts on the input selects its text instead, so carry the bare block.
+        cx.simulate_mouse_down(blank, gpui::MouseButton::Left, Default::default());
         settle(cx);
-        let away = gpui::point(at.x, at.y - gpui::px(80.0));
+        let away = gpui::point(blank.x, blank.y - gpui::px(80.0));
         cx.simulate_mouse_move(away, Some(gpui::MouseButton::Left), Default::default());
         settle(cx);
         cx.simulate_mouse_up(away, gpui::MouseButton::Left, Default::default());
