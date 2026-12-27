@@ -110,7 +110,7 @@ export function costLook(t, { width, fits = widthFits(width, COST_CUTS), now, li
   };
   const numbers = v_flex().min_w(0).when(wide, (el) => el.flex_1()).when(!wide, (el) => el.w_full())
     .child(head)
-    .child(v_flex().pt(16).child(names).children(rows.map(row))
+    .child(v_flex().pt(16).children(rows.length ? [names, ...rows.map(row)] : [])
       .children(quiet ? [quietRow(t, quiet).px(8)] : [])
       .when(rows.length === 0 && !quiet, (el) => el.child(div().id("cost-empty").px(8).py(12).text_color(t.dim).child("No agents running."))));
 
