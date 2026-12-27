@@ -1206,6 +1206,12 @@ impl Vt {
         unsafe { ghostty_selection_gesture_reset(self.gesture, self.term) };
     }
 
+    /// Whether the next drag steps of `select` make a rectangle (Alt+drag): the
+    /// same columns on every row. Kept on the drag event until changed.
+    pub fn set_rectangle_select(&mut self, on: bool) {
+        unsafe { ghostty_selection_gesture_event_set(self.drag, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_RECTANGLE, &on as *const bool as *const c_void) };
+    }
+
     /// Moves the selection's end to a viewport cell, keeping its start (Shift+click).
     /// Returns false when there is no selection to extend.
     pub fn extend_selection(&mut self, col: u16, row: u16) -> bool {
@@ -2823,6 +2829,29 @@ mod tests {
     }
 
     #[test]
+    fn a_rectangle_drag_selects_the_same_columns_on_every_row() {
+        let mut vt = Vt::new(20, 3);
+        vt.write(b"abcdef\r\nghijkl\r\nmnopqr");
+        let drag = |vt: &mut Vt, rectangle: bool| {
+            vt.set_rectangle_select(rectangle);
+            vt.select(Select::Press, 1, 0, 11.0, 5.0, 10.0, 60.0);
+            vt.select(Select::Drag, 3, 2, 36.0, 45.0, 10.0, 60.0);
+            vt.select(Select::Release, 3, 2, 36.0, 45.0, 10.0, 60.0);
+        };
+        drag(&mut vt, true);
+        assert_eq!(vt.selection_text().as_deref(), Some("bcd\nhij\nnop"));
+        let highlighted = |f: &Frame| f.rows.iter()
+            .map(|r| r.iter().enumerate().filter(|(_, c)| c.painted_bg() == Some(theme().selection_bg)).map(|(i, _)| i).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        assert_eq!(highlighted(&vt.frame()), [vec![1, 2, 3], vec![1, 2, 3], vec![1, 2, 3]]);
+
+        // A new press at the same cell would be a double-click.
+        vt.reset_selection_gesture();
+        drag(&mut vt, false);
+        assert_eq!(vt.selection_text().as_deref(), Some("bcdef\nghijkl\nmnop"), "without Alt the drag stays linear");
+    }
+
+    #[test]
     fn a_drag_ends_under_the_pointer_with_fractional_cells() {
         // At zoom 1.3 a cell is 9.75 px wide: the selection must end where the
         // pointer is, not run ahead of it as x grows.
@@ -3023,6 +3052,19 @@ mod tests {
         assert_eq!(&bgra[..], &[0, 0, 255, 255]);
         let reply = String::from_utf8(vt.take_replies()).unwrap();
         assert!(reply.contains("i=7") && reply.contains("OK"), "{reply:?}");
+    }
+
+    #[test]
+    fn an_unfinished_kitty_upload_stops_at_the_image_storage_limit() {
+        let mut vt = Vt::new(20, 5);
+        let limit = 6u64;
+        unsafe { ghostty_terminal_set(vt.term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &limit as *const _ as *const c_void) };
+        vt.write(b"\x1b_Ga=T,i=7,f=24,s=3,v=1,m=1;AAAA\x1b\\\x1b_Gm=1;AAAA\x1b\\");
+        assert!(vt.take_replies().is_empty(), "6 bytes fit");
+        vt.write(b"\x1b_Gm=1;AAAA\x1b\\");
+        assert_eq!(vt.take_replies(), b"\x1b_Gi=7;ENOMEM: out of memory\x1b\\");
+        vt.write(b"\x1b_Ga=T,i=8,f=24,s=1,v=1;AAAA\x1b\\");
+        assert_eq!(vt.take_replies(), b"\x1b_Gi=8;OK\x1b\\");
     }
 
     #[test]
