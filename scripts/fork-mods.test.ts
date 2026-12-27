@@ -6992,7 +6992,7 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   const imports = (src: string) => [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"([^"]+)"/g)].map((m) => [m[2], m[1].split(",").map((x) => x.trim()).filter(Boolean)]);
   expect(imports(files["doc.js"])).toEqual([]);
   expect(imports(files["fold.js"])).toEqual([]);
-  expect(imports(files["picks.js"])).toEqual([["./fold.js", ["paragraphs"]]]);
+  expect(imports(files["picks.js"])).toEqual([["./fold.js", ["paragraphs", "sentenceEnds"]]]);
   expect(imports(files["html.js"])).toEqual([]);
   expect(imports(files["look.js"])).toEqual([["./doc.js", ["isDark"]]]);
   expect(imports(files["phrases.js"])).toEqual([]);
@@ -7006,7 +7006,7 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   expect(Object.fromEntries(imports(files["review.js"])).herdr.sort()).toEqual(["appHome", "readTextFile", "reviewAnswer", "reviewFile", "reviewItems", "terminals", "writeTextFile"]);
   expect(imports(files["versions.js"])).toEqual([["./plan.js", ["lineChanges"]]]);
   const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
-  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "mermaidSvg", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "writeTextFile"]);
+  expect(herdr.sort()).toEqual(["agents", "appHome", "checking", "exec", "hc", "home", "mermaidSvg", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "writeTextFile"]);
   const runs = Object.entries(files).flatMap(([f, s]) => [...s.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => `${f}:${m[1]}`));
   expect(runs.sort()).toEqual(["link.js:pane.split", "main.js:browser.open", "main.js:pane.split"]);
   expect(files["main.js"].match(/\bhc\(/g)?.length).toBe(1);

@@ -9,7 +9,7 @@
 // (review.js).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popover, ScrollHandle } from "gpui-base";
-import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared, spaces } from "herdr";
+import { props, home, appHome, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared, spaces } from "herdr";
 import {
   outline, sameHeading, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, placeTab, dropTab, journalsOf, withJournal, forReading,
@@ -20,7 +20,7 @@ import { LEVELS, SAYS, fold, foldTarget, readingTime, samePlace, withoutFolds } 
 import { toHtml } from "./html.js";
 import { BODY, CHAT_KEY, LOOK_KEY, OPTIONS, STEP_KEY, STYLES, activeWordColors, answered, chatText, columnWidth, lookOf, codeColors, sizeCommand, stepSize, styleOf, textBox, textParts, tint, toggleKind, wordColors } from "./look.js";
 import { STOCK_PHRASES } from "./phrases.js";
-import { PICKS_ARGV, parsePicks, picksCover, picksInput } from "./picks.js";
+import { PICKS_ARGV, keptPicks, parseKept, parsePicks, picksCover, picksFile, picksFit, picksInput, withPicks } from "./picks.js";
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
 import { Marks, OtherTabs } from "./marks.js";
 import { Picker } from "./picker.js";
@@ -34,7 +34,25 @@ import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quie
 const LIMIT = 400000;
 const cutOff = (text) => (text.length > LIMIT ? text.slice(0, LIMIT) + "\n\n… (file truncated)" : text);
 const PICKS_TIMEOUT = 180000, PICKED_DOCS = 20;
-const picked = new Map(); // Claude's picks by doc, for every Doc pane until the app restarts
+const picked = new Map(); // Claude's picks by doc, for every Doc pane until the app restarts; picksFile has them after that
+function hold(key, picks) {
+  picked.delete(key); picked.set(key, picks);
+  if (picked.size > PICKED_DOCS) picked.delete(picked.keys().next().value);
+}
+// The picks an earlier run of the app got for doc `key`, or null.
+async function earlierPicks(key) {
+  try {
+    const had = parseKept(await readTextFile(picksFile(appHome()))).find((d) => d.key === key);
+    return had ? keptPicks(had.rows) : null;
+  } catch { return null; }
+}
+// Another pane may write the file meanwhile: it is read again. Picks that can't be kept last until the app restarts.
+async function keepPicks(key, picks) {
+  const file = picksFile(appHome());
+  for (let tries = 0; tries < 3; tries++) {
+    try { const now = await readTextFile(file), next = withPicks(parseKept(now), key, picks); if (next) await writeTextFile(file, next, now); return; } catch { /* again */ }
+  }
+}
 // Split (editor and drawing side by side) needs about 360 px for each half.
 const SPLIT_W = 720;
 const PINCH = 0.25; // the change in scale that moves one zoom level
@@ -102,7 +120,7 @@ export default class Doc extends View {
     this.claude = false; this.choosing = new Map(); // a fold keeps Claude's picks; the docs Claude is reading, and whether to show its picks when it is done
     this.reading = null; // when the shown doc began to load
     // What the pane runs for the person (actions.js). Claude's picks are one per doc.
-    this.picksFor = actions({ id: "doc-picks", label: "Claude's picks", doing: "Claude is reading", limit: PICKS_TIMEOUT, stopped: "Nothing was picked.", failed: "Claude didn't pick.", run: (go, key) => this.askPicks(go, key) });
+    this.picksFor = actions({ id: "doc-picks", label: "Claude's picks", doing: "Claude is reading", limit: PICKS_TIMEOUT, stopped: "Nothing was picked.", failed: "Claude didn't pick.", run: (go, key, again) => this.askPicks(go, key, again) });
     this.pdfText = action({ id: "doc-pdf-extract", label: "Extract text here", doing: "Extracting", limit: 60000, stopped: "Nothing was extracted.", run: (go, options) => this.readPdfText(go, options) });
     const sent = { alone: true, doing: "Sending", done: "Sent", limit: 60000, stopped: "Nothing was sent.", failed: "Not sent.", run: (go, ...message) => this.deliverNow(go, ...message) };
     // One per doc, so what failed for one doc is never tried again on another.
@@ -655,7 +673,7 @@ export default class Doc extends View {
   picks() { return this.claude ? picked.get(this.docKey()) ?? null : null; }
 
   // First sentences or Claude's. Claude reads the doc only when asked here, and once: its picks are
-  // kept until `again`. The doc can change meanwhile; a paragraph it no longer has is just not found.
+  // kept, across a restart too, until `again`. The doc can change meanwhile; a paragraph it no longer has is just not found.
   choose(claude, cx, again = false) {
     const key = this.docKey(), doc = this.whole;
     const show = (cx) => { this.preview(this.previewed, cx); cx.notify(); };
@@ -670,21 +688,25 @@ export default class Doc extends View {
     if (this.picksFor.of(key).busy()) return;
     if (!picksInput(doc)) { this.status = { level: "info", text: "This doc is too long for Claude's picks, or has nothing to choose from." }; cx.notify(); return; }
     this.status = null;
-    this.picksFor.of(key).start(cx, key);
+    this.picksFor.of(key).start(cx, key, again);
   }
 
   // Asks Claude about the doc as it is now, and shows its picks unless First ones was pressed since.
-  async askPicks(go, key) {
+  async askPicks(go, key, again) {
     const doc = this.whole, input = this.docKey() === key ? picksInput(doc) : null;
     if (!input) throw failure("This doc is too long for Claude's picks, or has nothing to choose from.");
     this.choosing.set(key, true);
     let wanted;
     try {
-      const r = await go.must(PICKS_ARGV[0], PICKS_ARGV.slice(1), { cwd: home(), stdin: input }, "Claude didn't pick.");
-      const picks = parsePicks(r.stdout, doc);
-      if (!picks?.size) throw failure("Claude's answer named no sentences.", clean(r.stdout));
-      picked.delete(key); picked.set(key, picks);
-      if (picked.size > PICKED_DOCS) picked.delete(picked.keys().next().value);
+      const kept = again ? null : await earlierPicks(key);
+      if (kept && picksFit(kept, doc)) hold(key, kept);
+      else {
+        const r = await go.must(PICKS_ARGV[0], PICKS_ARGV.slice(1), { cwd: home(), stdin: input }, "Claude didn't pick.");
+        const picks = parsePicks(r.stdout, doc);
+        if (!picks?.size) throw failure("Claude's answer named no sentences.", clean(r.stdout));
+        hold(key, picks);
+        await keepPicks(key, picks);
+      }
     } finally {
       wanted = this.choosing.get(key);
       this.choosing.delete(key);
@@ -1530,10 +1552,10 @@ export default class Doc extends View {
     const star = svg("mods/astrolabe-doc/picks.svg").size(12).flex_none().text_color(tint(t));
     // Off means the first sentence of each paragraph.
     const claude = asking.busy() ? asking.button(t, { small: true })
-      : toolButton(t, "doc-picks-claude", picks).tooltip(picks ? "Claude picked these sentences. Press for the first ones instead" : "Sends this doc to Claude, which picks the sentences")
+      : toolButton(t, "doc-picks-claude", picks).tooltip(picks ? "Claude picked these sentences. Press for the first ones instead" : "Claude picks the sentences. The doc is sent to Claude the first time")
         .on_click((_e, cx) => this.choose(!picks, cx)).child(star).when(!short, (el) => el.child("Claude's picks"));
     return [levels, claude,
-      ...(picks && !asking.busy() && this.uncovered ? [toolButton(t, "doc-picks-again", false).tooltip("The doc changed since Claude read it").on_click((_e, cx) => this.choose(true, cx, true)).child("Pick again")] : []),
+      ...(picks && !asking.busy() && (this.uncovered || !short) ? [toolButton(t, "doc-picks-again", false).tooltip(this.uncovered ? "The doc changed since Claude read it" : "Asks Claude for new picks").on_click((_e, cx) => this.choose(true, cx, true)).child("Pick again")] : []),
       div().id("doc-fold").flex_shrink(1).min_w(0).truncate().font_normal().text_color(t.dim).tooltip(`${shown} of ${total} words · ${readingTime(shown)}`).child(this.layout === "wide" ? `${shown} of ${total} words · ${readingTime(shown)}` : `${shown} of ${total}`)];
   }
 
