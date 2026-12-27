@@ -151,7 +151,7 @@ export class RowDrag {
   }
 
   // A join notice's Undo: each tab on its own again, the last to join first. One the app refused (its
-  // terminals may still be settling in; the app says why) can be undone again from the sidebar's line.
+  // terminals may still be settling in; the app says why) can be undone again from the notice that says so.
   async unjoin(key, cx) {
     const join = this.joins.get(key);
     if (!join) return;
@@ -163,8 +163,9 @@ export class RowDrag {
     const rest = still();
     if (!rest.length) return;
     this.joins.set(key, { into: join.into, tabs: rest });
-    if (!shared(UNDO_KEY)) setShared(UNDO_KEY, undoRecord(`Joined ${plural(rest.length)}`, `astrolabe-agents.unjoin:${key}`));
-    notify({ title: `${plural(rest.length)} not taken apart`, body: "Still settling in, closed since, or the only one left in its tab. Undo at the foot of the sidebar tries again.", level: "warning" });
+    const undo = `astrolabe-agents.unjoin:${key}`;
+    if (!shared(UNDO_KEY)) setShared(UNDO_KEY, undoRecord(`Joined ${plural(rest.length)}`, undo)); // a newer one keeps the line
+    notify({ title: `${plural(rest.length)} not taken apart`, body: "Still settling in, closed since, or the only one left in its tab.", level: "warning", timeout: UNDO_MS, verb: "Undo", action: { name: undo } });
   }
 
   // The sidebar around the rows. It hears a move after the row under the pointer does, so a move no

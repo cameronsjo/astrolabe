@@ -8949,6 +8949,11 @@ test("astrolabe-agents: a row dropped on an agent's row joins its tab, picked on
   scene.stuck.add("tB");
   await scene.view.drag.unjoin("4", cx);
   expect([scene.notes.at(-1).title, scene.written["astrolabe.undo"].action]).toEqual(["1 tab not taken apart", "astrolabe-agents.unjoin:4"]);
+  // The notice has its own Undo, since the line may hold something newer, which stays.
+  const newer = { label: "Removed lab", action: "astrolabe-projects.restore:lab", until: Date.now() + 60_000 };
+  scene.written["astrolabe.undo"] = newer;
+  await scene.view.drag.unjoin("4", cx);
+  expect([scene.notes.at(-1).action.name, scene.written["astrolabe.undo"]]).toEqual(["astrolabe-agents.unjoin:4", newer]);
   scene.stuck.clear();
   await scene.view.drag.unjoin("4", cx);
   expect(homes()).toEqual(start);
