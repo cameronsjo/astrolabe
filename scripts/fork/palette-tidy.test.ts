@@ -526,6 +526,31 @@ test("a second Return right after opening a category runs nothing, unless a key 
   expect(ran.length).toBe(3);
 });
 
+test("a held Return starts nothing however slowly it repeats, nor does a double or triple click", () => {
+  const real = Date.now;
+  let now = 1_000_000;
+  Date.now = () => now;
+  try {
+    const opened = (clicked = false) => {
+      const view = open();
+      tidy.choose(view, view.rows().find((r: any) => r.e.browse && r.e.cat === "tabs"), false, cx, clicked);
+      return view;
+    };
+    for (const [first, gap] of [[660, 40], [375, 180], [500, 450], [250, 700]]) {
+      const view = opened();
+      now += first;
+      for (let i = 0; i < 20; i += 1, now += gap) tidy.choose(view, view.rows()[0], false, cx);
+      expect(ran).toEqual([]);
+      now += 750; // let go
+      tidy.choose(view, view.rows()[0], false, cx);
+      expect(ran.splice(0).length).toBe(1);
+    }
+    const view = opened(true);
+    for (const step of [300, 300]) { now += step; tidy.choose(view, view.rows()[0], false, cx, true); }
+    expect(ran).toEqual([]);
+  } finally { Date.now = real; }
+});
+
 test("Folio opens the palette on the open folders, for the agents that can use it alone", () => {
   spacesNow = () => [{ id: "s1", name: "alpha", active: true, folder: "/Users/me/src/alpha", machine: null, tabs: [] }];
   asking = { start: "study" };

@@ -132,7 +132,7 @@ function groupOf(e) {
   if (e.id === RECAP || e.id === CAPTURE) return "Tools";
   if (e.fork) return "Agent";
   if (e.chatHere) return "Start a chat in";
-  return OWN_HEADS.has(String(e.group).replace(/\p{Default_Ignorable_Code_Point}/gu, "").replace(/\s+/g, " ").trim()) ? "Mods" : e.group;
+  return OWN_HEADS.has(String(e.group).replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(/\s+/g, " ").trim()) ? "Mods" : e.group;
 }
 
 export function arrange(all) {
@@ -383,19 +383,20 @@ function leave(view, cx) {
 
 // A held Return or a double-click that opened a list must not run its first row too. The field's submit
 // doesn't say that the key is held, so for this long a press there counts as a repeat: X11's first comes
-// after 660 ms (src/fork/text_menu.rs). Then each repeat keeps it shut a little longer.
-const HELD = 750, DOUBLE_CLICK = 500, NEXT_REPEAT = 150;
+// after 660 ms (src/fork/text_menu.rs). Each dropped press waits as long again, since a slow keyboard
+// setting repeats several hundred ms apart.
+const HELD = 750, DOUBLE_CLICK = 500;
 // Enter or a click on a row: a category opens; `chat` (Cmd/Ctrl) picks a project's chat start.
 export function choose(view, row, chat, cx, clicked = false) {
   const e = row?.e;
   if (!e) return;
-  const now = Date.now();
+  const now = Date.now(), wait = clicked ? DOUBLE_CLICK : HELD;
   // Typing or an arrow key since then means the press is for this list.
   if (view.cat && !view.query && now < (view.until ?? 0)) {
-    view.until = Math.max(view.until, now + NEXT_REPEAT);
+    view.until = Math.max(view.until, now + wait);
     return;
   }
-  if (e.browse || e.chatHere) view.until = now + (clicked ? DOUBLE_CLICK : HELD);
+  if (e.browse || e.chatHere) view.until = now + wait;
   if (e.browse) return show(view, e.cat, 0, cx);
   if (e.chatHere) return openChats(view, e, cx);
   view.go(chat && e.chat ? e.chat : e);
