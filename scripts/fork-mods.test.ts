@@ -2394,7 +2394,8 @@ test("browser bar: the opened field holds the whole address, to edit or copy", a
   const click = () => { h.draw(); h.byId["pb-addr-p1"].handlers.on_mouse_down({}, h.cx); h.draw(); h.fire("focus"); h.draw(); };
   click();
   expect(h.bar.input.value()).toBe(whole);
-  // Enter on it unchanged only leaves.
+  // Enter on it unchanged only leaves, a second one before the keyboard goes too.
+  h.fire("submit");
   h.fire("submit");
   expect(h.navigates()).toEqual([]);
   h.fire("blur");
@@ -2443,6 +2444,14 @@ test("browser bar: the opened field holds the whole address, to edit or copy", a
   h.page.whole = null;
   click();
   expect(h.bar.input.value()).toBe("https://example.test");
+});
+
+test("browser bar: a space in the shown address's path is part of it, and other text after an address is held", async () => {
+  const { decide } = await loadBar();
+  const shown = "https://a.test/cb?token=T";
+  expect(decide(shown + "&q=two words", shown)).toEqual({ open: "https://a.test/cb?token=T&q=two%20words" });
+  for (const s of ["https://b.test/x my notes", "https://a.test/x https://b.test/y?token=T", "https://a.test two words"]) expect([s, "held" in decide(s, shown)]).toEqual([s, true]);
+  expect("held" in decide("https://a.test/x two", "https://a.test")).toBe(true);
 });
 
 // The next page must never start with the last one's address in its box: Enter would open it.

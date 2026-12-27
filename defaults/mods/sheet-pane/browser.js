@@ -96,8 +96,10 @@ export function decide(text, shown) {
   const s = text.trim();
   if (!s || s === shown) return { leave: true };
   const search = "https://duckduckgo.com/?q=" + encodeURIComponent(s);
-  // A space typed into an address's path or query is part of it, never a search.
-  if (/^https?:\/\/[^\s/?#]+[/?#]/i.test(s)) return { open: s.replace(/\s/g, encodeURIComponent) };
+  // A space typed into the shown address's path or query is part of it. Pasted text with another
+  // site's address and more after it stays held.
+  const site = (u) => /^https?:\/\/[^\s/?#]+(?=[/?#])/i.exec(u ?? "")?.[0];
+  if (site(s) && site(s) === site(shown) && s.indexOf("://", 8) < 0) return { open: s.replace(/\s/g, encodeURIComponent) };
   const words = () => (plainWords(s) ? { search } : { held: search });
   if (/\s/.test(s)) return words();
   if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(s)) return /^(https?:\/\/|about:blank$)/i.test(s) ? { open: s } : { held: search };
@@ -206,7 +208,9 @@ export default class BrowserBar {
 
   // The keyboard goes back to the page; the field shows the page's address again.
   leave() {
-    this.shown = this.whole = null;
+    this.shown = null;
+    // Still in the box until it closes (blur), so another Enter there still only leaves.
+    if (!this.editing) this.whole = null;
     run("pane.focus", { pane: this.pane });
   }
 
