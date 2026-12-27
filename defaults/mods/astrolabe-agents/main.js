@@ -153,7 +153,7 @@ function readsTab(id) {
   if (!name) return null;
   const said = [liveTitle(own[0]), clean(terminals().find((l) => l.address === own[0].address)?.labels?.["agent-title"])];
   const words = (x) => (x ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-  const follows = said.some((x) => words(x) === words(name) || (name.endsWith("…") && words(x).startsWith(words(name))));
+  const follows = words(name) !== "" && said.some((x) => words(x) === words(name) || (name.endsWith("…") && words(x).startsWith(words(name))));
   return follows ? null : { pane: own[0].pane, name };
 }
 

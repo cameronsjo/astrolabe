@@ -9038,6 +9038,10 @@ test("astrolabe-agents: a row dropped on an agent's row joins its tab, picked on
   (same.list.find((a: any) => a.pane === "p-d1") as any).title = "✳ Refactor the sidebar drag code";
   await same.view.drag.join(cx, ["tB"], "Docs", "tO", "Deploy");
   expect(same.runs.filter(([c]: any) => c === "pane.rename")).toEqual([]);
+  await same.view.drag.unjoin("2", cx);
+  same.sp[0].tabs.find((x: any) => x.id === "tB").name = "🚀"; // no letters to compare: a name all the same
+  await same.view.drag.join(cx, ["tB"], "🚀", "tO", "Deploy");
+  expect(same.runs.at(-1)).toEqual(["pane.rename", { pane: "p-d1", name: "🚀" }]);
   // Tabs don't cross machines.
   const far = await treeScene({ folded: [], otherMachine: "vps" });
   // A tab with no agent takes none in.
