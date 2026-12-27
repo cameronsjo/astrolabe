@@ -868,6 +868,7 @@ impl AppWindow {
         w.fork_tab_keys(window, cx); // FORK(astrolabe-actions)
         w.fork_row_keys(window, cx); // FORK(text-menu)
         w.fork_find_key(window, cx); // FORK(find)
+        crate::fork::atmosphere::observe_window(window, cx); // FORK(atmosphere)
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while let Ok(req) = requests.recv().await {
                 let req = match req {
@@ -3967,6 +3968,7 @@ impl AppWindow {
             "terminal.put_path" => self.fork_put_path(a, person, window, cx), // FORK(text-menu)
             "pane.menu" => self.fork_pane_menu(a, person, window, cx), // FORK(text-menu)
             "pane.stop" => self.fork_stop(person, window, cx), // FORK(astrolabe-actions)
+            "pane.atmosphere" => return self.answer(crate::fork::atmosphere::run_command(a, self.default_placement_pane(), &self.model, window, cx)), // FORK(atmosphere)
             "pane.zoom" => {
                 if let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) {
                     self.model.toggle_zoom(&pane);
@@ -5605,6 +5607,7 @@ impl AppWindow {
             Kind::Block { content } => {
                 let inner = self.render_block(n, content, focused, scope, rendered_dividers, cx);
                 if n.is_pane() {
+                    let inner = crate::fork::atmosphere::wrap_pane(&n.id, inner); // FORK(atmosphere)
                     match frame {
                         Some(f) => el.child(self.frame_pane(n, f, focused.contains(&n.id), inner, scope, cx)),
                         None => el.child(match scope.pane_cover() {
@@ -6878,6 +6881,7 @@ impl Render for AppWindow {
         }
         self.publish_focused_selection(window, cx);
         self.tick_floats(window);
+        crate::fork::atmosphere::tick_window(window, &self.model); // FORK(atmosphere)
         self.apply_titlebar(window);
         self.apply_blur(window);
         if mods::publish_window(self.window_json(window)) {

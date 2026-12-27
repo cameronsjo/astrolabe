@@ -5090,7 +5090,8 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   // tab.rename and pane.rename: FORK(tab-batch) a name edited in its row; nextCommand hears the menu's Rename.
   // app.update: the update line's "Quit to update" (update.js), the pill's Restart (CAM-2829).
   // held.reopen: FORK(held-close) the Held line's Reopen (held.js).
-  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "astrolabe-asks.parked", "app.palette", "session.flip", "tab.new", "astrolabe-projects.main", "astrolabe-projects.home", "app.whats_new", "tab.rename", "pane.rename", "app.update", "held.reopen"];
+  // pane.atmosphere: FORK(atmosphere) a shown pane's warm-to-cold Frozen cache cue (CAM-3698).
+  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "astrolabe-asks.parked", "app.palette", "session.flip", "tab.new", "astrolabe-projects.main", "astrolabe-projects.home", "app.whats_new", "tab.rename", "pane.rename", "app.update", "held.reopen", "pane.atmosphere"];
   // astrolabe.projects: read only, for projects with no space yet (CAM-2610).
   // astrolabe.session: read only, to offer Flip/Open in Chat on relay-backed sessions.
   // astrolabe.sessions: read only, the relay's live sessions for the Chats section (no approval state).
@@ -9087,4 +9088,39 @@ test("astrolabe-tab-batch: Close asks for a second press before it ends anything
   view.pickMenu(close, cx);
   expect(ran).toEqual([["tab.end", { ids: ["t1"] }]]);
   expect(shared["astrolabe.picked"]).toEqual([]);
+});
+
+test("astrolabe-agents: a shown pane's warm-to-cold cache expiry triggers frost once, ignoring startup-cold and off-tab agents", async () => {
+  const warmSec = String(Math.floor(Date.now() / 1000) + 600);
+  const coldSec = "1";
+  const labels: Record<string, Record<string, string>> = {
+    x1: { cache_until: warmSec }, // shown tab tA in active space s1 (idle)
+    c1: { cache_until: coldSec }, // shown tab tA, will test startup-cold when idle
+    d1: { cache_until: warmSec }, // inactive tab tB in active space s1 (done)
+    p1: { cache_until: warmSec }, // inactive space s2 (idle)
+  };
+  // Startup with an already-cold idle agent (`x1` cold at boot) never fires frost.
+  const bootCold = await treeScene({ folded: [], labels: { x1: { cache_until: coldSec } } });
+  expect(bootCold.runs.filter(([cmd]) => cmd === "pane.atmosphere")).toEqual([]);
+
+  // Start warm, then expire x1 (shown tab), d1 (hidden tab), and p1 (hidden space).
+  const scene = await treeScene({ folded: [], labels });
+  expect(scene.runs.filter(([cmd]) => cmd === "pane.atmosphere")).toEqual([]);
+
+  labels.x1.cache_until = coldSec;
+  labels.d1.cache_until = coldSec;
+  labels.p1.cache_until = coldSec;
+  scene.redraw();
+  expect(scene.runs.filter(([cmd]) => cmd === "pane.atmosphere")).toEqual([
+    ["pane.atmosphere", { preset: "frost", pane: "p-x1" }],
+  ]);
+
+  // Staying cold does not re-trigger; warming up and freezing again triggers once more.
+  scene.redraw();
+  expect(scene.runs.filter(([cmd]) => cmd === "pane.atmosphere").length).toBe(1);
+  labels.x1.cache_until = warmSec;
+  scene.redraw();
+  labels.x1.cache_until = coldSec;
+  scene.redraw();
+  expect(scene.runs.filter(([cmd]) => cmd === "pane.atmosphere").length).toBe(2);
 });

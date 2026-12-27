@@ -209,6 +209,7 @@ export default class Agents extends View {
     this.overBox = null;
     this.drawnRows = new Set(); // the keys `overBox` can hold, filled as rows draw
     this.overRun = null;
+    this.coldByAddr = new Map(); // FORK(atmosphere): last Frozen cache state per live agent
     // The tab menu's Rename (astrolabe-agents.rename:<tab>) and Pick (astrolabe-agents.picked: take the
     // keyboard once the menu has closed and handed it to the pane, so Esc clears the picks).
     cx.spawn?.(async (cx) => {
@@ -610,8 +611,22 @@ export default class Agents extends View {
     const tree = buildTree(sp, list, urgent, away, { folded: this.folded, sinceOf, kidsOf });
     // A helper still working keeps its agent out of Frozen, also one with no pane (not in kidsOf).
     const helped = (a) => (kids.get(a.address) ?? []).some((s) => kidStatus(s.t, this.listed) === "working");
+    const isCold = (a) => fork.cacheCold(a, this.since(a), now, all) && !helped(a);
+    // FORK(atmosphere): a shown pane's agent transitioning from warm cache to Frozen gets a brief top-rim frost cue.
+    const shownTab = sp.find((s) => s.active === true)?.tabs?.find((c) => c.active === true)?.id ?? null;
+    const shownPanes = shownTab ? new Set((ps ?? []).map((p) => p?.pane).filter(Boolean)) : null;
+    this.coldByAddr ??= new Map();
+    for (const addr of this.coldByAddr.keys()) if (!byAddress.has(addr)) this.coldByAddr.delete(addr);
+    for (const a of byAddress.values()) {
+      const cold = isCold(a);
+      const wasCold = this.coldByAddr.get(a.address);
+      this.coldByAddr.set(a.address, cold);
+      if (wasCold === false && cold && !this.still && a.pane && a.tab === shownTab && shownPanes?.has(a.pane)) {
+        run("pane.atmosphere", { preset: "frost", pane: a.pane });
+      }
+    }
     // The rail always numbers the tree; the wide sidebar draws the view picked in its header.
-    const sections = !collapsed && this.view === "state" ? urgencyList(tree, urgent, sinceOf, kidsOf, { now, folded: this.runsFolded, isCold: (a) => fork.cacheCold(a, this.since(a), now, all) && !helped(a) }) : null;
+    const sections = !collapsed && this.view === "state" ? urgencyList(tree, urgent, sinceOf, kidsOf, { now, folded: this.runsFolded, isCold }) : null;
     // A kept sub-agent (listed, with a pane) walks right after its parent (CAM-2593); a pane-less
     // helper has no pane to walk to. On the rail each has its own row.
     const listedKids = (address) => (kids.get(address) ?? []).map((k) => k.t.address).filter((k) => nested.has(k) && this.listed.has(k));

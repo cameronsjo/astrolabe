@@ -1488,6 +1488,14 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 - `tab.arrange {id?, how: "side-by-side"}` puts every pane of a tab (default: the shown one)
   in one row, equal widths, in their current order; a tab with a stacked group is refused.
   The palette lists it as "Arrange panes side by side" on the astrolabe layout.
+<!-- FORK(atmosphere): pass-through glass atmospheres over panes, in one block. -->
+- `pane.atmosphere {preset: "embers" | "shimmer" | "frost" | "snow" | "off", pane?, seconds?}`
+  draws a pass-through glass particle overlay over `pane` (default: the calling terminal's or
+  focused pane; `"all"` with `"off"` clears every pane in the window) for `seconds` (clamped to
+  `0.5..120`, with per-preset defaults: `embers` 8 s, `shimmer` 10 s, `frost` 6 s, `snow` 30 s).
+  Clicks, text selection, scrolling and hover pass straight through. Any keydown in the window or
+  losing window focus sweeps active atmospheres clear over 350 ms; idle and unfocused windows
+  schedule no frames, and macOS Reduce motion skips the animation.
 <!-- FORK(astrolabe-session): native GPUI session pane and terminal flip, in one block. -->
 - `session.flip {pane?, session?}` flips a pane (default: the focused one) in place between
   its terminal and the native `astrolabe-session` view (`sessionView(id)` from `herdr-native`).
