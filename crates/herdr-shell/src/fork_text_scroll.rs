@@ -687,6 +687,34 @@ fn placement_delta(top: Pixels, height: Pixels, viewport: Pixels, align: Align) 
     top - goal
 }
 
+/// FORK(find): turns ranges of UTF-16 offsets into byte ranges, each from where the last one started:
+/// hundreds of places in a long text would otherwise be counted from its start every frame.
+#[derive(Default)]
+pub(crate) struct Walk {
+    byte: usize,
+    units: usize,
+}
+
+impl Walk {
+    /// `convert` does it for a text's own offsets.
+    pub(crate) fn bytes(
+        &mut self,
+        text: &str,
+        range: std::ops::Range<usize>,
+        convert: fn(&str, std::ops::Range<usize>) -> Option<std::ops::Range<usize>>,
+    ) -> Option<std::ops::Range<usize>> {
+        if range.start < self.units || range.end < range.start {
+            *self = Self::default();
+        }
+        let units = |at: usize| at.saturating_sub(self.units);
+        let found = convert(&text[self.byte..], units(range.start)..units(range.end))?;
+        let (start, end) = (self.byte + found.start, self.byte + found.end);
+        self.units += text[self.byte..start].encode_utf16().count();
+        self.byte = start;
+        Some(start..end)
+    }
+}
+
 /// The UTF-8 offset of the UTF-16 offset `units` in `text`, rounded forward
 /// to a character boundary (inside a surrogate pair). `None` past the end.
 fn utf16_to_byte(text: &str, units: usize) -> Option<usize> {
@@ -713,6 +741,18 @@ fn byte_to_utf16(text: &str, byte: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_walk_gives_what_counting_from_the_start_does() {
+        let text = "aé😀 b\nü😀c".repeat(3);
+        let convert = |text: &str, range: std::ops::Range<usize>| Some(utf16_to_byte(text, range.start)?..utf16_to_byte(text, range.end)?);
+        let all = text.encode_utf16().count();
+        let mut walk = Walk::default();
+        // Forward, back again, inside a pair, past the end and after that.
+        for range in [0..1, 1..4, 3..5, 9..12, 2..6, 20..all, all..all, all..all + 9, 5..7] {
+            assert_eq!(walk.bytes(&text, range.clone(), convert), convert(&text, range.clone()), "{range:?}");
+        }
+    }
 
     #[test]
     fn utf16_offsets_convert_to_bytes_and_back() {

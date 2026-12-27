@@ -1265,8 +1265,9 @@ fn materialize_text_view(
     }
     // HERDR: highlights and selection reports, in UTF-16 offsets of
     // the Markdown source, the way a script indexes its strings.
+    let mut walk = crate::fork_text_scroll::Walk::default(); // FORK(find): one walk for many
     for &(start, end, color) in &behavior.text_highlights {
-        if let Some(range) = utf16_range_to_bytes(&source_text, start..end) {
+        if let Some(range) = walk.bytes(&source_text, start..end, utf16_range_to_bytes) {
             view = view.highlight_source_range(range, color);
         }
     }

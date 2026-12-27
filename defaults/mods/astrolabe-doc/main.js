@@ -561,7 +561,7 @@ export default class Doc extends View {
           if (opened) this.keepSplit(cx);
         }
         this.error = null;
-        if (this.editor && !this.dirty) { this.saved = next; this.editor.set_value(next); this.dirty = false; }
+        if (this.editor && !this.dirty) { this.saved = next; this.editor.set_value(next); this.dirty = false; this.find.changed(); }
       }
       cx.notify();
     });
@@ -835,6 +835,7 @@ export default class Doc extends View {
     state.on("change", (_e, cx) => {
       const value = state.value();
       const wasDirty = this.dirty;
+      this.find.changed();
       this.dirty = value !== this.saved;
       this.foldRefused = false;
       if (this.mode === "Split") {
@@ -1906,9 +1907,9 @@ export default class Doc extends View {
       .when(this.pdfMode && this.text !== null, (el) => el.child(this.pdfBanner(t)))
       .child(h_flex().flex_1().min_h(0).relative()
         .when(this.layout === "wide" && this.railOpen, (el) => el.child(this.nav(t)))
-        .child(this.find.area(v_flex().flex_1().min_w(0).h_full()
+        .child(v_flex().flex_1().min_w(0).h_full()
           .when(this.layout === "medium" && this.railOver, (el) => el.on_mouse_down("left", (_e, cx) => { this.railOver = false; cx.notify(); }))
-          .child(body).when(says !== null, (el) => el.child(div().id("doc-send-says").flex_none().px(16).py(8).border_t(1).border_color(t.border).child(says))).child(this.foot(t)), t, cx))
+          .child(this.find.area(v_flex().flex_1().min_w(0).min_h(0).child(body), t, cx)).when(says !== null, (el) => el.child(div().id("doc-send-says").flex_none().px(16).py(8).border_t(1).border_color(t.border).child(says))).child(this.foot(t)))
         // Medium: the rail opens over the text, so the text keeps its width. Opening a linked note,
         // a press on the text or the rail button closes it.
         .when(this.layout === "medium" && this.railOver, (el) => el.child(this.nav(t).absolute().top(0).left(0).bottom(0).shadow_md()

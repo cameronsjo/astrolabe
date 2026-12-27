@@ -137,7 +137,8 @@ draws no header of its own over them. A web pane's rows are drawn by `sheet-pane
 ## Find
 
 - ⌘F opens Find in the focused pane, and so does "Find…" in the menu over its text. The bar is `find.js`'s
-  (canonical in `astrolabe-guide`, a byte-for-byte copy in each mod that uses it): don't draw another.
+  (canonical in `astrolabe-doc`, a byte-for-byte copy in each other mod that uses it): don't draw another. Having the
+  file is what makes a pane take ⌘F, so a mod that doesn't use it doesn't ship it.
 - It sits at the top right of the text it searches, over it, so nothing moves. It says which place it is at and
   how many there are ("2 / 7"), or "No matches".
 - Typing goes to the first place on screen or below. Return goes to the next, ⇧Return to the one before, round the

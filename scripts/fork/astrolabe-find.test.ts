@@ -3,7 +3,7 @@ import { test, expect } from "bun:test";
 import { readFile, readdir } from "node:fs/promises";
 
 const mods = new URL("../../defaults/mods/", import.meta.url);
-const canonical = await readFile(new URL("astrolabe-guide/find.js", mods), "utf8");
+const canonical = await readFile(new URL("astrolabe-doc/find.js", mods), "utf8");
 
 function world(on: any = {}) {
   let now = 5_000;
@@ -39,7 +39,6 @@ test("find: every copy is the same bytes, and its mod reads the key", async () =
     const copy = await readFile(new URL(`${m}/find.js`, mods), "utf8").catch(() => null);
     if (copy === null) continue;
     expect(copy, `${m}/find.js`).toBe(canonical);
-    if (m === "astrolabe-guide") continue;
     copies++;
     const all = await Promise.all((await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "find.js").map((f) => readFile(new URL(`${m}/${f}`, mods), "utf8")));
     for (const call of [/find\.hear\(/, /find\.area\(/]) expect(all.some((s) => call.test(s)), `${m} never calls ${call}`).toBe(true);
@@ -101,6 +100,28 @@ test("find: an editor looks and marks by itself, and a new one is asked once it 
   expect(w.log).toContain("two a 0"); expect(w.find.says()).toBe("2 / 5");
   w.find.close(w.cx);
   expect(w.log.slice(-2)).toEqual(["two  0", "two focus"]);
+});
+
+test("find: opened again on another file, it waits for that file's own places", () => {
+  const w = world(), a = view(w, "...... cat"), b = view(w, "cat");
+  w.open(); w.type("cat"); a.draw("a.md"); a.answer(); w.find.close(w.cx);
+  b.draw("b.md"); w.open();
+  expect([b.draw("b.md").jumps, w.find.says()]).toEqual([[], ""]);
+  b.answer();
+  expect([b.draw("b.md").jumps.map((j: any) => j[0]), w.find.says()]).toEqual([[0], "1 / 1"]);
+});
+
+test("find: an editor left for the drawn text loses its marks, and is asked again when it is back", async () => {
+  const log: string[] = [], one = { focus() {}, find: (words: string) => { log.push(words); return words ? [1, 1] : [0, 0]; } };
+  let now: any = one;
+  const w = world({ code: () => now }), v = view(w, "a dog");
+  const cx = { ...w.cx, spawned: [] as any[], sleep: async () => {}, spawn(f: any) { cx.spawned.push(f(cx)); } };
+  const draw = async () => { w.find.area(w.el(), {}, cx); await Promise.all(cx.spawned); };
+  w.open(); w.type("cat"); await draw();
+  w.find.changed(); expect(w.find.says()).toBe("");
+  now = null; await draw(); expect(log).toEqual(["cat", ""]);
+  w.type("dog"); v.draw(); v.answer(); expect(w.find.says()).toBe("1 / 1");
+  now = one; await draw(); expect(log.at(-1)).toBe("dog");
 });
 
 test("find: a key read late, or with nothing to look in, opens nothing", () => {

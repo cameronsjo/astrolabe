@@ -19,8 +19,11 @@ import { Input, InputState, h_flex } from "gpui-base";
 import { RADIUS, STATE, TEXT, liftText, sink } from "./tokens.js";
 
 const SOON = 400; // a key read later than this was for something else
-const DRAWN = 150; // the places marked on each side of the current one
+const DRAWN = 60; // the places marked on each side of the current one
 const NONE = Object.freeze({ places: [], more: false });
+
+// Takes an editor's marks away; its file may be closed by now.
+function forget(editor) { try { editor?.find(""); } catch { /* released */ } }
 
 export class Find {
   constructor(on) {
@@ -33,7 +36,7 @@ export class Find {
     this.from = 0; // the offset the next search starts at
     this.eager = false; // the words changed, so what is found next is gone to
     this.jump = null; this.jumps = 0; this.scrolled = 0; this.key = undefined; // for a pane with no go() of its own
-    this.told = [0, 0]; // from an editor: which place, how many
+    this.told = null; // from an editor: [which place, how many]; null once its text has changed
     this.asked = null; // that editor
   }
 
@@ -69,7 +72,7 @@ export class Find {
     if (!this.shown) return;
     this.shown = false; this.jump = null;
     const editor = this.editor();
-    try { this.asked?.find(""); } catch { /* its file was closed */ }
+    forget(this.asked);
     this.asked = null;
     if (editor) editor.focus(); else if (this.on.back) this.on.back(cx); else this.input.blur();
     cx.notify();
@@ -102,8 +105,11 @@ export class Find {
     cx.notify();
   }
 
-  // Which place it is at, and how many there are.
-  now() { return this.editor() ? this.told : [this.at + 1, this.count()]; }
+  // The editor's text changed: its count is only right again at the next Return, which goes on from there.
+  changed() { this.told = null; }
+
+  // Which place it is at, and how many there are; null when that isn't known yet.
+  now() { return this.editor() ? this.told : this.answered === this.words ? [this.at + 1, this.count()] : null; }
   count() { return this.found.places.length / 2; }
 
   step(by, cx) {
@@ -127,9 +133,9 @@ export class Find {
     cx.timer.after(1000, () => { if (this.jump === jump) this.jump = null; });
   }
 
-  // On the TextView in every render. key: what its text is of; in another file nothing is gone to.
+  // On the TextView in every render. key: what its text is of; in another file the old places are nothing.
   mark(view, t, key = "") {
-    if (key !== this.key) { this.key = key; this.jump = null; this.from = this.scrolled = 0; }
+    if (key !== this.key) { this.key = key; this.jump = null; this.from = this.scrolled = 0; this.found = NONE; this.at = -1; this.answered = undefined; }
     if (!this.on.top) view = view.on_scroll_change((at) => { this.scrolled = at.offset; });
     if (!this.shown) return view;
     view = view.find_words(this.words).on_find((found, cx) => this.heard(found, cx));
@@ -143,11 +149,15 @@ export class Find {
   // What holds the text, with the bar over its top right corner. Escape in it closes the bar.
   area(el, t, cx) {
     if (!this.shown || !this.on.can()) return el;
-    const editor = this.editor();
-    if (editor && editor !== this.asked) { // another file or view, with the bar still open
-      this.asked = editor; this.told = [0, 0];
+    const editor = this.editor(), before = this.asked;
+    if (editor !== before) { // another file or view, with the bar still open
+      this.asked = editor; this.told = null;
       // After this draw: an editor refuses a change in one.
-      cx.spawn(async (cx) => { await cx.sleep(0); if (this.shown && this.editor() === editor) this.look(cx); });
+      cx.spawn(async (cx) => {
+        await cx.sleep(0);
+        forget(before);
+        if (editor && this.shown && this.editor() === editor) this.look(cx);
+      });
     }
     return el.relative().child(this.bar(t)).on_key_down((e, cx) => {
       if (e.key !== "escape") return;
@@ -157,13 +167,13 @@ export class Find {
   }
 
   says() {
-    if (!this.words || (!this.editor() && this.answered !== this.words)) return "";
-    const [at, count] = this.now();
+    const [at, count] = (this.words && this.now()) || [];
+    if (at === undefined) return "";
     return count ? `${at} / ${count}${!this.editor() && this.found.more ? "+" : ""}` : "No matches";
   }
 
   bar(t) {
-    const off = !this.words || this.now()[1] < 1;
+    const off = !this.words || this.now()?.[1] === 0;
     const key = (id, glyph, tip, run, dim = false) => h_flex().id(id).size(24).flex_none().items_center().justify_center().rounded(RADIUS.control).tooltip(tip).text_color(t.dim)
       .when(dim, (el) => el.opacity(STATE.disabled))
       .when(!dim, (el) => el.cursor_pointer().hover(liftText(t)).active(sink).on_click((_e, cx) => run(cx)))
