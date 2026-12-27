@@ -40,13 +40,12 @@ function browserRows(view, t, p, cx) {
     .id(`pane-head-${pane}`)
     .size_full()
     .bg(t.background)
-    .on_hover((hovered, cx) => { view.hovered = hovered; cx.notify(); })
     .on_click(() => run("pane.focus", { pane }))
     .child(h_flex().id(`pane-tabs-${pane}`).h(36).flex_none().pl(8).pr(p.movable ? GRIP_ROOM : 8).gap(4).items_center().bg(t.chrome ?? t.surface)
       .child(view.bar.strip.render(t, p.pages ?? [], [view.bar.newPage(t, pane, b)].filter(Boolean)))
       .children(takeOver(t, p))) // FORK(astrolabe-head)
     .child(h_flex().id(`pane-tools-${pane}`).flex_1().min_h(0).px(8).items_center().text_size(12.5).border_b_1().border_color(t.border)
-      .child(view.bar.render(t, p, cx, view.hovered, true)));
+      .child(view.bar.render(t, p, cx, true)));
 }
 
 // A browser pane's header: the bar takes the place of the icon, name and folder.
@@ -63,7 +62,7 @@ export function browserHead(view, t, p, cx) {
     .text_size(12.5)
     .on_hover((hovered, cx) => { view.hovered = hovered; cx.notify(); })
     .on_click(() => run("pane.focus", { pane }))
-    .child(view.bar.render(t, p, cx, view.hovered))
+    .child(view.bar.render(t, p, cx))
     .children(takeOver(t, p)) // FORK(astrolabe-head)
     .when(view.hovered && hoverButtons(), el => el
       .child(view.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))

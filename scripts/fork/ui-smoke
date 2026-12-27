@@ -557,6 +557,9 @@ close_overlays
 # FORK(browser-profiles): the browser bar's profile menu. No engine here keeps named profiles, so it lists Personal alone.
 step browser-profiles mod.open '{"name":"browser-profiles"}'
 close_overlays
+# FORK(browser): the bar's zoom and page size menu. With no page behind it, its buttons are dim.
+step browser-zoom mod.open '{"name":"browser-zoom"}'
+close_overlays
 # FORK(parked-end): parking a shell nobody used closes it, so Home's Parked list has the server alone.
 # Its buttons show under the pointer, and End asks in the row's place.
 setup tab.new "{\"name\":\"scratch\",\"folder\":\"$beta\"}"  # with an argv the app runs it inside a shell of its own
