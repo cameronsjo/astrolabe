@@ -977,10 +977,12 @@ test("pane: a box that would cut across another says so, and Make box takes the 
   expect([p.view.node("two").x, p.view.said]).toEqual([4, null]);
   expect(B.refusal({ error: "occupied-cell" }, true)).toContain("exactly that place");
   expect(B.boxed(b, "a").board.nodes[1]).toMatchObject({ w: 2, h: 1 });
-  // Two boxes of one size side by side: past the place where they would be the same.
-  const pair = await pane({ "/h/astrolabe/studio/boards/b.json": B.boardText({ ...b, nodes: [node("one", 0, 0, { w: 3, h: 2 }), node("two", 3, 0, { w: 3, h: 2 })] }) });
-  pair.view.pick("two"); pair.key("left");
-  expect(pair.view.node("two").x).toBe(-3);
+  // Two boxes of one size side by side, the widest too: past the place where they would be the same.
+  for (const w of [3, 12]) {
+    const pair = await pane({ "/h/astrolabe/studio/boards/b.json": B.boardText({ ...b, nodes: [node("one", 0, 0, { w, h: 2 }), node("two", w, 0, { w, h: 2 })] }) });
+    pair.view.pick("two"); pair.key("left");
+    expect(pair.view.node("two").x).toBe(-w);
+  }
   // Two boxes on the same cells already don't stop what holds them.
   const twins = { ...b, nodes: [node("out", 0, 0, { w: 4, h: 4 }), node("one", 1, 1, { w: 2, h: 2 }), node("same", 1, 1, { w: 2, h: 2 })] };
   expect(B.moveAll(twins, ["out"], 4, 0).nodes.map((n: any) => n.x)).toEqual([1, 2, 2]);
