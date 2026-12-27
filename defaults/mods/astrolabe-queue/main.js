@@ -202,7 +202,7 @@ export default class Queue extends View {
       .child(div().w(90).flex_none().font_family("monospace").text_size(TEXT.mono).child(this.filter.text(t, task.id)))
       .child(div().flex_1().min_w(COL.title).child(this.filter.text(t, task.title)))
       .child(div().w(COL.state).min_w(COL.stateMin).flex_shrink(1).truncate().when(state.tone === "need", (el) => el.text_color(t.blocked).font_semibold())
-        .when(state.tone === "work", (el) => el.text_color(t.accent)).child(state.text))
+        .when(state.tone === "work", (el) => el.text_color(t.working)).child(state.text))
       .child(h_flex().w(COL.hand).min_w(COL.handMin).flex_shrink(1).flex_wrap().gap(8).items_center().overflow_hidden().children(hand));
   }
 

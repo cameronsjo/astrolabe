@@ -294,7 +294,7 @@ export default class SkillXray extends View {
       byHand, plain(t, `${id}-left`, "Leave it", (_e, cx) => { this.left.add(p.id); cx.notify(); }, true, true),
     ] : state === "updated" ? [byHand, plain(t, `${id}-back`, "Put it back", (_e, cx) => { this.put(p, p.text, cx); this.hand = null; }, true, true)]
       : state === "left" ? [plain(t, `${id}-again`, "Look again", (_e, cx) => { this.left.delete(p.id); cx.notify(); }, true, true)] : [];
-    return this.list.row(t, `place-${p.id}`, v_flex().id(id).flex_none().gap(8).p(12).rounded(RADIUS.card).bg(t.surface).border_l(3).border_color(hue)
+    return this.list.row(t, `place-${p.id}`, v_flex().id(id).flex_none().gap(8).p(12).rounded(RADIUS.card).bg(t.surface)
       .child(h_flex().gap(8).items_center()
         .child(div().flex_none().h(20).px(8).flex().items_center().rounded(RADIUS.pill).bg(t.raised).text_size(TEXT.meta).text_color(t.muted).child(p.kind))
         .child(DOC.test(p.path) ? reach(name.cursor_pointer().hover(lift(t)).active(sink).on_click(() => this.openFile(p)), t, `${id}-open`, visible(p.who), true) : name.child(visible(p.who)))

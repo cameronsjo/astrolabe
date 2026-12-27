@@ -1374,7 +1374,7 @@ export default class Doc extends View {
         .on_open_change((open, cx) => { if (open) this.menuTab = i; else if (this.menuTab === i) this.menuTab = null; cx.notify(); })
         .trigger(div().id(`doc-tab-open-${i}`).min_w(0).h(26).pl(10).pr(4).flex().items_center().tooltip(shown(file, this.root))
           .when(!on, (el) => el.cursor_pointer().on_click((_e, cx) => this.open(file, cx, "new")))
-          .when(journal, (el) => el.child(svg("mods/astrolabe-doc/journal.svg").size(12).flex_none().mr(6).text_color(t.accent)))
+          .when(journal, (el) => el.child(svg("mods/astrolabe-doc/journal.svg").size(12).flex_none().mr(6).text_color(t.dim)))
           .child(div().min_w(0).truncate().child(name))
           .when(this.others.has(file), (el) => el.child(this.others.dot(t, `doc-tab-dot-${i}`).ml(6))))
         .content(this.tabMenu(t, file, i, journal))))
@@ -1657,7 +1657,7 @@ export default class Doc extends View {
       .when(f !== this.journal, (el) => el.child(spot(div().id(`doc-tab-close-${i}`)).hover(lift(t)).active(sink).on_click((_e, cx) => { close(); this.closeTab(i, cx); }).child(icon(t, "close", 12))));
     const trigger = h_flex().id("doc-tab-switch").h(26).min_w(0).flex_shrink(1).px(10).gap(6).items_center().rounded(RADIUS.control).cursor_pointer()
       .bg(t.selected).text_color(t.foreground).hover(lift(t)).active(sink)
-      .when(journal, (el) => el.child(svg("mods/astrolabe-doc/journal.svg").size(12).flex_none().text_color(t.accent)))
+      .when(journal, (el) => el.child(svg("mods/astrolabe-doc/journal.svg").size(12).flex_none().text_color(t.dim)))
       .child(div().min_w(0).truncate().child(name))
       .when(this.dirty, (el) => el.child(div().id("doc-unsaved-dot").size(6).flex_none().rounded(RADIUS.pill).bg(t.accent).tooltip("Unsaved")))
       .when(this.others.any(), (el) => el.child(this.others.dot(t, "doc-tabs-dot", "Another open doc changed since you last read it")))

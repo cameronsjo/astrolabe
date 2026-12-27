@@ -4085,7 +4085,7 @@ test("astrolabe-agents: the header switches to the state view, headed groups who
   const old = await treeScene({ workers: [{ address: "w7", space: "s1", tab: "tW7", parent: "", status: "idle" }], since: { w7: 1 } });
   old.nodes.find((n) => n.id === "view-state").handlers.on_click({}, cx);
   let stale = old.redraw();
-  expect(textOf(at(stale.nodes, "run-stale")).replace(/\s+/g, " ").trim()).toBe("Idle over 8 h 1");
+  expect(textOf(at(stale.nodes, "run-stale")).replace(/\s+/g, " ").trim()).toBe("Idle over 8h 1");
   expect(stale.ids).not.toContain("ag-w7");
   // Folded, the keys skip it too.
   expect(old.orders.at(-1)).not.toContain("w7");
@@ -4098,7 +4098,7 @@ test("astrolabe-agents: the header switches to the state view, headed groups who
   at(stale.nodes, "run-stale").handlers.on_click({}, cx);
   expect(old.redraw().ids).not.toContain("ag-w7");
   expect(JSON.parse(old.store.get("runsFolded")!)).toEqual(["frozen", "stale"]);
-  // A cold prompt cache (the row's snowflake) freezes a recent idle agent; a warm one stays in Idle,
+  // A cold prompt cache freezes a recent idle agent; a warm one stays in Idle,
   // and so does a finish nobody has looked at, cold or not.
   const sec = Math.floor(Date.now() / 1000);
   const cache = await treeScene({
@@ -4121,7 +4121,8 @@ test("astrolabe-agents: the header switches to the state view, headed groups who
     stored: { view: "state", runsFolded: "[]", changed: JSON.stringify(Object.fromEntries([["w1", 61], ["w2", 5], ["w3", 61]].map(([a, min]) => [a, { s: "idle", at: Date.now() - Number(min) * 60000 }]))) },
   });
   expect(["ag-w1", "ag-w2", "ag-w3"].map((id) => inRun(id, guess.nodes))).toEqual(["run-frozen", "run-idle", "run-idle"]);
-  expect(textOf(at(guess.nodes, "ag-w1"))).toContain("❄");
+  expect(textOf(at(guess.nodes, "ag-w1"))).not.toContain("cached"); // an expired cache says nothing
+  expect(textOf(at(guess.nodes, "ag-w3"))).not.toContain("cached");
   // The old key, which could hold it open, is dropped: it starts folded.
   const before = await treeScene({ workers: [{ address: "w7", space: "s1", tab: "tW7", parent: "", status: "idle" }], since: { w7: 1 }, stored: { sections: JSON.stringify({ stale: false }), staleOpen: "1", view: "state" } });
   expect(before.ids).not.toContain("ag-w7");
@@ -4907,7 +4908,7 @@ test("the tray's Parked tab: what each row says, and what End asks first", async
   expect(endsIn(undefined, 4 * H, 0)).toBeNull();
   expect(endsIn({ at: 0 }, null, 0)).toBeNull();
   expect([endedAgo(0, 5), endedAgo(0, 5 * 60_000), endedAgo(0, 3 * H), endedAgo(0, 50 * H)]).toEqual(["ended just now", "ended 5m ago", "ended 3h ago", "ended 2d ago"]);
-  expect([shortAge(0), shortAge(59 * 60_000), shortAge(47 * H)]).toEqual(["", "59m", "47h"]);
+  expect([shortAge(0), shortAge(59 * 60_000), shortAge(47 * H)]).toEqual(["", "59m", "1d"]);
   const claude = { name: "Claude Code", agent: true }, zsh = { name: "zsh", shell: true };
   const rows = parkedRows([
     { address: "t1", program: claude, status: "idle", cwd: "/h/code/forgectl", name: "docs outline" },
@@ -5133,7 +5134,7 @@ async function loadUpdateLine() {
     return proxy;
   };
   const stub = () => () => ({});
-  return new Function("div", "h_flex", "TEXT", "RADIUS", "lift", "sink", "brighten", "dimMore",
+  return new Function("div", "h_flex", "TEXT", "RADIUS", "lift", "sink", "dim", "dimMore",
     `${source}; return { updateWords, updateLine, updateDot };`)(el, el, { meta: 12 }, { card: 9, control: 6, pill: 999 }, stub, {}, stub, {}) as {
       updateWords: (s: unknown) => { text: string; action: string };
       updateLine: (t: unknown, s: unknown, act: () => void) => El;
@@ -5160,6 +5161,7 @@ test("astrolabe-agents update.js: the words, the action's id and click, and the 
     const line = updateLine(t, state, () => clicked++);
     expect(text(line)).toEqual([...words]);
     const action: any = line.kids[2];
+    expect(action.calls).toContainEqual(["text_color", ["#fg"]]); // gold is for what needs you
     expect(id(action)).toBe(actionId);
     (action.calls.find(([k]: [string]) => k === "on_click")[1][0] as () => void)();
     expect(clicked).toBe(1);
@@ -5599,9 +5601,8 @@ test("astrolabe-status formats Space network posture pills accurately", async ()
   expect(formatNetworkPosture("pkg_mgrs")).toEqual({ label: "Net: Pkg Mgrs", tone: "accent" });
   expect(formatNetworkPosture("allowlist", 3)).toEqual({ label: "Net: Allowlist (3)", tone: "accent" });
   expect(formatNetworkPosture("all")).toEqual({ label: "Net: All", tone: "blocked" });
-  // No posture, or a value the mod doesn't know, is unknown, never Off (CAM-2397).
-  expect(formatNetworkPosture(undefined)).toEqual({ label: "Net: unknown", tone: "unknown" });
-  expect(formatNetworkPosture("unknown")).toEqual({ label: "Net: unknown", tone: "unknown" });
+  // No posture, or a value the mod doesn't know, has no words and draws no pill, never Off (CAM-2397).
+  expect([formatNetworkPosture(undefined), formatNetworkPosture("unknown")]).toEqual([null, null]);
   // The relay writes no per-space posture, so the bar reads none from shared state.
   const source = await readFile(new URL("../defaults/mods/astrolabe-status/main.js", import.meta.url), "utf8");
   expect(source).toContain("formatNetworkPosture(undefined)");
@@ -5628,14 +5629,14 @@ async function loadSheetPaneFork(shown: unknown, host: { terminals?: () => unkno
     host.terminals ?? (() => []), host.spaces ?? (() => []), host.browsers ?? (() => []), class {}, host.shared ?? (() => null), () => ({ zoom: host.zoom?.() ?? 1 }), host.panes ?? (() => []));
 }
 
-test("sheet-pane: an agent pane on the astrolabe layout gets a network pill that never reads unknown as Off", async () => {
+test("sheet-pane: an agent pane on the astrolabe layout gets a network pill once its posture is known", async () => {
   const astro = { terminal_menu: "astrolabe-menu" };
   const { netLabel, showsNet, netPill } = await loadSheetPaneFork(astro);
   expect(netLabel("off")).toEqual({ label: "Net: Off", tone: "muted" });
   expect(netLabel("pkg_mgrs")).toEqual({ label: "Net: Pkg Mgrs", tone: "accent" });
   expect(netLabel("allowlist", 4)).toEqual({ label: "Net: Allowlist (4)", tone: "accent" });
   expect(netLabel("all")).toEqual({ label: "Net: All", tone: "blocked" });
-  for (const v of [undefined, null, "unknown", "anything"]) expect(netLabel(v)).toEqual({ label: "Net: unknown", tone: "unknown" });
+  for (const v of [undefined, null, "unknown", "anything"]) expect(netLabel(v)).toBeNull();
 
   const agent = { pane: "p1", terminal: "t1", program: { agent: true, shell: false } };
   expect(showsNet(agent, astro)).toBe(true);
@@ -5645,18 +5646,18 @@ test("sheet-pane: an agent pane on the astrolabe layout gets a network pill that
   expect(showsNet(agent, null)).toBe(false);
 
   const t = { blocked: "#b", accent: "#a", muted: "#m", dim: "#d", border: "#line", surface: "#s" };
-  const [pill] = netPill(t, agent);
+  for (const v of [undefined, null, "unknown", "anything"]) expect(netPill(t, agent, v)).toEqual([]);
+  const [pill] = netPill(t, agent, "all");
   const calls = pill.calls.map((c: unknown[]) => c.map((a) => (typeof a === "string" || typeof a === "number" ? String(a) : "<el>")).join(" "));
   // The whole pill, in order: 20 px tall, 7 px sides, 4 px corners, an 11 px globe then the words.
-  // Unknown is dim and outlined, never Off's muted fill.
   expect(calls).toEqual([
     "id ph-net-p1", "flex_none", "h 20", "px 7", "gap 5", "items_center", "rounded 4",
-    "border_1", "border_color #line", "text_size 11", "font_medium", "text_color #d",
-    "child <el>", "child Net: unknown",
+    "bg #s", "text_size 11", "font_medium", "text_color #b",
+    "child <el>", "child Net: All",
   ]);
-  expect(netPill(t, { ...agent, program: { agent: false } })).toEqual([]);
+  expect(netPill(t, { ...agent, program: { agent: false } }, "all")).toEqual([]);
   const other = await loadSheetPaneFork({ terminal_menu: "menu" });
-  expect(other.netPill(t, agent)).toEqual([]);
+  expect(other.netPill(t, agent, "all")).toEqual([]);
   // The pill sits after the folder and before the status marks (Needs you, spinner, done dot).
   const main = await readFile(new URL("../defaults/mods/sheet-pane/main.js", import.meta.url), "utf8");
   const at = (needle: string) => { const i = main.indexOf(needle); expect(i).toBeGreaterThan(-1); return i; };
@@ -7206,11 +7207,11 @@ test("astrolabe-doc plan: an answer keeps notes with text, cut to the bridge's l
 
 test("astrolabe-doc plan: the strip names each state, and only an open plan takes an answer", async () => {
   const { reviewStrip, canAnswer, noteFate } = await planModule();
-  expect(reviewStrip("open", { minutes: 4 })).toEqual({ level: "wait", title: "Waiting for your answer", detail: "4 min" });
-  expect([90, 60 * 50].map((minutes) => reviewStrip("open", { minutes }).detail)).toEqual(["1 h", "2 d"]);
+  expect(reviewStrip("open", { minutes: 4 })).toEqual({ level: "wait", title: "Waiting for your answer", detail: "4m" });
+  expect([90, 60 * 50].map((minutes) => reviewStrip("open", { minutes }).detail)).toEqual(["1h", "2d"]);
   expect(reviewStrip("open", { minutes: 0.2 }).detail).toBe("just now");
   expect(reviewStrip("open", { changes: 3 })).toEqual({ level: "wait", title: "Revised plan", detail: "3 changes since you read it · just now" });
-  expect(reviewStrip("open", { changes: 1, minutes: 3 }).detail).toBe("1 change since you read it · 3 min");
+  expect(reviewStrip("open", { changes: 1, minutes: 3 }).detail).toBe("1 change since you read it · 3m");
   expect(reviewStrip("open", { changes: 0 }).detail).toBe("nothing changed since you read it · just now");
   expect(reviewStrip("answered", { notes: 2, choice: "approve" }).title).toBe("Approved · 2 notes");
   expect(reviewStrip("answered", { choice: "feedback" }).title).toBe("Feedback sent");
@@ -7230,7 +7231,7 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-doc/" + p, import.meta.url), "utf8");
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
-  for (const f of ["main.js", "doc.js", "fold.js", "link.js", "html.js", "look.js", "phrases.js", "picks.js", "plan.js", "review.js", "versions.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "doc.js", "fold.js", "link.js", "html.js", "look.js", "phrases.js", "picks.js", "plan.js", "review.js", "times.js", "versions.js"]) files[f] = code(await read(f));
   const imports = (src: string) => [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"([^"]+)"/g)].map((m) => [m[2], m[1].split(",").map((x) => x.trim()).filter(Boolean)]);
   expect(imports(files["doc.js"])).toEqual([]);
   expect(imports(files["fold.js"])).toEqual([]);
@@ -7238,7 +7239,8 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   expect(imports(files["html.js"])).toEqual([]);
   expect(imports(files["look.js"])).toEqual([["./doc.js", ["isDark"]]]);
   expect(imports(files["phrases.js"])).toEqual([]);
-  expect(imports(files["plan.js"])).toEqual([]);
+  expect(imports(files["plan.js"])).toEqual([["./times.js", ["age"]]]);
+  expect(imports(files["times.js"])).toEqual([]);
   expect(Object.fromEntries(imports(files["link.js"]))).toEqual({ herdr: ["run"] });
   // The app's script engine has no TextEncoder: a call throws, and the click does nothing.
   for (const [f, s] of Object.entries(files)) expect(`${f}: ${s.includes("TextEncoder")}`).toBe(`${f}: false`);
@@ -7295,7 +7297,7 @@ test("astrolabe-doc: Read lifts front matter into chips, titles callouts and mar
     "> [!tip]", "", "a ==hot== b `==code==` c ==", "```", "==fence==", "> [!note] in code", "```"].join("\n");
   const r = forReading(doc);
   expect(r.props).toEqual([{ key: "status", value: "in progress" }, { key: "date", value: "2026-12-11" }]);
-  expect(r.text.split("\n")).toEqual(["# T", "", "> **⚠ Mind the gap**", ">", "> body", "", "> **✦ Tip**", ">", "",
+  expect(r.text.split("\n")).toEqual(["# T", "", "> **Warning: Mind the gap**", ">", "> body", "", "> **Tip**", ">", "",
     "a <mark>hot</mark> b `==code==` c ==", "```", "==fence==", "> [!note] in code", "```"]);
   // No front matter, or an unclosed one, is left alone; the chips stop at the cap.
   expect(forReading("---\nx: 1").props).toEqual([]);
@@ -7320,7 +7322,7 @@ test("astrolabe-doc: Read swaps mermaid blocks for their drawings, and says why 
   const out = withDiagrams(doc, drawn).split("\n");
   expect(out.slice(0, 2)).toEqual(["# T", `![${DIAGRAM_ALT}](${url})`]);
   expect(out.slice(3, 9)).toEqual(["````md", "```mermaid", "inside", "```", "````", ""]);
-  expect(out.slice(9)).toEqual(["~~~ Mermaid", "bad", "~~~", "", "*⚠ Diagram didn't draw: unknown \\*header\\*. Showing the text.*", "```mermaid", "```"]);
+  expect(out.slice(9)).toEqual(["~~~ Mermaid", "bad", "~~~", "", "*Diagram didn't draw: unknown \\*header\\*. Showing the text.*", "```mermaid", "```"]);
   // Not drawn yet: the text stays.
   expect(withDiagrams(doc, () => null)).toBe(doc);
   // A copied part gets its diagram text back; an image the pane didn't draw is left as is.

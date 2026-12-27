@@ -3,7 +3,7 @@
 // a color of its own; the rest is as plain as any other pane (Cameron, 2026-12-27: violet from edge to
 // edge "just feels off"). It draws what main.js hands it and runs only the callbacks it is given.
 
-import { div, svg } from "gpui-kit";
+import { div } from "gpui-kit";
 import { TextView, h_flex, v_flex } from "gpui-base";
 import { linked, madeAt, parts, unlinked } from "./timeline.js";
 import { HEADLINE, look, star } from "./parts.js";
@@ -12,8 +12,6 @@ import { reach } from "./actions.js";
 import { headRow, toolButton, toolRow, topTab } from "./toolbar.js";
 import { TEXT, RADIUS } from "./tokens.js";
 
-const STAR = "mods/astrolabe-agents/star.svg";
-const LIST = "mods/astrolabe-timeline/timeline.svg";
 // A lead longer than this is too much for the display face.
 const HEADLINE_CHARS = 140;
 
@@ -29,15 +27,13 @@ export function cardTheme(t) {
 // The first row: the two tabs, small and round like any other pane's.
 //   state: the recap run's ("busy", "failed" or ""), told on its tab so it shows from the other one. pick(tab, cx).
 export function tabBar(t, { tab, state, pick }) {
-  const one = (id, icon, words) => {
+  const one = (id, words) => {
     const on = tab === id;
     const face = topTab(t, `timeline-tab-${id}`, on).px(12);
-    const says = h_flex().min_w(0).gap(8).items_center()
-      .child(svg(icon).size(14).flex_none().text_color(id === "recap" ? t.hue2 ?? t.ansi5 : on ? t.foreground : t.dim)).child(words);
-    return on ? face.child(says) : reach(face.cursor_pointer().on_click((_e, cx) => pick(id, cx)), t, `timeline-tab-${id}`, says);
+    return on ? face.child(words) : reach(face.cursor_pointer().on_click((_e, cx) => pick(id, cx)), t, `timeline-tab-${id}`, words);
   };
   return headRow(t, "timeline-tabs").items_end()
-    .child(one("recap", STAR, state === "busy" ? "Recapping" : state === "failed" ? "Recap failed" : "Recap")).child(one("timeline", LIST, "Timeline"));
+    .child(one("recap", state === "busy" ? "Recapping" : state === "failed" ? "Recap failed" : "Recap")).child(one("timeline", "Timeline"));
 }
 
 // The second row on Recap: how much has been asked since on the left, the full text and the run on the right.

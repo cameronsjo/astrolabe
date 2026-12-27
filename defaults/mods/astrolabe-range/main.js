@@ -13,13 +13,14 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { appHome, checking, focused, props, readTextFile, run, settings, spaces, theme, writeTextFile } from "herdr";
 import {
-  VERDICTS, backThen, badCalls, barTarget, base, callKey, day, fixList, headline, heard, meaning, nextAt, oneLine, parseCalls,
+  VERDICTS, backThen, badCalls, barTarget, base, callKey, fixList, headline, heard, meaning, nextAt, oneLine, parseCalls,
   parseReplay, parseSessions, plural, spokenAt, subline, tally, tape, verdictOf, withCall, words,
 } from "./range.js";
 import { REPLAY_PY } from "./replay.js";
 import { action, commands, failure, load, plain, reach } from "./actions.js";
 import { copy, open, rows } from "./rowkeys.js";
 import { headRow, paneName, segments, toolButton, toolRow } from "./toolbar.js";
+import { ago } from "./times.js";
 import { TEXT, RADIUS, lift, sink, quiet, widthFits } from "./tokens.js";
 
 const CUTS = Object.freeze({ beside: 760, chips: 480 });
@@ -151,7 +152,7 @@ export default class GuardRange extends View {
     if (!all.length && !s) return [head];
     const chips = all.slice(0, this.fits?.chips === false ? CHIPS - 1 : CHIPS);
     if (s && !chips.includes(s)) chips[Math.max(0, chips.length - 1)] = s;
-    const show = (x, i) => ({ id: `range-session-${i}`, label: oneLine(x.name, 24), tip: x.at ? `${x.name}: ${plural(x.commands, "command")}, ${day(x.at, Date.now())}` : x.name, on: x === s && !this.picking, press: (cx) => this.show(x, cx) });
+    const show = (x, i) => ({ id: `range-session-${i}`, label: oneLine(x.name, 24), tip: x.at ? `${x.name}: ${plural(x.commands, "command")}, ${ago(x.at, Date.now())}` : x.name, on: x === s && !this.picking, press: (cx) => this.show(x, cx) });
     const more = all.length > chips.length && reach(toolButton(t, "range-more", this.picking).tooltip(this.picking ? "Close the list" : `All ${all.length} sessions`).on_click((_e, cx) => { this.picking = !this.picking; cx.notify(); }), t, "range-more", "More…", true);
     return [head, toolRow(t, "range-bar").child(segments(t, "range-sessions-row", chips.map(show))).children(more ? [more] : []).child(div().flex_1())
       .children(bad ? [div().flex_none().text_color(t.dim).child(plural(bad, "bad call")), this.writes.button(t, { primary: true, small: true })] : [])];
@@ -163,7 +164,7 @@ export default class GuardRange extends View {
         .when(s === this.session, (el) => el.bg(t.selected)).on_click((_e, cx) => this.show(s, cx))
         .child(v_flex().flex_1().min_w(0)
           .child(div().truncate().font_medium().child(s.name))
-          .child(div().truncate().text_size(TEXT.meta).text_color(t.dim).child(`${base(s.folder) || "no folder"} · ${day(s.at, Date.now())}`)))
+          .child(div().truncate().text_size(TEXT.meta).text_color(t.dim).child(`${base(s.folder) || "no folder"} · ${ago(s.at, Date.now())}`)))
         .child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(plural(s.commands, "command"))))));
   }
 
@@ -186,7 +187,7 @@ export default class GuardRange extends View {
   code(t, c, hit, hue) {
     const { lines, more } = words(c.cmd, hit?.found ?? [], hit ? meaning(hit).mark : null, this.full);
     const word = (w) => div().flex_none().max_w("100%").when(w.on, (el) => el.px(4).rounded(RADIUS.mark).bg(`${hue}33`).text_color(t.foreground).font_semibold()).child(w.text);
-    return v_flex().id("range-command").flex_none().gap(2).p(12).rounded(RADIUS.control).bg(t.background).border_l(3).border_color(hue).font_family(settings().font_family ?? "monospace").text_size(TEXT.mono)
+    return v_flex().id("range-command").flex_none().gap(2).p(12).rounded(RADIUS.control).bg(t.background).font_family(settings().font_family ?? "monospace").text_size(TEXT.mono)
       .children(lines.map((l) => h_flex().flex_wrap().gap_x(8).gap_y(2).min_h(18).children(l.map(word))))
       .children(more ? [plain(t, "range-more-words", "Show all of it", (_e, cx) => { this.full = true; cx.notify(); }, true, true)] : [])
       .children(c.cut && !more ? [div().text_color(t.dim).child("The rest of this command is in the session.")] : []);

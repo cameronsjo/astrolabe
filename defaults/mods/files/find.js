@@ -18,7 +18,7 @@
 // The app sends "find:<when>" to a pane that has this file (src/window/fork_find.rs). Return goes to the next
 // place, ⇧Return to the one before, Escape closes.
 
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { Input, InputState, h_flex } from "gpui-base";
 import { RADIUS, STATE, TEXT, liftText, sink } from "./tokens.js";
 
@@ -277,6 +277,6 @@ export class Find {
         .child(div().id("find-count").flex_none().text_size(TEXT.meta).text_color(t.dim).child(this.says()))
         .child(key("find-previous", "↑", "Previous (⇧Return)", go(-1), off))
         .child(key("find-next", "↓", "Next (Return)", go(1), off))
-        .child(key("find-close", "✕", "Close (Esc)", (cx) => this.close(cx))));
+        .child(key("find-close", svg("mods/workspace-chrome/x.svg").size(12), "Close (Esc)", (cx) => this.close(cx))));
   }
 }

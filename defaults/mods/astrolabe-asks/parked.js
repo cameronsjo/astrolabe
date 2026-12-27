@@ -5,6 +5,7 @@
 // FORK(parked-end): and the agents that ended and can come back with their conversation.
 
 import { clean } from "./rows.js";
+import { age } from "./times.js";
 
 const HOUR = 3_600_000;
 export const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
@@ -56,11 +57,7 @@ export function endedRows(ended, terminals, ending, home) {
 }
 
 // "6m", "2h", "3d", for the right end of a row; "" under a minute.
-export function shortAge(ms) {
-  const m = Math.max(0, Math.floor((Number(ms) || 0) / 60_000));
-  if (m < 60) return m ? `${m}m` : "";
-  return m < 2880 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
-}
+export const shortAge = age;
 
 export const endedAgo = (at, now) => (shortAge(now - at) ? `ended ${shortAge(now - at)} ago` : "ended just now");
 

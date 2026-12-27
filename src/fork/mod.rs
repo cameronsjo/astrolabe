@@ -24,6 +24,7 @@ pub mod ask_host; // FORK(ask-answer)
 pub mod bold;
 pub mod cli_name; // FORK(astrolabe-name)
 pub mod commands_sheet; // FORK(cheatsheet)
+pub mod confirm_words; // FORK(confirm-words)
 pub mod crash;
 pub mod drop_hint; // FORK(drag-files)
 pub mod exec_stop; // FORK(exec-stop)
@@ -43,6 +44,7 @@ pub mod review;
 #[allow(dead_code)]
 pub mod review_folder;
 pub mod review_host;
+pub mod scrollbar; // FORK(scrollbar)
 pub mod session_timeline;
 pub mod session_timeline_view;
 pub mod spaces;

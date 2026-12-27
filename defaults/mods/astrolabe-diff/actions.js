@@ -494,7 +494,7 @@ class Action {
     }
     if (!this.error && this.state !== "stopped" && !(this.busy() && this.now.again)) return null;
     const ago = Date.now() - this.at;
-    const from = `From ${ago < 60_000 ? "a moment" : ago < 3_600_000 ? `${Math.floor(ago / 60_000)} min` : `${Math.floor(ago / 3_600_000)} h`} ago.`;
+    const from = `From ${ago < 60_000 ? "a moment" : ago < 3_600_000 ? `${Math.floor(ago / 60_000)}m` : `${Math.floor(ago / 3_600_000)}h`} ago.`;
     if (this.busy() && !this.error) return row.child(note(t, from));
     const why = this.state === "stopped" ? "Stopped refreshing." : this.error.says === failed ? "Couldn't refresh." : this.error.says;
     return div().flex().flex_col().gap(8).child(row.child(note(t, `${from} ${why}`)).children(this.ways(t)))

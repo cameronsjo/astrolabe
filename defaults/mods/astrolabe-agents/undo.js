@@ -4,7 +4,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { TEXT, RADIUS, brighten, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, dim, dimMore } from "./tokens.js";
 
 export const UNDO_KEY = "astrolabe.undo";
 const UNDO_FOR = 600_000;
@@ -27,8 +27,8 @@ export function undoLine(t, { label }, act) {
     .text_size(TEXT.meta).text_color(t.dim)
     .child(div().min_w(0).truncate().child(label))
     .child(div().flex_none().child("·"))
-    .child(div().id("undo-line-act").flex_none().text_color(t.accent).cursor_pointer()
-      .hover(brighten(t)).active(dimMore)
+    .child(div().id("undo-line-act").flex_none().font_medium().text_color(t.foreground).cursor_pointer()
+      .hover(dim).active(dimMore)
       .on_click(act)
       .child("Undo"));
 }

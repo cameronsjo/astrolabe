@@ -132,7 +132,7 @@ fn the_sidebar_tree_draws_projects_tab_groups_and_agents(cx: &mut TestAppContext
     // The lone agent reads its tab's name, with its task line and warm cache timer.
     assert!(node(&tree, "with-task-d1").contains("\"Docs\""), "{tree}");
     assert!(tree.contains("fix the login test"), "{tree}");
-    assert!(node(&tree, "with-task-d1").contains("\u{23f1}"), "{tree}");
+    assert!(node(&tree, "with-task-d1").contains("cached "), "{tree}");
     // The blocked agent in the folded project: its reason in words, then the Needs you chip (CAM-2610).
     assert!(node(&tree, "ag-o1").contains("\"Approval\""), "{tree}");
     assert!(node(&tree, "needs-o1").contains("\"Needs you\""), "{tree}");

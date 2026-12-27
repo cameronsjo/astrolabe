@@ -25,7 +25,7 @@ test("the list dialog reads the shared list and counts down to the deadline", as
   expect(heldItems().map((i: any) => i.id)).toEqual(["space-1"]);
   value = null;
   expect(heldItems()).toEqual([]);
-  expect(left(1_000_000 + 4 * 60_000, 1_000_000)).toBe("4 min left");
+  expect(left(1_000_000 + 4 * 60_000, 1_000_000)).toBe("4m left");
   expect(left(1_000_000 + 30_000, 1_000_000)).toBe("under a minute left");
   expect(left(0, 1_000_000)).toBe("under a minute left");
   expect(detail({ kind: "tab", space: "beta", running: 1, agents: 0 })).toBe("tab in beta · 1 running");

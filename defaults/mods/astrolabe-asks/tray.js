@@ -6,7 +6,7 @@
 // Keys: up and down move, Enter goes where the row's menu says first (its agent, its pull request; a parked one
 // comes back), Esc closes. No key approves, answers or ends anything. The app sends all but Esc (rowkeys.js).
 
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, home, layout, layoutOptions, notify, panes, run, setShared, shared, spaces, terminals, focused } from "herdr";
 import { awaySpan, canApprove, canClear, laterLine, openReviews, changedReviews, recapLine, REVIEW_CHIPS, sourceNotes, spendShown, complete } from "./rows.js";
@@ -165,7 +165,7 @@ export class Tray {
         .child(div().flex_1())
         .child(div().id("asks-close").flex_none().size(28).flex().items_center().justify_center().rounded(RADIUS.control)
           .text_color(t.dim).cursor_pointer().tooltip("Close (Esc)").hover(liftText(t)).active(sink)
-          .on_click(() => this.view.closePanel()).child("✕")))
+          .on_click(() => this.view.closePanel()).child(svg("mods/workspace-chrome/x.svg").size(14))))
       .child(v_flex().id("asks-rows").flex_shrink(1).min_h(0).overflow_y_scrollbar().track_scroll(this.view.rowsAt).children(body));
   }
 

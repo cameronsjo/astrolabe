@@ -111,7 +111,7 @@ test("astrolabe-asks: what is blocking comes first, and what can wait folds into
   expect(keys(blocking)).toEqual([key(6)]);
   expect(keys(yours)).toEqual([key(9), key(1002), key(3), key(1)]);
   expect(keys(later)).toEqual([key(1008), key(7), key(4), key(5)]);
-  expect(later[1].detail).toBe("when you have 10 minutes · 15 d");
+  expect(later[1].detail).toBe("when you have 10 minutes · 15d");
   // Counted: only what something is stopped on.
   expect(R.countRows(raw, now)).toBe(1);
   expect(R.listedRows(raw, now)).toBe(1 + yours.length);
@@ -141,7 +141,7 @@ test("astrolabe-asks: a source that is down gets one quiet note; the others stil
   const now = Date.parse("2026-12-07T12:00:00Z");
   expect(R.sourceNotes({ desk: "ok", asks: "remote", sweep: "ok", sweepGeneratedAt: "2026-12-06T00:00:00Z" }, null, now)).toEqual([
     "Desk asks live on another machine and are not listed here.",
-    "PRs are from a sweep 36 h ago.",
+    "PRs are from a sweep 1d ago.",
   ]);
 });
 
@@ -177,7 +177,7 @@ test("astrolabe-asks: Since you left lists each agent that changed, blocked firs
   const now = Date.parse("2026-12-07T12:00:00Z");
   const lines = R.recapLines(before, [ag("t1", "done", 4), ag("t2", "working", 2), ag("t3", "blocked", 5, { since: now - 31 * 60000, pane_name: "auth-fix" }), ag("t4", "working", 1)], now);
   expect(lines.map((l) => [l.name, l.text, l.wait, l.go])).toEqual([
-    ["auth-fix", "Asked for you.", "Waiting 31 min.", "Answer"],
+    ["auth-fix", "Asked for you.", "Waiting 31m.", "Answer"],
     ["t1", "Finished.", "", "See result"],
     ["t4", "Started.", "", "Watch"],
   ]);
@@ -198,9 +198,9 @@ test("astrolabe-asks: Since you left lists each agent that changed, blocked firs
   expect([R.spendShown(-5), R.spendShown(1e300), R.spendShown("3"), R.spendShown(2.5)]).toEqual([null, null, null, 2.5]);
   // One that had finished before the person left is not news.
   expect(R.recapLines(R.snapshot([ag("t9", "done", 1)]), [], now)).toEqual([]);
-  expect(R.awayLabel(0, 47 * 60000)).toBe("Since you left · 47 min");
-  expect(R.awayLabel(0, 150 * 60000)).toBe("Since you left · 2 h 30 min");
-  expect(R.awayLabel("x", undefined)).toBe("Since you left · 1 min");
+  expect(R.awayLabel(0, 47 * 60000)).toBe("Since you left · 47m");
+  expect(R.awayLabel(0, 150 * 60000)).toBe("Since you left · 2h 30m");
+  expect(R.awayLabel("x", undefined)).toBe("Since you left · 1m");
   expect(R.clean("a\ud800b")).toBe("a b");
   expect(R.AWAY_MS).toBe(15 * 60000);
   // A recap line from shared state is cleaned again and its pane checked.
@@ -491,8 +491,8 @@ test("astrolabe-asks: waiting agents list as rows with a verb, cleaned, from wha
   };
   const rows = R.waitingRows(state, [{ id: "s2", name: "beta" }], now);
   expect(rows.map((r) => [r.label, r.title, r.detail, R.rowVerb(r)])).toEqual([
-    ["Question", "Which branch should the release cut from?", "Release notes · beta · 12 min", "Answer"],
-    ["Permission", "Asked to run a command.", "Bump the lockfile · 3 h", "Review"],
+    ["Question", "Which branch should the release cut from?", "Release notes · beta · 12m", "Answer"],
+    ["Permission", "Asked to run a command.", "Bump the lockfile · 3h", "Review"],
   ]);
   expect(rows[0].open).toEqual({ kind: "pane", pane: "p1" });
   expect(R.waitingRows(undefined)).toEqual([]);
@@ -501,8 +501,8 @@ test("astrolabe-asks: waiting agents list as rows with a verb, cleaned, from wha
   expect(bad.map((r) => [r.detail, r.open])).toEqual([["a b", null], ["agent", null]]);
   expect(R.rowVerb(bad[0])).toBe("Answer");
   expect(R.ageLabel(30 * 1000)).toBe("just now");
-  expect(R.ageLabel(13 * 3600000)).toBe("13 h");
-  expect(R.ageLabel(4 * 24 * 3600000)).toBe("4 d");
+  expect(R.ageLabel(13 * 3600000)).toBe("13h");
+  expect(R.ageLabel(4 * 24 * 3600000)).toBe("4d");
   // A recap line keeps its status, which picks its dot; anything else is none.
   expect(R.recapLine({ status: "done" }).status).toBe("done");
   expect(R.recapLine({ status: "evil" }).status).toBe("");
@@ -785,8 +785,8 @@ test("review items: panel rows are cleaned and checked, since any mod can write 
     { dir: "/r", id: "retry-plan", state: "open", kind: "plan" },
   ] }, new Map([["t1", "login fix"]]), now);
   expect(rows.map((r) => [r.label, r.title, r.state, r.blocking, r.detail])).toEqual([
-    ["Plan", "Retry the token refresh", "open", true, "login fix · the session waits for this · 2 min"],
-    ["Questions", "3 calls", "open", false, "login fix · 5 min"],
+    ["Plan", "Retry the token refresh", "open", true, "login fix · the session waits for this · 2m"],
+    ["Questions", "3 calls", "open", false, "login fix · 5m"],
     ["Plan", "Split the parser", "superseded", false, "login fix · it changed after it was raised · an old answer won't count · just now"],
     ["Plan", "Add the retry flag", "answered", false, "login fix · sent · the session gets it on its next turn · just now"],
   ]);

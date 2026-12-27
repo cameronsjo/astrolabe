@@ -3828,10 +3828,10 @@ impl AppWindow {
                     if !person {
                         return self.fail("space.close ends its terminals: pass confirmed: true");
                     }
-                    let panes: usize = p.tabs.iter().map(|c| c.root.panes().len()).sum();
-                    let detail = format!("{} \u{2014} {} tabs, {} terminals", self.model.space_name(p, &home()), p.tabs.len(), panes);
+                    let terminals: usize = p.tabs.iter().map(|c| c.root.terminals().len()).sum();
+                    let (title, detail) = crate::fork::confirm_words::close_space(&self.model.space_name(p, &home()), p.tabs.len(), terminals); // FORK(confirm-words)
                     crate::fork::held_close::asked(&id, model::now_ms()); // FORK(held-close): this dialog's answer is the person's
-                    self.confirm("Close space?", &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
+                    self.confirm(&title, &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
                     return;
                 }
                 if self.fork_hold_space(&id, person, window, cx) { return self.sync(window, cx); } // FORK(held-close)
@@ -4663,8 +4663,9 @@ impl AppWindow {
     // ---- overlays ----------------------------------------------------------
 
     fn confirm(&mut self, title: &str, detail: &str, command: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = json!({ "mod": "confirm", "kind": "dialog", "width": 380,
+        let mut spec = json!({ "mod": "confirm", "kind": "dialog", "width": 380,
             "props": { "title": title, "detail": detail, "command": { "name": command, "args": args } } });
+        crate::fork::confirm_words::buttons(&mut spec); // FORK(confirm-words)
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 

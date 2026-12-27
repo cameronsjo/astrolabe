@@ -134,7 +134,7 @@ const FILES = { "index.json": JSON.stringify(SHELF), "wait.md": "# Why the helpe
 test("folio: the rows say what is open, offer the kinds on the shelf, and open the piece in Doc", async () => {
   const p = await pane(FILES);
   p.draw();
-  for (const w of ["Folio", "Why the helper waits", "Brief, version 3 · desk", "All", "Briefs", "Tables", "Open in Doc", "Brief, version 3, 8 min ago", "Table, version 1, 3 h ago", "From harbor"]) expect(p.words).toContain(w);
+  for (const w of ["Folio", "Why the helper waits", "Brief, version 3 · desk", "All", "Briefs", "Tables", "Open in Doc", "Brief, version 3, 8m ago", "Table, version 1, 3h ago", "From harbor"]) expect(p.words).toContain(w);
   expect(p.words).not.toContain("Proposals");
   p.clicks.get("folio-open-doc")({}, p.cx);
   expect(p.ran).toEqual([["pane.split", { direction: "right", mod: "astrolabe-doc", props: { file: "/h/.local/state/astrolabe/folio/wait.md", untrusted: true } }]]);
@@ -289,7 +289,7 @@ test("folio: a request made while the pane loads counts, and an older one never 
 test("folio: how old a piece is, in words", async () => {
   const { ago } = await pane(), now = new Date(2026, 11, 26, 12).getTime(), min = 60_000;
   expect([0, now, now - 5 * min, now - 3 * 60 * min, new Date(2026, 11, 23).getTime(), new Date(2025, 0, 2).getTime()].map((ms) => ago(ms, now)))
-    .toEqual(["", "just now", "5 min ago", "3 h ago", "Dec 23", "Jan 2, 2025"]);
+    .toEqual(["", "just now", "5m ago", "3h ago", "3d ago", "Jan 2, 2025"]);
 });
 
 // `claude` as it answers: whether the server is in the person's config, and every command it was asked.

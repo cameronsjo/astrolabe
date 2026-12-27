@@ -317,7 +317,7 @@ export class Review {
     const s = reviewStrip(this.state, { minutes: this.shownMinutes, notes: this.sent, choice: this.choice, changes: this.diff ? (this.diff.tooBig ? "many" : this.diff.changes) : null });
     if (!s) return null;
     const color = { wait: t.accent, sent: t.done, ended: t.dim }[s.level];
-    const act = (id, text, go) => div().id(id).flex_none().px(8).py(2).rounded(RADIUS.control).font_medium().text_color(t.accent).cursor_pointer()
+    const act = (id, text, go) => div().id(id).flex_none().px(8).py(2).rounded(RADIUS.control).font_medium().text_color(t.foreground).cursor_pointer()
       .hover(liftText(t)).active(sink).on_click((_e, cx) => { go(cx); cx.notify(); }).child(text);
     return h_flex().id("doc-review").h(32).flex_none().px(this.view.layout === "narrow" ? 12 : 16).gap(8).items_center().text_size(TEXT.meta)
       .bg(s.level === "ended" ? t.surface : color + "1f")
@@ -405,7 +405,7 @@ export class Review {
           .hover(lift(t)).active(sink).on_click((_e, cx) => this.unpin(cx)).child(icon(t, "close", 12)))),
       h_flex().h(36).pl(10).pr(4).gap(8).items_center().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.surface)
         .child(Input.new(this.input).flex_1().text_size(TEXT.body).text_color(t.foreground))
-        .when(this.typed() !== null, (el) => el.child(div().id("doc-note-add").flex_none().px(8).py(4).rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.accent).cursor_pointer()
+        .when(this.typed() !== null, (el) => el.child(div().id("doc-note-add").flex_none().px(8).py(4).rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.foreground).cursor_pointer()
           .tooltip("Enter").hover(liftText(t)).active(sink).on_click((_e, cx) => this.add(cx)).child("Add note"))),
       h_flex().gap(8).items_center()
         .when(narrow, (el) => el.child(back.flex_1().justify_center()).child(approve.flex_1()))

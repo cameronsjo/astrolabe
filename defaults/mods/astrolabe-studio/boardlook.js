@@ -308,7 +308,7 @@ export function hintCard(t, { hint, more, color, roomy, extra, act }) {
     .child(h_flex().gap(8).items_center().text_size(TEXT.body).font_semibold()
       .when(Boolean(hint.part), (el) => el.child(svg(partOf(hint.part.kind, extra).icon).size(28).flex_none().text_color(color))).child(div().min_w(0).child(hint.title)))
     .when(Boolean(hint.why), (el) => el.child(div().text_size(TEXT.meta).line_height("18px").text_color(t.dim).child(hint.why)))
-    .child(h_flex().gap(4).items_center().child(button(t, "studio-keep", "Keep it", act.keep, { solid: true })).child(button(t, "studio-drop", "No thanks", act.drop))
+    .child(h_flex().gap(4).items_center().child(button(t, "studio-keep", "Add it", act.keep, { solid: true })).child(button(t, "studio-drop", "Skip it", act.drop))
       .when(more > 0, (el) => el.child(div().px(8).text_size(TEXT.meta).text_color(t.dim).child(`${more} more`))));
 }
 

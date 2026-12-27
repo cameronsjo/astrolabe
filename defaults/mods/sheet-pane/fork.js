@@ -94,7 +94,7 @@ export function moveButton(t, pane, terminal) {
 
 // FORK(astrolabe-net): the network pill (CAM-2607, CAM-2397). It replaces the status row's
 // one window-wide pill. Words for each posture the relay can name; anything else, a missing
-// value included, reads "Net: unknown" and is styled as neither safe nor open, never as Off.
+// value included, is null and draws no pill: never "Off", and no badge on every pane that says nothing.
 // The same table is astrolabe-status's formatNetworkPosture (a mod can't import another's code): change both.
 export function netLabel(posture, allowCount = 0) {
   switch (posture) {
@@ -102,7 +102,7 @@ export function netLabel(posture, allowCount = 0) {
     case "pkg_mgrs": return { label: "Net: Pkg Mgrs", tone: "accent" };
     case "allowlist": return { label: `Net: Allowlist (${allowCount})`, tone: "accent" };
     case "all": return { label: "Net: All", tone: "blocked" };
-    default: return { label: "Net: unknown", tone: "unknown" };
+    default: return null;
   }
 }
 
@@ -114,12 +114,12 @@ export function showsNet(p, shown) {
 
 // The relay gives no posture for any pane yet: its sessions all read unknown (astrolabe#19),
 // and a pane can't be matched to a relay session from a mod, which sees a browser's host only.
-// So the pill reads "Net: unknown" until the app records which pane shows which session.
+// So no pane draws a pill until the app records which pane shows which session and passes its posture.
 // A list of zero or one element, for children(): a pane with no pill adds nothing.
-export function netPill(t, p) {
-  if (!showsNet(p, layout())) return [];
-  const n = netLabel(null);
-  const color = n.tone === "blocked" ? t.blocked : n.tone === "accent" ? t.accent : n.tone === "muted" ? t.muted : t.dim;
+export function netPill(t, p, posture = null) {
+  const n = showsNet(p, layout()) && netLabel(posture);
+  if (!n) return [];
+  const color = n.tone === "blocked" ? t.blocked : n.tone === "accent" ? t.accent : t.muted;
   return [h_flex()
     .id(`ph-net-${p.pane}`)
     .flex_none()
@@ -128,8 +128,7 @@ export function netPill(t, p) {
     .gap(5)
     .items_center()
     .rounded(4)
-    .when(n.tone === "unknown", (el) => el.border_1().border_color(t.border))
-    .when(n.tone !== "unknown", (el) => el.bg(t.surface))
+    .bg(t.surface)
     .text_size(11)
     .font_medium()
     .text_color(color)

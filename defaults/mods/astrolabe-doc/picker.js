@@ -9,6 +9,7 @@ import { load } from "./actions.js";
 import { parseDocs, readDocsFile, unread } from "./changed.js";
 import { clean, journalsOf, onShelf, recentDocs, shown, tilde } from "./doc.js";
 import { parseIndex } from "./folio.js";
+import { ago } from "./times.js";
 import { TEXT, RADIUS, lift, sink } from "./tokens.js";
 
 const DOCS_MAX = 2000, WROTE = 6, FOLIO = 3, READ = 5, ROWS = 200, ROW_H = 52;
@@ -68,19 +69,6 @@ const isJournal = (file) => /\/cadence\/sessions\/[^/]+\/journal\.md$/.test(file
 export function found(docs, query) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   return docs.filter((d) => { const text = `${d.title ?? ""} ${d.where}/${nameOf(d.file)}`.toLowerCase(); return words.every((w) => text.includes(w)); });
-}
-
-// How long ago, in as few words as fit at a row's end. `time` is in seconds.
-export function ago(time, now) {
-  const minutes = Math.floor((now / 1000 - time) / 60);
-  if (!Number.isFinite(minutes)) return "";
-  if (minutes < 1) return "Just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)} h ago`;
-  if (minutes < 2880) return "Yesterday";
-  if (minutes < 10080) return `${Math.floor(minutes / 1440)} days ago`;
-  const day = new Date(time * 1000), months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  return `${months[day.getMonth()]} ${day.getDate()}${now - time * 1000 > 300 * 86400000 ? ` ${day.getFullYear()}` : ""}`;
 }
 
 // What the list shows: [{ head, docs }]. `all`: the whole folder, folder by folder.
@@ -239,7 +227,7 @@ export class Picker {
         .child(div().w_full().truncate().text_size(TEXT.meta).text_color(t.dim).child(!d.title || d.folio ? d.where : this.query.trim() ? `${d.where}/${file}` : this.all ? file : d.where)))
       .when(d.isNew, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.done).child("New")))
       .when(changed, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.ansi5).child("Changed since")))
-      .when(wide, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(ago(d.time, now))));
+      .when(wide, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(ago(d.time * 1000, now))));
   }
 
   draw(t) {
