@@ -288,5 +288,5 @@ export function flipButton(t, p, all = terminals) {
       cx.stop_propagation();
       run("session.flip", { pane: p.pane });
     })
-    .child(words ? (isSession ? "Terminal view" : "Chat view") : "⇄")];
+    .child(isSession ? "Terminal view" : "Chat view")];
 }
