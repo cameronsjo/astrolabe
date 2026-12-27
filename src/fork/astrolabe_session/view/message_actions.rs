@@ -11,13 +11,13 @@ use std::rc::Rc;
 impl SessionView {
     /// Adds the action row under a message. The row is always there (20 px), so a message
     /// keeps its height when it finishes and the virtual list never re-measures it.
-    /// `copy_block` is the `store.blocks` index to copy lazily on click; `None` shows `pending`
-    /// (or nothing) in the same space. `align_end` puts the row under your right-hand bubbles.
+    /// `copy_block` is the `store.blocks` index to copy lazily on click; `note` (when
+    /// it was sent, or that it is being sent) always shows beside it. `align_end` puts the row under your right-hand bubbles.
     pub(super) fn with_message_actions(
         &self,
         block_id: u64,
         copy_block: Option<usize>,
-        pending: Option<&'static str>,
+        note: Option<String>,
         align_end: bool,
         message: gpui::Div,
         cx: &mut Context<Self>,
@@ -36,8 +36,10 @@ impl SessionView {
                             .on_click(cx.listener(move |this, _, _, cx| this.copy_message(block_id, block_index, cx))),
                     ),
             ),
-            None => row.when_some(pending, |d, p| d.child(div().text_size(tokens::text::META).text_color(dim).child(p))),
+            None => row,
         };
+        // With nothing written in it, an answer's row lends half its room to what follows.
+        row = row.when(!align_end, |d| d.mb(px(-10.))).px(px(10.)).gap(px(4.)).when_some(note, |d, note| d.child(div().px(px(4.)).text_size(tokens::text::META).text_color(dim).child(note)));
         message
             .group(group)
             .when_some(copy_block, |el, block_index| {

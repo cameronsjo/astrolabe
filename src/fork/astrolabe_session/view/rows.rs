@@ -1,6 +1,6 @@
 //! FORK(astrolabe-session): Step rows shared by thinking, activity groups, and tool calls.
-//! They copy the sidebar's agent rows (`astrolabe-agents`): chevron, icon, name, and a
-//! status mark at the end (green dot done, the sidebar's spinner working, red dot failed).
+//! Quiet lines between the bubbles: a chevron, the name, and a mark only while a step runs (the
+//! sidebar's spinner) or once it failed (a red dot).
 
 use super::*;
 
@@ -34,65 +34,32 @@ impl StepState {
 /// The icon of a tool this view has no verb for.
 const UNKNOWN_TOOL: &str = "◆";
 
-/// The clickable head of a step: chevron, icon, label, any trailing children, then the mark.
+/// The clickable head of a step: chevron, label, any trailing children, then the mark.
 pub(super) fn step_row(id: ElementId, open: bool, icon: &'static str, label: SharedString, state: StepState) -> gpui::Stateful<gpui::Div> {
-    let fg = crate::settings::color("foreground");
     let dim = crate::settings::color("dim");
     let hover = crate::settings::color("hover");
-    let label_color = if state == StepState::Failed { crate::settings::color("blocked") } else { fg };
-    if crate::fork::look::on() {
-        // The track's tick is the row's mark: words only, and a chevron under the pointer.
-        let group: SharedString = format!("step-{id}").into();
-        return div()
-            .id(id)
-            .group(group.clone())
-            .relative()
-            .h(px(26.))
-            .mx(px(-8.))
-            .pl(px(8.))
-            .pr(px(24.))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.))
-            .rounded(tokens::radius::CONTROL)
-            .cursor_pointer()
-            .hover(|h| h.bg(hover))
-            .active(|s| s.bg(tokens::press()))
-            .child(
-                div()
-                    .absolute()
-                    .right(px(8.))
-                    .opacity(if open { 1. } else { 0. })
-                    .group_hover(group, |s| s.opacity(1.))
-                    .text_size(tokens::text::META)
-                    .text_color(dim)
-                    .child(if open { "⌄" } else { "›" }),
-            )
-            // Only an unknown tool keeps its mark, so its name never reads as one of the verbs.
-            .when(icon == UNKNOWN_TOOL, |d| d.child(div().flex_none().text_size(tokens::text::META).text_color(dim).child(icon)))
-            .child(div().min_w(px(0.)).truncate().text_size(tokens::text::BODY).font_weight(FontWeight::MEDIUM).text_color(label_color).child(label));
-    }
-
+    let label_color = if state == StepState::Failed { crate::settings::color("blocked") } else { dim };
     div()
         .id(id)
-        .w_full()
-        .h(px(26.))
+        .min_h(px(28.))
+        .mx(px(-8.))
         .px(px(8.))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(9.))
+        .gap(px(8.))
         .rounded(tokens::radius::CONTROL)
         .cursor_pointer()
+        .text_size(tokens::text::BODY)
         .hover(|h| h.bg(hover))
         .active(|s| s.bg(tokens::press()))
-        .child(div().flex_none().w(px(12.)).text_size(tokens::text::META).text_color(dim).child(if open { "⌄" } else { "›" }))
-        .child(div().flex_none().w(px(14.)).text_size(tokens::text::META).text_color(dim).child(icon))
-        .child(div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::META).text_color(label_color).child(label))
+        .child(div().flex_none().w(px(10.)).text_color(dim).child(if open { "⌄" } else { "›" }))
+        // Only an unknown tool shows a mark, so its name never reads as one of the verbs.
+        .when(icon == UNKNOWN_TOOL, |d| d.child(div().flex_none().text_size(tokens::text::META).text_color(dim).child(icon)))
+        .child(div().min_w(px(0.)).truncate().text_color(label_color).child(label))
 }
 
-/// What a step touched, in quieter words beside its name (the look only).
+/// What a step touched, beside its name.
 pub(super) fn step_detail(text: String) -> gpui::Div {
     div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::BODY).text_color(crate::settings::color("dim")).child(SharedString::from(text))
 }
@@ -101,20 +68,17 @@ pub(super) fn step_detail(text: String) -> gpui::Div {
 pub(super) fn step_mark(state: StepState) -> gpui::Div {
     let size = px(7.);
     match state {
-        // On the track a step that went well needs no mark of its own.
-        StepState::Done if crate::fork::look::on() => div().flex_none(),
-        StepState::Done => div().flex_none().size(size).rounded_full().bg(crate::settings::color("done")),
         StepState::Failed => div().flex_none().size(size).rounded_full().bg(crate::settings::color("blocked")),
         // The sidebar's spinner, so "working" looks the same in both places.
         StepState::Working => div().flex_none().child(tokens::spinner(px(12.), crate::settings::color("working"))),
-        StepState::Quiet => div().flex_none(),
+        // A step that went well needs no mark: only one going on or gone wrong stands out.
+        StepState::Done | StepState::Quiet => div().flex_none(),
     }
 }
 
-/// Body under an open step, indented to line up with the label.
+/// Body under an open step, along a thin line down from its chevron.
 pub(super) fn step_body() -> gpui::Div {
-    let body = div().w_full().flex().flex_col().gap(px(4.)).pb(px(4.));
-    if crate::fork::look::on() { body.pt(px(2.)).pb(px(6.)) } else { body.pl(px(42.)).pr(px(8.)) }
+    div().ml(px(4.)).pl(px(13.)).mt(px(2.)).mb(px(6.)).border_l_1().border_color(crate::settings::color("border")).flex().flex_col().gap(px(4.))
 }
 
 /// "Read 4 files, searched 2 times" for a group of read-only tools.

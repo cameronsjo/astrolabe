@@ -81,7 +81,7 @@ impl SessionView {
             todo_box = todo_box.child(div().text_size(tokens::text::META).text_color(dim).child("No active plan items yet."));
         } else {
             for item in &plan.todos {
-                let (mark, color) = match super::track::step_at(&item.status) {
+                let (mark, color) = match super::plan_line::step_at(&item.status) {
                     StepAt::Done => ("✓", done),
                     StepAt::Now => ("●", accent),
                     StepAt::Todo => ("○", dim),

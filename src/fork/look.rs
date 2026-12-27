@@ -5,24 +5,20 @@
 
 use std::{cell::RefCell, collections::HashMap};
 
-use gpui::{Hsla, IntoElement, ParentElement as _, PathBuilder, Pixels, Styled as _, WindowId, canvas, div, point, px};
+use gpui::{Hsla, ParentElement as _, Pixels, Styled as _, WindowId, div, px};
 
 use crate::{fork::tokens, layout::HeaderContent};
 
 /// The project colors in the order spaces take them (`parts.js` `PROJECT_TOKENS`; a test holds them equal).
 const PROJECT_TOKENS: [&str; 6] = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 
-/// Reading sizes, for a page of prose rather than rows: what you asked, and the answer.
-pub const ASKED: Pixels = px(16.);
+/// Running text in a chat, and its lines, open enough to read at length.
 pub const SAID: Pixels = px(15.);
-/// Lines of an answer, open enough to read at length.
-pub const SAID_LINE: Pixels = px(24.);
+pub const SAID_LINE: Pixels = px(23.);
 
-/// The track's column at the left of a page, and where its line runs in it.
-pub const TRACK: Pixels = px(48.);
-const LINE_LEFT: f32 = 21.;
-const LINE: f32 = 3.;
-const CENTER: f32 = LINE_LEFT + LINE / 2.;
+/// How round a chat's bubbles and its message box are: more than a card, so they read as speech.
+pub const BUBBLE: Pixels = px(20.);
+pub const BOX: Pixels = px(24.);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
@@ -76,80 +72,6 @@ pub fn note_spaces<'a>(window: WindowId, shown: impl Iterator<Item = (&'a str, &
 
 pub fn space_of(window: WindowId, session: &str) -> Option<String> {
     SPACES.with_borrow(|map| map.get(&(window, session.to_owned())).cloned())
-}
-
-/// What stands on the track beside one row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stop {
-    /// Only the line runs by (the agent's words).
-    Pass,
-    /// Something you said: a ring in the text color.
-    You,
-    /// A step the agent took: a tick off the line.
-    Step,
-    /// A helper it sent: a branch that leaves the line and comes back.
-    Branch,
-    /// It waits for you: the star.
-    Held,
-    /// What comes next: a hollow dot on a faint line.
-    Next,
-}
-
-/// The track beside a row, `top` down to the middle of the row's first line. `first`: the line
-/// starts at the stop rather than above it.
-pub fn track(look: Look, stop: Stop, top: f32, first: bool) -> impl IntoElement {
-    let ground = crate::settings::color("background");
-    let faint = crate::settings::color("border");
-    let line = if stop == Stop::Next { faint } else { look.hue };
-    let dot = |size: f32, width: f32, ring: Hsla| {
-        div()
-            .absolute()
-            .left(px(CENTER - size / 2.))
-            .top(px(top - size / 2.))
-            .size(px(size))
-            .rounded(tokens::radius::PILL)
-            .border(px(width))
-            .border_color(ring)
-            .bg(ground)
-    };
-    let mut column = div()
-        .absolute()
-        .left_0()
-        .top_0()
-        .bottom_0()
-        .w(TRACK)
-        .child(div().absolute().left(px(LINE_LEFT)).top(px(if first { top } else { 0. })).bottom_0().w(px(LINE)).bg(line));
-    column = match stop {
-        Stop::Pass => column,
-        Stop::You => column.child(dot(15., 3., crate::settings::color("foreground"))),
-        Stop::Next => column.child(dot(11., 2., crate::settings::color("dim"))),
-        Stop::Step => column.child(div().absolute().left(px(CENTER)).top(px(top - LINE / 2.)).w(px(11.)).h(px(LINE)).bg(look.hue)),
-        Stop::Branch => column
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, (), window, _| {
-                        let at = |x: f32, y: f32| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
-                        let mut path = PathBuilder::stroke(px(2.5));
-                        path.move_to(at(CENTER, top - 22.));
-                        path.line_to(at(CENTER + 12.5, top - 11.));
-                        path.line_to(at(CENTER + 12.5, top + 11.));
-                        path.line_to(at(CENTER, top + 22.));
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, look.hue);
-                        }
-                    },
-                )
-                .absolute()
-                .size_full(),
-            )
-            .child(dot(10., 2.5, look.hue).left(px(CENTER + 12.5 - 5.))),
-        // The ground behind the star, so the line stops short of its points.
-        Stop::Held => column
-            .child(div().absolute().left(px(CENTER - 13.)).top(px(top - 13.)).size(px(26.)).rounded(tokens::radius::PILL).bg(ground))
-            .child(star(26., look.needs).absolute().left(px(CENTER - 13.)).top(px(top - 13.))),
-    };
-    column
 }
 
 /// The four-point star the sidebar marks "needs you" with.

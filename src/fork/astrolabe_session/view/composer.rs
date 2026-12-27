@@ -16,7 +16,7 @@ impl SessionView {
         let blocked = crate::settings::color("blocked");
         let hover = crate::settings::color("hover");
 
-        // The composer is one rounded box (draft + chips + send) with notices, the queue, and
+        // The composer is one rounded box (add a file, draft, chips, send) with notices, the queue, and
         // popups stacked above it, all on the pane's own background.
         let mut box_el = div()
             .w_full()
@@ -346,23 +346,22 @@ impl SessionView {
         // While the agent is being ended, a message starts the next one: it steers nothing.
         let busy = self.steers();
 
-        let track = self.look.is_some();
+        let look = self.look.is_some();
         let chip = |id: &'static str, text: String| {
             div()
                 .id(id)
                 .min_w(px(0.))
                 .max_w(px(180.))
-                .px(px(if track { 4. } else { 8. }))
-                .h(px(20.))
+                .px(px(8.))
+                .h(px(28.))
                 .flex()
                 .items_center()
                 .rounded(tokens::radius::CONTROL)
-                .when(!track, |d| d.bg(hover))
                 .cursor_pointer()
                 .text_size(tokens::text::META)
                 .text_color(dim)
-                .hover(|h| h.text_color(fg))
-                .active(|s| s.opacity(tokens::state::PRESS))
+                .hover(|h| h.bg(hover).text_color(fg))
+                .active(|s| s.bg(tokens::press()))
                 .child(div().min_w(px(0.)).truncate().child(SharedString::from(text)))
         };
 
@@ -370,41 +369,36 @@ impl SessionView {
             div()
                 .id(id)
                 .flex_none()
-                .size(px(26.))
+                .size(px(34.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_full()
                 .cursor_pointer()
-                .text_size(tokens::text::BODY)
-                .font_weight(FontWeight::BOLD)
+                .text_size(tokens::text::TITLE)
         };
 
         let numbers = super::header::header_metrics(self.store.plan.context_pct, self.store.plan.cost_usd);
-        let (send, send_ink) = if track { ("solid", "solid_foreground") } else { ("accent", "background") };
+        let (send, send_ink) = if look { ("solid", "solid_foreground") } else { ("accent", "background") };
         let (send, send_ink) = (crate::settings::color(send), crate::settings::color(send_ink));
         let controls = div()
-            .when(!track, |d| d.w_full())
             // On a line of its own it still ends at the right edge.
-            .when(track, |d| d.ml_auto().max_w_full())
+            .ml_auto()
+            .max_w_full()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.))
-            .overflow_hidden()
+            .gap(px(2.))
             .child(self.with_menu(ChipMenu::Model, chip("as-pill-model", model_label), cx))
             .child(self.with_menu(ChipMenu::Effort, chip("as-pill-effort", effort_label), cx))
             .child(self.with_menu(ChipMenu::Mode, chip("as-pill-perm", perm_label), cx))
-            .when(track && !numbers.is_empty(), |d| {
-                d.child(div().min_w(px(0.)).truncate().px(px(4.)).text_size(tokens::text::META).text_color(dim).child(SharedString::from(numbers)))
+            .when(!numbers.is_empty(), |d| {
+                d.child(div().min_w(px(0.)).truncate().px(px(8.)).text_size(tokens::text::META).text_color(dim).child(SharedString::from(numbers)))
             })
-            .child(div().flex_1())
             .child(
                 // Mid-turn, a send steers the agent, so the button says so in a word.
                 round_btn("as-send-btn")
-                    .when(busy, |d| d.w_auto().px(px(10.)).text_size(tokens::text::META))
-                    .when(track, |d| d.size(px(34.)).rounded(tokens::radius::CONTROL))
-                    .when(track && busy, |d| d.w_auto())
+                    .when(busy, |d| d.w_auto().px(px(14.)).text_size(tokens::text::BODY))
                     .bg(send)
                     .text_color(send_ink)
                     .on_click(cx.listener(|this, _, window, cx| this.submit_composer(None, window, cx)))
@@ -415,14 +409,16 @@ impl SessionView {
             div()
                 .w_full()
                 .flex()
-                .rounded(tokens::radius::CARD)
-                // One line under the look: the draft, its words and Send side by side, wrapping when narrow.
-                .when(track, |d| {
-                    d.flex_row().flex_wrap().items_center().gap(px(6.)).pl(px(14.)).pr(px(6.)).py(px(6.)).bg(crate::settings::color("chrome"))
-                })
-                .when(!track, |d| {
-                    d.flex_col().gap(px(6.)).px(px(12.)).pt(px(10.)).pb(px(8.)).bg(surface).border_1().border_color(border)
-                })
+                .rounded(crate::fork::look::BOX)
+                .bg(raised)
+                .border_1()
+                .border_color(border)
+                // The draft, its words and Send side by side, wrapping when narrow.
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.))
+                .p(px(6.))
                 // Up and Down in an empty draft walk back through what you sent. Captured
                 // before the textarea sees them; any other draft keeps normal cursor keys.
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -448,16 +444,35 @@ impl SessionView {
                         this.send_interrupt(cx);
                     }
                 }))
-                .child(if track {
+                .child(
+                    round_btn("as-add-file")
+                        .text_color(dim)
+                        .hover(|h| h.bg(hover).text_color(fg))
+                        .active(|s| s.bg(tokens::press()))
+                        .on_click(cx.listener(|this, _, window, cx| this.add_file(window, cx)))
+                        .child("+"),
+                )
+                .child({
                     // Little text shares the line with the words; more of it takes the width. A pane
                     // narrower than that shrinks the words' room.
                     let room = if self.store.composer_draft.chars().count() > 20 { 340. } else { 150. };
-                    div().flex_grow(1.).flex_shrink(1.).flex_basis(px(room)).min_w(px(0.)).child(Textarea::new(&self.composer)).into_any_element()
-                } else {
-                    Textarea::new(&self.composer).into_any_element()
+                    div().flex_grow(1.).flex_shrink(1.).flex_basis(px(room)).min_w(px(0.)).child(Textarea::new(&self.composer))
                 })
                 .child(controls),
         )
+    }
+
+    /// Starts a file mention at the end of the draft, which lists the files to pick from.
+    fn add_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |input, cx| {
+            let text = input.value();
+            input.set_selected_range(text.len()..text.len(), cx);
+            let apart = text.chars().next_back().is_none_or(char::is_whitespace);
+            input.insert(if apart { "@" } else { " @" }, window, cx);
+            input.focus(window, cx);
+        });
+        self.store.composer_draft = self.composer.read(cx).value().to_string();
+        cx.notify();
     }
 
     /// Puts an older (or newer) sent message in the composer. Returns false, changing

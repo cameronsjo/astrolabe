@@ -204,7 +204,10 @@ mod tests {
             ("astrolabe_session/view/tabs.rs", include_str!("astrolabe_session/view/tabs.rs")),
             ("astrolabe_session/view/timeline.rs", include_str!("astrolabe_session/view/timeline.rs")),
             ("astrolabe_session/view/tools.rs", include_str!("astrolabe_session/view/tools.rs")),
-            ("astrolabe_session/view/track.rs", include_str!("astrolabe_session/view/track.rs")),
+            ("astrolabe_session/view/plan_line.rs", include_str!("astrolabe_session/view/plan_line.rs")),
+            ("astrolabe_session/view/bubble.rs", include_str!("astrolabe_session/view/bubble.rs")),
+            ("astrolabe_session/view/menus.rs", include_str!("astrolabe_session/view/menus.rs")),
+            ("astrolabe_session/view/notices.rs", include_str!("astrolabe_session/view/notices.rs")),
             ("look.rs", include_str!("look.rs")),
         ] {
             let lines: Vec<&str> = src.lines().collect();
