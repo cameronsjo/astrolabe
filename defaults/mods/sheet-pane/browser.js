@@ -11,13 +11,11 @@
 // copies the whole address, and this bar never runs it. Enter opens a clear url, searches plain
 // words, and holds anything else with a "Not searched" note and a Search
 // button (decide()); Enter on the unchanged field only hands the keyboard
-// back to the page; Esc puts the page's address back. Zoom (- NN% +, the percent resets it) and the viewport button
-// (Fit, Phone, Tablet in turn) show while the header is hovered, or while they
-// aren't at their defaults; open in the default browser shows on hover.
-// A narrow bar keeps the address's room: no - and +, the zoom as a bare
-// number only when it isn't 100, the viewport as its icon only. Only the
-// pointer reports the bar's width, so a bar counts as narrow until the
-// pointer first crosses it.
+// back to the page; Esc puts the page's address back. One magnifier opens the zoom and page size menu
+// (the browser-zoom mod) and says either once it isn't at its default; the profile is its letter alone.
+// Nothing here waits for the pointer, so the address keeps its width.
+// A narrow bar keeps the address's room: the magnifier leaves out the page size, and open in the
+// default browser goes. A bar not measured yet counts as narrow.
 
 import { div, svg } from "gpui-kit";
 import { h_flex, InputState, Input } from "gpui-base";
@@ -120,23 +118,13 @@ export function stillHeld(held, url) {
   return Boolean(held) && held.at === url;
 }
 
-/** Below this bar width (px, at zoom 1) the bar is narrow: no - and +, no "%", no viewport name. */
+/** Below this bar width (px, at zoom 1) the bar is narrow: no page size by the magnifier, no open in the default browser. */
 export const NARROW = 340;
 
 /** The least width (px) the address field keeps. */
 const ADDRESS_MIN = 64;
 
-/** The viewport button's order: each click moves to the next. */
-const VIEWPORTS = ["fit", "phone", "tablet"];
-
-/** The preset after `viewport` (BrowserInfo.viewport); a custom size goes back to fit. */
-export function nextViewport(viewport) {
-  const now = viewport ? viewport.preset : "fit";
-  const i = VIEWPORTS.indexOf(now);
-  return i < 0 ? "fit" : VIEWPORTS[(i + 1) % VIEWPORTS.length];
-}
-
-/** What the viewport button says: nothing at fit, the preset, or the size. */
+/** What the magnifier says of the page's size: nothing at fit, the preset, or the size. */
 export function viewportLabel(viewport) {
   if (!viewport) return null;
   if (viewport.preset) return viewport.preset[0].toUpperCase() + viewport.preset.slice(1);
@@ -274,8 +262,8 @@ export default class BrowserBar {
       .child(svg("mods/pane/markdown.svg").size(14));
   }
 
-  // FORK(browser-profiles): which account the page is in, and the menu that changes it. Just a
-  // person icon while Personal is the only profile; a narrow bar shows the letter without the name.
+  // FORK(browser-profiles): which account the page is in, and the menu that changes it: the
+  // profile's letter, or a person icon while Personal is the only one. Its name is on hover.
   profileButton(t, pane, b) {
     const { on, list } = profilesOf(shared("browser.profiles"));
     if (!b || b.profile !== "person" || !on) return null;
@@ -284,18 +272,11 @@ export default class BrowserBar {
       openOverlay({ mod: "browser-profiles", kind: "popup", width: 276, props: { browser: this.browser } });
     };
     const id = b.profile_id;
-    if (!id && !list.length) {
-      return div().id(`pb-prof-${pane}`).p(3).rounded(4).flex_none().text_color(t.dim).tooltip("Profiles")
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(open)
-        .child(svg("mods/pane/profile.svg").size(14));
-    }
     const name = id ? list.find((p) => p.id === id)?.name ?? "Removed profile" : "Personal";
-    return h_flex().id(`pb-prof-${pane}`).flex_none().h(24).ml(4).pl(4).pr(6).gap(6).items_center().max_w(150)
-      .rounded(6).bg(t.raised).border_1().border_color(t.border).text_size(12).font_medium().text_color(t.foreground)
-      .tooltip(`Profile: ${name}`).hover((s) => s.bg(t.hover)).on_click(open)
-      .child(badge(t, name, !id))
-      .when(!this.narrow, (el) => el.child(div().min_w(0).truncate().child(name)))
-      .child(svg("mods/browser-profiles/chevron.svg").size(10).flex_none().text_color(t.dim));
+    const lone = !id && !list.length;
+    return div().id(`pb-prof-${pane}`).p(lone ? 3 : 2).rounded(4).flex_none().text_color(t.dim).tooltip(lone ? "Profiles" : `Profile: ${name}`)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(open)
+      .child(lone ? svg("mods/pane/profile.svg").size(14) : badge(t, name, !id));
   }
 
   // FORK(browser-tabs): another page in this pane. A test browser holds one.
@@ -345,41 +326,25 @@ export default class BrowserBar {
         .child("Search"));
   }
 
-  // The percent (click: back to 100%); a narrow bar drops the "%".
-  percent(t, pane, zoom) {
-    return div()
+  // The magnifier: zoom and page size in one menu. It says what isn't at its default.
+  zoomButton(t, pane, zoom, viewport) {
+    const says = [zoom !== 100 && `${zoom}%`, !this.narrow && viewportLabel(viewport)].filter(Boolean).join(" · ");
+    return h_flex()
       .id(`pb-zoom-${pane}`)
       .flex_none()
-      .px(3)
-      .rounded(4)
-      .text_size(11)
-      .text_color(zoom === 100 ? t.dim : t.foreground)
-      .hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        run("browser.zoom", { browser: this.browser, step: "reset" });
-      })
-      .child(this.narrow ? `${zoom}` : `${zoom}%`);
-  }
-
-  // Fit, Phone, Tablet in turn; its label says which, unless it's fit.
-  viewport(t, pane, viewport) {
-    const label = this.narrow ? null : viewportLabel(viewport);
-    return h_flex()
-      .id(`pb-vp-${pane}`)
-      .flex_none()
-      .gap(2)
+      .gap(4)
       .items_center()
       .p(3)
       .rounded(4)
-      .text_color(viewport ? t.accent : t.dim)
+      .text_color(says || viewport ? t.foreground : t.dim)
+      .tooltip("Zoom and page size")
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        run("browser.viewport", { browser: this.browser, preset: nextViewport(viewport) });
+        openOverlay({ mod: "browser-zoom", kind: "popup", width: 272, props: { browser: this.browser } });
       })
-      .child(svg("mods/pane/viewport.svg").size(14))
-      .when(Boolean(label), (el) => el.child(div().text_size(11).child(label)));
+      .child(svg("mods/pane/magnifier.svg").size(14))
+      .when(Boolean(says), (el) => el.child(div().text_size(11).child(says)));
   }
 
   // FORK(browser-tabs): another page of the pane came on screen. What was typed for the last one
@@ -403,7 +368,9 @@ export default class BrowserBar {
   }
 
   // `rows`: the bar is the header's second row; the tabs and + are in the first (fork.js).
-  render(t, p, cx, hovered, rows = false) {
+  // `beside`: the px that buttons next to the bar will take once the pointer is over it. They count
+  // against its width before that, or the bar would drop a button as the pointer reaches for it.
+  render(t, p, cx, rows = false, beside = 0) {
     const b = browsers().find((x) => x.browser === p.browser);
     const turned = this.browser && this.browser !== p.browser;
     this.browser = p.browser;
@@ -426,9 +393,8 @@ export default class BrowserBar {
       .min_w(0)
       .gap(2)
       .items_center()
-      // Only the pointer reports the bar's size: measured while it's over the bar.
-      .on_mouse_move((e, cx) => {
-        const narrow = !reaches(e.bounds.width / (settings().zoom || 1), NARROW, this.measured ? !this.narrow : null);
+      .on_size_change(({ width }, cx) => {
+        const narrow = !reaches(width / (settings().zoom || 1) - beside, NARROW, this.measured ? !this.narrow : null);
         this.measured = true;
         if (narrow !== this.narrow) { this.narrow = narrow; cx.notify(); }
       })
@@ -470,12 +436,9 @@ export default class BrowserBar {
       .when(Boolean(b?.loading), (el) => el.child(layout()?.terminal_menu === "astrolabe-menu"
         ? div().id(`pb-loading-${pane}`).size(7).flex_none().rounded(4).bg(t.dim).tooltip("Loading")
         : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.dim).spin(900)))
-      .when(Boolean(b) && hovered && !this.narrow, (el) => el.child(this.button(t, `pb-zout-${pane}`, "zoom-out", "browser.zoom", zoom > 25, { step: "out" })))
-      .when(Boolean(b) && (this.narrow ? zoom !== 100 : hovered || zoom !== 100), (el) => el.child(this.percent(t, pane, zoom)))
-      .when(Boolean(b) && hovered && !this.narrow, (el) => el.child(this.button(t, `pb-zin-${pane}`, "zoom-in", "browser.zoom", zoom < 500, { step: "in" })))
-      .when(Boolean(b) && (hovered || Boolean(viewport)), (el) => el.child(this.viewport(t, pane, viewport)))
+      .when(Boolean(b), (el) => el.child(this.zoomButton(t, pane, zoom, viewport)))
       // Pages Herdr's browser can't sign into (passkeys) open in the default browser.
-      .when(Boolean(b) && hovered && !this.narrow, (el) => el.child(this.button(t, `pb-ext-${pane}`, "external", "browser.open_external", /^https?:\/\//i.test(b.url))))
+      .when(Boolean(b) && !this.narrow, (el) => el.child(this.button(t, `pb-ext-${pane}`, "external", "browser.open_external", /^https?:\/\//i.test(b.url)).tooltip("Open in your default browser")))
       .when(!rows && b?.profile !== "agent", (el) => el.child(this.newPage(t, pane, b)))
       .when(Boolean(rows && p.extensions) && b?.profile === "person", (el) => el.child(this.extensions(t, p)))
       // The page as markdown (CAM-2836): the menu picks the part and where it goes.
