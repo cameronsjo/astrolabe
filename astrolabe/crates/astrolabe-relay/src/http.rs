@@ -538,6 +538,7 @@ fn ws_refusal_frame(cmd: &ClientCommand, pane_session: &str) -> LoggedEvent {
             subtype: "command_refused".into(),
             message: format!("{what}. {}", code.hint()),
             detail: Some(format!("code={}", code.as_str())),
+            hook: None,
         },
     }
 }
@@ -561,6 +562,7 @@ fn ws_replay_frames(session_id: &str, window: crate::event_log::ReplayWindow) ->
                     "earliest_seq={}, latest_seq={}",
                     window.earliest_seq, window.latest_seq
                 )),
+                hook: None,
             },
         });
     }
@@ -1009,6 +1011,7 @@ mod ws_command_tests {
                 subtype,
                 message,
                 detail,
+                hook: _,
             } = &frame.event
             else {
                 panic!("{json}: not a system.notice: {:?}", frame.event);

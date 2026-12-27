@@ -53,10 +53,12 @@ use super::store::{
 };
 
 mod composer;
+mod drop;
 mod find;
 mod header;
 mod message_actions;
 mod motion;
+mod notices;
 mod quiet;
 mod rows;
 mod tabs;
@@ -742,6 +744,9 @@ impl Render for SessionView {
             .child(self.render_header(cx))
             .child(body)
             .child(self.render_composer(cx))
+            .relative()
+            .on_drop(cx.listener(|this, dropped, window, cx| _ = this.mention_dropped(dropped, window, cx)))
+            .child(drop::hint(window, cx))
     }
 }
 
@@ -754,7 +759,7 @@ fn vis(text: &str) -> String {
 /// Drops the approval card's hidden characters (bidi controls, zero-width, tag characters,
 /// fillers) from agent Markdown before it is parsed, keeping newlines and tabs, so rendered
 /// text cannot hide or reorder what the agent wrote.
-fn strip_invisible(text: &str) -> String {
+pub(super) fn strip_invisible(text: &str) -> String {
     text.chars()
         .filter(|&c| c == '\n' || c == '\t' || !crate::fork::astrolabe_card::hidden(c))
         .collect()

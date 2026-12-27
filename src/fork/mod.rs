@@ -26,6 +26,7 @@ pub mod cli_name; // FORK(astrolabe-name)
 pub mod commands_sheet; // FORK(cheatsheet)
 pub mod confirm_words; // FORK(confirm-words)
 pub mod crash;
+pub mod drop_hint; // FORK(drag-files)
 pub mod exec_stop; // FORK(exec-stop)
 pub mod frame_names;
 pub mod guard;

@@ -14,6 +14,9 @@ fn row_key(stroke: &gpui::Keystroke) -> Option<&'static str> {
     match stroke.key.as_str() {
         "up" if !held.modified() => Some("up"),
         "down" if !held.modified() => Some("down"),
+        "up" if held == gpui::Modifiers::shift() => Some("grow-up"),
+        "down" if held == gpui::Modifiers::shift() => Some("grow-down"),
+        "a" if held == edit => Some("all"),
         "enter" if !held.modified() => Some("open"),
         "enter" if held == gpui::Modifiers::control() => Some("menu"),
         "c" if held == edit => Some("copy"),
@@ -56,14 +59,35 @@ impl AppWindow {
         }
     }
 
-    /// `terminal.put_path`: what dropping the file on a pane's terminal types, into the one
-    /// the pane shows now (a swapped-in one covers its own), which also gets the keyboard.
+    /// `terminal.put_path`: what dropping the files on a pane types: in its terminal, the one
+    /// it shows now (a swapped-in one covers its own), or in its Chat's message. The pane also gets the keyboard.
     pub(super) fn fork_put_path(&mut self, args: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !person {
             return self.fail("terminal.put_path: only a mod the person is using can run it");
         }
-        let Some(path) = Self::owned(args, "path") else { return self.fail("terminal.put_path: path must be text") };
+        let paths: Option<Vec<String>> = match args.get("path") {
+            Some(Value::String(path)) => Some(vec![path.clone()]),
+            Some(Value::Array(all)) => all.iter().map(|path| path.as_str().map(str::to_owned)).collect(),
+            _ => None,
+        };
+        let Some(paths) = paths.filter(|paths| !paths.is_empty()) else { return self.fail("terminal.put_path: path must be text, or a list of texts") };
         let pane = Self::owned(args, "pane").unwrap_or_default();
+        if let Some(chat) = self.copies.get(&pane).filter(|copy| copy.inst.name == "astrolabe-session") {
+            let session = chat.inst.props.get("session").and_then(Value::as_str).unwrap_or_default().trim().to_owned();
+            if session.is_empty() {
+                return self.fail("terminal.put_path: no agent is in that Chat yet");
+            }
+            // A terminal shown over it covers its message.
+            if self.terms.contains_key(&format!("{pane}{SWAP}")) || !self.visible().1.iter().any(|(drawn, _)| *drawn == pane) {
+                return self.fail("terminal.put_path: the pane is not on screen");
+            }
+            let files = herdr_shell::DraggedPaths { paths, on: Self::owned(args, "on") };
+            if !crate::fork::astrolabe_session::mention(window.window_handle().window_id(), &session, &files, window, cx) {
+                return self.fail("terminal.put_path: Chat can't mention that: a name in it has a quote mark or a hidden character or ends in \" (agent)\", or it is on another machine");
+            }
+            self.focused_block = None;
+            return self.fork_to_pane(&pane, cx);
+        }
         let shown = [format!("{pane}{SWAP}"), pane].into_iter().find_map(|slot| self.terms.get(&slot).map(|t| (slot, t.address.clone())));
         let Some((slot, address)) = shown else { return self.fail("terminal.put_path: pane must be one that shows a terminal") };
         if address.split_once('/').map(|(machine, _)| machine) != args.get("on").and_then(Value::as_str) {
@@ -76,19 +100,27 @@ impl AppWindow {
         }
         self.fork.pressed_terminal = Some(slot);
         match self.fork_terminal_for("terminal.put_path", &serde_json::json!({ "terminal": address }), person, window, cx) {
-            Ok(Some(view)) => view.read(cx).paste_paths([path]),
+            Ok(Some(view)) => view.read(cx).paste_paths(paths),
             Ok(None) => {}
             Err(error) => self.fail(error),
         }
     }
 
+    fn in_chat(&self, window: &Window, cx: &App) -> bool {
+        self.stop_target(window, cx).and_then(|slot| self.copies.get(&slot)).is_some_and(|copy| copy.inst.name == "astrolabe-session")
+    }
+
     pub(super) fn fork_row_keys(&self, window: &Window, cx: &mut Context<Self>) {
         let (this, home) = (cx.weak_entity(), window.window_handle());
         cx.intercept_keystrokes(move |event, window, cx| {
-            let Some(key) = row_key(&event.keystroke) else { return };
             if window.window_handle() != home || window.has_pending_keystrokes() || text_menu::open_in(home.window_id()) {
                 return;
             }
+            // The Return that brought the keyboard to Chat, still down or doubled, sends nothing there.
+            if this.upgrade().is_some_and(|this| this.read(cx).in_chat(window, cx)) && text_menu::return_doubled(&event.keystroke) {
+                return cx.stop_propagation();
+            }
+            let Some(key) = row_key(&event.keystroke) else { return };
             // Return presses the button that has Tab's ring.
             if key == "open" && event.context_stack.last().is_some_and(|c| c.contains("Ring")) {
                 return;
@@ -115,7 +147,8 @@ mod tests {
         let key = |s: &'static str| row_key(&gpui::Keystroke::parse(s).unwrap());
         let (copy, long) = if cfg!(target_os = "macos") { ("cmd-c", "alt-cmd-c") } else { ("ctrl-c", "ctrl-alt-c") };
         assert_eq!(["up", "down", "enter", "ctrl-enter", copy, long].map(key), [Some("up"), Some("down"), Some("open"), Some("menu"), Some("copy"), Some("long")]);
-        for other in ["left", "shift-down", "alt-up", "cmd-enter", "shift-enter", "c", "space", "escape", "ctrl-shift-c"] {
+        assert_eq!(["shift-up", "shift-down", if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }].map(key), [Some("grow-up"), Some("grow-down"), Some("all")]);
+        for other in ["left", "a", "alt-up", "ctrl-shift-down", "cmd-enter", "shift-enter", "c", "space", "escape", "ctrl-shift-c"] {
             assert_eq!(key(other), None, "{other}");
         }
     }
@@ -134,7 +167,7 @@ mod tests {
         // Two rows, then a button with Tab's ring, then an input.
         let probe = r#"import { View, div } from "gpui-kit";
 import { Input, InputState } from "gpui-base";
-import { setShared, theme } from "herdr";
+import { setShared, shared, theme } from "herdr";
 import { commands, plain } from "./actions.js";
 import { LINE, copy, item, open, rows } from "./rowkeys.js";
 export default class Probe extends View {
@@ -143,11 +176,18 @@ export default class Probe extends View {
     const say = (word) => { this.seen += word; setShared("probe.seen", this.seen); };
     this.say = say;
     this.list = rows(cx, (id) => [open(() => say(`open ${id}. `)), LINE, copy("Copy path", `/r/${id}`), copy("Copy full", `/full/${id}`, { long: true }), LINE, item("End", () => say(`end ${id}. `), { ends: true })]);
-    commands(cx, (text, cx) => this.list.hear(text, cx));
+    this.many = rows(cx, (id) => [open(() => say(`open ${id}. `))], { group: (ids) => [copy("Copy all", ids.join())] });
+    commands(cx, (text, cx) => (this.more ? this.many : this.list).hear(text, cx));
   }
   render() {
     const t = theme();
     this.list.start();
+    this.more = shared("probe.more") === true; // the same rows, several at a time
+    if (this.more) {
+      this.many.start();
+      const list = this.many.area(div().id("many")).on_key_down((e, cx) => { if (e.key === "escape") this.say(`let go ${this.many.letGo(cx)}. `); });
+      return div().size_full().child(list.children(["a", "b", "c"].map((id) => this.many.row(t, id, div().id(id).h(30).w(200).on_click(this.many.click(id, () => this.say(`go ${id}. `))).child(id)))));
+    }
     return div().size_full().child(this.list.area(div().id("list")).children(["a", "b"].map((id) => this.list.row(t, id, div().id(id).h(30).w(200).child(id)))))
       .child(plain(t, "x", "x", () => this.say("button. "))).child(Input.new(this.box).h(30));
   }
@@ -234,6 +274,48 @@ export default class Probe extends View {
         cx.simulate_click(pane + gpui::point(gpui::px(20.), gpui::px(60. + 28. + 15.)), Default::default());
         settle(cx);
         assert_eq!(press(cx, "down enter"), "open b. end b. button. ");
+        // Several at a time, by click and by key; the keys then work for all of them.
+        crate::mods::set_shared("probe.more".into(), json!(true));
+        settle(cx);
+        let (one, all) = if cfg!(target_os = "macos") { (gpui::Modifiers::command(), "cmd-a") } else { (gpui::Modifiers::control(), "ctrl-a") };
+        let click = |cx: &mut gpui::VisualTestContext, row: f32, held: gpui::Modifiers| {
+            cx.simulate_click(pane + gpui::point(gpui::px(20.), gpui::px(row * 30. + 10.)), held);
+            settle(cx)
+        };
+        click(cx, 0., Default::default());
+        let said = click(cx, 2., one);
+        press(cx, copy);
+        assert_eq!((copied(cx).as_str(), said.ends_with("go a. ")), ("a,c", true));
+        click(cx, 1., gpui::Modifiers::shift());
+        press(cx, copy);
+        assert_eq!(copied(cx), "b,c");
+        press(cx, "shift-up");
+        press(cx, copy);
+        assert_eq!(copied(cx), "a,b,c");
+        assert!(press(cx, "escape").ends_with("go a. let go true. "));
+        press(cx, all);
+        press(cx, copy);
+        assert_eq!(copied(cx), "a,b,c");
+        assert!(click(cx, 1., Default::default()).ends_with("go b. "));
+        // Files a menu puts in a Chat's message, never sent.
+        view.update_in(cx, |this, window, cx| this.run("pane.split", json!({ "direction": "right", "mod": "astrolabe-session", "props": { "session": "s" } }), window, cx));
+        settle(cx);
+        view.update_in(cx, |this, window, cx| {
+            let chat = this.model.focused_pane().unwrap();
+            let mut put = |path: serde_json::Value, person: bool| this.run_as("terminal.put_path", json!({ "path": path, "pane": chat }), person, window, cx)["error"].is_string();
+            assert!(!put(json!(["/r/a.rs", "/r/b.rs"]), true));
+            assert!(put(json!(["/r/a.rs"]), false) && put(json!([]), true) && put(json!(["/r/a.rs", 1]), true) && put(json!("/r/a\"b"), true));
+        });
+        // The Return that picked the menu's item, still down, doesn't send them.
+        settle(cx);
+        crate::fork::text_menu::return_used();
+        assert!(view.update_in(cx, |this, window, cx| this.in_chat(window, cx)));
+        let draft = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| crate::fork::astrolabe_session::draft(window.window_handle().window_id(), "s", cx));
+        press(cx, "enter");
+        assert!(draft(cx).contains("a.rs"), "{}", draft(cx));
+        press(cx, "x enter");
+        let after = draft(cx); // where no relay can run (Windows) it is kept, with the Return in it
+        assert!(after.is_empty() || after.ends_with('\n'), "one pressed after typing on does: {after}");
         // Not for a script.
         view.update_in(cx, |this, window, cx| {
             assert!(this.run_as("pane.menu", json!({ "copy": 1, "items": [{ "label": "x" }] }), false, window, cx)["error"].is_string());
