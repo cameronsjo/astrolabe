@@ -752,7 +752,7 @@ export default class Diff extends View {
           rows,
           commits: (this.commits ?? []).map((c) => ({ sha: c.sha, parents: c.parents, subject: visible(c.subject) })), capped: (this.commits?.length ?? 0) >= MAX_COMMITS, lastLook: this.lastLookKnown === false ? null : this.lastLook, picked: this.mode === "commits" ? this.commitIndex : null,
           width, beside, hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0], onCommit: (i, cx) => this.pickCommit(i, cx),
-          filter: this.filter, shown: this.shownFiles, scroll: this.fileScroll, files: this.files, totals: `+${add} -${del}`, path: this.open, onFile: (path, cx) => this.pick(path, cx), picked: (path) => filePicked(this, path), click: (path, go) => fileClick(this, path, go), fileRow: (path, el) => fileRow(this, t, path, el), mono: settings().font_family ?? "JetBrains Mono", show: visible, minCode: DIFF_MIN,
+          filter: this.filter, shown: this.shownFiles, scroll: this.fileScroll, files: this.files, totals: `+${add} -${del}`, path: this.open, onFile: (path, cx) => this.pick(path, cx), filePicked: (path) => filePicked(this, path), click: (path, go) => fileClick(this, path, go), fileRow: (path, el) => fileRow(this, t, path, el), mono: settings().font_family ?? "JetBrains Mono", show: visible, minCode: DIFF_MIN,
           code, notes: noteList, bar,
         }));
     }
