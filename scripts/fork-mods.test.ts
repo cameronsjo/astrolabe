@@ -3187,7 +3187,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
   // action.command call, so a literal pane.close there (a bare close takes the focused pane, maybe
   // an agent's terminal) fails here.
   // The cost chip's open command lives there too (costAction).
-  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close", "astrolabe-cost.open"];
+  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "pane.focus", "browser.open", "browser.close", "astrolabe-cost.open"];
   // Home's tab: shows it, closes it, and the record of which (read only: screens.js imports nothing).
   const SCREEN_COMMANDS = ["astrolabe-projects.home", "astrolabe-projects.home_close", "astrolabe-projects.home_closed"];
   const allowed = (f: string, c: string) => f === "screens.js" ? SCREEN_COMMANDS.includes(c) : f === "toggles.js" ? TOGGLE_COMMANDS.includes(c) : COMMANDS.includes(c) || (f === "sidebar.js" && c === "sidebar.width") || (f === "main.js" && c === "space.colors") || (f === "blank.js" && c === "herdr.pinned"); // read only: the project hues, a terminal's pin label
@@ -3541,7 +3541,7 @@ test("astrolabe-tabs: the all-tabs button reads \"13 tabs\" and opens the tab pi
 });
 
 test("astrolabe-tabs: every click the row can make sends only allowed commands, and a close names only its own kind of pane", async () => {
-  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close"];
+  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "pane.focus", "browser.open", "browser.close"];
   const MOD = { files: "files", diff: "astrolabe-diff" } as Record<string, string>;
   const agent = { agent: true, key: "claude" };
   const scenes = [
@@ -3555,6 +3555,9 @@ test("astrolabe-tabs: every click the row can make sends only allowed commands, 
     // The tab's only pane is a Files pane: its toggle has no click; the others still open.
     { name: "lone", panes: [tp("f1", "t1", { mod: "files", focused: true })],
       want: { "toggle-web": ["browser.open", "f1"], "toggle-diff": ["pane.split", "f1"], "toggle-files": null } },
+    // FORK(scenes): a Diff pane a scene put off screen comes back, and doesn't count beside the agent.
+    { name: "put away", panes: [tp("p1", "t1", { terminal: "1", focused: true, program: agent }), tp("c1", "t1", { mod: "astrolabe-diff", hidden: true })],
+      want: { "toggle-web": ["browser.open", "p1"], "toggle-diff": ["pane.focus", "c1"], "toggle-files": ["pane.split", "p1"] } },
   ];
   // FORK(astrolabe-cost): the cost chip asks for the Cost pane, or closes this tab's Cost pane
   // (never the focused agent's terminal, never another tab's, never the tab's only pane).
@@ -3614,7 +3617,7 @@ test("astrolabe-tabs: a real wheel turn sends only tab.prev or tab.next", async 
 });
 
 test("astrolabe-tabs: the row's other states (sidebar hidden, Windows, narrow, a double click) send no toggle command outside a toggle", async () => {
-  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close"];
+  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "pane.focus", "browser.open", "browser.close"];
   const panes = [tp("p1", "t1", { terminal: "1", cwd: "/a", focused: true, program: { agent: true, key: "claude" } }), tp("f1", "t1", { mod: "files" })];
   for (const state of [
     { sidebarHidden: true, platform: "windows" },
@@ -5651,6 +5654,29 @@ test("astrolabe-menu: a press on a terminal starts with Copy, Paste, Select all 
   expect((await menuOf(null, {})).map((i: unknown[]) => i[1])).not.toContain("terminal.paste");
 });
 
+// FORK(text-menu): "Send right-clicks to pane" shows only where a program would use them; the way back always does.
+test("astrolabe-menu: right-clicks can be sent to a program that takes the mouse, never to a shell or an agent", async () => {
+  const itemOf = async (program: object, target: object, labels: object = {}) => (await load("astrolabe-menu", ["items"], {
+    terminals: () => [{ address: "t1", labels, program }], panes: () => [{ pane: "p1" }],
+  })).items({ tab: "pane", target: { pane: "p1", terminal: "t1", ...target } }, null).filter((i: unknown[]) => i[1] === "terminal.right_click");
+  const [vim, shell, agent] = [{ key: "vim" }, { shell: true }, { agent: true }];
+  const send = [["Send right-clicks to pane", "terminal.right_click", { terminal: "t1", to: "program" }]];
+  const back = [["Use Herdr right-click menu", "terminal.right_click", { terminal: "t1", to: "menu" }]];
+  expect(await itemOf(vim, { text: true, mouse: true })).toEqual(send);
+  expect(await itemOf(vim, { text: true, mouse: false })).toEqual([]);
+  expect(await itemOf(shell, { text: true, mouse: false })).toEqual([]);
+  // An agent takes the mouse too, for clicks and scrolling.
+  expect(await itemOf(agent, { text: true, mouse: true })).toEqual([]);
+  // A sidebar row doesn't say, and anything but `true` is no.
+  expect(await itemOf(vim, {})).toEqual([]);
+  expect(await itemOf(vim, { mouse: "yes" })).toEqual([]);
+  // While it is on: also at the prompt the program left behind, on an agent and from the sidebar.
+  const on = { "herdr.right-click": "program" };
+  for (const [program, target] of [[vim, { mouse: true }], [shell, { text: true, mouse: false }], [agent, { text: true, mouse: true }], [shell, {}]]) {
+    expect(await itemOf(program, target, on)).toEqual(back);
+  }
+});
+
 test("astrolabe-menu: a relay-backed terminal pane offers Flip to Chat", async () => {
   const { items } = await load("astrolabe-menu", ["items"], {
     terminals: () => [{ address: "t1", labels: { "astrolabe.session": "sess_abc" } }],
@@ -5662,9 +5688,9 @@ test("astrolabe-menu: a relay-backed terminal pane offers Flip to Chat", async (
 
 // FORK(arrange)
 test("astrolabe-menu: Equalize splits only for a pane with another beside it, for its own tab, with its key", async () => {
-  const menu = async (tabs: string[]) => {
+  const menu = async (tabs: string[], hidden = false) => {
     const { items, shortcut } = await load("astrolabe-menu", ["items", "shortcut"], {
-      terminals: () => [{ address: "t1", labels: {} }], panes: () => tabs.map((tab, i) => ({ pane: `p${i + 1}`, tab })),
+      terminals: () => [{ address: "t1", labels: {} }], panes: () => tabs.map((tab, i) => ({ pane: `p${i + 1}`, tab, hidden: hidden && i > 0 })),
       keys: () => [{ section: "global", keys: "cmd-ctrl-=", action: "tab.arrange:equal" }], window: () => ({ platform: "macos" }),
     });
     const row = items({ tab: "pane", target: { pane: "p1", terminal: "t1" } }).find((i: unknown[]) => i[0] === "Equalize splits");
@@ -5673,15 +5699,17 @@ test("astrolabe-menu: Equalize splits only for a pane with another beside it, fo
   expect(await menu(["one", "one"])).toEqual(["Equalize splits", "tab.arrange", { how: "equal", id: "one" }, "⌃⌘="]);
   expect(await menu(["one"])).toBeUndefined();
   expect(await menu(["one", "two"])).toBeUndefined();
+  // FORK(scenes): the other one is off screen.
+  expect(await menu(["one", "one"], true)).toBeUndefined();
 });
 
 // FORK(astrolabe): the popup's fixed height fits the tallest menu, measured from what render() draws
 // (31 px rows, 9 px rules, 5 px padding), so an added item can't clip the menu silently.
 test("astrolabe-menu: overlay.height fits every menu's rendered items", async () => {
   const { height } = JSON.parse(await readFile(new URL("../defaults/mods/astrolabe-menu/mod.json", import.meta.url), "utf8")).overlay;
-  // A kept sub-agent in a tab: every pane item shows, Pin included (an agent).
+  // A kept sub-agent in a tab: every pane item shows, Pin included (an agent), and right-clicks go to it.
   const env = {
-    terminals: () => [{ address: "t1", labels: { "astrolabe.session": "sess_1" }, parent: "t0", program: { agent: true } }, { address: "t0", labels: {}, name: "lead" }],
+    terminals: () => [{ address: "t1", labels: { "astrolabe.session": "sess_1", "herdr.right-click": "program" }, parent: "t0", program: { agent: true } }, { address: "t0", labels: {}, name: "lead" }],
     panes: () => [{ pane: "p1", tab: "tab1" }, { pane: "p2", tab: "tab1" }],
     props: () => current, theme: () => ({}), keys: () => [], window: () => ({ platform: "linux" }),
     closeOverlay() {}, openOverlay() {}, run: (...args: unknown[]) => { ran.push(args); },

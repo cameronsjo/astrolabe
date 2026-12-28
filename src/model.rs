@@ -424,7 +424,7 @@ impl Model {
             c.before.retain(|p| p != pane_id);
             if c.focused.as_deref() == Some(pane_id) {
                 // Back to the pane focused before it that's still here, else the first.
-                let here: Vec<String> = c.root.panes().iter().map(|n| n.id.clone()).collect();
+                let here = crate::fork::scenes::after_close(&c.root); // FORK(scenes): one on screen, before one that isn't
                 c.before.retain(|p| here.contains(p));
                 c.focused = c.before.pop().or_else(|| here.first().cloned());
             }

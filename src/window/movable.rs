@@ -112,6 +112,7 @@ impl AppWindow {
         let at = match (&self.win_drag, o.place) {
             (Some(d), _) if d.id == o.id && d.moving => d.pointer - d.grab,
             (_, Some(p)) => p,
+            _ if o.top.is_some() => point((viewport.width - size.width) / 2.0, fork_say::hang(viewport.height, size.height, settings::z(o.top.unwrap_or_default()))), // FORK(scenes)
             _ => point((viewport.width - size.width) / 2.0, (viewport.height - size.height) / 2.0),
         };
         let keep = px(KEEP_SHOWN);

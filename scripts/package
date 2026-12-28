@@ -89,6 +89,7 @@ else
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
     <key>NSMicrophoneUsageDescription</key><string>Terminal programs running in Herdr can use the microphone, for example for voice input.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Turns what you say to Astrolabe into words, on this Mac.</string> <!-- FORK(say) -->
     <key>NSCameraUsageDescription</key><string>Terminal programs running in Herdr can use the camera.</string>
     <key>NSAppleEventsUsageDescription</key><string>Terminal programs running in Herdr can use AppleScript to control other apps.</string>
     <key>NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac</key><true/>

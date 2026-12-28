@@ -131,6 +131,69 @@ Arrange a tab's panes. `how` "side-by-side" puts every pane of a tab (the shown 
 | `id` | no |
 | `from` | no |
 
+## `scene.show`
+
+Show a project's scene. That is a saved arrangement of a tab's panes. `index` is its number (1 to 9) or its name; `tab` defaults to the caller's tab when run via `herdr-app do` from a Herdr terminal, else the shown one. The agent stays where it is, the panes beside it change, and nothing closes: what a scene leaves out goes off screen and keeps running (`panes` in `herdr-app ls` say `hidden`). A pane it has and the tab hasn't is opened; `missing` names what couldn't be.
+
+| Argument | Required |
+|---|---|
+| `index` | yes |
+| `tab` | no |
+
+## `scene.keep`
+
+Save changes to this scene. The tab's panes as they are now become the scene it shows (with none shown: a new scene). Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `tab` | no |
+
+## `scene.new`
+
+Save a new scene. The tab's panes as they are now, under the project's next number (at most 9). No name: named after what is beside the agent. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `name` | no |
+| `tab` | no |
+
+## `scene.back`
+
+Undo the last scene step. A scene just removed comes back; else the changes to this scene since it was saved go; else the arrangement before the last switch returns. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `tab` | no |
+
+## `scene.name`
+
+Name a scene (default: the one shown), in at most 32 characters. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `name` | yes |
+| `index` | no |
+| `tab` | no |
+
+## `scene.remove`
+
+Remove a scene from its project. Its panes stay as they are; `scene.back` brings it back. A project's only scene stays. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `index` | yes |
+| `tab` | no |
+
+## `voice.listen`
+
+Turn the microphone on or off for the bar you talk to. What is said goes to the astrolabe-say mod as `<ear>:heard:<words>`, `ear` being a number the bar makes up each time; `words` are names it may hear. macOS only, on this Mac's own speech recognition. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `on` | yes |
+| `ear` | no |
+| `words` | no |
+
 ## `session.flip`
 
 Flip to Chat or back. Its terminal and its native Astrolabe session view (`astrolabe-session`) take each other's place (default: the focused pane).
@@ -230,7 +293,7 @@ End a terminal and its sub-agents. Spare branches whose first sub-agent has a pa
 
 ## `browser.open`
 
-Open a web page (http, https or about:blank) in a browser pane (macOS builds with the browser feature): "right" (default) or "down" of a pane (default: the caller's pane when run via `herdr-app do` from a Herdr terminal, else the focused one), or as a new "tab" in its space. When opening a "tab" in the caller's space while another space is shown, `focus` defaults to false; otherwise true. Beside a pane, `focus` false leaves the keyboard where it is. profile "agent": a separate test profile, the only kind an agent can drive once the person allows it; from a mod or a key, also a name or id from settings.json's browser.profiles. chrome "full" (default); "none" (chromeless) is refused until a shipped surface needs it, and always with the person profile. Says its browser id and pane.
+Open a web page. It (http, https or about:blank) goes in a browser pane (macOS builds with the browser feature): "right" (default) or "down" of a pane (default: the caller's pane when run via `herdr-app do` from a Herdr terminal, else the focused one), or as a new "tab" in its space. When opening a "tab" in the caller's space while another space is shown, `focus` defaults to false; otherwise true. Beside a pane, `focus` false leaves the keyboard where it is. profile "agent": a separate test profile, the only kind an agent can drive once the person allows it; from a mod or a key, also a name or id from settings.json's browser.profiles. chrome "full" (default); "none" (chromeless) is refused until a shipped surface needs it, and always with the person profile. Says its browser id and pane.
 
 | Argument | Required |
 |---|---|
@@ -414,7 +477,7 @@ Show a browser pane's next page (by -1: the previous). A pane with one page: the
 
 ## `browser.agent_browser_setup`
 
-Add Herdr's provider to agent-browser's user config (~/.agent-browser/config.json), so a terminal that started before this Herdr can drive a browser pane with: agent-browser -p herdr --session herdr-$HC_TERMINAL_ID. Other plugins and settings in the file are kept.
+Set up agent-browser. Adds Herdr's provider to its user config (~/.agent-browser/config.json), so a terminal that started before this Herdr can drive a browser pane with: agent-browser -p herdr --session herdr-$HC_TERMINAL_ID. Other plugins and settings in the file are kept.
 
 No arguments.
 
@@ -498,7 +561,7 @@ Open a page's print dialog. The macOS one, for a person-profile WebKit browser p
 
 ## `browser.markdown`
 
-A browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". to "copy" (default: the clipboard), "file" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips, or at `path`), "doc" (that file, opened in the Doc pane beside the page) or "agent" (that file, handed to a new agent in a projects.json project: `project`, `grant` and `shown` as the markdown menu's project row gives them; astrolabe-projects starts it; never on the control socket). `path` (only with to "file" or "doc"): an absolute or ~/… path ending in .md or .markdown; never overwrites an existing file. Over the control socket, waits for completion and returns `path` (for file/doc), `words`, and `truncated`. A toast says how many words; quiet true skips it for a batch run (an error still shows). The control socket converts only agent-profile (test) pages.
+Read a page as markdown. A browser's page with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". to "copy" (default: the clipboard), "file" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips, or at `path`), "doc" (that file, opened in the Doc pane beside the page) or "agent" (that file, handed to a new agent in a projects.json project: `project`, `grant` and `shown` as the markdown menu's project row gives them; astrolabe-projects starts it; never on the control socket). `path` (only with to "file" or "doc"): an absolute or ~/… path ending in .md or .markdown; never overwrites an existing file. Over the control socket, waits for completion and returns `path` (for file/doc), `words`, and `truncated`. A toast says how many words; quiet true skips it for a batch run (an error still shows). The control socket converts only agent-profile (test) pages.
 
 | Argument | Required |
 |---|---|
@@ -792,7 +855,7 @@ Close the person's tabs together, after a dialog of a mod's own asked them: `ids
 
 ## `agent.dismiss`
 
-Put away an agent's error, or the note that it stopped waiting on you, so it leaves Needs you for Idle; an error in a later turn needs you again. `terminal` may name several, with commas between. `undo` brings back what was put away last, while the agent is still in that turn. Approvals and questions are answered in the agent.
+Put away an agent's error. Or the note that it stopped waiting on you: it leaves Needs you for Idle; an error in a later turn needs you again. `terminal` may name several, with commas between. `undo` brings back what was put away last, while the agent is still in that turn. Approvals and questions are answered in the agent.
 
 | Argument | Required |
 |---|---|
