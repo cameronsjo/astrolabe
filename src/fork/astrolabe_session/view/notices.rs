@@ -44,8 +44,7 @@ impl SessionView {
             let words = format!("{quiet}{more} ran and said nothing");
             body = body.child(div().py(px(4.)).text_size(tokens::text::META).text_color(crate::settings::color("dim")).child(words));
         }
-        let body = div().w_full().pl(px(14.)).border_l_1().border_color(crate::settings::color("border")).child(body);
-        column.child(self.step_body_for(row_key, div().w_full().child(body))).into_any_element()
+        column.child(self.step_body_for(row_key, body)).into_any_element()
     }
 
     /// One hook: its name, or how it failed, which opens to its words.
@@ -66,7 +65,7 @@ impl SessionView {
         } else {
             self.render_note(id, &hook.text, cx)
         };
-        column.child(self.step_body_for(&key, step_body().child(words))).into_any_element()
+        column.child(self.step_body_for(&key, div().w_full().pb(px(8.)).child(words))).into_any_element()
     }
 
     /// Markdown in a box of its own, which scrolls when it is long.
@@ -123,7 +122,7 @@ impl SessionView {
         }
         let Some(detail) = detail else {
             let line = div().w_full().py(px(4.)).text_size(tokens::text::META).text_color(crate::settings::color("dim"));
-            return line.when(self.look.is_none(), |d| d.px(px(8.))).child(words).into_any_element();
+            return line.child(words).into_any_element();
         };
         let open = self.store.is_row_open(row_key, false, false);
         div()
@@ -138,7 +137,7 @@ impl SessionView {
     /// A step's line that opens and closes `row_key`, in the list's row `ix`.
     fn fold_row(&self, ix: usize, row_key: &str, open: bool, label: String, state: StepState, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let key = row_key.to_owned();
-        step_row(ElementId::Name(format!("as-fold-{row_key}").into()), open, "·", label.into(), state).on_click(cx.listener(move |this, _, _, cx| {
+        step_row(ElementId::Name(format!("as-fold-{row_key}").into()), open, true, label.into(), state).on_click(cx.listener(move |this, _, _, cx| {
             this.toggle_step(ix, &key, false, false);
             cx.notify();
         }))

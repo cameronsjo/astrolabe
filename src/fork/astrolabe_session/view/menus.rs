@@ -1,5 +1,6 @@
 //! FORK(astrolabe-session): The message box's menus: model, effort and permission mode. Each opens above its word.
 
+use crate::fork::look::{icon, Icon};
 use super::super::models::{self, ModelChoice};
 use super::*;
 use gpui::{Anchor, anchored, deferred};
@@ -87,7 +88,7 @@ impl SessionView {
                 }
             } else {
                 let on = older.iter().any(|c| c.on);
-                let line = menu_row("as-menu-older".into(), "Older models ›".into(), Some(about), on, false);
+                let line = menu_row("as-menu-older".into(), "Older models".into(), Some(about), Some(if on { Icon::Check } else { Icon::ChevronRight }), false);
                 list = list.child(line.on_click(cx.listener(|this, _, _, cx| {
                     this.older_models = true;
                     cx.notify();
@@ -99,7 +100,7 @@ impl SessionView {
 
     fn menu_line(&self, menu: ChipMenu, i: usize, choice: Choice, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let Choice { value, name, about, on, off } = choice;
-        let line = menu_row(ElementId::Name(format!("as-menu-{menu:?}-{i}").into()), name, about, on, off);
+        let line = menu_row(ElementId::Name(format!("as-menu-{menu:?}-{i}").into()), name, about, on.then_some(Icon::Check), off);
         if off {
             return line;
         }
@@ -126,7 +127,7 @@ impl SessionView {
                 (main.into_iter().map(line).collect(), older.into_iter().map(line).collect(), note)
             }
             ChipMenu::Effort => {
-                let current = plan.effort.as_deref().unwrap_or("medium");
+                let current = plan.effort.as_deref().unwrap_or_default();
                 let line = |e: &str| Choice { value: e.to_owned(), name: effort_chip_label(Some(e)), about: None, on: e == current, off: false };
                 (EFFORT_LEVELS.iter().map(|e| line(e)).collect(), Vec::new(), None)
             }
@@ -146,7 +147,7 @@ impl SessionView {
 }
 
 /// A name, what it means under it, and a tick when it is the one in use.
-fn menu_row(id: ElementId, name: String, about: Option<String>, on: bool, off: bool) -> gpui::Stateful<gpui::Div> {
+fn menu_row(id: ElementId, name: String, about: Option<String>, mark: Option<Icon>, off: bool) -> gpui::Stateful<gpui::Div> {
     let fg = crate::settings::color("foreground");
     let dim = crate::settings::color("dim");
     div()
@@ -167,12 +168,14 @@ fn menu_row(id: ElementId, name: String, about: Option<String>, on: bool, off: b
                 .child(div().truncate().text_size(tokens::text::BODY).text_color(fg).child(name))
                 .when_some(about, |d, about| d.child(div().text_size(tokens::text::META).text_color(dim).child(about))),
         )
-        .child(div().flex_none().w(px(14.)).text_size(tokens::text::BODY).text_color(fg).child(if on { "✓" } else { "" }))
+        .child(div().flex_none().w(px(14.)).pt(px(3.)).children(mark.map(|m| icon(m, px(14.), if m == Icon::Check { fg } else { dim }))))
 }
 
-/// "Medium effort"; `xhigh` reads "Extra high effort".
+/// "Medium effort", or "Effort" while it isn't known; `xhigh` reads "Extra high effort".
 pub(super) fn effort_chip_label(effort: Option<&str>) -> String {
-    let word = match effort.unwrap_or("medium") {
+    // Nobody said which: it isn't shown as a fact.
+    let Some(effort) = effort else { return "Effort".into() };
+    let word = match effort {
         "low" => "Low",
         "medium" => "Medium",
         "high" => "High",
@@ -211,7 +214,7 @@ mod tests {
 
     #[test]
     fn chips_use_plain_words() {
-        assert_eq!(effort_chip_label(None), "Medium effort");
+        assert_eq!(effort_chip_label(None), "Effort");
         assert_eq!(effort_chip_label(Some("xhigh")), "Extra high effort");
         for mode in SAFE_PERMISSION_MODES {
             assert!(!mode_chip_label(mode).starts_with("Mode:") && !mode_about(mode).is_empty(), "{mode}");

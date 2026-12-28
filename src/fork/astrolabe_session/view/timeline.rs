@@ -1,6 +1,8 @@
 //! FORK(astrolabe-session): Chat timeline rows: user and agent text, thinking, activity groups, approvals, notices.
 
 use super::*;
+use crate::fork::look;
+use super::bubble::{self, Side, bubble, needs_width};
 use super::rows::{StepState, activity_summary, step_body, step_detail, step_mark, step_row, tool_title};
 
 impl SessionView {
@@ -13,16 +15,17 @@ impl SessionView {
 
         // The person's own message appears at once; what the agent adds arrives.
         let arrives = !matches!(row, TimelineRow::User { .. }) && self.motion.is_fresh(row.row_key());
-        if let Some(look) = self.look {
-            return self.render_on_track(ix, look, row, arrives, cx);
-        }
         let arrive_id = ElementId::Name(format!("as-arrive-{}", row.row_key()).into());
-        let inner = self.render_row_content(ix, row, cx);
-        let row = div().w_full().px(px(12.)).py(px(4.)).child(inner);
-        if arrives {
-            tokens::arrive(row.relative(), arrive_id).into_any_element()
-        } else {
-            row.into_any_element()
+        // Words sit in bubbles; what the agent did on the way is a quiet line between them.
+        let said = matches!(row, TimelineRow::User { .. } | TimelineRow::AssistantText { .. });
+        let next = (self.look.is_some() && ix + 1 == self.store.timeline_len()).then(|| self.render_next_step()).flatten();
+        let content = self.render_row_content(ix, row, cx);
+        let line = div().w_full().px(px(16.)).pt(px(if ix == 0 { 12. } else { 2. })).pb(px(2.));
+        let line = line.when(!said, |d| d.pl(px(16. + bubble::STEP_INSET))).child(content);
+        let line = if arrives { tokens::arrive(line.relative(), arrive_id).into_any_element() } else { line.into_any_element() };
+        match next {
+            None => line,
+            Some(next) => div().w_full().child(line).child(div().w_full().px(px(16. + bubble::STEP_INSET)).child(next)).into_any_element(),
         }
     }
 
@@ -50,34 +53,11 @@ impl SessionView {
         let BlockKind::User { text, optimistic, .. } = &block.kind else {
             return div().into_any_element();
         };
-        let fg = crate::settings::color("foreground");
-        let hover = crate::settings::color("hover");
-
-        // Your messages are bubbles on the right; the agent's text runs full width on the left.
-        let block_id = block.id;
-        let bubble = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .items_end()
-            .gap(px(2.))
-            .child(
-                div()
-                    .max_w(gpui::relative(0.78))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .rounded_tl(px(12.))
-                    .rounded_tr(px(12.))
-                    .rounded_bl(px(12.))
-                    .rounded_br(px(4.))
-                    .bg(hover)
-                    .text_size(tokens::text::BODY)
-                    .text_color(fg)
-                    .child(self.find_in_text(block, text, cx)),
-            );
+        let words = div().text_size(look::SAID).line_height(look::SAID_LINE).child(self.find_in_text(block, text, cx));
+        let message = div().w_full().flex().flex_col().gap(px(2.)).child(bubble(Side::You, self.look, false, words.into_any_element()));
         let copy = (!*optimistic).then_some(block_index);
-        let pending = optimistic.then_some("Sending…");
-        self.with_message_actions(block_id, copy, pending, true, bubble, cx)
+        let note = if *optimistic { Some("Sending…".to_owned()) } else { self.store.sent_at(block.id).and_then(look::clock) };
+        self.with_message_actions(block.id, copy, note, true, message, cx)
     }
 
     pub(super) fn render_assistant_text(&mut self, block_index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -88,11 +68,16 @@ impl SessionView {
         let BlockKind::AssistantText { chunks, text, complete, .. } = &block.kind else {
             return div().into_any_element();
         };
+        // A block with no words (yet) is no bubble.
+        if text.trim().is_empty() {
+            return div().into_any_element();
+        }
+        let wide = needs_width(text);
         let has_copy = *complete && !text.trim().is_empty();
         // FORK(text-look): the look picked in the Doc pane's Aa menu, when chat follows it.
         let style = self.text_look.as_ref().map_or_else(|| TextViewStyle::from_theme(&Theme::global(cx)), |look| look.style(cx));
 
-        let mut container = div().w_full().flex().flex_col().gap(px(4.));
+        let mut container = div().min_w(px(0.)).flex().flex_col().gap(px(4.)).text_size(look::SAID).line_height(look::SAID_LINE);
         if let Some(look) = &self.text_look {
             container = look.frame(container).gap(TextLook::block_gap(&style, px(4.)));
         }
@@ -128,7 +113,8 @@ impl SessionView {
             );
         }
         let copy = has_copy.then_some(block_index);
-        self.with_message_actions(block_id, copy, None, false, container, cx)
+        let message = div().w_full().flex().flex_col().gap(px(2.)).child(bubble(Side::Agent, self.look, wide, container.into_any_element()));
+        self.with_message_actions(block_id, copy, None, false, message, cx)
     }
 
     pub(super) fn render_thinking_block(&self, ix: usize, row_key: &str, block_index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -155,7 +141,7 @@ impl SessionView {
             .flex()
             .flex_col()
             .child(
-                step_row(ElementId::Name(format!("as-think-{row_key}").into()), open, "…", label.into(), state)
+                step_row(ElementId::Name(format!("as-think-{row_key}").into()), open, true, label.into(), state)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_step(ix, &key_owned, false, false);
                         cx.notify();
@@ -163,7 +149,7 @@ impl SessionView {
                     .child(step_mark(state)),
             )
             .when(open && !text.is_empty(), |d| {
-                d.child(self.step_body_for(row_key, step_body().text_size(tokens::text::META).text_color(dim).child(SharedString::from(text.clone()))))
+                d.child(self.step_body_for(row_key, step_body().text_size(tokens::text::META).text_color(dim).child(SharedString::from(strip_invisible(text)))))
             })
             .into_any_element()
     }
@@ -192,13 +178,13 @@ impl SessionView {
         let key_owned = row_key.to_owned();
 
         let mut group = div().w_full().flex().flex_col().child(
-            step_row(ElementId::Name(format!("as-grp-{row_key}").into()), open, "≡", label.into(), state)
+            step_row(ElementId::Name(format!("as-grp-{row_key}").into()), open, true, label.into(), state)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_step(ix, &key_owned, false, false);
                     cx.notify();
                 }))
                 .when(self.look.is_some(), |d| {
-                    d.child(step_detail(track::named(&nodes)))
+                    d.child(step_detail(plan_line::named(&nodes)))
                 })
                 .child(step_mark(state)),
         );
@@ -208,7 +194,7 @@ impl SessionView {
             if let Some(tidx) = preceding_thinking {
                 if let Some(BlockKind::Thinking { text, .. }) = self.store.blocks.get(tidx).map(|b| &b.kind) {
                     if !text.is_empty() {
-                        body = body.child(div().text_size(tokens::text::META).text_color(dim).child(SharedString::from(text.clone())));
+                        body = body.child(div().text_size(tokens::text::META).text_color(dim).child(SharedString::from(strip_invisible(text))));
                     }
                 }
             }
@@ -261,13 +247,12 @@ impl SessionView {
         let color = crate::settings::color(if *is_error { "blocked" } else { "dim" });
         div()
             .w_full()
-            .when(self.look.is_none(), |d| d.px(px(8.)))
             .h(px(20.))
             .flex()
             .flex_row()
             .items_center()
             .gap(px(8.))
-            .child(step_mark(if *is_error { StepState::Failed } else { StepState::Done }))
+            .when(*is_error, |d| d.child(step_mark(StepState::Failed)))
             .child(div().text_size(tokens::text::META).text_color(color).child(SharedString::from(turn_end_text(*duration_ms, *is_error))))
             .into_any_element()
     }

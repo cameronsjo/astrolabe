@@ -444,11 +444,14 @@ With those colors, the home view leads with what needs you, lists every project'
 - A needs-you card has one button, Review: an approval is still given on the approval card.
 - `corgi.svg` is a picture; what changes is drawn. `assets/fonts/BodoniModa-Display.ttf` is Bodoni Moda (OFL) at weight 500 and optical size 28, basic Latin only, for the headline and the Usage pane's number. Seam: one marked line in `BUNDLED_FONTS` (`src/settings.rs`).
 
-### Chat on a track (`FORK(astrolabe-chat)`)
+### Chat in bubbles (`FORK(astrolabe-chat)`)
 
-With those colors, the session chat runs along one line in its project's color: a ring where you said something (with the time), a tick for each step the agent took, a branch for a helper, the star where it waits for you, and the next step of its plan at the end. The plan also shows in the header as named steps, as many as the pane has room for. The composer is one line, with the run's numbers beside the model, effort and mode. Any other theme draws the chat as before.
+Changed 2026-12-27, for every theme; it replaces the chat on a track (2026-12-24). Your messages are bubbles on the right with the time under them, the agent's are gray bubbles on the left, and what it did on the way is a quiet line between them: a chevron and words, with a mark only while it runs or once it failed. The message box is one rounded box with + (mention a file), the words for model, effort, mode and cost, and a round Send.
 
-- `src/fork/look.rs` is the native twin of `parts.js` `look`: the theme's colors, the project's hue (from shared `space.colors`; `reconcile_window` notes which space shows which session) and the drawn parts. `astrolabe_session/view/track.rs` places the rows. The words, the buttons and the approval card are the plain chat's.
+- `astrolabe_session/view/bubble.rs` draws a bubble. Words run at most 680 px wide; an answer with a code block or a table gets the pane's width. With a theme that names the look, your bubble takes the project's color, else the accent.
+- `src/fork/look.rs` is the native twin of `parts.js` `look`: the theme's colors, the project's hue (from shared `space.colors`; `reconcile_window` notes which space shows which session) and the drawn parts.
+- Marks are SVG icons (`icon` in `src/fork/look.rs`; `src/fork/icons/` holds the two no mod ships), never typed characters.
+- With those colors the plan still shows in the header as named steps, as many as the pane has room for, and its next step under the last row (`astrolabe_session/view/plan_line.rs`).
 - An approval card has the needs-you color for its label and no outline with those colors, wherever it shows.
 - The UI check seeds one short conversation from a stand-in relay (`scripts/fork/ui-smoke-fixtures/relay.py`), in CI only.
 

@@ -9,7 +9,8 @@
 //! - `header.rs`: the view switch, run numbers, and terminal hand-off.
 //! - `timeline.rs`: one function per `TimelineRow` kind. A new row kind adds a
 //!   `TimelineRow` variant in `store.rs` and a match arm in `render_timeline_row`.
-//! - `track.rs`: the timeline and the header's steps on a track, when the theme names the look.
+//! - `plan_line.rs`: the plan's steps by name, when the theme names the look.
+//! - `bubble.rs`: the bubbles both sides' words sit in.
 //! - `message_actions.rs`: the actions under a message (Copy).
 //! - `rows.rs`: the step row shared by thinking, activity groups, and tool calls.
 //! - `tools.rs`: tool call rows and their diff and output previews.
@@ -52,6 +53,7 @@ use super::store::{
     BlockKind, ConnectionState, ScrollMode, SessionTab, ThreadStore, TimelineRow, ToolCallNode,
 };
 
+mod bubble;
 mod composer;
 mod drop;
 mod find;
@@ -60,12 +62,12 @@ mod message_actions;
 mod menus;
 mod motion;
 mod notices;
+mod plan_line;
 mod quiet;
 mod rows;
 mod tabs;
 mod timeline;
 mod tools;
-mod track;
 
 /// 16 ms frame-coalescing interval for draining background socket events.
 const FRAME_COALESCE_MS: u64 = 16;
@@ -715,7 +717,7 @@ impl Render for SessionView {
                                 .text_size(tokens::text::META)
                                 .font_weight(FontWeight::MEDIUM)
                                 .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx)))
-                                .child("↓ Jump to latest"),
+                                .child("Jump to latest"),
                         )
                     })
                     .children(self.render_find(cx))
