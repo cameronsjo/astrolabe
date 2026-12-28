@@ -7,7 +7,7 @@ use std::{cell::RefCell, collections::HashMap};
 
 use gpui::{Hsla, ParentElement as _, Pixels, Styled as _, WindowId, div, px};
 
-use crate::{fork::tokens, layout::HeaderContent};
+use crate::{fork::tokens::{self, Radius}, layout::HeaderContent};
 
 /// The project colors in the order spaces take them (`parts.js` `PROJECT_TOKENS`; a test holds them equal).
 const PROJECT_TOKENS: [&str; 6] = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
@@ -34,8 +34,8 @@ pub fn said_style(cx: &gpui::App) -> gpui_base::TextViewStyle {
 }
 
 /// How round a chat's bubbles and its message box are: more than a card, so they read as speech.
-pub const BUBBLE: Pixels = px(20.);
-pub const BOX: Pixels = px(24.);
+pub const BUBBLE: Radius = Radius(20.);
+pub const BOX: Radius = Radius(24.);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {

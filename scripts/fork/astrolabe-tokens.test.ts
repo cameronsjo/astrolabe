@@ -106,7 +106,7 @@ test("tokens: the test inliner binds the imported names, helpers included", () =
 test("tokens: Reduce motion turns a rise into a fade, and tokens.js reads only that value", () => {
   const src = TOKENS_SRC;
   expect(src.match(/^import [^\n]*$/gm)).toEqual(['import { shared } from "herdr";']);
-  expect([...src.matchAll(/\bshared\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['"a11y.reduceMotion"']);
+  expect([...src.matchAll(/\bshared\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['"look.rows"', '"a11y.reduceMotion"']);
   const body = TOKENS_BODY;
   const load = (shared: unknown) => new Function("shared", `${body}; return { rise, calm };`)(shared);
   for (const [value, still] of [[true, true], [false, false], [undefined, false], ["true", false]] as const) {

@@ -16,6 +16,7 @@ const sections = () => [
   { id: "look", title: "Look", icon: "palette" },
   // FORK(custom-look): the pages in fork-pages.js. Upstream's Keyboard page is a row in Terminal.
   { id: "fonts", title: "Fonts", icon: "type" },
+  { id: "spacing", title: "Spacing", icon: "spacing" },
   { id: "terminal", title: "Terminal", icon: "terminal" },
   { id: "tabs", title: "Tabs and sidebar", icon: "sidebar" },
   { id: "alerts", title: "Alerts", icon: "bell" },

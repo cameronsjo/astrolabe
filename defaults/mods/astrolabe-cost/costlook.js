@@ -9,7 +9,7 @@ import { DASH, PACE_WARN, clock, money, percent } from "./cost.js";
 import { mix, polar, strokes } from "./draw.js";
 import { HEADLINE, look, spaceHue, star } from "./parts.js";
 import { plain } from "./actions.js";
-import { TEXT, RADIUS, lift, sink, widthFits } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink, tall, widthFits } from "./tokens.js";
 import { hourMarks, windowOf, windowWords } from "./window.js";
 
 const { arc } = strokes(PathBuilder);
@@ -78,7 +78,7 @@ export function windowSky(t, limit, now, size) {
 
 // The agents that report nothing, in a line under the rows.
 //   quiet: { words, label, press(cx) }.
-export const quietRow = (t, { words, label, press }) => h_flex().id("cost-quiet").min_h(38).gap(8).items_center().text_size(TEXT.meta).text_color(t.dim)
+export const quietRow = (t, { words, label, press }) => h_flex().id("cost-quiet").min_h(tall(38)).gap(8).items_center().text_size(TEXT.meta).text_color(t.dim)
   .child(div().min_w(0).child(words)).child(plain(t, "cost-quiet-show", label, (_e, cx) => press(cx), true, true).text_color(t.foreground));
 
 // The whole pane.
@@ -114,7 +114,7 @@ export function costLook(t, { width, fits = widthFits(width, COST_CUTS), now, li
   const helpers = (n) => `${n} helper${n === 1 ? "" : "s"}`;
   const row = (r) => {
     const full = r.context !== null && r.context >= PACE_WARN;
-    return h_flex().id(`cost-row-${r.address}`).min_h(38).px(8).py(roomy ? 0 : 8).gap(12).items_center().rounded(RADIUS.control)
+    return h_flex().id(`cost-row-${r.address}`).min_h(tall(38)).px(8).py(roomy ? 0 : 8).gap(12).items_center().rounded(RADIUS.control)
       .when(Boolean(r.pane), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(() => go(r.pane)))
       .child(v_flex().flex_1().min_w(80)
         .child(div().id(`cost-name-${r.address}`).truncate().font_medium().text_color(t.foreground).child(r.name))

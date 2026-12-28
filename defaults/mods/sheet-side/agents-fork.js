@@ -479,6 +479,9 @@ export function empty(id, any, outside) {
   return id === "needs" && (any || (Array.isArray(outside) && outside.length)) ? "No agents need you." : null;
 }
 
+// FORK(custom-look): a row's height, as `tall` in tokens.js, which this folder has no copy of.
+const tall = (height) => Math.round(height * (Number(shared("look.rows")) || 1));
+
 // FORK(outside-agents): an "Elsewhere" header and a row for each agent outside
 // Herdr's terminals, after the rest; nothing on the narrow rail. `status(a)`
 // draws upstream's status mark for the agent's status and reason. There is no pane to go to, so a row does nothing.
@@ -490,7 +493,7 @@ export function outside(t, id, collapsed, list, status) {
     .flex()
     .px(8)
     .pt(8)
-    .h(30)
+    .h(tall(30))
     .flex_none()
     .gap(6)
     .items_center()
@@ -504,7 +507,7 @@ export function outside(t, id, collapsed, list, status) {
     .child(div()
       .flex()
       .px(8)
-      .h(30)
+      .h(tall(30))
       .rounded(8)
       .items_center()
       .gap(9)

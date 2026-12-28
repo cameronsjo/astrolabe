@@ -1,6 +1,6 @@
 // FORK(custom-look): the settings pages the fork adds, as data for fork-rows.js. What a row's value
 // does is explained in the guide (`defaults/AGENTS.md`, "The person").
-import { addFont, pickFiles, settings, window } from "herdr";
+import { addFont, layout, pickFiles, settings, window } from "herdr";
 import { at, forkRows, optionRows } from "./fork-rows.js";
 
 const mac = () => window()?.platform === "macos";
@@ -28,6 +28,21 @@ const fonts = () => [
   { title: "Your fonts", rows: [
     { title: "Add a font file", key: "add-font", about: "Shows up in every list here right away.",
       control: (t, view) => view.button(t, "st-add-font", "Choose file…", (_e, cx) => view.pickFont(cx)) },
+  ] },
+];
+
+const spacing = () => [
+  { title: "Rows and panels", rows: [
+    { title: "Row height", about: "Sidebar and lists.", path: ["look", "rows"], def: "normal", kind: "choice", choices: [["compact", "Compact"], ["normal", "Normal"], ["roomy", "Roomy"]] },
+    { title: "Corners", about: "Panels, cards and buttons.", path: ["look", "corners"], def: "normal", kind: "choice", choices: [["square", "Square"], ["normal", "Normal"], ["round", "Round"]] },
+    ...optionRows(["pane_gaps"]),
+  ] },
+  { title: "Terminal", rows: [
+    { title: "Margin around text", path: ["look", "terminal_margin"], def: layout()?.terminal_padding?.[0] ?? 10, kind: "step", min: 0, max: 32, by: 2 },
+  ] },
+  { title: "Motion", rows: [
+    { title: "Animations", about: "Reduced: things appear in place.", path: ["look", "motion"], def: "system", kind: "choice",
+      choices: [["system", mac() ? "Follow macOS" : "Follow system"], ["full", "Full"], ["reduced", "Reduced"]] },
   ] },
 ];
 
@@ -74,14 +89,15 @@ function chipsMenu(t, view) {
 }
 
 /** The layout options these pages show, so Look lists only the rest. */
-export const PLACED = new Set([...CHIPS, "space_marks", "update_line", "parked_auto_end", "parked_agent_end"]);
+export const PLACED = new Set([...CHIPS, "pane_gaps", "space_marks", "update_line", "parked_auto_end", "parked_agent_end"]);
 
-export const PAGES = { fonts, terminal, tabs };
+export const PAGES = { fonts, spacing, terminal, tabs };
 
 export const forkPages = {
   ...forkRows,
 
   fonts(t) { return this.forkGroups(t, fonts()); },
+  spacing(t) { return this.forkGroups(t, spacing()); },
   terminal(t) { return this.forkGroups(t, terminal()); },
   tabs(t) { return this.forkGroups(t, tabs()); },
 

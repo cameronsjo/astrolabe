@@ -10,7 +10,7 @@ import { parseDocs, readDocsFile, unread } from "./changed.js";
 import { clean, journalsOf, onShelf, recentDocs, shown, tilde } from "./doc.js";
 import { parseIndex } from "./folio.js";
 import { ago } from "./times.js";
-import { TEXT, RADIUS, lift, sink } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink, tall } from "./tokens.js";
 
 const DOCS_MAX = 2000, WROTE = 6, FOLIO = 3, READ = 5, ROWS = 200, ROW_H = 52;
 
@@ -218,7 +218,7 @@ export class Picker {
 
   row(t, d, i, wide) {
     const file = nameOf(d.file), changed = this.changed.has(d.file), now = Date.now();
-    return h_flex().id(`doc-pick-${i}`).h(ROW_H).flex_none().px(8).gap(12).items_center().rounded(RADIUS.card).cursor_pointer().tooltip(d.about ?? clean(tilde(d.file, home())))
+    return h_flex().id(`doc-pick-${i}`).h(tall(ROW_H)).flex_none().px(8).gap(12).items_center().rounded(RADIUS.card).cursor_pointer().tooltip(d.about ?? clean(tilde(d.file, home())))
       .when(i === this.at, (el) => el.bg(t.selected)).when(i !== this.at, (el) => el.hover(lift(t)).active(sink))
       .on_click((_e, cx) => this.view.open(d.file, cx, "new"))
       .child(svg(`mods/astrolabe-doc/${d.folio ? "folio" : "doc"}.svg`).size(16).flex_none().text_color(t.dim))

@@ -4,7 +4,7 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { TEXT, brighten, dimMore } from "./tokens.js";
+import { TEXT, brighten, dimMore, tall } from "./tokens.js";
 import { HEADLINE, look, stepLine } from "./parts.js";
 import { STATES, STATE_LABEL, agentFor, counts, headline, trackOf } from "./queue.js";
 
@@ -35,7 +35,7 @@ function row(t, task, view, last) {
   const name = h_flex().flex_1().min_w(0).gap(16).items_center().when(!beside, (el) => el.w_full())
     .child(div().w(view.idWidth).flex_none().truncate().font_family(view.mono).text_color(t.dim).child(view.filter.text(t, task.id)))
     .child(div().flex_1().min_w(0).font_medium().child(view.filter.text(t, task.title)));
-  return view.list.row(t, task.id, div().id(id).on_click(view.list.click(task.id)), { out: 8 }).flex().flex_none().min_h(52).py(8).gap(beside ? 24 : 8).when(!last, (el) => el.border_b(1).border_color(t.border)).tooltip(`${task.id} ${task.title}`)
+  return view.list.row(t, task.id, div().id(id).on_click(view.list.click(task.id)), { out: 8 }).flex().flex_none().min_h(tall(52)).py(tall(8)).gap(beside ? 24 : 8).when(!last, (el) => el.border_b(1).border_color(t.border)).tooltip(`${task.id} ${task.title}`)
     .when(beside, (el) => el.items_center()).when(!beside, (el) => el.flex_col().justify_center())
     .child(name).children(track ? [div().flex_none().child(track)] : []).child(beside || !fits.indent ? actions : h_flex().gap(16).child(div().w(view.idWidth).flex_none()).child(actions.flex_1().min_w(0))); // under the title
 }

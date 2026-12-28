@@ -977,7 +977,7 @@ The main ones:
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name, props?}` (`props` add to its mod.json props; again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}` (open or raise the movable Settings window and optionally select a section)
-  (sections: `look`, `machines`, `alerts`, `browser`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do). <!-- FORK(browser-links): browser -->
+  (sections: `look`, `fonts`, `spacing`, `terminal`, `tabs`, `machines`, `alerts`, `browser`, `updates`, and `privacy`; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do). <!-- FORK(browser-links): browser --> <!-- FORK(custom-look): fonts to tabs -->
   `app.check_updates` (check on demand, including when automatic checks are off), `app.download_update` (stage a release reported by `updates().app.available`), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
@@ -1086,12 +1086,18 @@ What's about the user, never a look:
 - `font`, `font_size`, `font_weight`, `font_weight_bold`, `ui_font`: used where
   the layout doesn't set its own. Herdr (main) leaves these unset. Bigger panels: `zoom`.
 <!-- FORK(custom-look): sizes and the title font, read by src/fork/custom_look.rs -->
-- `look`: what the person tuned in Settings → Fonts. All live, all optional:
+- `look`: what the person tuned in Settings → Fonts and Spacing. All live, all optional:
   `title_font` (default `"Marcellus"`; Home, Usage and document titles),
   `title_size` (px of a screen's headline, default 42, 28..60; other titles keep their share of it),
   `text_size` (percent, default 100, 85..130; all text in panels, not terminals; `zoom` still
-  changes everything), `chat_text_size` (px, default 15, 12..22).
-  Mods write the designed sizes and need nothing for this. To draw in the title font, a mod
+  changes everything), `chat_text_size` (px, default 15, 12..22),
+  `rows` (`"compact"`, `"normal"`, `"roomy"`: rows in the sidebar and the fork's lists),
+  `corners` (`"square"`, `"normal"`, `"round"`: panels, cards and buttons),
+  `terminal_margin` (px beside a terminal's text, 0..32; over and under it moves by
+  as much; unset, the layout's `terminal_padding`), `motion` (`"system"`, `"full"`, `"reduced"`).
+  Mods write the designed sizes and corners and need nothing for this. A row's
+  height is its mod's to scale: `h(tall(30))`, with `tall` from `tokens.js`, or
+  `30 * (shared("look.rows") ?? 1)`. To draw in the title font, a mod
   uses `font_family("Astrolabe Title")`, a name that stands for the person's pick.
   To use a font file that isn't installed, put it in the home's `fonts/`, or
   call `addFont(path)` from a mod, which copies it there and loads it at once.

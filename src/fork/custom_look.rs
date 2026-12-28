@@ -5,6 +5,7 @@
 
 use std::{cell::Cell, ops::RangeInclusive};
 
+pub use herdr_shell::fork_custom_look::corner;
 use herdr_shell::fork_custom_look::{CustomLook, DEFAULT_TITLE_FONT};
 use serde_json::Value;
 
@@ -17,9 +18,14 @@ const CHAT_TEXT_SIZE: f64 = 15.;
 const TITLE_SIZES: RangeInclusive<f64> = 28.0..=60.0;
 const TEXT_SIZES: RangeInclusive<f64> = 85.0..=130.0;
 const CHAT_TEXT_SIZES: RangeInclusive<f64> = 12.0..=22.0;
+const TERMINAL_MARGINS: RangeInclusive<f64> = 0.0..=32.0;
+
+/// The shared value mods read (`tokens.js` `tall`): how tall a row is, times its designed height.
+const ROWS_KEY: &str = "look.rows";
 
 thread_local! {
     static CHAT: Cell<f32> = const { Cell::new(CHAT_TEXT_SIZE as f32) };
+    static SPACE: Cell<Space> = const { Cell::new(Space { rows: 1., terminal_margin: None, reduce_motion: None }) };
 }
 
 /// The size of running text in a chat, px.
@@ -27,20 +33,44 @@ pub fn chat_text_size() -> f32 {
     CHAT.get()
 }
 
+/// The space around a terminal's text (sides, then top and bottom), px at zoom 1. A margin picked
+/// in Settings replaces the layout's at the sides, and the top and bottom move by as much.
+pub fn terminal_padding(layout: [f32; 2]) -> [f32; 2] {
+    let [side, top] = layout;
+    SPACE.get().terminal_margin.map_or(layout, |margin| [margin, (top + margin - side).max(0.)])
+}
+
+/// Whether to reduce motion, if Settings says so either way.
+pub fn reduce_motion() -> Option<bool> {
+    SPACE.get().reduce_motion
+}
+
 /// The sizes a native view's rows are as tall as. When this changes, a list has to measure again.
 pub fn sizes() -> (f32, f32) {
     (chat_text_size(), herdr_shell::fork_custom_look::text_scale())
 }
 
-/// Code in a text view or an editor given no size of its own takes the theme's.
+/// The theme's sizes that something drawn natively takes when it has none of its own: code, a code
+/// block's label, and text with no size.
 pub fn style(theme: &mut gpui_base::Theme) {
-    let size = gpui_base::TypographyTokens::default().mono_md.size;
-    theme.tokens.typography.mono_md.size = size * herdr_shell::fork_custom_look::text_scale();
+    let (designed, scale) = (gpui_base::TypographyTokens::default(), herdr_shell::fork_custom_look::text_scale());
+    let sizes = &mut theme.tokens.typography;
+    sizes.mono_md.size = designed.mono_md.size * scale;
+    sizes.xs.size = designed.xs.size * scale;
+    sizes.md.size = designed.md.size * scale;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Space {
+    rows: f32,
+    terminal_margin: Option<f32>,
+    reduce_motion: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Look {
     shell: CustomLook,
+    space: Space,
     chat_text_size: f32,
 }
 
@@ -56,6 +86,24 @@ fn parse(settings: &Value) -> Look {
             title_font: title_font.to_owned().into(),
             title_scale: (number("title_size", TITLE_SIZES, TITLE_SIZE) / TITLE_SIZE) as f32,
             text_scale: (number("text_size", TEXT_SIZES, 100.) / 100.) as f32,
+            corners: match section["corners"].as_str() {
+                Some("square") => 0.,
+                Some("round") => 2.,
+                _ => 1.,
+            },
+        },
+        space: Space {
+            rows: match section["rows"].as_str() {
+                Some("compact") => 0.8,
+                Some("roomy") => 1.25,
+                _ => 1.,
+            },
+            terminal_margin: section["terminal_margin"].as_f64().map(|n| n.clamp(*TERMINAL_MARGINS.start(), *TERMINAL_MARGINS.end()) as f32),
+            reduce_motion: match section["motion"].as_str() {
+                Some("reduced") => Some(true),
+                Some("full") => Some(false),
+                _ => None,
+            },
         },
         chat_text_size: number("chat_text_size", CHAT_TEXT_SIZES, CHAT_TEXT_SIZE) as f32,
     }
@@ -63,7 +111,14 @@ fn parse(settings: &Value) -> Look {
 
 fn set(look: Look) -> bool {
     let chat = CHAT.replace(look.chat_text_size) != look.chat_text_size;
-    herdr_shell::fork_custom_look::set(look.shell) || chat
+    let was = SPACE.replace(look.space);
+    if was.rows != look.space.rows {
+        crate::mods::set_shared(ROWS_KEY.into(), look.space.rows.into());
+    }
+    if was.reduce_motion != look.space.reduce_motion {
+        super::a11y::motion_changed();
+    }
+    herdr_shell::fork_custom_look::set(look.shell) || chat || was != look.space
 }
 
 /// Takes the look from settings.json as it is now; true when it changed. The window calls this
@@ -83,8 +138,8 @@ mod tests {
 
     #[test]
     fn nothing_set_is_the_designed_look() {
-        let designed = Look { shell: CustomLook::default(), chat_text_size: 15. };
-        for settings in [json!(null), json!({}), json!({"look": null}), json!({"look": []}), json!({"look": {"title_font": " ", "text_size": "big", "title_size": null}})] {
+        let designed = Look { shell: CustomLook::default(), space: Space { rows: 1., terminal_margin: None, reduce_motion: None }, chat_text_size: 15. };
+        for settings in [json!(null), json!({}), json!({"look": null}), json!({"look": []}), json!({"look": {"title_font": " ", "text_size": "big", "title_size": null, "rows": 3, "corners": "oval", "motion": true, "terminal_margin": "wide"}})] {
             assert_eq!(parse(&settings), designed, "{settings}");
         }
     }
@@ -92,8 +147,23 @@ mod tests {
     #[test]
     fn values_are_read_and_kept_in_range() {
         let look = parse(&json!({"look": {"title_font": "Didot", "title_size": 21, "text_size": 115, "chat_text_size": 99}}));
-        assert_eq!(look.shell, CustomLook { title_font: "Didot".into(), title_scale: 28. / 42., text_scale: 1.15 });
+        assert_eq!(look.shell, CustomLook { title_font: "Didot".into(), title_scale: 28. / 42., text_scale: 1.15, corners: 1. });
         assert_eq!(look.chat_text_size, 22.);
+    }
+
+    #[test]
+    fn spacing_is_read_and_reaches_mods_and_terminals() {
+        let look = parse(&json!({"look": {"rows": "roomy", "corners": "square", "motion": "reduced", "terminal_margin": 12}}));
+        assert_eq!(look.shell.corners, 0.);
+        assert_eq!(terminal_padding([6., 18.]), [6., 18.], "a layout's own, until one is picked");
+        assert!(set(look));
+        assert_eq!(crate::mods::shared(ROWS_KEY), Some(json!(1.25)));
+        assert_eq!(terminal_padding([6., 18.]), [12., 24.]);
+        assert!(super::super::a11y::calm() && super::super::a11y::reduce_motion());
+        assert!(set(parse(&json!({"look": {"motion": "full", "terminal_margin": 0}}))));
+        assert_eq!(terminal_padding([10., 6.]), [0., 0.], "never less than none");
+        assert!(!super::super::a11y::calm() && !super::super::a11y::reduce_motion());
+        assert_eq!(crate::mods::shared(ROWS_KEY), Some(json!(1.)));
     }
 
     /// The designed sizes here are the ones the mods draw with.

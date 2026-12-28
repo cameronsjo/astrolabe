@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 
-use gpui::{AbsoluteLength, DefiniteLength, SharedString, StyleRefinement};
+use gpui::{AbsoluteLength, DefiniteLength, Length, SharedString, StyleRefinement, px};
 
 /// The font name a mod asks for to get the title font, whichever that is now (`parts.js` `HEADLINE.face`).
 pub const TITLE_FACE: &str = "Astrolabe Title";
@@ -20,11 +20,13 @@ pub struct CustomLook {
     pub title_scale: f32,
     /// All other text, times its designed size.
     pub text_scale: f32,
+    /// Corners, times their designed radius: 0 is square.
+    pub corners: f32,
 }
 
 impl Default for CustomLook {
     fn default() -> Self {
-        Self { title_font: DEFAULT_TITLE_FONT.into(), title_scale: 1., text_scale: 1. }
+        Self { title_font: DEFAULT_TITLE_FONT.into(), title_scale: 1., text_scale: 1., corners: 1. }
     }
 }
 
@@ -52,6 +54,16 @@ pub fn title_scale() -> f32 {
     LOOK.with_borrow(|look| look.title_scale)
 }
 
+/// A radius up to this (at zoom 1) belongs to a small mark, which keeps its shape.
+const MARK: f32 = 3.;
+/// A radius from this up is a pill's, which stays one.
+const PILL: f32 = 100.;
+
+/// The radius to draw a panel, card or button with that was designed with `radius`, at zoom 1.
+pub fn corner(radius: f32) -> f32 {
+    if radius <= MARK || radius >= PILL { radius } else { radius * LOOK.with_borrow(|look| look.corners) }
+}
+
 /// The family to draw `face` with: the picked title font for [`TITLE_FACE`], else `face` itself.
 pub(crate) fn family(face: SharedString) -> SharedString {
     if face == TITLE_FACE { LOOK.with_borrow(|look| look.title_font.clone()) } else { face }
@@ -75,13 +87,34 @@ pub(crate) fn finish(mut style: StyleRefinement) -> StyleRefinement {
             }
         }
     });
+    shape(&mut style);
     style
+}
+
+/// Gives a box's corners the picked shape. A box as round as its size allows is a circle or a pill
+/// (an avatar, a switch, a dot), and stays one.
+fn shape(style: &mut StyleRefinement) {
+    if LOOK.with_borrow(|look| look.corners == 1.) {
+        return;
+    }
+    let side = |length: &Option<Length>| match length {
+        Some(Length::Definite(DefiniteLength::Absolute(AbsoluteLength::Pixels(side)))) => f32::from(*side),
+        _ => f32::INFINITY,
+    };
+    let short = side(&style.size.width).min(side(&style.size.height));
+    let zoom = crate::value::pixel_scale();
+    let radii = &mut style.corner_radii;
+    for radius in [&mut radii.top_left, &mut radii.top_right, &mut radii.bottom_right, &mut radii.bottom_left] {
+        if let Some(AbsoluteLength::Pixels(radius)) = radius && f32::from(*radius) * 2. < short {
+            *radius = px(corner(f32::from(*radius) / zoom) * zoom);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Styled as _, px, relative, rems};
+    use gpui::{Styled as _, relative, rems};
 
     fn plain() -> StyleRefinement {
         StyleRefinement::default()
@@ -96,8 +129,20 @@ mod tests {
     }
 
     #[test]
+    fn corners_change_on_boxes_and_not_on_marks_pills_and_circles() {
+        for (corners, control, card) in [(0., 0., 0.), (2., 12., 18.)] {
+            set(CustomLook { corners, ..CustomLook::default() });
+            assert_eq!(finish(plain().h(px(28.)).rounded(px(6.))), plain().h(px(28.)).rounded(px(control)));
+            assert_eq!(finish(plain().rounded_t(px(9.))), plain().rounded_t(px(card)));
+            for same in [plain().size(px(8.)).rounded(px(2.)), plain().rounded(px(999.)), plain().size(px(28.)).rounded(px(14.)), plain().h(px(20.)).rounded(px(10.))] {
+                assert_eq!(finish(same.clone()), same);
+            }
+        }
+    }
+
+    #[test]
     fn text_and_titles_grow_by_their_own_scale() {
-        let look = CustomLook { title_font: "Didot".into(), title_scale: 0.5, text_scale: 1.25 };
+        let look = CustomLook { title_font: "Didot".into(), title_scale: 0.5, text_scale: 1.25, corners: 1. };
         assert!(set(look.clone()));
         assert!(!set(look), "the same look again changes nothing");
         assert_eq!(finish(plain().text_size(px(12.)).line_height(px(16.)).p(px(4.))), plain().text_size(px(15.)).line_height(px(20.)).p(px(4.)));

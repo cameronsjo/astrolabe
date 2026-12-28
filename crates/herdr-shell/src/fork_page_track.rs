@@ -97,7 +97,7 @@ impl Track {
         style
             .with_link(link)
             .with_code_background(self.ground)
-            .with_code_block(StyleRefinement::default().border_0().rounded(px(8. * zoom)))
+            .with_code_block(StyleRefinement::default().border_0().rounded(px(crate::fork_custom_look::corner(8.) * zoom)))
             .with_heading(move |level| {
                 let text = |(size, line, above): (f32, f32, f32)| {
                     StyleRefinement::default().text_size(px(size * scale)).line_height(relative(line)).pt(px(above * scale))

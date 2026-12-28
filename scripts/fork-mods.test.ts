@@ -2681,7 +2681,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     // double-quoted literal or button()'s parameter, never a template.
     // "astrolabe.trouble" is a shared-state key trouble.js reads, not a command.
     // FORK(astrolabe-head, astrolabe-session): fork.js's Take over turns a browser's agent access off, and flipButton runs session.flip when astrolabe.session is set.
-    const commandOk = (c: string) => COMMANDS.includes(c) || (f === "fork.js" && (c === "space.colors" || c === "browser.agent_access" || c === "session.flip" || c === "astrolabe.session" || c === "astrolabe.steps")) || (f === "context.js" && c === "astrolabe-cost.open") || ((f === "browser.js" || f === "strip.js") && c === "browser.profiles") || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c)));
+    const commandOk = (c: string) => COMMANDS.includes(c) || (f === "fork.js" && (c === "space.colors" || c === "browser.agent_access" || c === "session.flip" || c === "astrolabe.session" || c === "astrolabe.steps")) || (f === "context.js" && c === "astrolabe-cost.open") || ((f === "browser.js" || f === "strip.js") && c === "browser.profiles") || (f === "tokens.js" && c === "look.rows") || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c)));
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${commandOk(c) ? c : "<not allowed>"}`);
     for (const [, arg] of src.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(`${f}: ${arg.startsWith('"') || arg === "command" || (f === "trouble.js" && TEMPLATES.includes(arg)) ? "ok" : arg}`).toBe(`${f}: ok`);
     // FORK(astrolabe-parts): fork.js reads one shared value, the project colors; tokens.js, Reduce motion.
@@ -5134,8 +5134,8 @@ async function loadUpdateLine() {
     return proxy;
   };
   const stub = () => () => ({});
-  return new Function("div", "h_flex", "TEXT", "RADIUS", "lift", "sink", "dim", "dimMore",
-    `${source}; return { updateWords, updateLine, updateDot };`)(el, el, { meta: 12 }, { card: 9, control: 6, pill: 999 }, stub, {}, stub, {}) as {
+  return new Function("div", "h_flex", "TEXT", "RADIUS", "tall", "lift", "sink", "dim", "dimMore",
+    `${source}; return { updateWords, updateLine, updateDot };`)(el, el, { meta: 12 }, { card: 9, control: 6, pill: 999 }, (height: number) => height, stub, {}, stub, {}) as {
       updateWords: (s: unknown) => { text: string; action: string };
       updateLine: (t: unknown, s: unknown, act: () => void) => El;
       updateDot: (t: unknown, s: unknown, act: () => void) => El;

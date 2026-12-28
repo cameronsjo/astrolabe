@@ -9,7 +9,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { TEXT, RADIUS, lift, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, tall, lift, sink, dim, dimMore } from "./tokens.js";
 
 // A fork build by the name What's new gives it (frame/whatsnew/fork.js versionLabel):
 // 0.1.22-fork-000124 is "Astrolabe build 124"; an upstream version stays as it is. Mods can't
@@ -33,7 +33,7 @@ export function updateWords(state) {
 // with no padding of its own, so the gaps on both sides of the "·" are equal.
 export function updateLine(t, state, act) {
   const { text, action } = updateWords(state);
-  return h_flex().id("update-line").mx(8).mb(4).px(8).h(28).flex_none().rounded(RADIUS.card).items_center().gap(4)
+  return h_flex().id("update-line").mx(8).mb(4).px(8).h(tall(28)).flex_none().rounded(RADIUS.card).items_center().gap(4)
     .text_size(TEXT.meta).text_color(t.dim)
     .child(div().min_w(0).truncate().child(text))
     .child(div().flex_none().child("·"))
@@ -47,7 +47,7 @@ export function updateLine(t, state, act) {
 // shows the state (the frame's pill stays off either way).
 export function updateDot(t, state, act) {
   const { text, action } = updateWords(state);
-  return h_flex().id("update-dot").h(28).flex_none().items_center().justify_center().cursor_pointer()
+  return h_flex().id("update-dot").h(tall(28)).flex_none().items_center().justify_center().cursor_pointer()
     .tooltip(`${text} · ${action}`)
     .hover(lift(t)).active(sink)
     .on_click(act)

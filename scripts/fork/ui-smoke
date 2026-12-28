@@ -559,6 +559,7 @@ step settings app.settings
 step settings-browser app.settings '{"section":"browser"}'
 # FORK(custom-look): the pages made of rows.
 step settings-fonts app.settings '{"section":"fonts"}'
+step settings-spacing app.settings '{"section":"spacing"}'
 step settings-terminal app.settings '{"section":"terminal"}'
 step settings-tabs app.settings '{"section":"tabs"}'
 # Settings is a window, which a bare overlay.close leaves open; it covered later shots.

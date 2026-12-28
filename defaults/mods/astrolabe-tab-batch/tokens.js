@@ -20,6 +20,18 @@ export const TEXT = Object.freeze({ title: 18, body: 13, meta: 12, mono: 12, dis
 // spaced mod on any other. The steps: 2, 4, 8, 12, 16, 24, 32, 48.
 export const SPACE = Object.freeze([0, 1, 2, 4, 8, 12, 16, 24, 32, 48]);
 
+// A row's height (px): `.h(tall(30))`. Settings makes rows compact or roomy, which the app publishes
+// as a shared value (src/fork/custom_look.rs). Call it where the row is drawn. A row as high as its
+// text takes it for its padding instead.
+export function tall(height) {
+  try {
+    const times = shared("look.rows");
+    return typeof times === "number" ? Math.round(height * times) : height;
+  } catch {
+    return height;
+  }
+}
+
 // Corner radii (px): marks (the small colored squares for projects and agents, so they stay
 // squares), controls (buttons, inputs, badges), cards (rows, panels, popups), and pills (chips,
 // counts, dots).

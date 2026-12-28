@@ -42,10 +42,21 @@ pub fn publish_reduce_motion() {
     }
 }
 
+/// Publishes it again right away: the person changed it in Settings.
+pub fn motion_changed() {
+    LAST_READ.with(|last| last.set(None));
+    publish_reduce_motion();
+}
+
+/// Whether motion is reduced: what the person picked in Settings, else macOS's own setting.
+pub fn reduce_motion() -> bool {
+    super::custom_look::reduce_motion().unwrap_or_else(system_reduce_motion)
+}
+
 /// macOS's Reduce motion setting (Accessibility > Display). `false` when it
 /// can't be read, and off macOS.
 #[cfg(target_os = "macos")]
-pub fn reduce_motion() -> bool {
+fn system_reduce_motion() -> bool {
     use objc2::runtime::{AnyClass, AnyObject, Bool};
     let Some(class) = AnyClass::get(c"NSWorkspace") else {
         return false;
@@ -64,7 +75,7 @@ pub fn reduce_motion() -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn reduce_motion() -> bool {
+fn system_reduce_motion() -> bool {
     false
 }
 

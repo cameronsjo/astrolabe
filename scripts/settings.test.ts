@@ -761,7 +761,8 @@ test("every row on the fork's pages draws, and each layout option shows on one p
     expect(new Set(seen).size).toBe(seen.length);
     expect(seen).toContain("option_as_alt");
     const left = [...renderedItems(view.layoutOptionRows({}))];
-    expect(left).toContain("Pane gaps");
+    expect(left).toContain("Toasts");
+    expect(left).not.toContain("Pane gaps");
     expect(left).not.toContain("Space marks");
   } finally {
     Object.assign(shown, { options: real });

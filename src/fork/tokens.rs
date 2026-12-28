@@ -27,6 +27,22 @@ impl From<TextSize> for gpui::AbsoluteLength {
     }
 }
 
+/// A designed corner radius, drawn as square or as round as Settings says, as the mods' are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Radius(pub(super) f32);
+
+impl From<Radius> for f32 {
+    fn from(radius: Radius) -> Self {
+        herdr_shell::fork_custom_look::corner(radius.0)
+    }
+}
+
+impl From<Radius> for gpui::AbsoluteLength {
+    fn from(radius: Radius) -> Self {
+        px(radius.into()).into()
+    }
+}
+
 /// Text sizes. Four, held strictly; `META` (12) is the floor.
 pub mod text {
     use super::TextSize;
@@ -43,11 +59,11 @@ pub mod text {
 /// Corner radii: small colored marks, controls (buttons, inputs, badges),
 /// cards (rows, panels, popups) and pills (chips, counts, dots).
 pub mod radius {
-    use super::*;
-    pub const MARK: Pixels = px(2.);
-    pub const CONTROL: Pixels = px(6.);
-    pub const CARD: Pixels = px(9.);
-    pub const PILL: Pixels = px(999.);
+    use super::Radius;
+    pub const MARK: Radius = Radius(2.);
+    pub const CONTROL: Radius = Radius(6.);
+    pub const CARD: Radius = Radius(9.);
+    pub const PILL: Radius = Radius(999.);
 }
 
 /// Motion durations (ms): a small change in place, something opening, a
@@ -190,10 +206,10 @@ mod tests {
         assert_eq!(text::BODY, TextSize(get("TEXT", "body")));
         assert_eq!(text::META, TextSize(get("TEXT", "meta")));
         assert_eq!(text::MONO, TextSize(get("TEXT", "mono")));
-        assert_eq!(radius::MARK, px(get("RADIUS", "mark")));
-        assert_eq!(radius::CONTROL, px(get("RADIUS", "control")));
-        assert_eq!(radius::CARD, px(get("RADIUS", "card")));
-        assert_eq!(radius::PILL, px(get("RADIUS", "pill")));
+        assert_eq!(radius::MARK, Radius(get("RADIUS", "mark")));
+        assert_eq!(radius::CONTROL, Radius(get("RADIUS", "control")));
+        assert_eq!(radius::CARD, Radius(get("RADIUS", "card")));
+        assert_eq!(radius::PILL, Radius(get("RADIUS", "pill")));
         assert_eq!(motion::QUICK_MS as f32, get("MOTION", "quick"));
         assert_eq!(motion::BASE_MS as f32, get("MOTION", "base"));
         assert_eq!(motion::SLOW_MS as f32, get("MOTION", "slow"));

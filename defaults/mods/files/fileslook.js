@@ -6,7 +6,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor } from "gpui-base";
 import { exec, focused, props, readTextFile, run, settings, shared, spaces, theme } from "herdr";
-import { TEXT, RADIUS, brighten, dimMore, lift, reaches, sink } from "./tokens.js";
+import { TEXT, RADIUS, brighten, dimMore, lift, reaches, tall, sink } from "./tokens.js";
 import { look, spaceHue } from "./parts.js";
 import { openMarkdown, openReader, openText } from "./filerows.js";
 import { note as noteUse } from "./rowplaces.js"; // FORK(row-picks)
@@ -84,17 +84,17 @@ function rows(view, t, hue, prefix, depth, out, cx) {
     // A folder can be a change itself: a submodule, or a link to a folder.
     const kind = view.branch?.changed.get(full), holds = entry.dir && view.branch?.folders.has(full), on = view.file === path;
     view.places.set(path, out.length);
-    out.push(view.list.row(t, path, view.list.drag(path, h_flex().id(`file-${path}`).h(28).flex_none().px(8).items_center().rounded(RADIUS.control).cursor_pointer().hover(lift(t)).active(sink)
+    out.push(view.list.row(t, path, view.list.drag(path, h_flex().id(`file-${path}`).h(tall(28)).flex_none().px(8).items_center().rounded(RADIUS.control).cursor_pointer().hover(lift(t)).active(sink)
       .when(on, (el) => el.bg(t.raised).font_semibold()).tooltip(path)
       .on_click(view.list.click(path, (_e, cx) => { if (entry.dir) view.toggle(path, cx); else { view.show(on ? null : path, cx); cx.notify(); } }))
       // A line down from each open folder above.
-      .children(Array.from({ length: depth }, () => div().w(STEP).h(28).flex_none().pl(5).child(div().w(1).h(28).bg(t.border))))
+      .children(Array.from({ length: depth }, () => div().w(STEP).h(tall(28)).flex_none().pl(5).child(div().w(1).h(tall(28)).bg(t.border))))
       .child(div().w(STEP).flex_none().when(entry.dir, (el) => el.child(svg(`mods/files/chevron-${open ? "down" : "right"}.svg`).size(12).text_color(t.muted))))
       .child(div().flex_1().min_w(0).truncate().text_color(kind || holds || on ? t.foreground : t.dim).child(entry.name))
       .children([mark(t, hue, kind, holds)].filter(Boolean)), (p) => under(view.root, p), view.on ?? null))); // FORK(drag-files)
     if (!open) continue;
     const inside = insideNote(view, cx, path);
-    if (inside) out.push(div().h(28).flex_none().pl(8 + STEP * (depth + 2)).flex().items_center().text_size(TEXT.meta).text_color(t.dim).child(inside));
+    if (inside) out.push(div().h(tall(28)).flex_none().pl(8 + STEP * (depth + 2)).flex().items_center().text_size(TEXT.meta).text_color(t.dim).child(inside));
     rows(view, t, hue, path, depth + 1, out, cx);
   }
   return out;
@@ -105,7 +105,7 @@ function matches(view, t, hue) {
   return view.hits.paths.map((path, i) => {
     const cut = path.lastIndexOf("/") + 1, on = view.file === path, kind = view.branch?.changed.get(under(view.root, path));
     view.places.set(path, i);
-    return view.list.row(t, path, view.list.drag(path, h_flex().id(`file-${path}`).h(28).flex_none().px(8).items_center().rounded(RADIUS.control).cursor_pointer().hover(lift(t)).active(sink)
+    return view.list.row(t, path, view.list.drag(path, h_flex().id(`file-${path}`).h(tall(28)).flex_none().px(8).items_center().rounded(RADIUS.control).cursor_pointer().hover(lift(t)).active(sink)
       .when(on, (el) => el.bg(t.raised).font_semibold()).tooltip(plain(path))
       .on_click(view.list.click(path, (_e, cx) => { view.show(on ? null : path, cx); cx.notify(); }))
       .child(div().flex_none().max_w("70%").child(view.filter.text(t, plain(path.slice(cut)))))
