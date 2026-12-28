@@ -27,6 +27,7 @@ import { Marks, OtherTabs } from "./marks.js";
 import { Picker } from "./picker.js";
 import { HEADLINE, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
 import { Review } from "./review.js";
+import { Draft } from "./draft.js";
 import { Find } from "./find.js";
 import { action, actions, commands, failure, plain, pulse, waiting } from "./actions.js";
 import { headRow, segments, toolButton, toolRow, topTab } from "./toolbar.js";
@@ -71,6 +72,7 @@ const TRANSCRIPT_LABEL = "transcript_path"; // the Timeline pane's label (astrol
 const ABSOLUTE = /^\//;
 const LOOK_W = 300; // the Aa menu, and the ⋯ menu that holds its rows
 const MODES = ["Read", "Edit", "Split"];
+const DRAFT_MODES = ["Read", "Review", "Edit", "Split"]; // a doc the person can write in: Review reads it back (draft.js)
 const REVIEW_MODES = ["Read", "Source"]; // FORK(astrolabe-doc): a review item: as drawn, and every character of it
 // FORK(page-track): on a theme with the look, the room `page_track`'s gutter takes on the left.
 const TRACK = 48;
@@ -142,6 +144,7 @@ export default class Doc extends View {
     // answer to this one tab. Items live on this computer.
     const item = p.review_dir === undefined || this.on || isEpub(start) || isPdf(start) || !ABSOLUTE.test(start) ? null : reviewItemOf(p);
     this.review = item ? new Review(this, item, start) : null;
+    this.draft = null; // Review of the person's own doc, while it is the view (draft.js); `mode` is Read under it
     this.marks = null; // what changed since the doc was last read (marks.js)
     this.others = new OtherTabs(this); // and which other tabs' docs did
     if (this.review) this.wary = true;
@@ -193,6 +196,7 @@ export default class Doc extends View {
   show(file, cx, where = "here") {
     ({ tabs: this.tabs, active: this.active } = placeTab(this.tabs, this.active, file, where, undefined, this.journal));
     this.jump = null; this.top = null; // they pointed into the doc shown before
+    this.endDraft();
     this.opened = new Set(); this.folded = null;
     this.file = file; this.text = null; this.previewed = null; this.error = null; this.selection = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.mode = "Read";
     this.epubMeta = null; this.epubChapter = null; this.epubIndex = 0; this.epubLoading = false; this.epubReq = (this.epubReq ?? 0) + 1;
@@ -637,6 +641,7 @@ export default class Doc extends View {
     this.using = this.folded ? this.picks() : null;
     this.uncovered = Boolean(this.using) && !picksCover(this.using, whole);
     this.draws(this.folded?.text ?? whole);
+    this.draft?.follow();
     if (!item || this.mode !== "Source") this.heads = outline(this.view); // Source keeps Read's outline
     if (cx && !this.untrusted && this.mode !== "Edit" && this.wantedDiagram(read.source, key) != null) this.drawDiagrams(cx);
     if (cx) this.marks?.drew(cx);
@@ -667,8 +672,8 @@ export default class Doc extends View {
   hideChanges() { if (this.review?.holds(this.file)) this.review.showing = false; else if (this.marks) this.marks.showing = false; }
 
   // Whether the zoom levels apply: a markdown file in Read. A review item is answered as raised, so
-  // it is always drawn whole, and Split shows what is being typed.
-  folds() { return this.mode === "Read" && Boolean(this.file) && !isEpub(this.file) && !isPdf(this.file) && !this.review?.holds(this.file); }
+  // it is always drawn whole, and so is a draft in Review; Split shows what is being typed.
+  folds() { return this.mode === "Read" && !this.draft && Boolean(this.file) && !isEpub(this.file) && !isPdf(this.file) && !this.review?.holds(this.file); }
 
   docKey() { return JSON.stringify([this.on ?? null, this.file]); }
   picks() { return this.claude ? picked.get(this.docKey()) ?? null : null; }
@@ -898,10 +903,32 @@ export default class Doc extends View {
   readOnly() { return isEpub(this.file) || isPdf(this.file) || Boolean(this.review?.holds(this.file)); }
 
   // The views this doc offers.
-  modes() { return this.review?.holds(this.file) ? REVIEW_MODES : this.readOnly() ? ["Read"] : MODES; }
+  modes() { return this.review?.holds(this.file) ? REVIEW_MODES : this.readOnly() ? ["Read"] : this.drafts() ? DRAFT_MODES : MODES; }
+
+  // Whether Review is offered: a doc on this computer that isn't an agent's own (its journal, a Folio piece).
+  drafts() { return !this.on && !this.untrusted && this.file !== this.journal; }
+  endDraft() { this.draft?.stop(); this.draft = null; }
+  // The view as its button names it: Review is Read with more around it.
+  viewName() { return this.draft ? "Review" : this.shownMode(); }
+
+  // Review opens over Read, on the doc as saved. Leaving it keeps the notes that weren't saved.
+  setDraft(cx) {
+    if (this.draft || this.text === null) return;
+    this.setMode("Read", cx);
+    this.selection = null; this.status = null;
+    this.draft = new Draft(this, this.file);
+    this.preview(this.previewed, cx); // whole: Review never folds
+    cx.notify();
+  }
 
   setMode(mode, cx) {
     if (!this.modes().includes(mode)) return;
+    if (mode === "Review") return this.setDraft(cx);
+    if (this.draft) {
+      this.endDraft();
+      this.selection = null;
+      if (mode === "Read") { this.hideChanges(); this.preview(this.previewed, cx); cx.notify(); return; }
+    }
     if (this.modes().includes("Split") && (mode !== "Split" || this.splitRoom)) this.split = mode === "Split";
     if (mode === this.mode || (mode === "Split" && !this.splitRoom)) return;
     this.selection = null; this.jump = null;
@@ -1160,6 +1187,7 @@ export default class Doc extends View {
       ({ tabs: this.tabs, active: this.active } = dropTab(this.tabs, this.active, at));
       if (!wasShown) { cx.notify(); return; }
       if (this.active >= 0) { this.picking = false; this.show(this.tabs[this.active], cx, "here"); return; }
+      this.endDraft();
       this.file = null; this.text = null; this.previewed = null; this.error = null; this.status = null; this.readStatus = null; this.coveredStatus = null; this.selection = null; this.mode = "Read";
       this.epubMeta = null; this.epubChapter = null; this.epubIndex = 0; this.epubLoading = false; this.epubReq = (this.epubReq ?? 0) + 1;
       this.pdfMode = false; this.pdfUrl = null; this.pdfRealPath = null; this.pdfOpened = false; this.pdfDispatched = false; this.pdfText.drop(); this.pdfNote = null;
@@ -1336,7 +1364,7 @@ export default class Doc extends View {
 
   // Last chance for an unsaved edit; a stale file is left alone (the edit is lost with the pane).
   async close() {
-    this.review?.keep();
+    this.review?.keep(); this.draft?.stop();
     this.watch?.cancel?.();
     if (this.dirty && this.editor && !this.on && !this.truncated && !this.saving) {
       const was = this.saved, next = this.editor.value();
@@ -1409,9 +1437,9 @@ export default class Doc extends View {
       .map(([how, text]) => this.menuItem(t, `doc-copy-${how}`, text, (cx) => { close(); this.copy(how, cx); }));
   }
 
-  // Read, Edit and Split as menu rows (narrow's ⋯); Split says why it's off while the pane is too narrow.
+  // The views as menu rows (narrow's ⋯); Split says why it's off while the pane is too narrow.
   modeItems(t, close, menu) {
-    return this.modes().map((m) => this.menuItem(t, `doc-${menu}-${m}`, m === this.shownMode() ? `${m} ✓` : m,
+    return this.modes().map((m) => this.menuItem(t, `doc-${menu}-${m}`, m === this.viewName() ? `${m} ✓` : m,
       (cx) => { close(); this.setMode(m, cx); }, m === "Split" && !this.splitRoom ? "wider pane" : null));
   }
 
@@ -1440,7 +1468,7 @@ export default class Doc extends View {
     const me = Math.random().toString(36).slice(2);
     commands(cx, (command, cx) => {
       if (this.find.hear(command, cx)) return;
-      if (command === "comment") return this.comment.focus(); // "Add a comment" in the right-click menu (mod.json)
+      if (command === "comment") return (this.draft?.input ?? this.comment).focus(); // "Add a comment" in the right-click menu (mod.json)
       const now = Date.now();
       const next = answered(shared(STEP_KEY), me, now) ? null : sizeCommand(this.look(), command);
       if (!next) return;
@@ -1579,7 +1607,7 @@ export default class Doc extends View {
       .child(narrow ? this.outlineMenu(t) : this.railIcon(t, railOn).tooltip("Outline").on_click((_e, cx) => this.toggleRail(cx)))
       .children(this.folds() && !changes ? this.zoomBar(t) : [])
       .child(div().flex_1())
-      .when(modes.length > 1 && !narrow, (el) => el.child(segments(t, "doc-modes", modes.map((m) => ({ id: `doc-mode-${m}`, label: m, on: m === this.shownMode(),
+      .when(modes.length > 1 && !narrow, (el) => el.child(segments(t, "doc-modes", modes.map((m) => ({ id: `doc-mode-${m}`, label: m, on: m === this.viewName(),
         off: m === "Split" && !this.splitRoom ? "Split needs a wider pane" : null, press: (cx) => this.setMode(m, cx) })))))
       .when(this.readable() && !narrow, (el) => el.child(this.lookMenu(t)))
       .child(this.moreMenu(t));
@@ -1774,7 +1802,7 @@ export default class Doc extends View {
     const held = this.review?.holds(this.file);
     if (s?.text && this.folded) { const text = withoutFolds(s.text).replaceAll("\u2060", "").trim(); s = text ? { ...s, text } : null; } // a cut's link is not the doc's
     if (s?.text) this.selection = s; else if (held || !this.selection?.range) this.selection = null;
-    if (held) this.review.selected(s);
+    if (held) this.review.selected(s); else this.draft?.selected(this.selection);
     cx.notify();
   }
 
@@ -1807,11 +1835,12 @@ export default class Doc extends View {
     if (look.code) for (const [name, color] of codeColors(t)) view = view.code_color(name, color);
     for (const [kind, color] of activeWordColors(t, look)) view = view.word_color(kind, color);
     // For reading closely: a shorter level is for a quick look, so it goes without.
-    if (look.stock && !this.folded) view = view.mark_phrases(STOCK_PHRASES, t.ansi1);
+    if ((this.draft ? this.draft.shows("phrases") : look.stock) && !this.folded) view = view.mark_phrases(STOCK_PHRASES, t.ansi1);
     if (this.untrusted) view = view.raw_html(false);
     if (isEpub(this.file) || isPdf(this.file)) view = view.raw_html(false);
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
     if (this.review?.holds(this.file)) view = this.review.mark(view, t); else if (this.marks) view = this.marks.mark(view, t);
+    if (this.draft) view = this.draft.mark(view, t);
     if (track) view = view.page_track(track.line, track.ring, track.ground, HEADLINE.face, t.working, look.size * (HEADS[look.head] ?? 1));
     view = this.find.mark(view, t, `${this.on ?? ""} ${this.file}`);
     if (this.jump) view = view.scroll_to_offset(this.jump.offset, this.jump.align, this.jump.request);
@@ -1854,6 +1883,10 @@ export default class Doc extends View {
       const foot = this.review.foot(t);
       if (!foot || this.layout !== "wide") return foot ?? div();
       return h_flex().flex_none().justify_center().child(this.within(foot.flex_1(), 64));
+    }
+    if (this.draft) {
+      const foot = this.draft.foot(t);
+      return this.layout === "wide" ? h_flex().flex_none().justify_center().child(this.within(foot.flex_1(), 64)) : foot;
     }
     const agent = agentOf(agents(), this.agent);
     const refusal = sendRefusal(agent);
@@ -1931,9 +1964,10 @@ export default class Doc extends View {
       .child(this.tools(t, changes))
       .when(asked !== null, (el) => el.child(div().id("doc-picks-says").flex_none().px(16).py(8).border_b(1).border_color(t.border).child(asked)))
       .when(Boolean(strip), (el) => el.child(strip))
+      .when(Boolean(this.draft), (el) => el.child(this.draft.strip(t)))
       .when(Boolean(this.status), (el) => el.child(h_flex().id("doc-status").flex_none().px(16).py(6).gap(8).items_center().text_size(TEXT.meta)
         .text_color(this.status.level === "error" ? t.blocked : t.dim).child(div().min_w(0).child(this.status.text))
-        .when(Boolean(this.status.again), (el) => el.child(plain(t, "doc-status-again", "Try again", (_e, cx) => { const { again } = this.status; this.status = null; again(cx); })))))
+        .when(Boolean(this.status.again), (el) => el.child(plain(t, "doc-status-again", this.status.label ?? "Try again", (_e, cx) => { const { again } = this.status; this.status = null; again(cx); })))))
       .when(Boolean(this.epubMeta && this.epubChapter), (el) => el.child(this.epubBar(t)))
       .when(this.pdfMode && this.text !== null, (el) => el.child(this.pdfBanner(t)))
       .child(h_flex().flex_1().min_h(0).relative()

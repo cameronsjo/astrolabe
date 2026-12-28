@@ -368,6 +368,21 @@ export class Review {
       .children(notes.map((n, i) => this.noteRow(t, n, i, open)));
   }
 
+  // What the next note goes on, over the box it is typed in. `whole` is what the text is.
+  noteBox(t, whole) {
+    const quote = this.pin ? visible(this.pin.text).replace(/\s+/g, " ").trim() : "";
+    const say = (text) => div().text_size(TEXT.meta).text_color(t.dim).child(text);
+    return [
+      h_flex().gap(4).items_center().child(say(quote ? `Note on “${cut(quote, 60)}${cut(quote, 60) === quote ? "" : "…"}”` : `Note on the whole ${whole} · select text to pin it`).id("doc-note-on").min_w(0).truncate())
+        .when(Boolean(quote), (el) => el.child(spot(div().id("doc-note-unpin")).tooltip("Note on the whole text instead")
+          .hover(lift(t)).active(sink).on_click((_e, cx) => this.unpin(cx)).child(icon(t, "close", 12)))),
+      h_flex().h(36).pl(10).pr(4).gap(8).items_center().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.surface)
+        .child(Input.new(this.input).flex_1().text_size(TEXT.body).text_color(t.foreground))
+        .when(this.typed() !== null, (el) => el.child(div().id("doc-note-add").flex_none().px(8).py(4).rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.foreground).cursor_pointer()
+          .tooltip("Enter").hover(liftText(t)).active(sink).on_click((_e, cx) => this.add(cx)).child("Add note"))),
+    ];
+  }
+
   // The one gold button: what lets Claude go on.
   go(t, text, enabled, onClick) {
     return h_flex().id("doc-review-go").h(32).px(14).flex_none().items_center().justify_center().rounded(RADIUS.control).text_size(TEXT.body).font_medium()
@@ -394,19 +409,12 @@ export class Review {
     const ready = !this.busy && this.sha !== null;
     if (this.kind === "handoff") return box([h_flex().child(div().flex_1()).child(this.go(t, this.busy ? "Sending…" : "Resume", ready, (cx) => this.answer("resume", cx)))]);
     const n = this.all().length, plan = this.kind === "plan";
-    const quote = this.pin ? visible(this.pin.text).replace(/\s+/g, " ").trim() : "";
     const approve = this.go(t, this.busy ? "Sending…" : n ? `Approve with ${n} note${n === 1 ? "" : "s"}` : "Approve", ready, (cx) => this.answer("approve", cx));
     // With no note, a plan can still be turned down: Claude keeps planning. Anything else needs a word on why.
     const back = this.view.button(t, "doc-review-back", n || !plan ? "Send feedback" : "Keep planning", false, ready && (n > 0 || plan), (cx) => this.answer("feedback", cx));
     return box([
       ...(this.notes.length ? [this.noteList(t, true)] : []),
-      h_flex().gap(4).items_center().child(say(quote ? `Note on “${cut(quote, 60)}${cut(quote, 60) === quote ? "" : "…"}”` : `Note on the whole ${plan ? "plan" : "document"} · select text to pin it`).id("doc-note-on").min_w(0).truncate())
-        .when(Boolean(quote), (el) => el.child(spot(div().id("doc-note-unpin")).tooltip("Note on the whole text instead")
-          .hover(lift(t)).active(sink).on_click((_e, cx) => this.unpin(cx)).child(icon(t, "close", 12)))),
-      h_flex().h(36).pl(10).pr(4).gap(8).items_center().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.surface)
-        .child(Input.new(this.input).flex_1().text_size(TEXT.body).text_color(t.foreground))
-        .when(this.typed() !== null, (el) => el.child(div().id("doc-note-add").flex_none().px(8).py(4).rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.foreground).cursor_pointer()
-          .tooltip("Enter").hover(liftText(t)).active(sink).on_click((_e, cx) => this.add(cx)).child("Add note"))),
+      ...this.noteBox(t, plan ? "plan" : "document"),
       h_flex().gap(8).items_center()
         .when(narrow, (el) => el.child(back.flex_1().justify_center()).child(approve.flex_1()))
         .when(!narrow, (el) => el.child(div().flex_1()).child(back).child(approve)),

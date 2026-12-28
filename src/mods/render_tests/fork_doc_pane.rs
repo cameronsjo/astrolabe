@@ -82,6 +82,22 @@ fn the_doc_pane_offers_approve_only_on_a_plan_and_lists_docs_when_bare(cx: &mut 
     }
 }
 
+/// Review reads the person's own doc back: what it points out, the note box and the button that
+/// saves the notes, with the agent told only while it can take a message.
+#[gpui::test]
+fn the_doc_pane_reviews_the_persons_own_draft(cx: &mut TestAppContext) {
+    let open = "this.adopt('# Three\\n\\nThe harbor was a testament to patience.\\n'); this.setMode('Review', cx);";
+    let tree = doc(cx, "t2", open);
+    for want in ["doc-mode-Review", "doc-draft-phrases", "\"Stock phrases 1\"", "\"Long sentences 0\"", "doc-draft-next", ":mark_phrases", "doc-note-on", "\"Save and tell Done\""] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    for gone in ["doc-level-Full", "\"doc-send\"", "doc-approve"] {
+        assert!(!tree.contains(gone), "{gone}: {tree}");
+    }
+    let blocked = doc(cx, "t1", open);
+    assert!(blocked.contains("\"Save notes\"") && !blocked.contains("Save and tell"), "{blocked}");
+}
+
 /// The rail button folds the outline and links-in column away; the doc keeps the width.
 #[gpui::test]
 fn the_doc_pane_rail_folds_away(cx: &mut TestAppContext) {

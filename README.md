@@ -30,7 +30,7 @@ The screenshots are the real app with made-up projects. They show the Astrolabe 
 
 ![A plan open in the Doc pane, with Keep planning and Approve](docs/fork/images/plan.webp)
 
-**Doc** opens markdown beside its agent, with the session's journal as the first tab. Select words to pin a note to them, then approve the plan or send your notes back. For long documents it can show the full text, a brief, the points or just the outline. It also marks what changed since you last read a file.
+**Doc** opens markdown beside its agent, with the session's journal as the first tab. Select words to pin a note to them, then approve the plan or send your notes back. For long documents it can show the full text, a brief, the points or just the outline. It also marks what changed since you last read a file. [Review](docs/fork/draft-review.md) reads back something you are writing yourself.
 
 ### Chat, or drop to the terminal
 
