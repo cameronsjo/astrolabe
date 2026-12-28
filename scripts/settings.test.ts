@@ -881,8 +881,16 @@ test("the first color makes a copy and uses it, the next one edits it, and Reset
     record = true;
     const broken = view.colorGroup({});
     record = false;
-    expect([...renderedItems(broken)]).toContain("themes/astrolabe-dark-custom.json has a mistake in it. Fix it first, or delete it.");
-    expect(control(broken, "st-reset-colors")).toBeDefined();
+    expect([...renderedItems(broken)]).toContain("themes/astrolabe-dark-custom.json is missing or has a mistake in it. Reset goes back to the theme.");
+    for (const left of ["{ oops", null]) {
+      if (left === null) themeFiles.delete(path("astrolabe-dark-custom"));
+      themesInUse = { ...themesInUse, theme: "astrolabe-dark-custom" };
+      control(broken, "st-reset-colors")!.click!(null, cx);
+      await view.colorQueue;
+      await Bun.sleep(0);
+      expect([themesInUse.theme, view.settingsErrors.colors]).toEqual(["astrolabe-dark", undefined]);
+      expect(themeFiles.get(path("astrolabe-dark-custom")) ?? null).toBe(left);
+    }
   } finally {
     themeList = [];
     themesInUse = {};
