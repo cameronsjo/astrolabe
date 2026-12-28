@@ -22,7 +22,7 @@ impl AppWindow {
     /// Whether the keyboard is in a pane whose mod filters a list.
     fn in_filter_mod(&self, window: &Window, cx: &App) -> bool {
         let copy = self.stop_target(window, cx).and_then(|slot| self.copies.get(&slot));
-        copy.and_then(|copy| self.view_mod(&copy.inst.name)).is_some_and(|m| m.dir.join("rowfilter.js").is_file())
+        copy.and_then(|copy| self.view_mod(&copy.inst.name)).is_some_and(|m| crate::fork::kit::has(m, "rowfilter.js"))
     }
 
     pub(super) fn fork_filter_keys(&self, window: &Window, cx: &mut Context<Self>) {

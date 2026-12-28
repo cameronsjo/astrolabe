@@ -469,7 +469,7 @@ export function spacelessProjects(shown, spaces, panes, homeDir) {
 // FORK(astrolabe-sessions) field the window adds), else opens one in a new tab
 // (chatActionFor's Open in Chat); a session in a terminal the app doesn't hold opens nothing.
 // Order: Needs you, Done, Working, Idle, newest first; at most CHATS_MAX rows.
-// → [{ id, title, status, harness, where, inTerminal, click }]
+// → [{ id, title, used, status, harness, where, inTerminal, click }]; used: someone has written in it
 export const CHATS_MAX = 12;
 const CHAT_STATUS = { starting: "working", working: "working", blocked: "blocked", done: "done", idle: "idle" };
 const HARNESS_NAMES = { "claude-code": "Claude Code", pi: "Pi", codex: "Codex", acp: "ACP" };
@@ -505,6 +505,7 @@ export function relayChats(sessions, panes, terminals, spaces) {
     rows.push({
       id,
       title: chatText(s.topic) || "New chat",
+      used: chatText(s.topic) !== "",
       status: CHAT_STATUS[s.state] ?? "idle",
       harness: HARNESS_NAMES[s.harness] ?? "",
       where: chatText(space !== null && names.has(space) ? names.get(space) : "", 24),

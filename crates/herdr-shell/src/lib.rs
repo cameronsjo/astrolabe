@@ -68,6 +68,7 @@ pub mod fork_bench; // FORK(panel-bench): which mod's script renders cost what
 pub mod fork_custom_look; // FORK(custom-look): the sizes and title font picked in Settings
 mod fork_editor_find; // FORK(find): EditorState find
 mod fork_editor_scroll; // FORK(files-remember): EditorState scroll_y
+pub mod fork_kit; // FORK(mod-kit): the package every application may import
 mod fork_mark_lines; // FORK(mark-lines): EditorState mark_lines
 mod fork_page_track; // FORK(page-track): TextView page_track
 mod fork_text_colors; // FORK(textview-colors): TextView code_color and word_color

@@ -40,6 +40,7 @@ test("find: every copy is the same bytes, and its mod reads the key", async () =
     if (copy === null) continue;
     expect(copy, `${m}/find.js`).toBe(canonical);
     copies++;
+    if (m === "astrolabe-kit") continue; // hands it on (astrolabe-kit.test.ts)
     const all = await Promise.all((await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "find.js").map((f) => readFile(new URL(`${m}/${f}`, mods), "utf8")));
     for (const call of [/find\.hear\(/, /find\.area\(/]) expect(all.some((s) => call.test(s)), `${m} never calls ${call}`).toBe(true);
   }

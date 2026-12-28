@@ -43,6 +43,13 @@ this.recap.view(t, { args: [session] })
   An approval's button says "Denying" or "Approving" while its answer is on the way. A failure says
   which answer wasn't confirmed, with the relay's own words under it.
 
+## A new mod
+
+A mod gets the same parts with `import { action, headRow, rows } from "astrolabe"`, with nothing to copy. The kit is
+`defaults/mods/astrolabe-kit/`, and `defaults/mods/astrolabe-starter/` is a small pane made of it, to clone
+("The Astrolabe kit" in `defaults/AGENTS.md`). The panes from before it keep their copies. A change to a shared part
+is copied to the kit too, and one that adds or renames an export changes `defaults/astrolabe.d.ts` with it. Tests hold all three.
+
 ## How it looks
 
 Check a new screen against this list on its screenshots, not in the code. `tokens.js` holds the sizes and colors.
@@ -87,7 +94,7 @@ What moves:
 
 A pane has two rows at the top, the same in every one. `toolbar.js` draws them; copy it unchanged from
 `defaults/mods/astrolabe-doc/` and add the mod to `OWN_HEAD` in `src/window/fork_browser.rs`, so the app
-draws no header of its own over them. A web pane's rows are drawn by `sheet-pane` and look the same.
+draws no header of its own over them. A mod that imports `headRow` from the kit needs neither step. A web pane's rows are drawn by `sheet-pane` and look the same.
 
 - **The corner**: the window draws the button that makes the pane fill its tab there, the same on every pane (`src/window/fork_fill.rs`). `headRow` keeps the room; put nothing in it.
 - **First row** (`headRow`): what is open. Tabs (`topTab`) and a + when it can hold several, or its name and which one (`paneName`).
