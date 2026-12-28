@@ -121,7 +121,7 @@ const browser = () => (mac() ? [
     { title: "Block trackers", about: "For browser panes opened from now on.", path: ["browser", "block_trackers"], def: true, kind: "switch" },
   ] },
   { title: "Agents", rows: [
-    { title: "Agent access", about: "For browser panes an agent opens from now on.", path: ["browser", "agent_access"], def: "auto", kind: "choice", choices: [["auto", "Automatic"], ["click", "One click"], ["confirm", "Ask me"]] },
+    { title: "Agent access", about: "For browser panes an agent opens from now on. Open ones keep what they have.", path: ["browser", "agent_access"], def: "auto", kind: "choice", choices: [["auto", "Automatic"], ["click", "One click"], ["confirm", "Ask me"]] },
   ] },
   { title: "Saved pages", rows: [
     { title: "Folder", about: "Where pages saved as Markdown go.", path: ["browser", "clips_folder"], def: CLIPS, kind: "own",

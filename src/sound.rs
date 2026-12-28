@@ -122,7 +122,8 @@ fn run(program: &str, args: &[&str], path: &Path) -> Result<(), String> {
             Ok(None) if start.elapsed() > PLAYER_LIMIT => {
                 let _ = child.kill();
                 let _ = child.wait();
-                // FORK(custom-look): a long sound of the person's own played, so no other player starts it again.
+                // FORK(custom-look): most likely a long sound of the person's own, so no other player starts it again.
+                tracing::warn!("sound {}: {program} was stopped after {PLAYER_LIMIT:?}", path.display());
                 return Ok(());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(25)),
