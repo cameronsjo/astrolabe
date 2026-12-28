@@ -5,13 +5,13 @@
 // Pure and on its own: no import, no drawing, no names of parts. `export const` and `export function` at the
 // start of a line are the only exports, because the page's build turns this file into a plain script.
 //
-// A board: { nodes, links, statuses, ... }, each node { id, kind, label, state, x, y, w?, h?, dx?, dy?, note?,
-// ref? } on a grid of cells, each link { id, from, to, verb?, label?, line?, ends?, route?, bend? }. A node over
+// A board: { nodes, links, statuses, ... }, each node { id, kind, label, state, x, y, w?, h?, dx?, dy?, now?,
+// note?, ref? } on a grid of cells, each link { id, from, to, verb?, label?, line?, ends?, route?, bend? }. A node over
 // more than one cell is a box around what sits in its cells. dx, dy: a part's shift in quarter cells.
 // An edit never changes a board in place. It gives { board }, with the same board when nothing moved, or
 // { error: "code", ... } when it can't be done.
 
-export const LIMITS = { nodes: 300, links: 600, questions: 50, statuses: 12, span: 12, coordinate: 10000, title: 120, label: 120, words: 80, note: 2000, ref: 500, bend: 8 };
+export const LIMITS = { nodes: 300, links: 600, questions: 50, statuses: 12, span: 12, coordinate: 10000, title: 120, label: 120, words: 80, note: 2000, ref: 500, now: 60, bend: 8 };
 export const FINE = 4; // quarter cells in a cell
 export const STATES = [["idle", "Idle"], ["running", "Running"], ["waiting", "Waiting on you"], ["blocked", "Blocked"], ["done", "Done"]];
 export const VERBS = [["hands-to", "hands to"], ["calls", "calls"], ["blocks", "blocks"], ["waits-for", "waits for"]];
@@ -329,7 +329,7 @@ const CLIP = "cadence-studio-parts", CLIP_MOST = 8e6, KIND = /^[a-z][a-z0-9-]{0,
 const isText = (v, max) => typeof v === "string" && v.length <= max * 2 && Array.from(v).length <= max;
 const oneOf = (list) => (v) => list.some((l) => l[0] === v);
 // The fields that travel, and what each may hold.
-const NODE = { kind: (v) => typeof v === "string" && KIND.test(v), label: (v) => isText(v, LIMITS.label) && v !== "", state: (v) => typeof v === "string", x: isCell, y: isCell, w: isSpan, h: isSpan, dx: isShift, dy: isShift, note: (v) => isText(v, LIMITS.note), ref: (v) => isText(v, LIMITS.ref) };
+const NODE = { kind: (v) => typeof v === "string" && KIND.test(v), label: (v) => isText(v, LIMITS.label) && v !== "", state: (v) => typeof v === "string", x: isCell, y: isCell, w: isSpan, h: isSpan, dx: isShift, dy: isShift, now: (v) => isText(v, LIMITS.now), note: (v) => isText(v, LIMITS.note), ref: (v) => isText(v, LIMITS.ref) };
 const LINK = { from: (v) => typeof v === "string", to: (v) => typeof v === "string", verb: oneOf(VERBS), label: (v) => isText(v, LIMITS.words), line: oneOf(LINES), ends: oneOf(ENDS), route: oneOf(ROUTES), bend: isBend };
 const only = (fields, raw, ok = () => true) => Object.fromEntries(Object.keys(fields).filter((k) => Object.hasOwn(raw, k) && raw[k] !== undefined && ok(fields[k], raw[k])).map((k) => [k, raw[k]]));
 

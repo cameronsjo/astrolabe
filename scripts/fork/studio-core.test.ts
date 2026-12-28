@@ -65,6 +65,8 @@ test("core: copying never loses a part, and pasting takes only what a board know
   expect(C.copyParts(change({ kind: "No Such" }), ["a", "b"])).toEqual({ error: "cannot-copy", count: 2 }); // its wire goes too
   expect(C.copyParts(b, ["a"], { kinds: new Set(["plan"]) })).toEqual({ error: "cannot-copy", count: 1 });
   expect(C.copyParts(b, ["gone"])).toEqual({ error: "not-found" });
+  const full = { now: "121 new", note: "n", ref: "r", dx: 1, dy: -1 };
+  expect(C.pasteParts(b, C.copyParts(change(full), ["a"]).text, () => "n").board.nodes[2]).toMatchObject(full);
   const crowd = boardOf({ nodes: Array.from({ length: 301 }, (_v, i) => ({ id: `n${i}`, x: i, y: 0 })) });
   expect(C.copyParts(crowd, crowd.nodes.map((n: any) => n.id))).toEqual({ error: "cannot-copy" });
   const text = JSON.stringify({ format: "cadence-studio-parts", nodes: [{ id: "a", data: { kind: "step", label: "A", x: 0, y: 0, dx: 9, evil: 1, __proto__: { w: 5 } } }, { id: "z", data: { kind: "step", label: "", x: 0, y: 0 } }], links: [{ data: { from: "a", to: "z" } }] });

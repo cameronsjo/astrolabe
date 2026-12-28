@@ -5,7 +5,7 @@
 // A board file is Cadence Studio's own export (schema 1), so a board copied out of its page opens
 // here and one drawn here pastes back:
 //   { schema, board: { id, title, ask?, archived }, nodes, links, questions, statuses }
-//   node: { id, kind, label, state, x, y, w?, h?, dx?, dy?, note?, ref? } on a grid of cells; one over
+//   node: { id, kind, label, state, x, y, w?, h?, dx?, dy?, now?, note?, ref? } on a grid of cells; one over
 //   more than one cell is a box around the parts in its cells. dx, dy: a part's shift in quarter cells,
 //   -2 to 2. link: { id, from, to, verb?, label?, line?, ends?, route?, bend? }: how a wire is drawn
 //   when that isn't the usual way, and its bend in quarter cells.
