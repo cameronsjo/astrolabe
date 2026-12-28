@@ -1185,7 +1185,7 @@ test("a row that came back while you were away goes to its agent from its menu",
   const [keys, own] = await Promise.all(["rowkeys.js", "tray.js"].map(async (f) => strip(await readFile(here(`mods/astrolabe-asks/${f}`), "utf8"))));
   const el: any = new Proxy(() => el, { get: () => el });
   const ran: any[] = [];
-  const env: any = { div: () => el, h_flex: () => el, TEXT: {}, RADIUS: {}, rowSpot: () => null, statusMark: () => el, lift: () => el, sink: el,
+  const env: any = { div: () => el, h_flex: () => el, TEXT: {}, RADIUS: {}, tall: (height: number) => height, rowSpot: () => null, statusMark: () => el, lift: () => el, sink: el,
     copyId: () => 1, look: () => null, shared: () => null, setShared() {}, agents: () => [{ pane: "p1" }], run: (c: string, a: any) => ran.push([c, a]), ...R };
   const { shortAge } = await import("../../defaults/mods/astrolabe-asks/parked.js");
   env.shortAge = shortAge;

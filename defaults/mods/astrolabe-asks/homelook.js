@@ -5,7 +5,7 @@
 
 import { Background, PathBuilder, div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { TEXT, RADIUS, brighten, dim, dimMore, lift, sink } from "./tokens.js";
+import { TEXT, RADIUS, tall, brighten, dim, dimMore, lift, sink } from "./tokens.js";
 import { HEADLINE, look, spaceHue, star, statusMark, stepLine } from "./parts.js";
 import { NAME_W, STARS, doing, headline, place, split } from "./constellations.js";
 
@@ -83,7 +83,7 @@ export function homeLook(t, { width, height, list, needs, scroll, focus, onKey, 
     const line = address ? stepLine(t, steps?.[address], { hue: r.status === "idle" ? null : hue, waiting: r.needs, wide: 192 }) : null;
     const wait = r.needs && address ? waits(address) : "";
     const quiet = r.status === "idle" || r.status === "done";
-    return h_flex().id(`home-row-${c.project.position}-${r.key}`).h(30).mx(-8).px(8).gap(12).items_center().rounded(RADIUS.control).min_w(0)
+    return h_flex().id(`home-row-${c.project.position}-${r.key}`).h(tall(30)).mx(-8).px(8).gap(12).items_center().rounded(RADIUS.control).min_w(0)
       .when(Boolean(r.click), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(() => act.go(r.click)))
       .child(statusMark(t, { status: r.status }, { compact: true, hue }))
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).text_color(quiet ? t.muted : t.foreground).child(r.name))
@@ -99,7 +99,7 @@ export function homeLook(t, { width, height, list, needs, scroll, focus, onKey, 
     // Its buttons come up under the pointer. With nothing running they are what the project offers, so they stay.
     const open = p.openable && (hovered === p.position || c.rows.length === 0);
     return v_flex().id(`home-card-${p.position}`).min_w(0).on_hover((on, cx) => onHover(p.position, on, cx))
-      .child(h_flex().h(28).gap(12).items_center().min_w(0)
+      .child(h_flex().h(tall(28)).gap(12).items_center().min_w(0)
         .child(div().id(`home-card-${p.position}-head`).flex_none().max_w(220).truncate().text_size(TEXT.body).font_semibold().text_color(hueOf(c.space?.id)).child(p.shownName ?? p.name)
           .when(p.openable, (el) => el.cursor_pointer().hover(dim).active(dimMore).on_click(() => act.openProject(p.name))))
         .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(problem ? t.blocked : t.dim).child(problem || where))

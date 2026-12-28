@@ -16,7 +16,7 @@
 //! 6. A screen capture of the window (the composited result: page under,
 //!    GPUI over) has the page, the badge, and the menu where they belong.
 //!    It needs screen-recording permission; without it the step is reported
-//!    and skipped unless `HERDR_NATIVE_VIEW_REQUIRE_CAPTURE` is set. The
+//!    and skipped unless `ASTROLABE_NATIVE_VIEW_REQUIRE_CAPTURE` is set. The
 //!    capture is saved to `target/native-view-spike.png` either way.
 //! 7. The view is kept in a thread-local, as the browser pane keeps its own, and
 //!    let go in a quit hook: that takes the page out of the window, and the
@@ -29,7 +29,7 @@
 //!    controls (`src/browser/page_a11y.rs`, included here): in the tree, and under a
 //!    point on it but not under the menu over it.
 //!
-//! macOS only, with `--features browser-webkit` and `HERDR_NATIVE_VIEW_TEST=1`
+//! macOS only, with `--features browser-webkit` and `ASTROLABE_NATIVE_VIEW_TEST=1`
 //! (it opens a real window); a no-op everywhere else, so `ci.yml` can run every
 //! test file. `.github/workflows/fork-browser.yml` runs it.
 
@@ -165,7 +165,7 @@ mod spike {
     }
 
     /// Set for the child process that runs the checks.
-    const CHILD: &str = "HERDR_NATIVE_VIEW_CHILD";
+    const CHILD: &str = "ASTROLABE_NATIVE_VIEW_CHILD";
     const QUIT_OK: &str = "ok 7. quit took the page out of the window";
 
     pub fn run() {
@@ -553,7 +553,7 @@ mod spike {
     }
 
     fn skip_or_fail(message: &str) {
-        if std::env::var_os("HERDR_NATIVE_VIEW_REQUIRE_CAPTURE").is_some() {
+        if std::env::var_os("ASTROLABE_NATIVE_VIEW_REQUIRE_CAPTURE").is_some() {
             fail(message);
         }
         println!("skip {message}");
@@ -567,8 +567,8 @@ mod spike {
 
 fn main() {
     #[cfg(all(target_os = "macos", feature = "browser-webkit"))]
-    if std::env::var_os("HERDR_NATIVE_VIEW_TEST").is_some() {
+    if std::env::var_os("ASTROLABE_NATIVE_VIEW_TEST").is_some() {
         return spike::run();
     }
-    println!("fork_native_view: skipped (runs on macOS with --features browser-webkit and HERDR_NATIVE_VIEW_TEST=1)");
+    println!("fork_native_view: skipped (runs on macOS with --features browser-webkit and ASTROLABE_NATIVE_VIEW_TEST=1)");
 }

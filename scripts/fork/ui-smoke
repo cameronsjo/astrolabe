@@ -278,6 +278,20 @@ PY
   sleep "$settle"  # the app picks the change up on its next look at the file
 }
 
+# FORK(custom-look): settings.json's `look`, as Settings writes it. `{}` puts the app's own look back.
+look() {
+  python3 - "$root/home/settings.json" "$1" <<'PY'
+import json, os, sys
+path, look = sys.argv[1], json.loads(sys.argv[2])
+data = json.load(open(path)) if os.path.exists(path) else {}
+data["look"] = look
+with open(path + ".tmp", "w") as f:
+    json.dump(data, f)
+os.replace(path + ".tmp", path)
+PY
+  sleep "$settle"
+}
+
 # Numbers in the comments are the Astrolabe screen each step shows (CHANGES.md uses the same).
 alpha=$user/Projects/alpha beta=$user/Projects/beta
 pane_mod() { printf '{"direction":"right","mod":"%s","props":{"bare":true,"folder":"%s"%s}}' "$1" "$beta" "${2:-}"; }
@@ -557,6 +571,12 @@ step tab-apart tab.arrange "{\"id\":\"$into\",\"from\":\"$from\",\"how\":\"apart
 step settings app.settings
 # FORK(browser-links): Settings > Browser, where web links from terminals open.
 step settings-browser app.settings '{"section":"browser"}'
+# FORK(custom-look): the pages made of rows.
+step settings-fonts app.settings '{"section":"fonts"}'
+step settings-spacing app.settings '{"section":"spacing"}'
+step settings-alerts app.settings '{"section":"alerts"}'
+pointer_or_sandbox click 276 123 >/dev/null 2>&1 || failed=$((failed + 1))                          # the search field over the page list
+step settings-search - type "size"
 # Settings is a window, which a bare overlay.close leaves open; it covered later shots.
 app "do" overlay.close '{"id":"settings"}' >/dev/null 2>&1 || true
 close_overlays
@@ -724,9 +744,12 @@ step toast-long-name tab.new "{\"name\":\"Studio v2 done-check\",\"folder\":\"$a
 
 # FORK(astrolabe-theme): the second theme pair, dark then light, on the same busy window.
 step astrolabe-dark app.theme '{"name":"astrolabe-dark"}'
-step astrolabe-dark-state astrolabe-agents.view                                   # its sidebar By state, as the footer's button switches it
-step astrolabe-dark-terminals tab.new "{\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"tail\",\"-f\",\"/dev/null\"]}"  # FORK(terminal-rows): the Terminals list under the agents
+setup astrolabe-agents.view                                                      # the sidebar By state, as the footer's button switches it
+step astrolabe-dark-terminals tab.new "{\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"tail\",\"-f\",\"/dev/null\"]}"  # FORK(terminal-rows): the sidebar By state, the Terminals list under the agents
 setup astrolabe-agents.view
+setup astrolabe-agents.fold
+step astrolabe-dark-strip - move 300 158 26 158                                  # FORK(sidebar-strip): the collapsed sidebar, and its first mark's name card over the pane beside it
+setup astrolabe-agents.fold
 step astrolabe-dark-home astrolabe-asks.open                                    # FORK(astrolabe-home): Home in this look: what needs you, the constellations and the corgi
 step astrolabe-dark-home-closed astrolabe-projects.home_close                     # FORK(astrolabe-tabs): its tab gone from the row, the tabs back
 show_space_of "extra tab 6"
@@ -745,6 +768,10 @@ setup tab.close
 step astrolabe-light
 appearance dark
 setup app.theme '{"name":"astrolabe-dark"}'
+# FORK(custom-look): Home with every look setting changed, no build in between; then as it was.
+look '{"title_size":56,"text_size":115,"rows":"roomy","corners":"round","background":"plain"}'
+step custom-look
+look '{}'
 # Two stand-ins report what a status line does; the background copy reads it every 5 s. 54 % of the window has gone.
 reset=$(($(date +%s) + 8280))
 setup tab.new "{\"name\":\"spend one\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"claude\",\"@working\",\"--labels=context_pct=62,cost_usd=4.10,limit_pct=38,limit_reset=$reset\",\"spend one\"]}"

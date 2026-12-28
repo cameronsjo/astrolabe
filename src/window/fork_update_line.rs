@@ -44,7 +44,7 @@ pub(super) fn ready_value(version: Option<&str>) -> Value {
     version.map_or(Value::Null, |v| json!({ "version": v }))
 }
 
-/// The commit this build was made from, cut to 7 characters: `HERDR_BUILD_SHA`
+/// The commit this build was made from, cut to 7 characters: `ASTROLABE_BUILD_SHA`
 /// or CI's `GITHUB_SHA` at compile time, if either is a hex commit id. None for
 /// a build from source that set neither.
 pub(super) fn short_sha(sha: Option<&str>) -> Option<String> {
@@ -53,7 +53,7 @@ pub(super) fn short_sha(sha: Option<&str>) -> Option<String> {
 }
 
 fn build_sha() -> Option<String> {
-    short_sha(option_env!("HERDR_BUILD_SHA").or(option_env!("GITHUB_SHA")))
+    short_sha(option_env!("ASTROLABE_BUILD_SHA").or(option_env!("GITHUB_SHA")))
 }
 
 /// The running build, from `crate::update::status()`: its version, commit and

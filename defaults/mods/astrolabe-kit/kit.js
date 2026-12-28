@@ -3,8 +3,8 @@
 // in the app home's AGENTS.md ("The Astrolabe kit"), the types in astrolabe.d.ts, and astrolabe-starter is
 // a small pane made of these parts, to clone.
 //
-// Read a size when you draw it (`TEXT.body` inside render), not into a constant of your own:
-// a later build may let it be changed.
+// Sizes are the designed ones. The app scales text and corners, and swaps in the title font, by the person's settings as
+// it draws, so pass `TEXT.body` on as it is and don't work out a width or height from it.
 
 export * from "./tokens.js"; // sizes, spacing, corners, motion, hover and press, `quiet` for an empty pane
 export * from "./parts.js"; // the look's colors, project hues, status marks, step lines

@@ -1,7 +1,8 @@
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
 import { run, theme, themes, fonts, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile } from "herdr";
-import { fontRows, fontKeys, fontPickerOpened, pickerFonts } from "../fork-font-list.js"; // FORK(font-picker)
+import { PLACED } from "../fork-pages.js"; // FORK(custom-look)
+import { fontRows, fontKeys, fontPickerOpened, pickerFonts, saveFont } from "../fork-font-list.js"; // FORK(font-picker)
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -123,7 +124,7 @@ export const lookPage = {
         .child(h_flex().items_center().flex_wrap().gap(8)
           .child(div().text_size(15).font_semibold().text_color(t.foreground).child(title))
           .child(div().px(7).py(2).rounded(6).bg(t.control).text_size(11).font_medium().text_color(t.accent).child("In use")))
-        .when(!options, (el) => el.child(div().text_size(12).text_color(t.muted).child("This layout has no options."))));
+        .when(!options, (el) => el.child(div().text_size(12).text_color(t.muted).child(Object.keys(layout()?.options ?? {}).length ? "Its options are on the other pages." : "This layout has no options.")))); // FORK(custom-look): the other pages
     return v_flex().w_full().gap(20)
       .child(this.group(t, "Layout", options ? [active, options] : [active]))
       .when(others.length > 0, (el) => el.child(v_flex().w_full()
@@ -142,7 +143,7 @@ export const lookPage = {
   layoutOptionRows(t) {
     const shown = layout();
     const unavailable = unavailableLayoutOptions();
-    const entries = Object.entries(shown?.options ?? {}).filter(([, option]) => option.kind === "switch" || option.kind === "choice");
+    const entries = Object.entries(shown?.options ?? {}).filter(([key, option]) => !PLACED.has(key) && (option.kind === "switch" || option.kind === "choice")); // FORK(custom-look): PLACED
     if (!entries.length) return null;
 
     const name = shared("layout");
@@ -298,7 +299,9 @@ export const lookPage = {
         if (this.picking) fontPickerOpened(this, which, cx); // FORK(font-picker): monospace list, arrow-key start
         cx.notify();
       })
-      .child(div().font_family(family).text_size(13.5).text_color(t.foreground).child(family));
+      .child(h_flex().gap(8).items_center() // FORK(custom-look): the arrow says it opens a list
+        .child(div().flex_1().min_w(0).truncate().font_family(family).text_size(13.5).text_color(t.foreground).child(family))
+        .child(svg("mods/workspace-chrome/chevron-down.svg").size(12).flex_none().text_color(t.dim)));
     return Popup.new(`st-fp-${which}`, trigger)
       .when(open, (el) => el.content(this.fontList(t, which, def)));
   },
@@ -307,10 +310,7 @@ export const lookPage = {
     const q = this.filter.toLowerCase();
     const matches = pickerFonts(this, which).filter((f) => f.toLowerCase().includes(q)); // FORK(font-picker): no 200 cap, monospace only for the terminal
     const choose = (name, cx) => {
-      this.change((p) => {
-        if (name === null) delete p[which];
-        else p[which] = name;
-      }, cx, which);
+      saveFont(this, which, name, cx); // FORK(custom-look): `which` can be a path
       this.picking = null;
       this.handle.focus();
       cx.notify();
@@ -409,11 +409,13 @@ export const lookPage = {
       .child(this.layoutPicker(t, cx))
       .child(this.group(t, "Appearance", [
         this.row(t, "Color mode", "Applies across layouts.", this.appearancePicker(t), "appearance"),
+        ...this.backgroundRows(t), // FORK(custom-look)
       ]))
       .child(this.group(t, "Theme", [
         this.row(t, "Dark", null, this.themePicker(t, false)),
         this.row(t, "Light", null, this.themePicker(t, true)),
       ], "For the layout you're in: each layout keeps its own light and dark theme."))
-      .child(this.group(t, "Size and fonts", typography));
+      .children([this.colorGroup(t)].filter(Boolean)) // FORK(custom-look)
+      .child(this.group(t, "Size", typography.slice(0, 1))); // FORK(custom-look): the rest is on the Fonts and Terminal pages
   },
 };

@@ -151,6 +151,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("appHome", json!("/fixture/app")),
         ("checking", json!(false)),
         ("machines", json!([{ "name": null, "layout": "ready" }])),
+        ("addFont", json!(["Mine"])), // FORK(custom-look)
         ("browsers", json!([])), // FORK(browser): the fork-only reader in defaults/herdr.d.ts
         (
             "spaces",

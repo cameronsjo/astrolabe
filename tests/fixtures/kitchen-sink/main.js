@@ -112,6 +112,7 @@ import {
   copyId, // FORK(astrolabe-actions)
   browserAddress, // FORK(browser)
   monoFonts, // FORK(font-picker)
+  addFont, // FORK(custom-look)
   reviewItems, // FORK(review-items)
   reviewFile, // FORK(review-items)
   reviewAnswer, // FORK(review-items)
@@ -518,6 +519,7 @@ export default class KitchenSink extends View {
     execStoppable("sleep", ["30"], { timeout: 5000 }).cancel(); // FORK(exec-stop)
     copyId(); // FORK(astrolabe-actions)
     browserAddress("b1"); // FORK(browser)
+    addFont("/fixture/Mine.ttf"); // FORK(custom-look)
 
     this.asyncTask = cx.spawn(async (acx) => {
       await acx.sleep(1);

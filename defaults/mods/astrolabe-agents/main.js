@@ -12,7 +12,7 @@ import { agents, terminals, focused, spaces, run, theme, shared, setShared, setA
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
 import { buildTree, urgencyList, runCounts, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, assignColors, projectMark, withUnder, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, chatText, updateState, PICKS_KEY, livePicks, clickPicks, machineOfTab } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
-import { TEXT, RADIUS, calm, lift, liftText, brighten, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, tall, calm, lift, liftText, brighten, sink, dim, dimMore } from "./tokens.js";
 import { look, projectHue, star, statusMark, stepLine } from "./parts.js"; // FORK(astrolabe-parts)
 import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
 import { RowDrag, pickFill } from "./drag.js"; // FORK(tab-batch): rows dragged onto a project
@@ -20,6 +20,7 @@ import { STEPS_KEY, STEPS_EVERY_MS, pollSteps } from "./steps.js"; // FORK(astro
 import { heldLabel, heldLine, heldDot } from "./held.js"; // FORK(held-close): the foot's Held line
 import { UNDO_KEY, undoState, undoLine } from "./undo.js"; // FORK(undo-line): the last thing taken away, with Undo
 import { Chats } from "./chats.js"; // FORK(astrolabe-sessions): closing a chat
+import { STRIP_W, marked, doing, summary, brief, stripHead, stripProject, stripTerminals } from "./strip.js"; // FORK(sidebar-strip)
 import { Clocks, rowWords, foldTerms, terminalTabs, underAgents } from "./terminals.js"; // FORK(terminal-rows): tabs with a terminal and no agent
 
 // FORK(tab-batch): the most the tab menu's popup takes; it is as tall as its items (that mod's mod.json says the same).
@@ -49,27 +50,28 @@ function find(node, id) {
   return null;
 }
 
-// The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
+// The sidebar's strip (its rail) goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
 // The width this layout's sidebar had, under the key sheet-side's top toggle uses too
-// (sheet-side/sidebar.js `sidebarWidthKey`), so the rail's » and that toggle agree.
+// (sheet-side/sidebar.js `sidebarWidthKey`), so the width comes back whichever layout's mod reads it.
 const widthKey = () => JSON.stringify(["sidebar.width", shared("layout")]);
 
-// To the rail (on macOS wide enough for the traffic lights), or back to the width it had.
+// To the strip (FORK(sidebar-strip)), or back to the width it had. The one way this layout's sidebar folds:
+// sheet-side's top button and ⌘B both run astrolabe-agents.fold.
 function toggleSidebar() {
   const key = widthKey();
   const width = find(layout(), "sidebar")?.size?.px;
   if (!narrow()) setShared(key, width);
   // Mods edited before the rail went by width still read the flag.
   setShared("sidebar.collapsed", !narrow());
-  run("layout.resize", { id: "sidebar", px: narrow() ? (shared(key) ?? shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
+  run("layout.resize", { id: "sidebar", px: narrow() ? (shared(key) ?? shared("sidebar.width") ?? 268) : STRIP_W });
 }
 
-// The palette's key as the field's macOS hint ("⇧⌘P"), or null. The field shows only on macOS
-// (searchInTree), so there is no other platform's spelling here.
-function paletteHint(bindings) {
-  const b = (bindings ?? []).find((k) => k.section === "global" && k.action === "app.palette");
+// The palette's key (or another action's) as the field's macOS hint ("⇧⌘P"), or null. It is asked for
+// only on macOS, so there is no other platform's spelling here.
+function paletteHint(bindings, action = "app.palette") {
+  const b = (bindings ?? []).find((k) => k.section === "global" && k.action === action);
   const keys = b?.keys?.trim();
   if (!keys || /\s/.test(keys)) return null; // a chord of two strokes: no short hint
   const parts = keys.endsWith("--") ? [...keys.slice(0, -2).split("-"), "-"] : keys.split("-");
@@ -88,6 +90,10 @@ function paletteHint(bindings) {
 function searchInTree(win, collapsed) {
   return !collapsed && win?.platform === "macos" && !win?.fullscreen;
 }
+
+// FORK(sidebar-strip): whether the strip draws the sidebar button: the window's buttons take the row
+// above it, where sheet-side draws it otherwise (its `top`).
+const buttonInStrip = (win) => win?.platform === "macos" && !win?.fullscreen && win?.titlebar === "none";
 
 const go = (node) => {
   const c = clickFor(node);
@@ -256,6 +262,7 @@ export default class Agents extends View {
         else if (text === "picked") this.takeKeys(cx);
         else if (text.startsWith("unmove:")) this.drag.undo(text.slice("unmove:".length)); // a move notice's Undo
         else if (text.startsWith("unjoin:")) this.drag.unjoin(text.slice("unjoin:".length), cx); // FORK(tab-join): a join notice's Undo
+        else if (text === "fold") toggleSidebar(); // FORK(sidebar-strip): ⌘B and sheet-side's button
         else if (text === "view") { this.setView(this.view === "state" ? "projects" : "state"); cx.notify(); } // the footer's view button and the palette
       }
     });
@@ -465,7 +472,7 @@ export default class Agents extends View {
       .pl(24)
       .pr(8)
       .rounded(RADIUS.card)
-      .h(26)
+      .h(tall(26))
       .flex_none()
       .gap(0)
       .items_center()
@@ -474,7 +481,7 @@ export default class Agents extends View {
       .hover(lift(t)).active(sink)
       .when(Boolean(look(t)) && Boolean(k.program?.name), (el) => el.tooltip(k.program.name)) // no icon says it
       .on_click(() => (this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)))
-      .children(s.lines.map(l => div().self_start().mt(-4).w(7).h(17).mr(2).flex_none()
+      .children(s.lines.map(l => div().self_start().mt(-4).w(7).h(4 + Math.round(tall(26) / 2)).mr(2).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
@@ -533,7 +540,7 @@ export default class Agents extends View {
     const list = this.chatRows.shown(relayChats(shared("astrolabe.sessions"), ps, all, sp));
     if (!list.length) return [];
     const own = Boolean(look(t));
-    const header = h_flex().id("relay-chats").px(8).pt(8).h(30).flex_none().gap(8).items_center().text_size(own ? TEXT.body : TEXT.meta).font_medium().when(own, (el) => el.mt(4))
+    const header = h_flex().id("relay-chats").px(8).pt(8).h(tall(30)).flex_none().gap(8).items_center().text_size(own ? TEXT.body : TEXT.meta).font_medium().when(own, (el) => el.mt(4))
       .child(div().text_color(t.dim).child("Chats"))
       .when(!own, (el) => el.child(div().text_color(t.dim).child(String(list.length))));
     const mark = (chat) => ({ status: chat.status, address: `chat-${chat.id}` });
@@ -545,7 +552,7 @@ export default class Agents extends View {
     const row = (chat) => this.watch(h_flex(), `chat-${chat.id}`).when(own, (el) => el.ml(INDENT))
       .id(`chat-row-${chat.id}`)
       .px(8)
-      .h(30)
+      .h(tall(30))
       .flex_none()
       .rounded(RADIUS.card)
       .items_center()
@@ -630,7 +637,7 @@ export default class Agents extends View {
     const termOwn = new Set(collapsed ? [] : [...termTabs, ...besides].flatMap((x) => x.terminals.map((y) => y.t.address)).filter((x) => !byParent.has(x)));
     // Each agent's live sub-agents, walked once per render.
     const kids = new Map(list.map((a) => [a.address, this.tree(byParent, a.address, [], (k) => under(a, k))]));
-    // The rail draws no helper rows, so there a kept sub-agent keeps its own numbered row.
+    // The rail draws no helper rows, so there a kept sub-agent keeps its own mark.
     const nested = new Set(collapsed ? [] : [...kids.values()].flat().map((s) => s.t.address));
     // Tabs whose agents now draw under a parent elsewhere: emptied by nesting, they draw no name row.
     const away = new Set(list.filter((a) => nested.has(a.address)).map((a) => a.tab));
@@ -644,7 +651,7 @@ export default class Agents extends View {
     // FORK(terminal-rows): each terminal's agent, of those with a row of their own, a crashed one too (Cameron, 2026-12-27).
     const tabAgents = new Map();
     for (const a of [...byAddress.values(), ...crashed]) tabAgents.set(a.tab, [...(tabAgents.get(a.tab) ?? []), a.address]);
-    const termsOf = collapsed ? new Map() : underAgents(termTabs, besides, {
+    const termsOf = underAgents(termTabs, besides, {
       rows: new Set(list.map((a) => a.address)),
       parentOf: (address) => terminalOf.get(address)?.parent ?? null,
       agentsIn: (tab) => tabAgents.get(tab) ?? [],
@@ -659,8 +666,10 @@ export default class Agents extends View {
     const rowed = new Set([...this.listed.keys(), ...crashed.map((c) => c.address)]);
     for (const address of termOwn) rowed.add(address); // FORK(terminal-rows)
     const strays = collapsed ? [] : strayRoots(all, rowed, reached, this.looped).map((r) => ({ root: r, subs: [{ t: r, lines: [] }, ...this.tree(byParent, r.address, [], (k) => !rowed.has(k.address))] }));
-    // The rail's own mark: only a blocked helper with no pane, which has no numbered row of its own there.
-    const railUrgent = new Set(list.filter((a) => blockedKids(a).some((s) => !this.listed.has(s.t.address))).map((a) => a.address));
+    // FORK(sidebar-strip): the strip draws no helper rows. An agent there answers for its helpers with no
+    // pane: one with a pane has its own mark, and answers for those under it.
+    const lent = (a, status) => (kids.get(a.address)?.length ? this.tree(byParent, a.address, [], (k) => under(a, k) && !this.listed.has(k.address)) : []).some((s) => kidStatus(s.t, this.listed) === status);
+    const railUrgent = new Set(collapsed ? list.filter((a) => lent(a, "blocked")).map((a) => a.address) : []);
 
     const colors = this.keepColors(sp);
     this.pruneFolds(sp);
@@ -694,10 +703,10 @@ export default class Agents extends View {
         run("pane.atmosphere", { preset: "frost", pane: a.pane });
       }
     }
-    // The rail always numbers the tree; the wide sidebar draws the view picked in its header.
+    // The strip always follows the tree; the wide sidebar draws the view picked in its header.
     const sections = !collapsed && this.view === "state" ? urgencyList(tree, urgent, sinceOf, kidsOf, { now, folded: this.runsFolded, isCold }) : null;
     // A kept sub-agent (listed, with a pane) walks right after its parent (CAM-2593); a pane-less
-    // helper has no pane to walk to. On the rail each has its own row.
+    // helper has no pane to walk to. On the strip each has its own mark.
     const listedKids = (address) => (kids.get(address) ?? []).map((k) => k.t.address).filter((k) => nested.has(k) && this.listed.has(k));
     // A crashed row is not a live agent, so the walk skips it (CAM-2391).
     // The walk follows what is drawn: in the state view, run by run. A folded run's
@@ -816,6 +825,12 @@ export default class Agents extends View {
     const kept = new Set(Array.isArray(keptRaw) ? keptRaw.filter((x) => typeof x === "string") : []);
     const label = (a) => paneLabel(a, tabs.get(a.tab), agentTitles.get(a.address), tabCounts.get(a.tab) === 1, kept.has(a.tab));
 
+    // Every row reads its session's name, also in a tab it shares (CAM-2610): the mark says the harness.
+    const nameOf = (a) => {
+      const own = label(a), digits = /^\d+$/.test(own);
+      return fork.detailOf(all, a.address, tabs.get(a.tab)?.named && tabCounts.get(a.tab) === 1, digits ? null : own) ?? (digits ? a.program?.name || own : own); // FORK(agents)
+    };
+
     // A helper with its own pane draws under its parent; a blocked one always keeps its own row;
     // the rest (no pane) fold into a count the chevron unfolds.
     const subsOf = (a) => (collapsed ? [] : kids.get(a.address) ?? []);
@@ -890,10 +905,7 @@ export default class Agents extends View {
       drawn(a.tab);
       const start = skin ? null : icon(a.program, 16, t.foreground);
       const alone = tabCounts.get(a.tab) === 1;
-      const own = label(a);
-      const more = fork.detailOf(all, a.address, tabs.get(a.tab)?.named && alone, /^\d+$/.test(own) ? null : own); // FORK(agents)
-      // Every row reads its session's name, also in a tab it shares (CAM-2610): the mark says the harness.
-      const name = more ?? (/^\d+$/.test(own) ? a.program?.name || own : own);
+      const name = nameOf(a);
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
       const subs = subsOf(a);
@@ -911,7 +923,7 @@ export default class Agents extends View {
       const row = h_flex()
         .id(`ag-${a.address}`)
         .px(8)
-        .h(30)
+        .h(tall(30))
         .flex_none()
         .rounded(RADIUS.card)
         .items_center()
@@ -991,7 +1003,7 @@ export default class Agents extends View {
     const groupRow = (g, depth = 1, folded = false) => (g.members.length ? joinable : (el) => el)(placed(`tab-${g.tab.id}`, depth, (drawn(g.tab.id), h_flex())
       .id(`grp-${g.tab.id}`)
       .px(8)
-      .h(26)
+      .h(tall(26))
       .flex_none()
       .rounded(RADIUS.card)
       .items_center()
@@ -1031,9 +1043,10 @@ export default class Agents extends View {
 
     const twins = sharedNames(sp);
     // small: the State view's project label (2026-12-09), the same mark at label size.
+    const fillOf = (p, m) => hues.get(p.space.id) ?? (/^#[0-9a-f]{6}$/i.test(m.color) ? m.color : t[m.color] ?? t.dim);
     const mark = (p, small = false) => {
       const m = projectMark(p.space, letters, colors);
-      const fill = hues.get(p.space.id) ?? (/^#[0-9a-f]{6}$/i.test(m.color) ? m.color : t[m.color] ?? t.dim);
+      const fill = fillOf(p, m);
       return m.letter
         ? h_flex().size(small ? 14 : 18).flex_none().rounded(small ? 4 : 5).bg(m.strong ?? fill).items_center().justify_center().text_size(small ? 9 : 10.5).font_bold().text_color("#ffffff").child(m.letter)
         : div().size(small ? 8 : 12).flex_none().rounded(small ? 3 : 4).bg(fill).opacity(small || p.shown ? 1 : 0.75);
@@ -1050,7 +1063,7 @@ export default class Agents extends View {
     // when an agent needs you, how many work, its total, and a dot when one has finished, whatever
     // else goes on. Its machine gives way to the "!", so the name keeps its room.
     // FORK(tab-batch): a project's row while dragged rows are over it or a row under it.
-    const dropRow = (id, p, small = false) => this.drag.into(h_flex().when(Boolean(skin) && !small, (el) => el.mt(4)).id(id).px(8).when(!small, (el) => el.pt(4)).h(small ? 26 : 30).flex_none().rounded(RADIUS.card).items_center().gap(8)
+    const dropRow = (id, p, small = false) => this.drag.into(h_flex().when(Boolean(skin) && !small, (el) => el.mt(4)).id(id).px(8).when(!small, (el) => el.pt(4)).h(tall(small ? 26 : 30)).flex_none().rounded(RADIUS.card).items_center().gap(8)
       .bg(/^#[0-9a-f]{6}$/i.test(hues.get(p.space.id) ?? "") ? `${hues.get(p.space.id)}26` : t.selected)
       .when(!nameHue(p), (el) => el.child(mark(p, small)))
       .child(div().flex_1().min_w(0).truncate().font_medium().text_color(nameHue(p) ?? t.foreground).child(p.space.name || ""))
@@ -1059,7 +1072,7 @@ export default class Agents extends View {
       .id(`proj-${p.space.id}`)
       .px(8)
       .pt(4)
-      .h(30)
+      .h(tall(30))
       .flex_none()
       .rounded(RADIUS.card)
       .items_center()
@@ -1120,7 +1133,7 @@ export default class Agents extends View {
         .id(`run-${run.status}`)
         .px(8)
         .pt(8)
-        .h(32)
+        .h(tall(32))
         .flex_none()
         .gap(8)
         .items_center()
@@ -1218,7 +1231,7 @@ export default class Agents extends View {
         .ml(INDENT * depth)
         .pl(32)
         .pr(8)
-        .h(28)
+        .h(tall(28))
         .flex_none()
         .rounded(RADIUS.card)
         .items_center()
@@ -1238,23 +1251,34 @@ export default class Agents extends View {
     const land = (from, p) => { for (let i = from; i < rows.length; i++) if (!joins.has(rows[i])) rows[i] = this.drag.into(rows[i], p.space.id); };
     let shownAt = -1;
     if (collapsed) {
-      // The rail: numbered rows in tree order.
-      const order = tree.flatMap((p) => p.groups.flatMap((g) => g.members));
-      rows = order.map((a, i) => h_flex()
-        .id(`ag-${a.address}`)
-        .h(26)
-        .mx(8)
-        .px(2)
-        .rounded(RADIUS.control)
-        .flex_none()
-        .items_center()
-        .gap(4)
-        .when(a.focused, (el) => el.bg(t.selected))
-        .hover(lift(t)).active(sink)
-        .on_click(() => go({ kind: "agent", pane: a.pane }))
-        .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
-        // The rail draws no helper rows: a parent with a blocked helper takes the blocked mark (CAM-2592).
-        .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, { ...a, status: markStatus(a, railUrgent), hue: hues.get(a.space) }, true))));
+      // FORK(sidebar-strip): each project with agents, in tree order. An agent takes the blocked mark
+      // for a helper it answers for (CAM-2592), an idle one the working mark too.
+      const says = (a) => { const s = markStatus(a, railUrgent); return s === "idle" && lent(a, "working") ? "working" : s; };
+      const cardName = (a) => brief(nameOf(a)) || a.program?.name || "";
+      rows = tree.filter((p) => p.groups.some((g) => g.members.length > 0)).map((p) => {
+        // shown: the one with the keyboard, or the only agent in the shown tab.
+        const members = p.groups.flatMap((g) => g.members.map((a) => ({ a, status: says(a), shown: a.focused === true || (g.shown && g.members.length === 1) })));
+        return stripProject(t, {
+          id: p.space.id,
+          name: [brief(p.space.name) || "Loading…", brief(tailOf(p)), brief(p.space.machine)].filter(Boolean).join(" · "),
+          color: fillOf(p, projectMark(p.space, letters, colors)),
+          letter: letters ? mark(p, true) : null,
+          sum: summary(members.map((m) => m.status)),
+          open: () => go({ kind: "project", id: p.space.id }),
+          agents: members.filter((m) => marked(m.status, m.shown)).map(({ a, status, shown }) => {
+            const at = sinceOf(a);
+            return {
+              a,
+              shown,
+              name: cardName(a),
+              line: doing(a, status, { why: reasonOf(a), time: at > 0 && now - at >= 60000 ? duration(now - at) : "", steps: plans?.[a.address] }),
+              mark: this.status(t, { ...a, status, hue: hues.get(a.space) }, true),
+              open: () => go({ kind: "agent", pane: a.pane }),
+            };
+          }),
+          idle: members.filter((m) => !marked(m.status, m.shown)).map((m) => cardName(m.a)),
+        }, toggleSidebar);
+      });
     } else if (sections) {
       // By state (Cameron, 2026-12-21): a heading and a count per run, most urgent first (tree.js
       // urgencyList). With two or more projects holding agents, each run's rows sit under a label per
@@ -1267,7 +1291,7 @@ export default class Agents extends View {
       const tabRow = (g, open, depth, pics = starts(g)) => joinable(placed(`grp-${g.tab.id}`, depth, (drawn(g.tab.id), h_flex())
         .id(`grp-${g.tab.id}`)
         .px(8)
-        .h(30)
+        .h(tall(30))
         .flex_none()
         .rounded(RADIUS.card)
         .items_center()
@@ -1311,7 +1335,7 @@ export default class Agents extends View {
       const projectLabel = (run, p) => this.drag.over === p.space.id ? dropRow(`in-${run.status}-${p.space.id}`, p, true) : this.drag.into(h_flex(), p.space.id)
         .id(`in-${run.status}-${p.space.id}`)
         .px(8)
-        .h(26)
+        .h(tall(26))
         .flex_none()
         .gap(8)
         .items_center()
@@ -1342,7 +1366,7 @@ export default class Agents extends View {
           if (labelled) land(from, project);
         }
       }
-      if (!sections.length) rows.push(div().id("no-agents").px(8).h(28).flex_none().flex().items_center().text_size(TEXT.meta).text_color(t.dim).child("No agents yet."));
+      if (!sections.length) rows.push(div().id("no-agents").px(8).h(tall(28)).flex_none().flex().items_center().text_size(TEXT.meta).text_color(t.dim).child("No agents yet."));
     } else {
       rows = [];
       for (const p of tree) {
@@ -1351,7 +1375,7 @@ export default class Agents extends View {
         const from = rows.length;
         for (const r of projectRows(p, this.tabsFolded)) {
           if (r.kind === "group" && termTabIds.has(r.group.tab.id)) continue; // FORK(terminal-rows): its row is under its agent or Terminals
-          if (r.kind === "empty") rows.push(div().id(`empty-${p.space.id}`).ml(INDENT).px(8).h(24).flex_none().flex().items_center().text_size(TEXT.meta).text_color(t.dim).child("No sessions yet."));
+          if (r.kind === "empty") rows.push(div().id(`empty-${p.space.id}`).ml(INDENT).px(8).h(tall(24)).flex_none().flex().items_center().text_size(TEXT.meta).text_color(t.dim).child("No sessions yet."));
           else if (r.kind === "group") rows.push(groupRow(r.group, 1, r.folded === true));
           else {
             const lone = r.group?.members.length === 1;
@@ -1367,7 +1391,7 @@ export default class Agents extends View {
           .id(`proj-new-${q.name}`)
           .px(8)
           .pt(4)
-          .h(30)
+          .h(tall(30))
           .flex_none()
           .rounded(RADIUS.card)
           .items_center()
@@ -1395,7 +1419,7 @@ export default class Agents extends View {
         .id("strays")
         .px(8)
         .pt(8)
-        .h(30)
+        .h(tall(30))
         .flex_none()
         .gap(8)
         .items_center()
@@ -1422,8 +1446,11 @@ export default class Agents extends View {
     // under the scrolling tree, so a long list of agents never hides them, and scroll on their own.
     // In a short window their list gives way first: the agents keep AGENTS_MIN.
     let terms = null;
-    const loose = collapsed ? [] : termTabs.filter((x) => !seated.has(x.tab.id));
-    if (loose.length) {
+    // FORK(sidebar-strip): the strip draws no terminal under an agent, so there every agent seats its own.
+    if (collapsed) for (const x of list.flatMap((a) => termsOf.get(a.address) ?? [])) if (x.at === null) seated.add(x.row.tab.id);
+    const loose = termTabs.filter((x) => !seated.has(x.tab.id));
+    if (collapsed && loose.length) terms = stripTerminals(t, loose.length, loose.some((x) => x.shown), toggleSidebar);
+    else if (loose.length) {
       const open = !this.runsFolded.has("terminals");
       terms = v_flex().id("terminals").min_h(0).px(8).pb(4)
         .child(div().mx(8).h(1).flex_none().bg(t.border))
@@ -1449,7 +1476,7 @@ export default class Agents extends View {
     if (!sections?.some((run) => run.status === this.overRun) && !(this.overRun === "terminals" && loose.length)) this.overRun = null;
     const inSight = picks.filter((id) => pickOrder.includes(id));
 
-    // Scroll to the shown project when the shown space changes; the rail has no project rows, so
+    // Scroll to the shown project when the shown space changes; the strip never scrolls to one, so
     // a change made there scrolls once the sidebar is wide again.
     const shownId = tree.find((p) => p.shown)?.space.id ?? null;
     if (shownAt >= 0 && shownId !== this.shownSpace) {
@@ -1470,7 +1497,8 @@ export default class Agents extends View {
       setShared("fork.updated", null);
     };
 
-    const search = searchInTree(window(), collapsed);
+    const win = window();
+    const search = searchInTree(win, collapsed);
     // As sheet-side's field: the hint shows only where the sidebar has room for it.
     const hint = search && (find(layout(), "sidebar")?.size?.px ?? 268) >= 210 ? paletteHint(keys()) : null;
 
@@ -1488,8 +1516,14 @@ export default class Agents extends View {
         if (!e.is_held) clearPicks(cx);
       }))
       // The field's row takes the top edge's place: the rule went where nothing sat above the tree.
-      .when(!search, (el) => el.border_t(1).border_color(t.border))
+      .when(!search && !collapsed, (el) => el.border_t(1).border_color(t.border))
       .text_size(TEXT.body)
+      .when(collapsed, (el) => el.child(stripHead(t, { // FORK(sidebar-strip)
+        expand: buttonInStrip(win) ? toggleSidebar : null,
+        home: () => run("astrolabe-projects.home"),
+        search: () => run("app.palette"),
+        keys: win?.platform === "macos" ? { sidebar: paletteHint(keys(), "layout.toggle:sidebar"), palette: paletteHint(keys()) } : null,
+      })))
       .when(search, (el) => el.child(
         h_flex()
           .flex_none()
@@ -1554,7 +1588,7 @@ export default class Agents extends View {
             })
             .child(label)))),
       ))
-      .child(v_flex().id("ag-list").flex_1().min_h(terms ? AGENTS_MIN : 0).pt(collapsed ? 0 : 8).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").track_scroll(this.scroll).children(rows))
+      .child(v_flex().id("ag-list").flex_1().min_h(terms && !collapsed ? AGENTS_MIN : 0).pt(collapsed ? 0 : 8).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").track_scroll(this.scroll).children(rows))
       .when(Boolean(terms), (el) => el.child(terms)) // FORK(terminal-rows)
       // FORK(tab-batch): while rows are picked, how many, what can be done with them, and the way out.
       .when(!collapsed && picks.length > 0, (el) => {
@@ -1573,23 +1607,6 @@ export default class Agents extends View {
       .when(Boolean(undo) && !collapsed, (el) => el.child(undoLine(t, undo, () => { setShared(UNDO_KEY, null); run(undo.action); }))) // FORK(undo-line)
       // The line over the sidebar's foot: the Needs you row under it is astrolabe-asks'.
       .when(Boolean(skin) && !collapsed, (el) => el.child(div().mx(8).h(1).flex_none().bg(t.border)))
-      .when(collapsed, (el) =>
-        el.child(
-          h_flex()
-            .h(28)
-            .items_center()
-            .justify_center()
-            .child(
-              div()
-                .id("collapse")
-                .text_size(TEXT.body)
-                .text_color(t.dim)
-                .hover(brighten(t)).active(dimMore)
-                .on_click(toggleSidebar)
-                .child("»"),
-            ),
-        ),
-      )
       .when(this.drag.live, (el) => el.child(this.drag.ghost(t))); // FORK(tab-batch): what the pointer carries, over everything
   }
 }

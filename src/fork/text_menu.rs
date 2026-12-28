@@ -389,7 +389,7 @@ pub fn layer(window: &mut Window) -> Option<AnyElement> {
         .bg(color("popover"))
         .border_1()
         .border_color(color("border"))
-        .rounded(z(8.))
+        .rounded(z(super::custom_look::corner(8.)))
         .shadow_lg()
         .text_size(z(tokens::text::META.into()))
         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())

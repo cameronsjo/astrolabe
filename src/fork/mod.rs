@@ -3,6 +3,7 @@
 //! seams only (`CLAUDE.md` § Merge-friendly by construction).
 
 pub mod a11y;
+pub mod add_font; // FORK(custom-look)
 pub mod app_home;
 pub mod app_notify;
 pub mod approval;
@@ -26,6 +27,7 @@ pub mod cli_name; // FORK(astrolabe-name)
 pub mod commands_sheet; // FORK(cheatsheet)
 pub mod confirm_words; // FORK(confirm-words)
 pub mod crash;
+pub mod custom_look; // FORK(custom-look)
 pub mod drop_hint; // FORK(drag-files)
 pub mod exec_stop; // FORK(exec-stop)
 pub mod frame_names;

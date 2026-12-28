@@ -103,10 +103,10 @@ test("tokens: the test inliner binds the imported names, helpers included", () =
 });
 
 // tokens.js reads macOS Reduce motion through one shared value the app publishes (src/fork/a11y.rs).
-test("tokens: Reduce motion turns a rise into a fade, and tokens.js reads only that value", () => {
+test("tokens: Reduce motion turns a rise into a fade, and tokens.js reads only the values the app publishes", () => {
   const src = TOKENS_SRC;
   expect(src.match(/^import [^\n]*$/gm)).toEqual(['import { shared } from "herdr";']);
-  expect([...src.matchAll(/\bshared\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['"a11y.reduceMotion"']);
+  expect([...src.matchAll(/\bshared\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['key', '"a11y.reduceMotion"']);
   const body = TOKENS_BODY;
   const load = (shared: unknown) => new Function("shared", `${body}; return { rise, calm };`)(shared);
   for (const [value, still] of [[true, true], [false, false], [undefined, false], ["true", false]] as const) {
@@ -117,6 +117,9 @@ test("tokens: Reduce motion turns a rise into a fade, and tokens.js reads only t
     expect(a.calls[1]).toEqual(["top", still ? 0 : RISE_PX]);
     expect(a.calls[2]).toEqual(["opacity", 0]);
   }
+  const sized = (values: Record<string, unknown>) => new Function("shared", `${body}; return [tall(30), corner(9)];`)((key: string) => values[key]);
+  expect(sized({ "look.rows": 0.8, "look.corners": 0 })).toEqual([24, 0]);
+  expect(sized({ "look.rows": "big" })).toEqual([30, 9]);
   // A host with no shared value at all (a stripped test source) moves as usual.
   expect(load(() => { throw new Error("no shared"); }).calm()).toBe(false);
   expect(new Function(`${body}; return calm();`)()).toBe(false);

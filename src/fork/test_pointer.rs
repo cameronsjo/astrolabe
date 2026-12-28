@@ -5,7 +5,7 @@
 //! - The gate runs inside the **window process** and never trusts fields from
 //!   the control socket client.
 //! - Input is accepted only when BOTH:
-//!   1. `HERDR_APP_SANDBOX` is non-empty OR `HERDR_APP_TEST_INPUT=1`, AND
+//!   1. `HERDR_APP_SANDBOX` is non-empty OR `ASTROLABE_TEST_INPUT=1`, AND
 //!   2. `ASTROLABE_HOME` or `HERDR_APP_HOME` is explicitly set, non-empty, and
 //!      resolves to a path different from the user's default app directories
 //!      (`~/.config/astrolabe` and `~/.config/herdr-app`, plus `$XDG_CONFIG_HOME`
@@ -498,7 +498,7 @@ pub fn is_test_copy_allowed(
 
 pub fn is_test_copy_allowed_now() -> bool {
     let sandbox = std::env::var_os("HERDR_APP_SANDBOX");
-    let test_input = std::env::var_os("HERDR_APP_TEST_INPUT");
+    let test_input = std::env::var_os("ASTROLABE_TEST_INPUT");
     let astrolabe_home = std::env::var_os("ASTROLABE_HOME");
     let herdr_app_home = std::env::var_os("HERDR_APP_HOME");
     let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME");
@@ -790,7 +790,7 @@ mod tests {
             None,
             Some(&user_home),
         ));
-        // Wrong HERDR_APP_TEST_INPUT value.
+        // Wrong ASTROLABE_TEST_INPUT value.
         assert!(!is_test_copy_allowed(
             None,
             Some(OsStr::new("true")),
@@ -893,7 +893,7 @@ mod tests {
             None,
             Some(&user_home),
         ));
-        // Allowed with HERDR_APP_TEST_INPUT=1 + isolated ASTROLABE_HOME.
+        // Allowed with ASTROLABE_TEST_INPUT=1 + isolated ASTROLABE_HOME.
         assert!(is_test_copy_allowed(
             None,
             Some(OsStr::new("1")),

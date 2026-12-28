@@ -4,19 +4,25 @@ import { theme, settings, updates, props, run, closeOverlay, nextCommand, window
 import { MONO, palette, ui } from "./ui.js";
 import { store } from "./store.js";
 import { lookPage } from "./pages/look.js";
-import { keyboardPage } from "./pages/keyboard.js";
 import { herdEnabled, herdPage } from "./pages/herd.js";
 import { alertsPage } from "./pages/alerts.js";
 import { updatesPage } from "./pages/updates.js";
 import { privacyPage } from "./fork-privacy.js"; // FORK(no-telemetry): not ./pages/privacy.js
 import { linksPage } from "./fork-links.js"; // FORK(browser-links)
+import { forkPages } from "./fork-pages.js"; // FORK(custom-look)
+import { searchPage } from "./fork-search.js"; // FORK(custom-look)
+import { colorsFor } from "./fork-rows.js"; // FORK(custom-look)
 
 const sections = () => [
   { id: "look", title: "Look", icon: "palette" },
-  ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
-  { id: "machines", title: herdEnabled() ? "Your herd" : "Machines", icon: "server" },
+  // FORK(custom-look): the pages in fork-pages.js. Upstream's Keyboard page is a row in Terminal.
+  { id: "fonts", title: "Fonts", icon: "type" },
+  { id: "spacing", title: "Spacing", icon: "spacing" },
+  { id: "terminal", title: "Terminal", icon: "terminal" },
+  { id: "tabs", title: "Tabs and sidebar", icon: "sidebar" },
   { id: "alerts", title: "Alerts", icon: "bell" },
   { id: "browser", title: "Browser", icon: "globe" }, // FORK(browser-links)
+  { id: "machines", title: herdEnabled() ? "Your herd" : "Machines", icon: "server" },
   { id: "updates", title: "Updates", icon: "refresh" },
   { id: "privacy", title: "Privacy", icon: "shield" },
 ];
@@ -29,6 +35,8 @@ export default class Settings extends View {
     this.handle = cx.focus_handle();
     this.picking = null;
     this.initLook();
+    this.initColors(); // FORK(custom-look)
+    this.initSearch(); // FORK(custom-look)
     this.initHerd();
     this.initLinks(); // FORK(browser-links)
     this.selectSection(props()?.section ?? "look", cx);
@@ -54,9 +62,11 @@ export default class Settings extends View {
   }
 
   selectSection(asked, cx) {
+    if (asked === "keyboard") asked = "terminal"; // FORK(custom-look)
     const section = sections().some((option) => option.id === asked) ? asked : "look";
     const previous = this.section;
     this.picking = null;
+    this.clearSearch(); // FORK(custom-look)
     this.stack.length = 0;
     this.cancelHerdEdit();
     if (previous !== section) {
@@ -90,6 +100,8 @@ export default class Settings extends View {
 
   dismiss(cx) {
     if (this.picking) this.picking = null;
+    else if (this.draft) this.draft = null; // FORK(custom-look): an open color picker
+    else if (this.query()) this.clearSearch(); // FORK(custom-look)
     else if (!this.cancelHerdEdit()) {
       if (this.stack.length) this.popPage(cx);
       else this.closeWindow();
@@ -140,8 +152,8 @@ export default class Settings extends View {
         .when(Boolean(u.app.version), el => el.child(div().text_size(10.5).font_family(MONO).text_color(t.dim).child(u.app.version))))
       .child(div().id("st-nav-scroll").flex_1().min_h(0).overflow_y_scrollbar()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .child(v_flex().min_h_full().px(8).pb(8).gap(2).children(sections().map(({ id, title, icon }) => {
-          const selected = id === this.section;
+        .child(v_flex().min_h_full().px(8).pb(8).gap(2).child(this.searchField(t)).children(sections().map(({ id, title, icon }) => {
+          const selected = id === this.section && !this.query(); // FORK(custom-look): a search shows no page
           return h_flex().id("st-s-" + id).relative().h(30).flex_none().gap(9).px(9).items_center()
             .rounded(6).cursor_pointer()
             .when(selected, el => el.bg(t.navActive).font_medium()
@@ -165,7 +177,7 @@ export default class Settings extends View {
 
   render(cx) {
     const colors = theme();
-    const t = { ...colors, ...palette(colors) };
+    const t = colorsFor({ ...colors, ...palette(colors) }); // FORK(custom-look): colorsFor
     const active = Boolean(window()?.active && this.handle.is_focused());
     if (active && !this.active) this.reload(cx);
     this.active = active;
@@ -173,13 +185,14 @@ export default class Settings extends View {
     const zoom = settings().zoom;
     const compact = width / zoom < 700;
     const padding = compact ? 14 : 28;
-    const detail = this.stack.at(-1);
+    const searching = Boolean(this.query()); // FORK(custom-look): results take the page's place
+    const detail = searching ? null : this.stack.at(-1);
     const member = detail && this.herd?.members?.find(({ key }) => key === detail.key);
-    const page = detail ? (member ? this.deviceDetail(t, member) : this.notice(t, "This device is no longer available."))
+    const page = searching ? this.results(t, sections()) : detail ? (member ? this.deviceDetail(t, member) : this.notice(t, "This device is no longer available."))
       : this[this.section ?? "look"](t, cx);
-    const title = detail ? member?.name ?? detail.name : sections().find(({ id }) => id === this.section)?.title ?? "Look";
-    const action = !detail && this.section === "machines" ? this.machineHeaderAction(t) : null;
-    const scrollId = detail ? "st-detail-body" : "st-body";
+    const title = searching ? "Results" : detail ? member?.name ?? detail.name : sections().find(({ id }) => id === this.section)?.title ?? "Look";
+    const action = searching ? null : !detail && this.section === "machines" ? this.machineHeaderAction(t) : detail ? null : this.pageAction(t); // FORK(custom-look): Reset this page
+    const scrollId = searching ? "st-found" : detail ? "st-detail-body" : "st-body";
     return h_flex().id("settings").track_focus(this.handle).w_full().bg(t.canvas)
       .h(Math.max(1, Math.min(740, height * 0.86 / zoom) - 2))
       .on_key_down((e, cx) => {
@@ -196,7 +209,7 @@ export default class Settings extends View {
             if (!this.picking && !this.renameFocused && !this.handle.is_focused()) this.focus(cx);
             cx.stop_propagation();
           })
-          .child(div().id(scrollId).size_full().overflow_y_scroll().track_scroll(detail ? this.detailScroll : this.rootScroll)
+          .child(div().id(scrollId).size_full().overflow_y_scroll().track_scroll(searching ? this.searchScroll : detail ? this.detailScroll : this.rootScroll)
             .child(v_flex().w_full().max_w(736).mx_auto().px(padding).py(20).gap(14)
               .when(this.broken || Boolean(this.readError), el => el.child(div().px(12).py(8).rounded(8)
                 .border_1().border_color(t.blocked + "45").bg(t.blocked + "12")
@@ -206,4 +219,4 @@ export default class Settings extends View {
   }
 }
 
-Object.assign(Settings.prototype, ui, store, lookPage, keyboardPage, herdPage, alertsPage, updatesPage, privacyPage, linksPage); // FORK(browser-links): linksPage
+Object.assign(Settings.prototype, ui, store, lookPage, herdPage, alertsPage, updatesPage, privacyPage, linksPage, forkPages, searchPage); // FORK(browser-links): linksPage; FORK(custom-look): forkPages, searchPage

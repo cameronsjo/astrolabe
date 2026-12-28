@@ -10,7 +10,7 @@ import { Background, PathBuilder, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, home, layout, panes, run, shared, spaces, terminals } from "herdr";
 import { MASCOT, STARS, dotOf, finishedWords, markOf, parseLast, skySteps } from "./firstopen.js";
-import { TEXT, RADIUS, lift, brighten, sink, dimMore, dim } from "./tokens.js";
+import { TEXT, RADIUS, tall, lift, brighten, sink, dimMore, dim } from "./tokens.js";
 import { LEDGER_KEY, pace, sessionToday, spentToday } from "./cost.js";
 import { cards, needsWords, span, stats } from "./home.js";
 import { look } from "./parts.js";
@@ -124,7 +124,7 @@ export class HomeView {
       return div().size(8).mx(2).flex_none().rounded(RADIUS.pill).bg(status === "blocked" ? t.blocked : t[status] ?? t.dim);
     };
     const row = (cardId, r) =>
-      h_flex().id(`${cardId}-${r.key}`).h(30).px(8).gap(8).items_center().rounded(RADIUS.control).min_w(0)
+      h_flex().id(`${cardId}-${r.key}`).h(tall(30)).px(8).gap(8).items_center().rounded(RADIUS.control).min_w(0)
         .when(r.needs, (el) => el.bg(t.raised))
         .when(Boolean(r.click), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(() => go(r.click)))
         .child(mark(r.status))

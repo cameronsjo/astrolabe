@@ -208,7 +208,7 @@ status row; the agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers
 show their folder's git branch.
 
-Under Settings > Look, Pane gaps sets the space between split panes
+In Settings (Spacing, Tabs and sidebar, Alerts), Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
 the sidebar to a rail or hides it. Space marks shows each space as a
 color dot or as a colored square with its first letter or leading emoji,
@@ -400,6 +400,8 @@ export default class MyMenu extends View {
 
 Add an `options` object at the root of the layout. While the layout is active,
 its options appear in file order in the layout's card at the top of Settings > Look.
+Options with a key the Astrolabe layout uses (`pane_gaps`, `space_marks`, `toast_position` …) are on
+Spacing, Tabs and sidebar or Alerts instead. <!-- FORK(custom-look) -->
 
 ```json
 {
@@ -977,7 +979,7 @@ The main ones:
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name, props?}` (`props` add to its mod.json props; again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}` (open or raise the movable Settings window and optionally select a section)
-  (sections: `look`, `machines`, `alerts`, `browser`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do). <!-- FORK(browser-links): browser -->
+  (sections: `look`, `fonts`, `spacing`, `terminal`, `tabs`, `machines`, `alerts`, `browser`, `updates`, and `privacy`; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do). <!-- FORK(browser-links): browser --> <!-- FORK(custom-look): fonts to tabs -->
   `app.check_updates` (check on demand, including when automatic checks are off), `app.download_update` (stage a release reported by `updates().app.available`), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
@@ -1047,7 +1049,7 @@ What's about the user, never a look:
 { "zoom": 1, "sounds": { "enabled": true } }
 ```
 
-- `layouts` holds choices made in Settings > Look, under
+- `layouts` holds choices made in Settings, under
   `layouts.<layout name>.<option key>`. A chosen value is saved even if it
   equals the declared default. Unknown keys and outdated values stay in
   the file. Missing or invalid choices use the layout’s declared defaults.
@@ -1085,6 +1087,26 @@ What's about the user, never a look:
   layout leaves them unset.
 - `font`, `font_size`, `font_weight`, `font_weight_bold`, `ui_font`: used where
   the layout doesn't set its own. Herdr (main) leaves these unset. Bigger panels: `zoom`.
+<!-- FORK(custom-look): sizes and the title font, read by src/fork/custom_look.rs -->
+- `look`: what the person tuned in Settings → Fonts and Spacing. All live, all optional:
+  `title_font` (default `"Marcellus"`; Home, Usage and document titles),
+  `title_size` (px of a screen's headline, default 42, 28..60; other titles keep their share of it),
+  `text_size` (percent, default 100, 85..130; all text in panels, not terminals; `zoom` still
+  changes everything), `chat_text_size` (px, default 15, 12..22),
+  `rows` (`"compact"`, `"normal"`, `"roomy"`: rows in the sidebar and the fork's lists),
+  `corners` (`"square"`, `"normal"`, `"round"`: panels, cards and buttons),
+  `terminal_margin` (px beside a terminal's text, 0..32; over and under it moves by
+  as much; unset, the layout's `terminal_padding`), `motion` (`"system"`, `"full"`, `"reduced"`),
+  `background` (`"starry"`, `"plain"`: the sky on Home and Usage, for a theme that has one).
+  A color picked in Settings → Look goes into `themes/<name>-custom.json`, a copy of the
+  theme, which the layout then uses.
+  Mods write the designed sizes and corners and need nothing for this. A row's
+  height is its mod's to scale: `h(tall(30))`, with `tall` from `tokens.js`, or
+  `30 * (shared("look.rows") ?? 1)`. To draw in the title font, a mod
+  uses `font_family("Astrolabe Title")`, a name that stands for the person's pick.
+  To use a font file that isn't installed, put it in the home's `fonts/`, or
+  call `addFont(path)` from a mod, which copies it there and loads it at once.
+<!-- /FORK(custom-look) -->
 - `font_ligatures`: programming ligatures are off by default; set `true` to
   enable them in terminal fonts such as JetBrains Mono and Fira Code. The cursor
   and background changes (including selections) break ligatures so individual cells stay clear.
@@ -1145,7 +1167,7 @@ What's about the user, never a look:
   Finder launches load the login shell's PATH, with the usual install
   folders as a fallback.
 - `option_as_alt`: macOS only, `"auto"` (default), `"on"`, `"off"`, `"left"`, or `"right"`.
-  Available in Settings → Keyboard.
+  Available in Settings → Terminal. <!-- FORK(custom-look) -->
   `"auto"` sends Option as Alt on US, US International, ABC and ABC-India;
   other layouts keep native Option text and dead keys. `"on"` enables terminal
   Alt shortcuts (including Option+E without composition); `"off"` keeps native
@@ -1717,7 +1739,7 @@ Then set `title` and `palette` in its `mod.json`. `astrolabe.d.ts` beside this f
 
 | For | Import |
 |---|---|
-| text sizes, corners, widths, motion | `TEXT`, `RADIUS`, `WIDTH`, `widthFits`, `MOTION`, `rise` |
+| text sizes, corners, widths, motion | `TEXT`, `RADIUS`, `tall` for a row's height, `WIDTH`, `widthFits`, `MOTION`, `rise` |
 | hover and press | `lift`, `liftText` with `sink`; `dim` with `dimMore` on a filled button |
 | a button that runs something: busy, Stop, a limit, the error, Try again | `action`, `actions`, `failure`, `plain` |
 | filling a pane, and its first load, slow and failed states | `load`, then `.pane(t)` and `.stale(t)`; `quiet` when there is nothing |
@@ -1730,7 +1752,7 @@ Then set `title` and `palette` in its `mod.json`. `astrolabe.d.ts` beside this f
 - Call `commands(cx, (text, cx) => …)` in `init` and never `nextCommand()`: it is what Tab and Stop reach the pane by.
 - Import by name, not `import * as`, in a file at the top of the mod's folder. The app reads the names to know which keys to send the pane, and that
   one with `headRow` needs no header drawn over it (on the astrolabe layout).
-- Read a size when you draw (`TEXT.body` inside `render`), never into a constant of your own: a later build may let it be changed.
+- Sizes are the designed ones. The app scales text and corners, and swaps in the title font, by the person's settings (`look`) as it draws, so pass `TEXT.body` on as it is and don't work out a width or height from it.
 - Colors come from `theme()`. Gold (`star`, `needsPill`) means "needs you" and nothing else.
 - The kit is the folder `mods/astrolabe-kit`. Don't edit it: like any shipped mod it is put back on the next start,
   and your edit is moved to `astrolabe-kit-edited`, which nothing imports. To change one part, copy that file into
@@ -1946,7 +1968,7 @@ All of it is in `herdr.d.ts`. In short:
   ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
   clears it.
 - No mod API approves or denies an Astrolabe approval. `astrolabe-needs-you` draws `approvalCard(id)` from `herdr-native`, a read-only summary with Review and Deny; Approve exists only in the review window Herdr draws above every mod. <!-- FORK(astrolabe) -->
-- The astrolabe layout's sidebar is one tree, drawn by `astrolabe-agents`: each space is a project row (click shows it, right click opens `sheet-side`'s space menu), each tab a group row (click shows the tab; a one-agent tab is that agent's row), each agent a row with its harness mark, name and one status (click focuses its pane). Each project opens and folds on its own by its chevron (kept across restarts); a click on a folded project opens and shows it, and never folds another. A folded project keeps a row for each blocked, crashed or pinned agent in it, and its own row says what it hides: a "!" when an agent needs you, how many are working, its total, and a green dot when one has finished. A project's tabs sort with a pinned agent's tab first (its row shows a pin), then as the Agents view's sections do: Needs you, Done, Working, Idle, newest change first, empty tabs last; projects keep their order. A working agent spins. A header over the tree counts the agents and switches the view: Projects (the tree) or State (headed groups with a count: Pinned, Needs you, Working, Idle, which has finished agents first, Frozen: idle agents whose prompt cache ran out, and Idle over 8h: those that last changed longer ago than that (the shown tab and a finish nobody has looked at stay in Idle); each tab goes under its most urgent agent's group, and each project is named once per group, except in Pinned, when two or more hold agents; a click on a heading folds its group, and Frozen and Idle over 8h start folded; the view and the folds are kept). The tree sets the order `agent.next` / `agent.prev` walk, keeps `space.colors`, lists helpers whose parent session is gone or loops under a "Helpers with no parent" header (blocked ones always; a click on the header shows the rest; not on the narrow rail), and ends with Elsewhere (agents outside Herdr). An agent's plain terminals stand under its row, those it opened in tabs of their own and those beside it in its tab, with a count that folds them. Under the tree, at the sidebar's foot, a Terminals list with its own scroll has each other tab with a terminal and no agent (what it runs or its folder, its project, who opened it and for how long; the same clicks, picks, menu and drag as an agent's row). `astrolabe-agents.view` switches between Projects and State; on a theme with the look's colors that is a button beside the footer's gear, there is no header, and a row's details (why it waits, its steps, its chevron) show under the pointer. Spaces come in `spaces()` order, which `astrolabe-projects` keeps in the projects file's order; to move a space, list it there. <!-- FORK(astrolabe) -->
+- The astrolabe layout's sidebar is one tree, drawn by `astrolabe-agents`: each space is a project row (click shows it, right click opens `sheet-side`'s space menu), each tab a group row (click shows the tab; a one-agent tab is that agent's row), each agent a row with its harness mark, name and one status (click focuses its pane). Each project opens and folds on its own by its chevron (kept across restarts); a click on a folded project opens and shows it, and never folds another. A folded project keeps a row for each blocked, crashed or pinned agent in it, and its own row says what it hides: a "!" when an agent needs you, how many are working, its total, and a green dot when one has finished. A project's tabs sort with a pinned agent's tab first (its row shows a pin), then as the Agents view's sections do: Needs you, Done, Working, Idle, newest change first, empty tabs last; projects keep their order. A working agent spins. A header over the tree counts the agents and switches the view: Projects (the tree) or State (headed groups with a count: Pinned, Needs you, Working, Idle, which has finished agents first, Frozen: idle agents whose prompt cache ran out, and Idle over 8h: those that last changed longer ago than that (the shown tab and a finish nobody has looked at stay in Idle); each tab goes under its most urgent agent's group, and each project is named once per group, except in Pinned, when two or more hold agents; a click on a heading folds its group, and Frozen and Idle over 8h start folded; the view and the folds are kept). The tree sets the order `agent.next` / `agent.prev` walk, keeps `space.colors`, lists helpers whose parent session is gone or loops under a "Helpers with no parent" header (blocked ones always; a click on the header shows the rest; not on the narrow rail), and ends with Elsewhere (agents outside Herdr). An agent's plain terminals stand under its row, those it opened in tabs of their own and those beside it in its tab, with a count that folds them. Under the tree, at the sidebar's foot, a Terminals list with its own scroll has each other tab with a terminal and no agent (what it runs or its folder, its project, who opened it and for how long; the same clicks, picks, menu and drag as an agent's row). `astrolabe-agents.view` switches between Projects and State; on a theme with the look's colors that is a button beside the footer's gear, there is no header, and a row's details (why it waits, its steps, its chevron) show under the pointer. Collapsed, the sidebar is a 52 px strip: a mark for each agent that isn't idle under its project's color, a count of the idle ones, and Home, Search, the terminals' count, Needs you and Settings; pointing at a mark names it. `astrolabe-agents.fold` collapses and opens it, as the sidebar's button and `layout.toggle:sidebar`'s key and menu item do on this layout (from the command line, `layout.toggle` still hides it). Spaces come in `spaces()` order, which `astrolabe-projects` keeps in the projects file's order; to move a space, list it there. <!-- FORK(astrolabe) -->
 - The astrolabe layout's Doc pane is `astrolabe-doc`: `pane.split {direction, pane, mod: "astrolabe-doc", props: {file?, agent?, folder?, on?}}` shows a markdown file (`file` absolute) tied to agent terminal `agent`, with an outline, the notes linking in, Read, Edit and Split, and a comment box that sends a selection and a note to that agent with `hc send`, only while the agent is idle or done. Without `file` it lists docs to open, by title: the ones the agent's session wrote, the ones read lately, then `folder`'s. On that layout a Cmd-click on a local markdown path in a terminal opens one beside it. Docs open in tabs; the agent's Claude Code session journal (found through its `transcript_path` label) is the first tab; a tab's right-click menu has Open beside; the row's Copy menu copies markdown, formatted text (macOS) or HTML. The bar over the text in Read has Full, Brief, Points and Outline, which draw less of the doc in Read, in its own sentences (keys `1` to `4` with the text focused, or a pinch); `+2` opens a cut paragraph, and Claude's picks (a press sends the doc to `claude -p`; the arrow beside it picks Haiku, Sonnet or Opus, and has Pick again) keeps the sentences Claude chose, saved in `<app home>/astrolabe/doc-picks.json`. The Aa menu sets the text size, a style (Standard, Compact, Book, Strong, or your own in Customize) and the colors, one choice for every Doc pane, and for agent messages in chat unless Use in chat too is off; the zoom keys change that size while a Doc pane has the keyboard. A doc whose file changed since it was last read tints the new words and shows a strip with Show changes and Mark read; only Mark read clears it, and another open tab whose doc changed has a dot. The text last read of each doc is kept in `<app home>/astrolabe/docs-read.json`. Needs you opens a review item with `review_dir` and `review_id` too: the pane then shows a strip with the item's state, collects notes, and answers with Approve or Send feedback (`docs/fork/review-items.md`). <!-- FORK(astrolabe-doc) -->
 - The astrolabe tab row's Queue toggle opens `astrolabe-queue`, the tracker's tasks for the tab's project. It holds no tracker key: it runs the commands named in `<app home>/astrolabe/queue.json` (`{"tracker": "Linear", "list": ["queue-linear", "list", "{project}"], "start": ["queue-linear", "start", "{id}"]}`), and `list` prints `{"tasks": [{"id", "title", "state": "ready" | "in_progress" | "in_review", "needs_spec"?, "url"?, "pr"?: {"number", "url"}}]}`. `url` is the issue's own page (https), for Open in <tracker> and Copy link. A Ready row's Claude, Pi or Codex opens a tab named "<id> <title>" in the project folder with the task as its first message, then runs `start`. <!-- FORK(astrolabe-queue) -->
 - The astrolabe tab row's Timeline toggle opens `astrolabe-timeline` beside the tab's agent (`pane.split {direction, pane, mod: "astrolabe-timeline", props: {agent}}`): what that Claude Code session was asked, live, one row per message (another session's in a hollow dot), the PRs and issues each created, and compactions. Herdr reads the transcript (`sessionTimeline(path, offset)` from `herdr-native`); the mod finds it through the agent terminal's `transcript_path` label, which the person's Claude Code status line sets: `hc label "$HC_TERMINAL_ID" transcript_path="$(jq -r .transcript_path)"`. Without the label the pane says how to set it. Recap sends a digest of the session (what was asked, a line of each reply, the last 4,000 characters of each of the last five replies; 48 KB at most) to `claude -p --no-session-persistence --model sonnet --setting-sources user --settings '{"disableAllHooks":true}' --tools "" --strict-mcp-config --disallowedTools "mcp__*" -- <prompt>`, which has no tools and can only answer (an `@` goes in as `＠`, or Claude Code would attach the file it names). A command of your own goes in `<app home>/astrolabe/timeline.json` as `{"recap": [argv...]}` with `{transcript}` and `{session}`: `claude -p --resume {transcript} --fork-session --no-session-persistence --tools "" --strict-mcp-config --disallowedTools "mcp__*" -- <prompt>` reads the whole session (Claude Code sessions only), which is slower and costs more (keep the tool flags, or it can act). A command that names no `{transcript}` gets the digest on stdin. The digest is `<app home>/astrolabe/recaps/<session>.digest.txt` (yours alone to read), kept up to date while the pane shows and left there after. The pane has two tabs. Recap is a page in its own color: the first line as a headline, what waits on the person (bullets labelled `Waiting:`), the other bullets by label, and how many things were asked since (`sessionTimeline(...).since(atMs)` draws that count in place of the list). Timeline is the list. It opens on Recap once the session has one. Recap saves the answer in `<app home>/astrolabe/recaps/<session>.md` and `.json`. It uses the model; nothing runs until it is clicked. While it runs, Stop (or closing the pane) ends it and saves nothing; each session's recap runs on its own. <!-- FORK(session-timeline) -->

@@ -22,6 +22,7 @@ mod fork_fill; // FORK(fill-tab): the button that makes a pane fill its tab
 mod fork_find; // FORK(find): ⌘F in a pane that shows text
 mod fork_home; // FORK(astrolabe-home): ⌘W closes Home, not the tab behind it
 mod fork_rows; // FORK(text-menu): the rows of a pane: their menu and keys
+mod fork_sidebar; // FORK(sidebar-strip): ⌘B folds the Astrolabe sidebar to its strip
 mod fork_stop; // FORK(astrolabe-actions): ⌘. stops the focused pane's work
 mod fork_text_menu; // FORK(text-menu): the right-click menu over text you can read
 pub(crate) use fork_rows::go_to_terminal; // FORK(text-menu)
@@ -1217,7 +1218,8 @@ impl AppWindow {
         if !problems.is_empty() {
             self.report_layout(&problems.join("; "));
         }
-        if settings::set(s) {
+        let looked = crate::fork::custom_look::apply(cx); // FORK(custom-look)
+        if settings::set(s) || looked {
             for term in self.terms.values() {
                 term.view.read(cx).refresh_theme();
             }
@@ -5472,7 +5474,7 @@ impl AppWindow {
         let group = SharedString::from(format!("pane-{}", n.id));
         let mut el = div().size_full().relative().flex().flex_col().overflow_hidden().group(group.clone());
         if let Some(r) = f.radius {
-            el = el.rounded(settings::z(r));
+            el = el.rounded(settings::z(crate::fork::custom_look::corner(r))); // FORK(custom-look): corner
         }
         if let Some(bg) = &f.background {
             el = paint(el, bg);
@@ -5737,7 +5739,7 @@ impl AppWindow {
                             );
                         let surface = c("surface");
                         let opacity = settings::get().terminal_opacity;
-                        let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
+                        let radius = settings::z(crate::fork::custom_look::corner(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default())); // FORK(custom-look): corner
                         div().size_full().flex().items_center().justify_center().bg(surface.opacity(opacity)).rounded(radius)
                             .child(div().w_full().max_w(settings::z(420.0)).min_w_0()
                                 .flex().flex_col().items_center().gap(settings::z(8.0))
@@ -6020,7 +6022,7 @@ impl AppWindow {
                 .when(o.layout.is_none() && o.kind.modal_keys(), |d| d.key_context("Overlay"))
                 .when(sized(o.size.width), |d| d.w(w))
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
-                .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(8.0)).shadow_lg())
+                .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(crate::fork::custom_look::corner(8.0))).shadow_lg()) // FORK(custom-look): corner
                 .overflow_hidden()
                 .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
                 .when(fit_toast, |d| {
@@ -6811,7 +6813,7 @@ fn apply_look(el: Div, n: &Node, focused: bool) -> Div {
         el = el.border(settings::z(line.width)).border_color(c(&line.color));
     }
     if let Some(r) = n.radius {
-        el = el.rounded(settings::z(r));
+        el = el.rounded(settings::z(crate::fork::custom_look::corner(r))); // FORK(custom-look): corner
     }
     if n.padding.is_some() {
         let (y, x) = pane_size::padding(n);
@@ -6851,7 +6853,7 @@ impl Render for AppWindow {
         let _timed = crate::bench::timed(&crate::bench::WINDOW_US);
         crate::bench::frame_start();
         crate::terminal::next_frame();
-        window.set_rem_size(px(settings::ui_font_size()));
+        window.set_rem_size(px(settings::ui_font_size() * herdr_shell::fork_custom_look::text_scale())); // FORK(custom-look): text_scale
         // A terminal the person clicked into becomes the focused pane.
         let clicked = self
             .terms
