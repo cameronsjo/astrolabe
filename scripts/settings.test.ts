@@ -88,6 +88,7 @@ let themeList: unknown[] = [];
 let themesInUse: Record<string, string> = {};
 const themeFiles = new Map<string, string>();
 let platform = "linux";
+let picked: string[] | null = null; // what the system's file picker gives
 let herdEnabled = true;
 const overlayChanges: unknown[][] = [];
 let wslList: { code: number; stdout: string; stderr: string } | Error;
@@ -108,7 +109,7 @@ mock.module("gpui-base", () => ({
 mock.module("herdr", () => ({
   theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), themes: () => themeList, fonts: () => [], settings: () => ({ zoom: 1, ...themesInUse }),
   monoFonts: async () => [], // FORK(font-picker)
-  addFont: () => [], pickFiles: async () => null, // FORK(custom-look)
+  addFont: () => [], pickFiles: async () => picked, pickFolder: async () => picked?.[0] ?? null, // FORK(custom-look)
   telemetry: () => ({}), playSound: () => {}, props: () => ({ overlay: "settings" }),
   closeOverlay: (id: string) => overlayChanges.push(["close", id]),
   openOverlay: (spec: unknown) => overlayChanges.push(["open", spec]),
@@ -767,14 +768,11 @@ test("every row on the fork's pages draws, and each layout option shows on one p
         expect(items).toContain(row.title);
         seen.push((row.path ?? [page, row.key]).join("."));
       }
-      expect(control(view[page]({}), "st-reset-page")).toBeUndefined();
+      expect(control(view[page === "browser" ? "browserGroups" : page]({}), "st-reset-page")).toBeUndefined();
     }
     expect(new Set(seen).size).toBe(seen.length);
     expect(seen).toContain("option_as_alt");
-    const left = [...renderedItems(view.layoutOptionRows({}))];
-    expect(left).toContain("Toasts");
-    expect(left).not.toContain("Pane gaps");
-    expect(left).not.toContain("Space marks");
+    expect(view.layoutOptionRows({})).toBeNull(); // each has a page of its own
   } finally {
     Object.assign(shown, { options: real });
     record = false;
@@ -897,5 +895,40 @@ test("the first color makes a copy and uses it, the next one edits it, and Reset
     themeList = [];
     themesInUse = {};
     themeFiles.clear();
+  }
+});
+
+test("a picked sound or folder is saved, and a cancel or a wrong file changes nothing", async () => {
+  resetDisk('{"sounds":{"enabled":false}}');
+  const view = new Settings();
+  view.handle = { focus() {} };
+  let work = Promise.resolve();
+  const cx = { notify() {}, spawn: (f: any) => (work = f(cx)) };
+  await view.load();
+  const choose = async (group: string, id: string, answer: string[] | null) => {
+    picked = answer;
+    control(view[group]({}), id)!.click!(null, cx);
+    await Bun.sleep(1);
+    await work;
+  };
+  record = true;
+  platform = "macos";
+  try {
+    await choose("alerts", "st-c-sounds-blocked-choose", ["/music/ping.mp3"]);
+    expect(JSON.parse(disk.raw!)).toEqual({ sounds: { enabled: false, blocked: "/music/ping.mp3" } });
+    await choose("alerts", "st-c-sounds-blocked-choose", null);
+    await choose("alerts", "st-c-sounds-blocked-choose", ["/x/notes.txt"]);
+    expect(view.settingsErrors["sounds.blocked"]).toStartWith("That is not a sound file.");
+    expect(disk.writes).toBe(1);
+    await choose("browserGroups", "st-c-browser-clips_folder-choose", ["/notes/Clips"]);
+    expect(JSON.parse(disk.raw!).browser).toEqual({ clips_folder: "/notes/Clips" });
+    // A value of the wrong kind still draws, so it can be put right here.
+    view.person = { browser: { clips_folder: 5 }, sounds: { done: 5 } };
+    expect([...renderedItems(view.browserGroups({}))]).toContain("~/Documents/Clips");
+    expect([...renderedItems(view.alerts({}))]).toContain("Default sound");
+  } finally {
+    record = false;
+    platform = "linux";
+    picked = null;
   }
 });

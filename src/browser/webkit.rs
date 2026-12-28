@@ -751,7 +751,8 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
         unsafe { WKWebsiteDataStore::defaultDataStore(mtm) }
     };
     ensure_tracker_rules(mtm);
-    let tracker_rules = STATE.with_borrow(|s| s.tracker_rules.clone());
+    // The list stays compiled once it was needed, so the setting is asked again for each page.
+    let tracker_rules = super::prefs::get().block_trackers.then(|| STATE.with_borrow(|s| s.tracker_rules.clone())).flatten();
     // Person-profile ONLY: agent-profile WKWebViews MUST keep webExtensionController = None.
     let ext_controller = if agent_profile {
         None
