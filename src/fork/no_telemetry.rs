@@ -17,7 +17,7 @@ mod tests {
     /// child with its own app home.
     #[test]
     fn it_stays_off_and_deletes_what_was_kept() {
-        const CHILD: &str = "HERDR_TEST_NO_TELEMETRY";
+        const CHILD: &str = "ASTROLABE_TEST_NO_TELEMETRY";
         let me = "fork::no_telemetry::tests::it_stays_off_and_deletes_what_was_kept";
         if std::env::var_os(CHILD).is_none() {
             let home = crate::test_tmp().join(format!("herdr-no-telemetry-{}", std::process::id()));
