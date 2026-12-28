@@ -15,7 +15,7 @@ The default app home is `~/.config/herdr-app`, including on macOS and Windows (u
 `XDG_CONFIG_HOME` changes the config root. `HERDR_APP_HOME` selects an app home directly and takes precedence.
 
 This folder holds your settings, keys, layouts, mods, generated agent guide and API types.
-It also holds mod data, shared state, window positions, this screen's focus and zoom, update notes and cached media, and telemetry while enabled.
+It also holds mod data, shared state, window positions, this screen's focus and zoom, update notes and cached media, and telemetry while enabled (never in Astrolabe <!-- FORK(no-telemetry) -->).
 Mods may store sensitive data here. Herdr does not encrypt this folder.
 The [installed guide's file map](../defaults/AGENTS.md#the-files) explains the files.
 
@@ -46,8 +46,8 @@ Do not assume every download is notarized or signed.
 ## Telemetry
 
 <!-- FORK(no-telemetry) -->
-**Astrolabe never collects or sends usage data**, whatever `settings.json` or the environment says, and it deletes what an earlier build kept on disk.
-Update checks still go online, as set in Settings → Updates. The rest of this section describes upstream's own releases.
+**Astrolabe never collects or sends these reports**, whatever `settings.json` or the environment says, and it deletes what an earlier build kept in its app home.
+Update checks and release-note images still go online, as set in Settings → Updates. The rest of this section describes upstream's own releases.
 
 Usage telemetry is **on by default**. Release builds send a small daily report to `https://telemetry.herdr.dev/v1/report` with a random install ID.
 Reports include app and core versions, OS and architecture, bucketed usage time and counts, known agent names, built-in layout names, mod counts, app command names, and fixed event counters.
