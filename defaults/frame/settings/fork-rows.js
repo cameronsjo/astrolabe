@@ -74,6 +74,8 @@ export const forkRows = {
     }, cx, keyOf(row));
   },
 
+  isChanged(rows) { return rows.some((row) => changed(this, row)); },
+
   resetLink(t, id, label, onClick, title) {
     return div().id(id).flex_none().px(6).h(24).flex().items_center().rounded(6).cursor_pointer()
       .text_size(12).text_color(t.muted).role("button").accessibility_label(title)
@@ -115,7 +117,7 @@ export const forkRows = {
       const shown = `${Math.round(value * (row.percent ? 100 : 1) * 100) / 100}${row.unit ?? (row.percent ? "%" : "")}`;
       return this.stepper(t, id, shown, (_e, cx) => this.stepRow(row, -row.by, cx), (_e, cx) => this.stepRow(row, row.by, cx));
     }
-    return row.control(t, this);
+    return row.control(t, this, id);
   },
 
   forkRow(t, row) {

@@ -124,7 +124,7 @@ export const lookPage = {
         .child(h_flex().items_center().flex_wrap().gap(8)
           .child(div().text_size(15).font_semibold().text_color(t.foreground).child(title))
           .child(div().px(7).py(2).rounded(6).bg(t.control).text_size(11).font_medium().text_color(t.accent).child("In use")))
-        .when(!options, (el) => el.child(div().text_size(12).text_color(t.muted).child("This layout has no options."))));
+        .when(!options, (el) => el.child(div().text_size(12).text_color(t.muted).child(Object.keys(layout()?.options ?? {}).length ? "Its options are on the other pages." : "This layout has no options.")))); // FORK(custom-look): the other pages
     return v_flex().w_full().gap(20)
       .child(this.group(t, "Layout", options ? [active, options] : [active]))
       .when(others.length > 0, (el) => el.child(v_flex().w_full()
@@ -409,11 +409,13 @@ export const lookPage = {
       .child(this.layoutPicker(t, cx))
       .child(this.group(t, "Appearance", [
         this.row(t, "Color mode", "Applies across layouts.", this.appearancePicker(t), "appearance"),
+        ...this.backgroundRows(t), // FORK(custom-look)
       ]))
       .child(this.group(t, "Theme", [
         this.row(t, "Dark", null, this.themePicker(t, false)),
         this.row(t, "Light", null, this.themePicker(t, true)),
       ], "For the layout you're in: each layout keeps its own light and dark theme."))
+      .children([this.colorGroup(t)].filter(Boolean)) // FORK(custom-look)
       .child(this.group(t, "Size", typography.slice(0, 1))); // FORK(custom-look): the rest is on the Fonts and Terminal pages
   },
 };

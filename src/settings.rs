@@ -966,7 +966,8 @@ pub fn set(s: Settings) -> bool {
         // have new colors under the same name.
         let (p, mut colors) = palette(&s.theme).unwrap_or_else(|_| (GRAPHITE.clone(), BTreeMap::new()));
         colors.extend(s.colors.clone());
-        let theme = resolve(&p, &colors);
+        let mut theme = resolve(&p, &colors);
+        crate::fork::custom_look::sky(&mut theme); // FORK(custom-look)
         if *c.borrow().0 == s && *c.borrow().1 == theme {
             return false;
         }

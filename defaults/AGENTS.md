@@ -208,7 +208,7 @@ status row; the agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers
 show their folder's git branch.
 
-Under Settings > Look, Pane gaps sets the space between split panes
+In Settings (Spacing, Tabs and sidebar, Alerts), Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
 the sidebar to a rail or hides it. Space marks shows each space as a
 color dot or as a colored square with its first letter or leading emoji,
@@ -400,6 +400,8 @@ export default class MyMenu extends View {
 
 Add an `options` object at the root of the layout. While the layout is active,
 its options appear in file order in the layout's card at the top of Settings > Look.
+Options with a key the Astrolabe layout uses (`pane_gaps`, `space_marks`, `toast_position` …) are on
+Spacing, Tabs and sidebar or Alerts instead. <!-- FORK(custom-look) -->
 
 ```json
 {
@@ -1047,7 +1049,7 @@ What's about the user, never a look:
 { "zoom": 1, "sounds": { "enabled": true } }
 ```
 
-- `layouts` holds choices made in Settings > Look, under
+- `layouts` holds choices made in Settings, under
   `layouts.<layout name>.<option key>`. A chosen value is saved even if it
   equals the declared default. Unknown keys and outdated values stay in
   the file. Missing or invalid choices use the layout’s declared defaults.
@@ -1094,7 +1096,10 @@ What's about the user, never a look:
   `rows` (`"compact"`, `"normal"`, `"roomy"`: rows in the sidebar and the fork's lists),
   `corners` (`"square"`, `"normal"`, `"round"`: panels, cards and buttons),
   `terminal_margin` (px beside a terminal's text, 0..32; over and under it moves by
-  as much; unset, the layout's `terminal_padding`), `motion` (`"system"`, `"full"`, `"reduced"`).
+  as much; unset, the layout's `terminal_padding`), `motion` (`"system"`, `"full"`, `"reduced"`),
+  `background` (`"starry"`, `"plain"`: the sky on Home and Usage, for a theme that has one).
+  A color picked in Settings → Look goes into `themes/<name>-custom.json`, a copy of the
+  theme, which the layout then uses.
   Mods write the designed sizes and corners and need nothing for this. A row's
   height is its mod's to scale: `h(tall(30))`, with `tall` from `tokens.js`, or
   `30 * (shared("look.rows") ?? 1)`. To draw in the title font, a mod

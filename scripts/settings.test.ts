@@ -83,7 +83,12 @@ function activeLayout(tree: Rendered, name: string) {
 }
 
 let record = false;
+// FORK(custom-look): what fork-colors.js reads and writes.
+let themeList: unknown[] = [];
+let themesInUse: Record<string, string> = {};
+const themeFiles = new Map<string, string>();
 let platform = "linux";
+let picked: string[] | null = null; // what the system's file picker gives
 let herdEnabled = true;
 const overlayChanges: unknown[][] = [];
 let wslList: { code: number; stdout: string; stderr: string } | Error;
@@ -92,19 +97,19 @@ let otherLayouts: Record<string, { title?: string }> = {};
 const makeElement = () => record ? recordElement() : element;
 let unavailable: Record<string, unknown> = {};
 let herdHc: ((args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>) | undefined;
-mock.module("gpui-kit", () => ({ View: class {}, div: makeElement, svg: makeElement, image: makeElement, PathBuilder: {},
+mock.module("gpui-kit", () => ({ View: class {}, div: makeElement, svg: makeElement, image: makeElement, PathBuilder: {}, Background: {},
   uniform_list: makeElement, // FORK(font-picker): the font list in pages/look.js
 }));
 mock.module("gpui-base", () => ({
-  h_flex: makeElement, v_flex: makeElement, TextView: {}, Popup: { new: makeElement },
+  h_flex: makeElement, v_flex: makeElement, TextView: {}, Popup: { new: (_id: string, trigger: any) => makeElement().child(trigger) }, // FORK(custom-look): the trigger
   Scrollbar: { new: makeElement, vertical: makeElement },
   ScrollHandle: { new: () => ({ release() {} }) }, InputState: { new: makeElement }, Input: { new: makeElement },
   v_virtual_list: makeElement, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {}, release() {} }) }, // FORK(font-picker)
 }));
 mock.module("herdr", () => ({
-  theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), themes: () => [], fonts: () => [], settings: () => ({ zoom: 1 }),
+  theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), themes: () => themeList, fonts: () => [], settings: () => ({ zoom: 1, ...themesInUse }),
   monoFonts: async () => [], // FORK(font-picker)
-  addFont: () => [], pickFiles: async () => null, // FORK(custom-look)
+  addFont: () => [], pickFiles: async () => picked, pickFolder: async () => picked?.[0] ?? null, // FORK(custom-look)
   telemetry: () => ({}), playSound: () => {}, props: () => ({ overlay: "settings" }),
   closeOverlay: (id: string) => overlayChanges.push(["close", id]),
   openOverlay: (spec: unknown) => overlayChanges.push(["open", spec]),
@@ -121,17 +126,24 @@ mock.module("herdr", () => ({
   run: (cmd: string, args: { name: string }) => {
     commands.push(cmd);
     if (cmd === "layout.switch") shown.name = args.name;
+    if (cmd === "app.theme") themesInUse = { theme: args.name, theme_dark: args.name }; // FORK(custom-look)
   },
   layoutOptions: () => ({}),
   unavailableLayoutOptions: () => unavailable,
   shared: (key: string) => key === "herd.enabled" ? herdEnabled : shown.name,
   home: () => "/home", appHome: () => "/home", setShared: () => {},
   notify: (n: any) => { disk.toasts.push(n); },
-  readTextFile: async () => {
+  readTextFile: async (path: string) => {
+    if (path.includes("/themes/")) return themeFiles.get(path) ?? null; // FORK(custom-look)
     if (disk.readFail) throw new Error(disk.readFail);
     return disk.raw;
   },
-  writeTextFile: async (_path: string, text: string, expected: string | null) => {
+  writeTextFile: async (path: string, text: string, expected: string | null) => {
+    if (path.includes("/themes/")) { // FORK(custom-look)
+      if (expected !== (themeFiles.get(path) ?? null)) throw new Error("changed since read");
+      themeFiles.set(path, text);
+      return;
+    }
     disk.writes++;
     if (disk.beforeWrite) await disk.beforeWrite();
     if (disk.fail) throw new Error(disk.fail);
@@ -756,17 +768,211 @@ test("every row on the fork's pages draws, and each layout option shows on one p
         expect(items).toContain(row.title);
         seen.push((row.path ?? [page, row.key]).join("."));
       }
-      expect(control(view[page]({}), "st-reset-page")).toBeUndefined();
+      expect(control(view[page === "browser" ? "browserGroups" : page]({}), "st-reset-page")).toBeUndefined();
     }
     expect(new Set(seen).size).toBe(seen.length);
     expect(seen).toContain("option_as_alt");
-    const left = [...renderedItems(view.layoutOptionRows({}))];
-    expect(left).toContain("Toasts");
-    expect(left).not.toContain("Pane gaps");
-    expect(left).not.toContain("Space marks");
+    expect(view.layoutOptionRows({})).toBeNull(); // each has a page of its own
   } finally {
     Object.assign(shown, { options: real });
     record = false;
     platform = "linux";
   }
+});
+
+// FORK(custom-look): a color picked in Settings, in the theme's file (fork-theme-file.js).
+test("a picked color goes into a copy of the theme, with the colors that follow it", async () => {
+  const { SWATCHES, fromHsv, isLight, recolor, shippedName, themeText, toHsv } = await import("../defaults/frame/settings/fork-theme-file.js");
+  const read = (name: string) => Bun.file(new URL(`../defaults/themes/${name}.json`, import.meta.url)).json();
+  const resolved = (f: any) => ({ cursor: f.cursor, background: f.background, terminal_foreground: f.foreground, ...f.colors });
+  const swatch = (title: string) => SWATCHES.find((s: any) => s.title === title);
+  const dark = await read("astrolabe-dark"), light = await read("astrolabe-light");
+  expect(SWATCHES.filter((s: any) => s.shows(resolved(dark))).map((s: any) => s.title))
+    .toEqual(["Panes", "Sidebar", "Cards", "Text", "Quiet text", "Needs you", "Project 1", "Project 2", "Project 3"]);
+
+  const panes = recolor(dark, dark, resolved(dark), swatch("Panes"), "#101820");
+  expect([panes.background, panes.colors.surface, panes.colors.chrome]).toEqual(["#101820", "#101820", dark.colors.chrome]);
+  expect(recolor(panes, dark, resolved(dark), swatch("Panes"), null)).toEqual(dark);
+  const text = recolor(dark, dark, resolved(dark), swatch("Text"), "#ffffff");
+  expect([text.foreground, text.cursor, text.colors.foreground]).toEqual(["#ffffff", "#ffffff", "#ffffff"]);
+
+  const needs = recolor(dark, dark, resolved(dark), swatch("Needs you"), "#203080").colors;
+  expect([needs.needs, needs.needs_fill, needs.accent, needs.needs_ink]).toEqual(["#203080", "#203080", "#203080", "#ffffff"]);
+  // On paper the mark is darker than the button.
+  const paper = recolor(light, light, resolved(light), swatch("Needs you"), "#f0a0c0");
+  expect(paper.colors.needs_fill).toBe("#f0a0c0");
+  expect(paper.colors.needs).not.toBe("#f0a0c0");
+  expect(paper.colors.accent).toBe(light.colors.accent);
+  expect(recolor(paper, light, resolved(light), swatch("Needs you"), null)).toEqual(light);
+
+  // A theme with no `colors` of its own comes back without any.
+  const atom = await read("atom-one-dark");
+  expect(atom.colors).toBeUndefined();
+  expect(recolor(recolor(atom, atom, resolved(atom), swatch("Cards"), "#112233"), atom, resolved(atom), swatch("Cards"), null)).toEqual(atom);
+
+  expect(["astrolabe-dark", "astrolabe-dark-custom", "astrolabe-dark-custom-2"].map(shippedName)).toEqual(Array(3).fill("astrolabe-dark"));
+  expect([isLight(dark.background), isLight(light.background)]).toEqual([false, true]);
+  for (const hex of ["#000000", "#ffffff", "#e6c778", "#8c3a49", "#2f6142", "#5a35a8"]) expect(fromHsv(toHsv(hex))).toBe(hex);
+  expect(themeText({ background: "#1", terminal_foreground: "#2", ansi0: "#3" }).ansi).toHaveLength(16);
+});
+
+test("the first color makes a copy and uses it, the next one edits it, and Reset goes back", async () => {
+  const path = (name: string) => `/home/themes/${name}.json`;
+  const raw = await Bun.file(new URL("../defaults/themes/astrolabe-dark.json", import.meta.url)).text();
+  const { colors, ...top } = JSON.parse(raw);
+  themeFiles.set(path("astrolabe-dark"), raw);
+  const list = (name: string) => ({ name, light: false, colors: { ...top, terminal_foreground: top.foreground, ...colors } });
+  themeList = ["astrolabe-dark", "astrolabe-dark-custom", "astrolabe-dark-custom-2"].map(list);
+  themesInUse = { theme: "astrolabe-dark", theme_dark: "astrolabe-dark", theme_light: "astrolabe-dark" };
+  try {
+    const { SWATCHES } = await import("../defaults/frame/settings/fork-theme-file.js");
+    const swatch = (title: string) => SWATCHES.find((s: any) => s.title === title);
+    const view = new Settings();
+    view.handle = { focus() {} };
+    const cx = { notify() {}, spawn: (work: any) => work(cx) };
+    const copy = (name: string) => JSON.parse(themeFiles.get(path(name))!);
+    const ran = commands.length;
+    view.saveColor(swatch("Cards"), "#112233", cx);
+    view.saveColor(swatch("Project 1"), "#445566", cx);
+    await view.colorQueue;
+    expect(commands.slice(ran)).toEqual(["app.theme"]);
+    expect(themesInUse.theme).toBe("astrolabe-dark-custom");
+    expect([copy("astrolabe-dark-custom").colors.raised, copy("astrolabe-dark-custom").colors.hue1]).toEqual(["#112233", "#445566"]);
+    expect(themeFiles.get(path("astrolabe-dark"))).toBe(raw);
+
+    // No swatch where a color wouldn't show: a layout's own colors win, and so does the other mode's theme.
+    themesInUse = { ...themesInUse, dark: true } as any;
+    record = true;
+    expect(control(view.colorGroup({}), "st-color-raised")).toBeDefined();
+    themesInUse = { ...themesInUse, colors: { raised: "#000000" } } as any;
+    expect(control(view.colorGroup({}), "st-color-raised")).toBeUndefined();
+    themesInUse = { ...themesInUse, dark: false } as any;
+    expect(view.colorGroup({})).toBeNull();
+    record = false;
+
+    view.saveColor(swatch("Panes"), "#ffffff", cx);
+    await view.colorQueue;
+    await Bun.sleep(0);
+    expect(view.settingsErrors.colors).toStartWith("That is a light color");
+
+    // Going back to the theme by hand keeps the first copy's colors out of the next change's way.
+    themesInUse = { ...themesInUse, theme: "astrolabe-dark" };
+    view.copyInUse = null;
+    view.saveColor(swatch("Cards"), "#778899", cx);
+    await view.colorQueue;
+    expect(themesInUse.theme).toBe("astrolabe-dark-custom-2");
+    view.resetColors("astrolabe-dark-custom-2", cx);
+    await view.colorQueue;
+    expect(themesInUse.theme).toBe("astrolabe-dark");
+    expect(copy("astrolabe-dark-custom-2")).toEqual(JSON.parse(raw));
+    expect(copy("astrolabe-dark-custom").colors.raised).toBe("#112233");
+
+    // A copy with a mistake in it is left as it is.
+    themeFiles.set(path("astrolabe-dark-custom"), "{ oops");
+    themesInUse = { ...themesInUse, theme: "astrolabe-dark-custom" };
+    view.saveColor(swatch("Cards"), "#778899", cx);
+    await view.colorQueue;
+    await Bun.sleep(0);
+    expect(view.settingsErrors.colors).toContain("has a mistake in it");
+    expect(themeFiles.get(path("astrolabe-dark-custom"))).toBe("{ oops");
+    // The app no longer lists it: the page says why, and still offers the way back.
+    themeList = themeList.filter((x) => x.name !== "astrolabe-dark-custom");
+    await Bun.sleep(0);
+    record = true;
+    const broken = view.colorGroup({});
+    record = false;
+    expect([...renderedItems(broken)]).toContain("themes/astrolabe-dark-custom.json is missing or has a mistake in it. Reset goes back to the theme.");
+    for (const left of ["{ oops", null]) {
+      if (left === null) themeFiles.delete(path("astrolabe-dark-custom"));
+      themesInUse = { ...themesInUse, theme: "astrolabe-dark-custom" };
+      control(broken, "st-reset-colors")!.click!(null, cx);
+      await view.colorQueue;
+      await Bun.sleep(0);
+      expect([themesInUse.theme, view.settingsErrors.colors]).toEqual(["astrolabe-dark", undefined]);
+      expect(themeFiles.get(path("astrolabe-dark-custom")) ?? null).toBe(left);
+    }
+  } finally {
+    themeList = [];
+    themesInUse = {};
+    themeFiles.clear();
+  }
+});
+
+test("a picked sound or folder is saved, and a cancel or a wrong file changes nothing", async () => {
+  resetDisk('{"sounds":{"enabled":false}}');
+  const view = new Settings();
+  view.handle = { focus() {} };
+  let work = Promise.resolve();
+  const cx = { notify() {}, spawn: (f: any) => (work = f(cx)) };
+  await view.load();
+  const choose = async (group: string, id: string, answer: string[] | null) => {
+    picked = answer;
+    control(view[group]({}), id)!.click!(null, cx);
+    await Bun.sleep(1);
+    await work;
+  };
+  record = true;
+  platform = "macos";
+  try {
+    await choose("alerts", "st-c-sounds-blocked-choose", ["/music/ping.mp3"]);
+    expect(JSON.parse(disk.raw!)).toEqual({ sounds: { enabled: false, blocked: "/music/ping.mp3" } });
+    await choose("alerts", "st-c-sounds-blocked-choose", null);
+    await choose("alerts", "st-c-sounds-blocked-choose", ["/x/notes.txt"]);
+    expect(view.settingsErrors["sounds.blocked"]).toStartWith("That is not a sound file.");
+    expect(disk.writes).toBe(1);
+    await choose("browserGroups", "st-c-browser-clips_folder-choose", ["/notes/Clips"]);
+    expect(JSON.parse(disk.raw!).browser).toEqual({ clips_folder: "/notes/Clips" });
+    // A value of the wrong kind still draws, so it can be put right here.
+    view.person = { browser: { clips_folder: 5 }, sounds: { done: 5 } };
+    expect([...renderedItems(view.browserGroups({}))]).toContain("~/Documents/Clips");
+    expect([...renderedItems(view.alerts({}))]).toContain("Default sound");
+  } finally {
+    record = false;
+    platform = "linux";
+    picked = null;
+  }
+});
+
+test("search finds rows by title, note, group and page, and opens the page of the ones it can't change", async () => {
+  const { find } = await import("../defaults/frame/settings/fork-search.js");
+  const view = new Settings();
+  view.handle = { focus() {} };
+  const pages = ["look", "fonts", "terminal", "alerts", "browser", "updates"].map((id) => ({ id, title: id }));
+  const found = (query: string) => find(view, pages, query).map((p: any) => [p.id, p.rows.map((r: any) => r.title)]);
+  expect(found("  ")).toEqual([]);
+  expect(found("title SIZE")).toEqual([["fonts", ["Title size"]]]);
+  expect(found("sounds").at(0)).toEqual(["alerts", ["Play sounds", "An agent needs you", "An agent finished"]]);
+  expect(found("giraffe")).toEqual([]);
+  // By a choice's name, by a switch inside a row, and a layout's own option that Look lists.
+  const real = shown.options;
+  const { options } = await Bun.file(new URL("../defaults/layouts/astrolabe.json", import.meta.url)).json();
+  shown.options = { ...options, mine: { kind: "switch", label: "My own switch", default: true } };
+  expect(found("high contrast")).toEqual([["terminal", ["Minimum contrast"]]]);
+  expect(find(view, [{ id: "tabs", title: "Tabs" }], "diff")[0].rows.map((r: any) => r.title)).toEqual(["Pane chips"]);
+  expect(found("own switch")).toEqual([["look", ["My own switch"]]]);
+  unavailable = { mine: { active: false, choices: [] } };
+  expect(find(view, pages, "own switch")[0].rows[0].path).toBeUndefined(); // a button to Look, which says why
+  unavailable = {};
+  Object.assign(shown, { options: real });
+
+  let typed = "color mode";
+  view.person = {};
+  view.searchInput = { value: () => typed, set_value(text: string) { typed = text; } };
+  record = true;
+  try {
+    expect([...renderedItems(view.results({}, pages))]).toContain("Color mode");
+    typed = "check for updates";
+    let opened = "";
+    view.selectSection = (page: string) => { opened = page; };
+    control(view.results({}, pages), "st-open-updates-1")!.click!(null, {});
+    expect(opened).toBe("updates");
+    typed = "giraffe";
+    expect([...renderedItems(view.results({}, pages))]).toContain("Nothing by that name.");
+    // Escape empties the field before it closes the window.
+    const closes = overlayChanges.length;
+    view.stack = [];
+    view.cancelHerdEdit = () => false;
+    view.dismiss({ notify() {} });
+    expect([typed, overlayChanges.length]).toEqual(["", closes]);
+  } finally { record = false; }
 });
