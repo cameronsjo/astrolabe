@@ -4594,10 +4594,10 @@ test("astrolabe-agents: the collapsed sidebar marks agents at work, counts the i
   expect(card("ag-o2")).toBe("Task o2 A helper is working · Other · vps");
   expect(card("strip-idle-s2")).toBe("1 idle Kept");
   // Alone in the shown tab, an agent's mark is filled though another pane has the keyboard.
-  const fill = async (front?: string) => (await treeScene({ theme, width: 52, front })).nodes.find((n) => n.id === "ag-d1").css.bg;
-  expect([await fill("tB"), await fill()]).toEqual([theme.selected, undefined]);
-  // A helper with a pane has its own mark, so its parent doesn't count the same work twice.
-  const own = await treeScene({ width: 52, otherName: `Other\u202e${"x".repeat(200)}`, workers: [{ address: "w1", space: "s2", tab: "tW1", parent: "o2" }] });
+  const fill = async (front?: string) => (await treeScene({ theme: { ...theme, selected: "#5e1ec7" }, width: 52, front })).nodes.find((n) => n.id === "ag-d1").fill;
+  expect([await fill("tB"), await fill()]).toEqual(["#5e1ec7", undefined]);
+  // A helper with a pane has its own mark, so its parent doesn't count the same work twice, nor the work of a helper under that one.
+  const own = await treeScene({ width: 52, otherName: `Other\u202e${"x".repeat(200)}`, workers: [{ address: "w1", space: "s2", tab: "tW1", parent: "o2" }], helpers: [{ address: "g1", parent: "w1", state: "live", status: "working", program: null }] });
   const sum = textOf(own.nodes.find((n) => n.id === "card-strip-proj-s2").children[1]);
   expect(sum).toContain("1 needs you, 1 working");
   expect(sum).not.toContain("\u202e");

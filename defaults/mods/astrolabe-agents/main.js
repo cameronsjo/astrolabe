@@ -666,8 +666,10 @@ export default class Agents extends View {
     const rowed = new Set([...this.listed.keys(), ...crashed.map((c) => c.address)]);
     for (const address of termOwn) rowed.add(address); // FORK(terminal-rows)
     const strays = collapsed ? [] : strayRoots(all, rowed, reached, this.looped).map((r) => ({ root: r, subs: [{ t: r, lines: [] }, ...this.tree(byParent, r.address, [], (k) => !rowed.has(k.address))] }));
-    // The rail's own mark: only a blocked helper with no pane, which has no mark of its own there.
-    const railUrgent = new Set(list.filter((a) => blockedKids(a).some((s) => !this.listed.has(s.t.address))).map((a) => a.address));
+    // FORK(sidebar-strip): the strip draws no helper rows. An agent there answers for its helpers with no
+    // pane: one with a pane has its own mark, and answers for those under it.
+    const lent = (a, status) => (kids.get(a.address)?.length ? this.tree(byParent, a.address, [], (k) => under(a, k) && !this.listed.has(k.address)) : []).some((s) => kidStatus(s.t, this.listed) === status);
+    const railUrgent = new Set(collapsed ? list.filter((a) => lent(a, "blocked")).map((a) => a.address) : []);
 
     const colors = this.keepColors(sp);
     this.pruneFolds(sp);
@@ -1249,14 +1251,12 @@ export default class Agents extends View {
     const land = (from, p) => { for (let i = from; i < rows.length; i++) if (!joins.has(rows[i])) rows[i] = this.drag.into(rows[i], p.space.id); };
     let shownAt = -1;
     if (collapsed) {
-      // FORK(sidebar-strip): each project with agents, in tree order. The strip draws no helper rows: a
-      // parent with a blocked helper takes the blocked mark (CAM-2592), an idle one with a working
-      // helper the working mark, unless that helper has a pane and so its own mark.
-      const lent = (a) => (kids.get(a.address) ?? []).some((s) => !this.listed.has(s.t.address) && kidStatus(s.t, this.listed) === "working");
-      const says = (a) => { const s = markStatus(a, railUrgent); return s === "idle" && lent(a) ? "working" : s; };
+      // FORK(sidebar-strip): each project with agents, in tree order. An agent takes the blocked mark
+      // for a helper it answers for (CAM-2592), an idle one the working mark too.
+      const says = (a) => { const s = markStatus(a, railUrgent); return s === "idle" && lent(a, "working") ? "working" : s; };
       const cardName = (a) => brief(nameOf(a)) || a.program?.name || "";
       rows = tree.filter((p) => p.groups.some((g) => g.members.length > 0)).map((p) => {
-        // shown: the one with the keyboard, or alone in the shown tab, as its wide row is filled.
+        // shown: the one with the keyboard, or the only agent in the shown tab.
         const members = p.groups.flatMap((g) => g.members.map((a) => ({ a, status: says(a), shown: a.focused === true || (g.shown && g.members.length === 1) })));
         return stripProject(t, {
           id: p.space.id,
