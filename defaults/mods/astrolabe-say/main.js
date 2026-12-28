@@ -71,7 +71,7 @@ export default class Say extends View {
     this.input.on("change", (_e, cx) => {
       // Typing takes over from the microphone.
       if (this.ear && this.input.value() !== this.words) this.deafen();
-      this.until = 0;
+      if (this.input.value()) this.until = 0;
       cx.notify();
     });
     this.input.on("submit", () => this.typed());
@@ -87,8 +87,9 @@ export default class Say extends View {
     if (this.ask === "needs") this.said("What needs me?"); else this.talk();
   }
 
+  // The app calls this too when the window goes some other way (a layout switch).
   close() {
-    if (this.closed) return;
+    if (!this.ask || this.closed) return;
     this.closed = true;
     this.deafen();
     this.hush();

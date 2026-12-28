@@ -76,7 +76,7 @@ export default class Scenes extends View {
   }
 
   close() {
-    closeOverlay(props()?.overlay);
+    if (this.part) closeOverlay(props()?.overlay);
   }
 
   render() {
