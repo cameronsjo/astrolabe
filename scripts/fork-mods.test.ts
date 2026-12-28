@@ -4588,6 +4588,11 @@ test("astrolabe-agents: the collapsed sidebar marks agents at work, counts the i
   const shell = { address: "sh1", state: "live", status: null, program: null, parent: null };
   const terms = await treeScene({ width: 52, helpers: [shell], extraPanes: [{ pane: "p-sh1", terminal: "sh1", tab: "tE" }] });
   expect(textOf(terms.nodes.find((n) => n.id === "strip-terminals")).trim()).toBe("1");
+  // An idle agent whose helper works is at work. A project names its machine.
+  const busy = await treeScene({ width: 52, otherMachine: "vps", helpers: [{ address: "h9", parent: "o2", state: "live", status: "working", program: null }] });
+  const card = (id: string) => textOf(busy.nodes.find((n) => n.id === `card-${id}`).children[1]).replace(/\s+/g, " ").trim();
+  expect(card("ag-o2")).toBe("Task o2 A helper is working · Other · vps");
+  expect(card("strip-idle-s2")).toBe("1 idle Kept");
 });
 
 async function treeJs() {

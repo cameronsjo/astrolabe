@@ -16,7 +16,7 @@ const WIDE = 36;
 const NAMES = 6;
 
 // Whether an agent has its own mark: everything but an idle one, unless it is the agent shown now or
-// one with a helper that needs you (`status` is what its mark says, tree.js markStatus).
+// one with a helper that works or needs you (`status` is what its mark says).
 export const marked = (a, status) => status !== "idle" || a.focused === true;
 
 // What an agent is doing, for its card. `status`: what its mark says. why: reasonOf's word. time: how
@@ -25,10 +25,12 @@ export function doing(a, status, { why = null, time = "", steps = null } = {}) {
   const at = (words) => [words, time].filter(Boolean).join(", ");
   if (status === "blocked" && a.status !== "blocked") return "A helper needs you";
   if (status === "blocked") {
-    const asks = { Approval: "Waits for your approval", Question: "Asks you a question", "Sign in": "Needs you to sign in", Error: "Stopped on an error" };
-    return at(asks[why] ?? why ?? "Needs you");
+    // By the app's own reason: a line the agent wrote is shown as it is, never as one of these.
+    const asks = { permission: "Waits for your approval", question: "Asks you a question", auth: "Needs you to sign in", error: "Stopped on an error" };
+    return at(asks[a.reason] ?? why ?? "Needs you");
   }
   if (status === "crashed") return "Stopped unexpectedly";
+  if (status === "working" && a.status === "idle") return "A helper is working";
   if (status === "working" && a.stalled) return at("Stalled");
   if (status === "working" && Array.isArray(steps) && steps.length > 1) {
     const done = steps.filter((s) => s.state === "done").length;
@@ -51,6 +53,14 @@ export function summary(statuses) {
   ].filter(Boolean).join(", ") || "Nothing running";
 }
 
+// A session's name for a card: control and format (bidi, zero-width) characters become spaces, and a
+// long one is cut, since a card has no other limit on what a program calls its session.
+export function brief(name) {
+  const s = String(name ?? "").slice(0, 400).replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim();
+  const chars = Array.from(s);
+  return chars.length > 48 ? `${chars.slice(0, 47).join("").trimEnd()}…` : s;
+}
+
 // The idle agents' names for their count's card, the first few and how many more.
 export const listed = (names) => (names.length > NAMES ? `${names.slice(0, NAMES).join(", ")} and ${names.length - NAMES} more` : names.join(", "));
 
@@ -69,6 +79,7 @@ export function stripHead(t, { expand, home, search, keys }) {
 
 // A project's part of the strip.
 //   p: { id, name, color, letter, agents: [{ a, name, line, mark, open }], idle: [name], sum, open }
+//   name: with the folder and machine that tell it from others.
 //   letter: its square with a letter, on a layout that marks spaces so, in place of the dash.
 //   expand: opens the sidebar, where the idle ones are.
 export function stripProject(t, p, expand) {

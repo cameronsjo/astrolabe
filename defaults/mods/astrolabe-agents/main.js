@@ -20,7 +20,7 @@ import { STEPS_KEY, STEPS_EVERY_MS, pollSteps } from "./steps.js"; // FORK(astro
 import { heldLabel, heldLine, heldDot } from "./held.js"; // FORK(held-close): the foot's Held line
 import { UNDO_KEY, undoState, undoLine } from "./undo.js"; // FORK(undo-line): the last thing taken away, with Undo
 import { Chats } from "./chats.js"; // FORK(astrolabe-sessions): closing a chat
-import { STRIP_W, marked, doing, summary, stripHead, stripProject, stripTerminals } from "./strip.js"; // FORK(sidebar-strip)
+import { STRIP_W, marked, doing, summary, brief, stripHead, stripProject, stripTerminals } from "./strip.js"; // FORK(sidebar-strip)
 import { Clocks, rowWords, foldTerms, terminalTabs, underAgents } from "./terminals.js"; // FORK(terminal-rows): tabs with a terminal and no agent
 
 // FORK(tab-batch): the most the tab menu's popup takes; it is as tall as its items (that mod's mod.json says the same).
@@ -1250,13 +1250,15 @@ export default class Agents extends View {
     let shownAt = -1;
     if (collapsed) {
       // FORK(sidebar-strip): each project with agents, in tree order. The strip draws no helper rows: a
-      // parent with a blocked helper takes the blocked mark (CAM-2592).
+      // parent with a blocked helper takes the blocked mark (CAM-2592), an idle one with a working
+      // helper the working mark.
+      const says = (a) => { const s = markStatus(a, railUrgent); return s === "idle" && helped(a) ? "working" : s; };
+      const cardName = (a) => brief(nameOf(a)) || a.program?.name || "";
       rows = tree.filter((p) => p.groups.some((g) => g.members.length > 0)).map((p) => {
-        const members = p.groups.flatMap((g) => g.members).map((a) => ({ a, status: markStatus(a, railUrgent) }));
-        const tail = tailOf(p);
+        const members = p.groups.flatMap((g) => g.members).map((a) => ({ a, status: says(a) }));
         return stripProject(t, {
           id: p.space.id,
-          name: tail ? `${p.space.name} · ${tail}` : p.space.name,
+          name: [p.space.name || "Loading…", tailOf(p), p.space.machine].filter(Boolean).join(" · "),
           color: fillOf(p, projectMark(p.space, letters, colors)),
           letter: letters ? mark(p, true) : null,
           sum: summary(members.map((m) => m.status)),
@@ -1265,13 +1267,13 @@ export default class Agents extends View {
             const at = sinceOf(a);
             return {
               a,
-              name: nameOf(a),
+              name: cardName(a),
               line: doing(a, status, { why: reasonOf(a), time: at > 0 && now - at >= 60000 ? duration(now - at) : "", steps: plans?.[a.address] }),
               mark: this.status(t, { ...a, status, hue: hues.get(a.space) }, true),
               open: () => go({ kind: "agent", pane: a.pane }),
             };
           }),
-          idle: members.filter((m) => !marked(m.a, m.status)).map((m) => nameOf(m.a)),
+          idle: members.filter((m) => !marked(m.a, m.status)).map((m) => cardName(m.a)),
         }, toggleSidebar);
       });
     } else if (sections) {
@@ -1471,7 +1473,7 @@ export default class Agents extends View {
     if (!sections?.some((run) => run.status === this.overRun) && !(this.overRun === "terminals" && loose.length)) this.overRun = null;
     const inSight = picks.filter((id) => pickOrder.includes(id));
 
-    // Scroll to the shown project when the shown space changes; the strip has no project rows, so
+    // Scroll to the shown project when the shown space changes; the strip never scrolls to one, so
     // a change made there scrolls once the sidebar is wide again.
     const shownId = tree.find((p) => p.shown)?.space.id ?? null;
     if (shownAt >= 0 && shownId !== this.shownSpace) {
