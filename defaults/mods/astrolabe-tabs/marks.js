@@ -1,4 +1,5 @@
-// FORK(astrolabe-tabs): one small square per agent in a tab (CAM-2381). Pure: no herdr import.
+// FORK(astrolabe-tabs): what a tab says of the panes in it: one small square per agent (CAM-2381), and the
+// name of a tab that holds only mod panes. Pure: no herdr import.
 // The sidebar tree (CAM-2380) is planned to draw the same marks from a copy of this file; once it
 // has one, pin the two byte for byte in CLONED_FROM's test.
 //
@@ -10,3 +11,12 @@ export const markColor = (key, theme) => theme[MARK_COLORS[key] ?? OTHER_AGENT];
 
 export const agentMarks = (panes, tab, theme) =>
   panes.filter((p) => p.tab === tab && p.program?.agent).map((p) => ({ pane: p.pane, color: markColor(p.program.key, theme) }));
+
+// The name of a tab that holds mod panes and nothing else: its first pane's, so that
+// it stays the same when another pane or tab takes the focus.
+// Null with a terminal or a web page in the tab, which names it as before.
+export const modName = (panes, tab) => {
+  const own = panes.filter((p) => p.tab === tab);
+  if (!own.length || own.some((p) => !p.mod || p.terminal || p.browser)) return null;
+  return own[0].name || own[0].title || null;
+};

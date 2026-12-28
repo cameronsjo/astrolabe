@@ -34,6 +34,7 @@ Upstream files the fork changes that can't carry a `FORK(` comment. A sync resol
 - `defaults/layouts/main.json` (JSON): the `needs-you` child of `panel-body` (an `agents` block, props `{"view":"needs-you","bare":true}`), the Needs you panel.
 - `defaults/keys.json` and `defaults/keys.macos.json` (JSON): `global` `ctrl-shift-j` / `cmd-shift-j` → `astrolabe-needs-you.oldest-ask` (Linear CAM-2380), `ctrl-shift-i` / `cmd-shift-k` → `mod.open:astrolabe-capture` (Linear CAM-2387), and `ctrl-shift-.`, `ctrl->` / `cmd-.` → `pane.stop`.
 - `api/herdr.d.ts`: upstream's mod API lock (since 2026-11-30), regenerated from the fork's `defaults/herdr.d.ts` by `scripts/fork/sync-upstream` (what `just api-update` writes), so it carries the fork's declarations. `api/released/` stays upstream's: the fork's additions are additive, which `scripts/api-lock.test.ts` checks.
+- `defaults/mods/files/mod.json` (JSON): `title`, which names a tab that holds only Files.
 - `defaults/mods/astrolabe-menu/mod.json` (JSON): fork-only mod overlay height (`471` px) fitting the longest pane menu: a kept sub-agent's terminal with a Chat to flip to.
 - `assets/icons/Herdr.icns`, `assets/icons/herdr-app.ico`, `assets/icons/herdr-ui-icon-clean.png`, `assets/icons/herdr-ui-icon-clean.svg` (binary or generated): the app icon is the Astrolabe mark, not Herdr's ram (§ App icon). On a sync that changes any of them, keep the fork's.
 
@@ -1774,3 +1775,7 @@ Added 2026-12-28 (Cameron picked it from three drawings). The rail numbered ever
 - Under a Mac's window buttons the strip holds the sidebar button itself, since the row above has no room; the tab row already makes way for those buttons.
 - The main layout's rail is upstream's, unchanged. Seams: `sheet-side/main.js` (an import, the button's click and the foot), `src/window.rs` (`mod fork_sidebar`).
 - Pins: `scripts/fork/sidebar-strip.test.ts`, `scripts/fork-mods.test.ts`, `src/mods/render_tests/fork_sidebar_tree.rs`, `src/window/fork_sidebar.rs`. ui-smoke: `astrolabe-dark-strip`.
+
+## A tab with only a mod pane has that pane's name
+
+- It read "Terminal". The tab row now shows the pane's name (the first pane's when there are several); a name you gave the tab stays. `modName` in `astrolabe-tabs/marks.js`. Diff and Files have a `title` for it in their `mod.json`.

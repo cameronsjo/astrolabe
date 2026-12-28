@@ -7,7 +7,7 @@ import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { spaces, panes, browsers, run, notify, openOverlay, theme, window, shared, setShared, layout, layoutOptions, settings, terminals, exec, hc } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 import { ICON_WIDTH, chipShown, costAction, costPane, lastTerminals, litToggles, lonePane, shownToggles, toggleAction } from "./toggles.js";
-import { agentMarks } from "./marks.js";
+import { agentMarks, modName } from "./marks.js";
 import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "./cost.js";
 import { TEXT, RADIUS, lift, liftText, sink } from "./tokens.js";
 import { dash, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
@@ -64,10 +64,10 @@ async function closeIdle(tab) {
 const clear = (hex) => (/^#[0-9a-f]{3}$/i.test(hex) ? `#${[...hex.slice(1)].map((c) => c + c).join("")}` : hex.slice(0, 7)) + "00";
 
 // A tab Herdr named (unnamed, or after its program) follows its agent's live
-// title, as the agents list does; a name the person gave stays.
-function label(tab, lead) {
+// title, as the agents list does; a name the person gave stays. One with only mod panes takes `mod`, their name.
+function label(tab, lead, mod) {
   const prog = lead?.program?.name;
-  const base = tab.named ? tab.name : prog ?? "Terminal";
+  const base = tab.named ? tab.name : mod ?? prog ?? "Terminal";
   if (!lead?.program?.agent) return base;
   const live = clean(lead.title);
   // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
@@ -339,7 +339,7 @@ export default class Tabs extends View {
     const item = (c, i) => {
       const on = c.active && !covered;
       const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
-      const name = label(c, lead);
+      const name = label(c, lead, modName(allPanes, c.id));
       const programSheet = on && sheetColor && !skin;
       const ink = on ? (skin ? null : sheetInk) ?? t.foreground : t.muted;
       const squeeze = on && narrowTab;
