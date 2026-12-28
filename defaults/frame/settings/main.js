@@ -34,6 +34,7 @@ export default class Settings extends View {
     this.handle = cx.focus_handle();
     this.picking = null;
     this.initLook();
+    this.initColors(); // FORK(custom-look)
     this.initHerd();
     this.initLinks(); // FORK(browser-links)
     this.selectSection(props()?.section ?? "look", cx);

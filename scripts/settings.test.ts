@@ -83,6 +83,10 @@ function activeLayout(tree: Rendered, name: string) {
 }
 
 let record = false;
+// FORK(custom-look): what fork-colors.js reads and writes.
+let themeList: unknown[] = [];
+let themesInUse: Record<string, string> = {};
+const themeFiles = new Map<string, string>();
 let platform = "linux";
 let herdEnabled = true;
 const overlayChanges: unknown[][] = [];
@@ -92,7 +96,7 @@ let otherLayouts: Record<string, { title?: string }> = {};
 const makeElement = () => record ? recordElement() : element;
 let unavailable: Record<string, unknown> = {};
 let herdHc: ((args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>) | undefined;
-mock.module("gpui-kit", () => ({ View: class {}, div: makeElement, svg: makeElement, image: makeElement, PathBuilder: {},
+mock.module("gpui-kit", () => ({ View: class {}, div: makeElement, svg: makeElement, image: makeElement, PathBuilder: {}, Background: {},
   uniform_list: makeElement, // FORK(font-picker): the font list in pages/look.js
 }));
 mock.module("gpui-base", () => ({
@@ -102,7 +106,7 @@ mock.module("gpui-base", () => ({
   v_virtual_list: makeElement, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {}, release() {} }) }, // FORK(font-picker)
 }));
 mock.module("herdr", () => ({
-  theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), themes: () => [], fonts: () => [], settings: () => ({ zoom: 1 }),
+  theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), themes: () => themeList, fonts: () => [], settings: () => ({ zoom: 1, ...themesInUse }),
   monoFonts: async () => [], // FORK(font-picker)
   addFont: () => [], pickFiles: async () => null, // FORK(custom-look)
   telemetry: () => ({}), playSound: () => {}, props: () => ({ overlay: "settings" }),
@@ -121,17 +125,24 @@ mock.module("herdr", () => ({
   run: (cmd: string, args: { name: string }) => {
     commands.push(cmd);
     if (cmd === "layout.switch") shown.name = args.name;
+    if (cmd === "app.theme") themesInUse = { theme: args.name, theme_dark: args.name }; // FORK(custom-look)
   },
   layoutOptions: () => ({}),
   unavailableLayoutOptions: () => unavailable,
   shared: (key: string) => key === "herd.enabled" ? herdEnabled : shown.name,
   home: () => "/home", appHome: () => "/home", setShared: () => {},
   notify: (n: any) => { disk.toasts.push(n); },
-  readTextFile: async () => {
+  readTextFile: async (path: string) => {
+    if (path.includes("/themes/")) return themeFiles.get(path) ?? null; // FORK(custom-look)
     if (disk.readFail) throw new Error(disk.readFail);
     return disk.raw;
   },
-  writeTextFile: async (_path: string, text: string, expected: string | null) => {
+  writeTextFile: async (path: string, text: string, expected: string | null) => {
+    if (path.includes("/themes/")) { // FORK(custom-look)
+      if (expected !== (themeFiles.get(path) ?? null)) throw new Error("changed since read");
+      themeFiles.set(path, text);
+      return;
+    }
     disk.writes++;
     if (disk.beforeWrite) await disk.beforeWrite();
     if (disk.fail) throw new Error(disk.fail);
@@ -768,5 +779,83 @@ test("every row on the fork's pages draws, and each layout option shows on one p
     Object.assign(shown, { options: real });
     record = false;
     platform = "linux";
+  }
+});
+
+// FORK(custom-look): a color picked in Settings, in the theme's file (fork-theme-file.js).
+test("a picked color goes into a copy of the theme, with the colors that follow it", async () => {
+  const { SWATCHES, fromHsv, isLight, recolor, shippedName, themeText, toHsv } = await import("../defaults/frame/settings/fork-theme-file.js");
+  const read = (name: string) => Bun.file(new URL(`../defaults/themes/${name}.json`, import.meta.url)).json();
+  const resolved = (f: any) => ({ cursor: f.cursor, background: f.background, terminal_foreground: f.foreground, ...f.colors });
+  const swatch = (title: string) => SWATCHES.find((s: any) => s.title === title);
+  const dark = await read("astrolabe-dark"), light = await read("astrolabe-light");
+  expect(SWATCHES.filter((s: any) => s.shows(resolved(dark))).map((s: any) => s.title))
+    .toEqual(["Panes", "Sidebar", "Cards", "Text", "Quiet text", "Needs you", "Project 1", "Project 2", "Project 3"]);
+
+  const panes = recolor(dark, dark, resolved(dark), swatch("Panes"), "#101820");
+  expect([panes.background, panes.colors.surface, panes.colors.chrome]).toEqual(["#101820", "#101820", dark.colors.chrome]);
+  expect(recolor(panes, dark, resolved(dark), swatch("Panes"), null)).toEqual(dark);
+  const text = recolor(dark, dark, resolved(dark), swatch("Text"), "#ffffff");
+  expect([text.foreground, text.cursor, text.colors.foreground]).toEqual(["#ffffff", "#ffffff", "#ffffff"]);
+
+  const needs = recolor(dark, dark, resolved(dark), swatch("Needs you"), "#203080").colors;
+  expect([needs.needs, needs.needs_fill, needs.accent, needs.needs_ink]).toEqual(["#203080", "#203080", "#203080", "#ffffff"]);
+  // On paper the mark is darker than the button.
+  const paper = recolor(light, light, resolved(light), swatch("Needs you"), "#f0a0c0");
+  expect(paper.colors.needs_fill).toBe("#f0a0c0");
+  expect(paper.colors.needs).not.toBe("#f0a0c0");
+  expect(paper.colors.accent).toBe(light.colors.accent);
+  expect(recolor(paper, light, resolved(light), swatch("Needs you"), null)).toEqual(light);
+
+  expect(["astrolabe-dark", "astrolabe-dark-custom", "astrolabe-dark-custom-2"].map(shippedName)).toEqual(Array(3).fill("astrolabe-dark"));
+  expect([isLight(dark.background), isLight(light.background)]).toEqual([false, true]);
+  for (const hex of ["#000000", "#ffffff", "#e6c778", "#8c3a49", "#2f6142", "#5a35a8"]) expect(fromHsv(toHsv(hex))).toBe(hex);
+  expect(themeText({ background: "#1", terminal_foreground: "#2", ansi0: "#3" }).ansi).toHaveLength(16);
+});
+
+test("the first color makes a copy and uses it, the next one edits it, and Reset goes back", async () => {
+  const path = (name: string) => `/home/themes/${name}.json`;
+  const raw = await Bun.file(new URL("../defaults/themes/astrolabe-dark.json", import.meta.url)).text();
+  const { colors, ...top } = JSON.parse(raw);
+  themeFiles.set(path("astrolabe-dark"), raw);
+  const list = (name: string) => ({ name, light: false, colors: { ...top, terminal_foreground: top.foreground, ...colors } });
+  themeList = ["astrolabe-dark", "astrolabe-dark-custom", "astrolabe-dark-custom-2"].map(list);
+  themesInUse = { theme: "astrolabe-dark", theme_dark: "astrolabe-dark", theme_light: "astrolabe-dark" };
+  try {
+    const { SWATCHES } = await import("../defaults/frame/settings/fork-theme-file.js");
+    const swatch = (title: string) => SWATCHES.find((s: any) => s.title === title);
+    const view = new Settings();
+    view.handle = { focus() {} };
+    const cx = { notify() {}, spawn: (work: any) => work(cx) };
+    const copy = (name: string) => JSON.parse(themeFiles.get(path(name))!);
+    const ran = commands.length;
+    view.saveColor(swatch("Cards"), "#112233", cx);
+    view.saveColor(swatch("Project 1"), "#445566", cx);
+    await view.colorQueue;
+    expect(commands.slice(ran)).toEqual(["app.theme"]);
+    expect(themesInUse.theme).toBe("astrolabe-dark-custom");
+    expect([copy("astrolabe-dark-custom").colors.raised, copy("astrolabe-dark-custom").colors.hue1]).toEqual(["#112233", "#445566"]);
+    expect(themeFiles.get(path("astrolabe-dark"))).toBe(raw);
+
+    view.saveColor(swatch("Panes"), "#ffffff", cx);
+    await view.colorQueue;
+    await Bun.sleep(0);
+    expect(view.settingsErrors.colors).toStartWith("That is a light color");
+
+    // Going back to the theme by hand keeps the first copy's colors out of the next change's way.
+    themesInUse = { ...themesInUse, theme: "astrolabe-dark" };
+    view.copyInUse = null;
+    view.saveColor(swatch("Cards"), "#778899", cx);
+    await view.colorQueue;
+    expect(themesInUse.theme).toBe("astrolabe-dark-custom-2");
+    view.resetColors("astrolabe-dark-custom-2", cx);
+    await view.colorQueue;
+    expect(themesInUse.theme).toBe("astrolabe-dark");
+    expect(copy("astrolabe-dark-custom-2")).toEqual(JSON.parse(raw));
+    expect(copy("astrolabe-dark-custom").colors.raised).toBe("#112233");
+  } finally {
+    themeList = [];
+    themesInUse = {};
+    themeFiles.clear();
   }
 });

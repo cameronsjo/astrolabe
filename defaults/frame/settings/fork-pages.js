@@ -1,6 +1,7 @@
 // FORK(custom-look): the settings pages the fork adds, as data for fork-rows.js. What a row's value
 // does is explained in the guide (`defaults/AGENTS.md`, "The person").
 import { addFont, layout, pickFiles, settings, window } from "herdr";
+import { colorRows } from "./fork-colors.js";
 import { at, forkRows, optionRows } from "./fork-rows.js";
 
 const mac = () => window()?.platform === "macos";
@@ -95,6 +96,7 @@ export const PAGES = { fonts, spacing, terminal, tabs };
 
 export const forkPages = {
   ...forkRows,
+  ...colorRows,
 
   fonts(t) { return this.forkGroups(t, fonts()); },
   spacing(t) { return this.forkGroups(t, spacing()); },
@@ -103,6 +105,7 @@ export const forkPages = {
 
   // "Reset this page", for a page made of rows.
   pageAction(t) {
+    if (this.section === "look") return this.lookReset(t);
     return Object.hasOwn(PAGES, this.section) ? this.resetPage(t, PAGES[this.section]()) : null;
   },
 

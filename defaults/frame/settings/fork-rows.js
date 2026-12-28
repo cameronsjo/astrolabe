@@ -74,6 +74,8 @@ export const forkRows = {
     }, cx, keyOf(row));
   },
 
+  isChanged(rows) { return rows.some((row) => changed(this, row)); },
+
   resetLink(t, id, label, onClick, title) {
     return div().id(id).flex_none().px(6).h(24).flex().items_center().rounded(6).cursor_pointer()
       .text_size(12).text_color(t.muted).role("button").accessibility_label(title)

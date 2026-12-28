@@ -1094,7 +1094,10 @@ What's about the user, never a look:
   `rows` (`"compact"`, `"normal"`, `"roomy"`: rows in the sidebar and the fork's lists),
   `corners` (`"square"`, `"normal"`, `"round"`: panels, cards and buttons),
   `terminal_margin` (px beside a terminal's text, 0..32; over and under it moves by
-  as much; unset, the layout's `terminal_padding`), `motion` (`"system"`, `"full"`, `"reduced"`).
+  as much; unset, the layout's `terminal_padding`), `motion` (`"system"`, `"full"`, `"reduced"`),
+  `background` (`"starry"`, `"plain"`: the sky on Home and Usage, for a theme that has one).
+  A color picked in Settings → Look goes into `themes/<name>-custom.json`, a copy of the
+  theme, which the layout then uses.
   Mods write the designed sizes and corners and need nothing for this. A row's
   height is its mod's to scale: `h(tall(30))`, with `tall` from `tokens.js`, or
   `30 * (shared("look.rows") ?? 1)`. To draw in the title font, a mod
