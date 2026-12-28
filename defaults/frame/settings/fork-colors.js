@@ -81,12 +81,12 @@ export const colorRows = {
     }, "Reset this page");
   },
 
-  // The app leaves a theme file it can't read out of its list, and shows its default colors.
+  // The app leaves a theme file that is gone or has a mistake in it out of its list, and shows its default colors.
   brokenCopy(t, name) {
     return v_flex().w_full()
       .child(h_flex().justify_between().child(this.heading(t, "Colors"))
         .child(this.resetLink(t, "st-reset-colors", "Reset", (_e, cx) => this.resetColors(name, cx), "Reset colors")))
-      .child(this.card(t, [div().px(16).py(8).child(this.notice(t, mistake(name)))]));
+      .child(this.card(t, [div().px(16).py(8).child(this.notice(t, `themes/${name}.json is missing or has a mistake in it. Reset goes back to the theme.`))]));
   },
 
   // Null where a color picked here wouldn't show. A layout can set colors over its theme's, and one with
@@ -217,7 +217,8 @@ export const colorRows = {
       this.copyInUse = null;
       run("app.theme", { name: base });
       const raw = await readTextFile(fileOf(name));
-      const next = SWATCHES.reduce((theme, swatch) => recolor(theme, file, colorsOf(base), swatch, null), readable(name, raw));
+      if (!parsed(raw)) return; // gone, or left as it is for the person to see
+      const next = SWATCHES.reduce((theme, swatch) => recolor(theme, file, colorsOf(base), swatch, null), parsed(raw));
       await writeTextFile(fileOf(name), `${JSON.stringify(next, null, 2)}\n`, raw);
     });
   },
