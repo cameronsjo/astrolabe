@@ -6,7 +6,7 @@
 // working one: `astrolabe do mod.clone '{"name":"astrolabe-starter","as":"my-pane"}'`.
 //
 // `t` is always `theme()` from "herdr". `id` is the element's id. `cx` is the context the callback got.
-// Sizes are the designed ones. The app scales text, and swaps in the title font, by the person's settings as
+// Sizes are the designed ones. The app scales text and corners, and swaps in the title font, by the person's settings as
 // it draws, so pass `TEXT.body` on as it is and don't work out a width or height from it.
 // The app sends Tab, ⌘., ⌘F, letters and the rows' keys to a mod that imports the part that reads them by
 // name (`import { rows } from "astrolabe"`, not `import * as`), and draws no header over one that imports `headRow`.
@@ -26,6 +26,10 @@ export const TEXT: Readonly<{ title: number; body: number; meta: number; mono: n
 export const SPACE: readonly number[];
 /** Corner radii, px. mark: a small colored square. control: a button or an input. card: a panel. pill: a dot or a chip. */
 export const RADIUS: Readonly<{ mark: number; control: number; card: number; pill: number }>;
+/** The height to draw a row at that was designed `height` px tall: Settings makes rows compact or roomy. `.h(tall(30))`. */
+export function tall(height: number): number;
+/** A radius for a shape drawn as a path. A box's `.rounded(RADIUS.card)` follows Settings by itself. */
+export function corner(radius: number): number;
 /** The widths where a pane stops being narrow, and where it is wide, px. */
 export const WIDTH: Readonly<{ medium: number; wide: number }>;
 /** Whether `width` reaches `cut`. `was`: the last answer (null at first), so a divider near the cut doesn't flicker. */

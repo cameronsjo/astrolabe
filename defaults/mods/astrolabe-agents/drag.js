@@ -7,7 +7,7 @@
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { notify, panes, run, setShared, settings, shared, spaces } from "herdr";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, tall } from "./tokens.js";
 import { UNDO_KEY, undoRecord } from "./undo.js";
 
 const START_PX = 5; // a press that moves less is a click
@@ -261,7 +261,7 @@ export class RowDrag {
     const room = Math.max(120, (d.wide || 268) - 24);
     return div().id("drag-ghost").absolute().left(Math.max(8, Math.min(d.x + 12, d.wide - 132))).top(d.y + 8).max_w(Math.min(room, 220))
       .rounded(RADIUS.card).bg(t.popover).shadow_md()
-      .child(h_flex().h(30).px(12).gap(8).items_center().rounded(RADIUS.card).bg(pickFill(t, true)).text_size(TEXT.body).text_color(t.foreground)
+      .child(h_flex().h(tall(30)).px(12).gap(8).items_center().rounded(RADIUS.card).bg(pickFill(t, true)).text_size(TEXT.body).text_color(t.foreground)
         .child(div().min_w(0).truncate().child(d.name))
         .when(d.tabs.length > 1, (el) => el.child(div().flex_none().font_medium().child(`+${d.tabs.length - 1}`))));
   }

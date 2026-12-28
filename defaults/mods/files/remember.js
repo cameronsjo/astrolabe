@@ -7,6 +7,7 @@
 //   tree, since how much is in sight changes with the pane.
 
 import { props, readTextFile, setShared, shared } from "herdr";
+import { tall } from "./tokens.js";
 
 const KEY = "files.places";
 const PLACES = 40, FOLDERS = 100; // folders kept, and open ones in each
@@ -15,7 +16,7 @@ const SETTLES = 1000; // how long after a file is drawn again its scroll is not 
 const TRIES = 20; // a quarter of an hour, then not until the folder is opened again
 const AGAIN = 5000; // a file that could not be read (a machine not reached yet) is tried again, each time after twice as long
 const FULL = 500; // main.js lists no more of a folder
-const ROW = 28, PAD = 8; // fileslook.js's rows, in the pixels a scroll handle counts in
+const ROW = 28, PAD = 8; // fileslook.js's rows, in the pixels a scroll handle counts in; `tall` sizes them
 
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
 const idOf = (root, on) => JSON.stringify([on ?? null, root]);
@@ -50,7 +51,7 @@ export function remember(view, cx) {
   const topRow = () => {
     if (back?.tree) return back.row;
     if (!view.treeDrawn || view.filter.words) return row; // out of sight, it is where it was
-    const first = Math.floor((view.scroll.offset().y - PAD) / ROW);
+    const first = Math.floor((view.scroll.offset().y - PAD) / tall(ROW));
     let found = null;
     if (first > 0) for (const [path, i] of view.places) if (i <= first) found = path;
     return found;
@@ -127,7 +128,7 @@ export function remember(view, cx) {
       if (!ready()) return;
     }
     const at = view.places.get(mine.row);
-    if (at !== undefined) view.scroll.scroll_to_item(Math.min(at + Math.ceil(view.scroll.viewport_size().height / ROW) - 1, Math.max(...view.places.values())));
+    if (at !== undefined) view.scroll.scroll_to_item(Math.min(at + Math.ceil(view.scroll.viewport_size().height / tall(ROW)) - 1, Math.max(...view.places.values())));
     cx.notify();
     await cx.sleep(50);
     row = mine.row; mine.tree = false;
