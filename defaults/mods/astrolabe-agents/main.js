@@ -1251,29 +1251,32 @@ export default class Agents extends View {
     if (collapsed) {
       // FORK(sidebar-strip): each project with agents, in tree order. The strip draws no helper rows: a
       // parent with a blocked helper takes the blocked mark (CAM-2592), an idle one with a working
-      // helper the working mark.
-      const says = (a) => { const s = markStatus(a, railUrgent); return s === "idle" && helped(a) ? "working" : s; };
+      // helper the working mark, unless that helper has a pane and so its own mark.
+      const lent = (a) => (kids.get(a.address) ?? []).some((s) => !this.listed.has(s.t.address) && kidStatus(s.t, this.listed) === "working");
+      const says = (a) => { const s = markStatus(a, railUrgent); return s === "idle" && lent(a) ? "working" : s; };
       const cardName = (a) => brief(nameOf(a)) || a.program?.name || "";
       rows = tree.filter((p) => p.groups.some((g) => g.members.length > 0)).map((p) => {
-        const members = p.groups.flatMap((g) => g.members).map((a) => ({ a, status: says(a) }));
+        // shown: the one with the keyboard, or alone in the shown tab, as its wide row is filled.
+        const members = p.groups.flatMap((g) => g.members.map((a) => ({ a, status: says(a), shown: a.focused === true || (g.shown && g.members.length === 1) })));
         return stripProject(t, {
           id: p.space.id,
-          name: [p.space.name || "Loading…", tailOf(p), p.space.machine].filter(Boolean).join(" · "),
+          name: [brief(p.space.name) || "Loading…", brief(tailOf(p)), brief(p.space.machine)].filter(Boolean).join(" · "),
           color: fillOf(p, projectMark(p.space, letters, colors)),
           letter: letters ? mark(p, true) : null,
           sum: summary(members.map((m) => m.status)),
           open: () => go({ kind: "project", id: p.space.id }),
-          agents: members.filter((m) => marked(m.a, m.status)).map(({ a, status }) => {
+          agents: members.filter((m) => marked(m.status, m.shown)).map(({ a, status, shown }) => {
             const at = sinceOf(a);
             return {
               a,
+              shown,
               name: cardName(a),
               line: doing(a, status, { why: reasonOf(a), time: at > 0 && now - at >= 60000 ? duration(now - at) : "", steps: plans?.[a.address] }),
               mark: this.status(t, { ...a, status, hue: hues.get(a.space) }, true),
               open: () => go({ kind: "agent", pane: a.pane }),
             };
           }),
-          idle: members.filter((m) => !marked(m.a, m.status)).map((m) => cardName(m.a)),
+          idle: members.filter((m) => !marked(m.status, m.shown)).map((m) => cardName(m.a)),
         }, toggleSidebar);
       });
     } else if (sections) {

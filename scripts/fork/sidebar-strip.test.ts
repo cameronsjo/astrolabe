@@ -16,12 +16,11 @@ test("the three copies of card.js are one file", async () => {
   for (const m of ["astrolabe-asks", "sheet-side"]) expect(`${m}: ${(await read(`${m}/card.js`)) === own}`).toBe(`${m}: true`);
 });
 
-test("an idle agent has no mark of its own, unless it is the one shown or a helper of it waits", async () => {
+test("an idle agent has no mark of its own, unless it is the one shown", async () => {
   const { marked } = await strip();
-  for (const status of ["blocked", "working", "done", "crashed"]) expect(marked({ status }, status)).toBe(true);
-  expect(marked({ status: "idle" }, "idle")).toBe(false);
-  expect(marked({ status: "idle", focused: true }, "idle")).toBe(true);
-  expect(marked({ status: "idle" }, "blocked")).toBe(true);
+  for (const status of ["blocked", "working", "done", "crashed"]) expect(marked(status, false)).toBe(true);
+  expect(marked("idle", false)).toBe(false);
+  expect(marked("idle", true)).toBe(true);
 });
 
 test("a card says what its agent is doing", async () => {
@@ -75,7 +74,8 @@ test("everything that folds the Astrolabe sidebar runs one command, and other la
   // A sidebar made of something else has no strip, whatever menus its layout has.
   layout = { terminal_menu: "astrolabe-menu", children: [{ id: "sidebar", children: [{ content: { mod: "my-agents" } }] }] };
   press();
-  layout = { children: [{ ...agents, hidden: true }] };
+  // Hidden, or outside the sidebar, it is no strip either.
+  layout = { children: [{ id: "sidebar", children: [{ ...agents, hidden: true }] }, agents] };
   press();
   expect(ran).toEqual(["astrolabe-agents.fold", "upstream", "upstream"]);
   expect(stripFoot({})).toBeNull();

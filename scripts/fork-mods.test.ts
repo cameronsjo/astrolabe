@@ -3730,7 +3730,7 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 type Worker = { address: string; space: string; tab: string; parent: string; // "" for an agent with no parent
   status?: string; pinned?: boolean; reason?: string; dismissed?: boolean };
 // `opts.folded`: the space ids folded by hand (default ["s2"]: Other folded, Work open).
-async function treeScene(opts: { theme?: Record<string, string>; width?: number; window?: object; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[]; trouble?: unknown; extraPanes?: object[]; stored?: Record<string, string>; only?: string; noBlocked?: boolean; otherMachine?: string; empty?: string; commands?: string[] } = {}) {
+async function treeScene(opts: { theme?: Record<string, string>; width?: number; window?: object; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[]; trouble?: unknown; extraPanes?: object[]; stored?: Record<string, string>; only?: string; noBlocked?: boolean; otherMachine?: string; empty?: string; commands?: string[]; front?: string } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
@@ -3758,7 +3758,7 @@ async function treeScene(opts: { theme?: Record<string, string>; width?: number;
   const tab = (id: string, name: string, active: boolean) => ({ id, name, named: true, active });
   const workerTabs = (space: string) => workers.filter((w, i) => w.space === space && workers.findIndex((v) => v.tab === w.tab) === i).map((w) => tab(w.tab, `Worker ${w.address}`, false));
   const sp = [
-    { id: "s1", name: "Work", folder: "/fixture/work", machine: null, active: true, tabs: [tab("tA", "Fix login", true), tab("tB", "Docs", false), tab("tE", "Empty", false), ...workerTabs("s1")] },
+    { id: "s1", name: "Work", folder: "/fixture/work", machine: null, active: true, tabs: [tab("tA", "Fix login", (opts.front ?? "tA") === "tA"), tab("tB", "Docs", opts.front === "tB"), tab("tE", "Empty", false), ...workerTabs("s1")] },
     { id: "s2", name: opts.otherName ?? "Other", folder: "/fixture/other", machine: opts.otherMachine ?? null, active: false, tabs: [tab("tO", "Queue", true), tab("tP", "Kept", false), ...workerTabs("s2")] },
   ];
   const parentOf = new Map(workers.map((w) => [w.address, w.parent]));
@@ -4593,6 +4593,15 @@ test("astrolabe-agents: the collapsed sidebar marks agents at work, counts the i
   const card = (id: string) => textOf(busy.nodes.find((n) => n.id === `card-${id}`).children[1]).replace(/\s+/g, " ").trim();
   expect(card("ag-o2")).toBe("Task o2 A helper is working · Other · vps");
   expect(card("strip-idle-s2")).toBe("1 idle Kept");
+  // Alone in the shown tab, an agent's mark is filled though another pane has the keyboard.
+  const fill = async (front?: string) => (await treeScene({ theme, width: 52, front })).nodes.find((n) => n.id === "ag-d1").css.bg;
+  expect([await fill("tB"), await fill()]).toEqual([theme.selected, undefined]);
+  // A helper with a pane has its own mark, so its parent doesn't count the same work twice.
+  const own = await treeScene({ width: 52, otherName: `Other\u202e${"x".repeat(200)}`, workers: [{ address: "w1", space: "s2", tab: "tW1", parent: "o2" }] });
+  const sum = textOf(own.nodes.find((n) => n.id === "card-strip-proj-s2").children[1]);
+  expect(sum).toContain("1 needs you, 1 working");
+  expect(sum).not.toContain("\u202e");
+  expect(sum.length).toBeLessThan(90);
 });
 
 async function treeJs() {

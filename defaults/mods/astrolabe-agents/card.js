@@ -10,9 +10,14 @@ import { TEXT, RADIUS } from "./tokens.js";
 const OPEN_MS = 200;
 const CLOSE_MS = 80;
 
-// Whether a layout is one whose collapsed sidebar is the strip: it shows astrolabe-agents, as
-// src/window/fork_sidebar.rs asks for the sidebar key.
-export const hasStrip = (node) => node?.hidden !== true && (node?.content?.mod === "astrolabe-agents" || (node?.children ?? []).some(hasStrip));
+// Whether a layout is one whose collapsed sidebar is the strip: its sidebar shows
+// astrolabe-agents. src/window/fork_sidebar.rs asks the same for the sidebar key.
+export function hasStrip(node, inside = false) {
+  if (!node) return false;
+  const within = inside || node.id === "sidebar";
+  if (within && (node.hidden === true || node.content?.mod === "astrolabe-agents")) return node.hidden !== true;
+  return (node.children ?? []).some((child) => hasStrip(child, within));
+}
 
 // `trigger` with its card. id: the card's own. name, line: its two lines; no line draws the name alone.
 export function named(t, id, trigger, name, line = "") {

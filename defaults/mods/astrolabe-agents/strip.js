@@ -17,7 +17,7 @@ const NAMES = 6;
 
 // Whether an agent has its own mark: everything but an idle one, unless it is the agent shown now or
 // one with a helper that works or needs you (`status` is what its mark says).
-export const marked = (a, status) => status !== "idle" || a.focused === true;
+export const marked = (status, shown) => status !== "idle" || shown;
 
 // What an agent is doing, for its card. `status`: what its mark says. why: reasonOf's word. time: how
 // long, or "". steps: its planned steps, or undefined.
@@ -53,8 +53,8 @@ export function summary(statuses) {
   ].filter(Boolean).join(", ") || "Nothing running";
 }
 
-// A session's name for a card: control and format (bidi, zero-width) characters become spaces, and a
-// long one is cut, since a card has no other limit on what a program calls its session.
+// A name for a card (a session's, a project's): control and format (bidi, zero-width) characters become spaces, and a
+// long one is cut, since a card has no other limit on what a name holds.
 export function brief(name) {
   const s = String(name ?? "").slice(0, 400).replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim();
   const chars = Array.from(s);
@@ -78,15 +78,15 @@ export function stripHead(t, { expand, home, search, keys }) {
 }
 
 // A project's part of the strip.
-//   p: { id, name, color, letter, agents: [{ a, name, line, mark, open }], idle: [name], sum, open }
+//   p: { id, name, color, letter, agents: [{ a, shown, name, line, mark, open }], idle: [name], sum, open }
 //   name: with the folder and machine that tell it from others.
 //   letter: its square with a letter, on a layout that marks spaces so, in place of the dash.
 //   expand: opens the sidebar, where the idle ones are.
 export function stripProject(t, p, expand) {
   return v_flex().id(`strip-${p.id}`).flex_none().items_center().gap(2).pt(12)
     .child(named(t, `strip-proj-${p.id}`, button(`strip-proj-${p.id}`, p.name, p.open).w(WIDE).h(16).hover(lift(t)).active(sink).child(p.letter ?? dash(p.color)), p.name, p.sum))
-    .children(p.agents.map(({ a, name, line, mark, open }) => named(t, `ag-${a.address}`,
-      button(`ag-${a.address}`, `${name}, ${line}`, open).w(WIDE).h(28).when(a.focused === true, (el) => el.bg(t.selected)).hover(lift(t)).active(sink).child(mark),
+    .children(p.agents.map(({ a, shown, name, line, mark, open }) => named(t, `ag-${a.address}`,
+      button(`ag-${a.address}`, `${name}, ${line}`, open).w(WIDE).h(28).when(shown, (el) => el.bg(t.selected)).hover(lift(t)).active(sink).child(mark),
       name, `${line} · ${p.name}`)))
     .when(p.idle.length > 0, (el) => el.child(named(t, `strip-idle-${p.id}`,
       button(`strip-idle-${p.id}`, `${p.idle.length} idle in ${p.name}`, expand).w(WIDE).h(24).text_size(TEXT.meta).text_color(t.dim).hover(liftText(t)).active(sink).child(`+${p.idle.length}`),
