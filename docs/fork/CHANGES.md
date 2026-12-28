@@ -1769,4 +1769,4 @@ Added 2026-12-28 (Cameron picked it from three drawings). The rail numbered ever
 - **One way to fold**: the sidebar's button and ⌘B used to differ (a rail, or no sidebar at all). Both now run `astrolabe-agents.fold`. The key and the View menu go through `src/window/fork_sidebar.rs`, called from the fork's `page_key`. A sidebar hidden by `layout.hide` or `layout.toggle` from a command still comes back with ⌘B.
 - Under a Mac's window buttons the strip holds the sidebar button itself, since the row above has no room; the tab row already makes way for those buttons.
 - The main layout's rail is upstream's, unchanged. Seams: `sheet-side/main.js` (an import, the button's click and the foot), `src/window.rs` (`mod fork_sidebar`).
-- Pins: `scripts/fork/sidebar-strip.test.ts`, `scripts/fork-mods.test.ts`, `src/mods/render_tests/fork_sidebar_tree.rs`, `src/window/fork_sidebar.rs`. ui-smoke: `astrolabe-dark-strip` and `astrolabe-dark-strip-card`.
+- Pins: `scripts/fork/sidebar-strip.test.ts`, `scripts/fork-mods.test.ts`, `src/mods/render_tests/fork_sidebar_tree.rs`, `src/window/fork_sidebar.rs`. ui-smoke: `astrolabe-dark-strip`.

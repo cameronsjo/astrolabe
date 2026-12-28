@@ -727,8 +727,8 @@ step astrolabe-dark app.theme '{"name":"astrolabe-dark"}'
 step astrolabe-dark-state astrolabe-agents.view                                   # its sidebar By state, as the footer's button switches it
 step astrolabe-dark-terminals tab.new "{\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"tail\",\"-f\",\"/dev/null\"]}"  # FORK(terminal-rows): the Terminals list under the agents
 setup astrolabe-agents.view
-step astrolabe-dark-strip astrolabe-agents.fold                                   # FORK(sidebar-strip): the collapsed sidebar
-step astrolabe-dark-strip-card - move 300 158 26 158                                      # the first mark's name card, over the pane beside it
+setup astrolabe-agents.fold
+step astrolabe-dark-strip - move 300 158 26 158                                  # FORK(sidebar-strip): the collapsed sidebar, and its first mark's name card over the pane beside it
 setup astrolabe-agents.fold
 step astrolabe-dark-home astrolabe-asks.open                                    # FORK(astrolabe-home): Home in this look: what needs you, the constellations and the corgi
 step astrolabe-dark-home-closed astrolabe-projects.home_close                     # FORK(astrolabe-tabs): its tab gone from the row, the tabs back
