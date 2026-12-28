@@ -24,6 +24,7 @@ const HOLD_MS = 8000; // how long words for an agent wait
 const PAUSE_MS = 1200; // a pause this long ends a sentence
 const SILENCE_MS = 8000; // nothing said: stop listening
 const STAY_MS = 6000, READ_MS = 30_000; // how long an answer stays: a line, or a list
+const GRAB_MS = 1000; // how long a new bar may take to get the keyboard
 const BARS = [6, 12, 16, 10, 6];
 
 // The bar on screen, or null.
@@ -77,7 +78,9 @@ export default class Say extends View {
     this.input.on("submit", () => this.typed());
     this.input.on("focus", () => { this.typing = true; });
     this.input.on("blur", () => { this.typing = false; });
-    this.typing = true;
+    // The app takes the keyboard back from an input it hasn't drawn yet, so ask until it holds.
+    this.typing = false;
+    this.grab = Date.now() + GRAB_MS;
     this.input.focus();
     this.handle = cx.focus_handle();
     cx.spawn(async (cx) => {
@@ -170,6 +173,7 @@ export default class Say extends View {
   tick(now) {
     if (this.closed) return false;
     let changed = false;
+    if (!this.typing && now < this.grab) this.input.focus();
     if (this.ear) {
       if (this.words && now - this.at >= PAUSE_MS) { this.finish(); changed = true; }
       else if (!this.words && now - this.at >= SILENCE_MS) { this.rest(); changed = true; }
@@ -354,6 +358,7 @@ export default class Say extends View {
 
   // Puts back the tab and pane that are up now.
   here() {
+    this.grab = 0; // what comes up next takes the keyboard
     const f = focused();
     return () => {
       if (f?.tab) run("tab.select", { id: f.tab });

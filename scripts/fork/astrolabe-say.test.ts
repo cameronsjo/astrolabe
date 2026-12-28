@@ -102,7 +102,7 @@ async function bar({ all = [] as any[], ask = "talk", shared = {} as any, known 
     .replace(/^import [^;]*;\n/gm, "").replace("export default class", "return class");
   const did: any[] = [], heard: ((s: string) => void)[] = [], timers: any[] = [];
   let clock = 1_000_000;
-  const input: any = { text: "", on(e: string, f: any) { this[`_${e}`] = f; }, value() { return this.text; }, set_value(v: string) { this.text = v; this._change?.(null, { notify() {} }); }, focus() { did.push(["focus input"]); } };
+  const input: any = { text: "", on(e: string, f: any) { this[`_${e}`] = f; }, value() { return this.text; }, set_value(v: string) { this.text = v; this._change?.(null, { notify() {} }); }, focus() { did.push(["focus input"]); this._focus?.(); }, blur() { this._blur?.(); } };
   const spaces = [{ id: "s1", name: "web", folder: "/web", machine: null, tabs: [{ id: "tab-t1", name: "login fix" }] as any[] }, { id: "s2", name: "docs site", folder: "/docs", machine: null, tabs: [] as any[] }];
   const paneList: any[] = all.map((a) => ({ pane: a.pane, tab: a.tab, terminal: a.address, cwd: "/web", mod: a.mod }));
   const env = {
@@ -154,6 +154,17 @@ test("it hears a sentence only from its own turn, and a pause ends it", async ()
   await b.mic(`${ear}:heard:tell release notes main`);
   await b.pass(2000);
   expect(b.view.sending).toBeNull();
+});
+
+test("a new bar asks for the keyboard until it has it, and lets it go to what it opens", async () => {
+  const b = await bar({ all: three() }), asked = () => b.did.filter((d) => d[0] === "focus input").length;
+  b.input.blur(); // the app took it back: the input wasn't drawn yet
+  await b.pass(200);
+  expect(asked()).toBe(3); // at the start, listening, and again
+  await b.say("show me rate limits");
+  b.input.blur();
+  await b.pass(500);
+  expect(asked()).toBe(3);
 });
 
 test("typing takes over from the microphone, and silence turns it off", async () => {

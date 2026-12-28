@@ -104,7 +104,7 @@ export default class Scenes extends View {
     const key = window()?.platform === "macos" ? `⌥⌘${i + 1}` : String(i + 1);
     const frame = div().relative().flex_none().w(PICTURE.w).h(PICTURE.h).rounded(RADIUS.mark).overflow_hidden()
       .children(boxes(scene.view).map((b, k) => div().id(`box-${i}-${k}`).absolute().left(b.x).top(b.y).w(b.w).h(b.h).rounded(RADIUS.mark)
-        .flex().items_center().justify_center().bg(t.raised).text_color(on ? t.foreground : t.muted)
+        .flex().items_center().justify_center().bg(t.background).border_1().border_color(t.border).text_color(on ? t.foreground : t.muted)
         .when(b.w > MARK_PX && b.h > MARK_PX, (el) => el.child(svg(MARKS[b.mod] ?? MARKS[b.kind] ?? MARKS.mod).size(MARK_PX)))));
     return v_flex().id(`scene-${i}`).flex_none().gap(4).p(8).rounded(RADIUS.control).border_1().border_color(on ? t.foreground : t.popover)
       .cursor_pointer().hover(lift(t)).active(sink)
