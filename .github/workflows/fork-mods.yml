@@ -94,6 +94,7 @@ jobs:
                       ".github/workflows/fork-mods.yml",
                       ".github/workflows/fork-sync-paths.yml",
                       ".github/workflows/fork-mac-build.yml",
+                      ".github/workflows/fork-mac-queue.yml",
                       ".github/workflows/fork-browser.yml",
                   )
               )
