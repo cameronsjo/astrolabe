@@ -21,7 +21,7 @@ const STEP_DOTS = 7;
 const PROJECT_TOKENS = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 
 // The look's display face, for a screen's one headline (and a number that stands alone).
-export const HEADLINE = { face: "Bodoni Moda", size: 42, line: 50 };
+export const HEADLINE = { face: "Marcellus", size: 42, line: 50 };
 
 // The look's own colors, or null when the theme doesn't name them all.
 //   needs: the mark for "needs you". fill, ink: a row filled with it, and the text on that row.
