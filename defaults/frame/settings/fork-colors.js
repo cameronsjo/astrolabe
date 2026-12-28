@@ -29,9 +29,10 @@ const fileOf = (name) => `${appHome()}/themes/${name}.json`;
 const baseOf = (name) => (colorsOf(shippedName(name)) ? shippedName(name) : name);
 const parsed = (text) => { try { return JSON.parse(text); } catch { return null; } };
 // Never written over: a file with a mistake in it is for the person to see.
+const mistake = (name) => `themes/${name}.json has a mistake in it. Fix it first, or delete it.`;
 function readable(name, raw) {
   const file = parsed(raw);
-  if (!file) throw new Error(`themes/${name}.json has a mistake in it. Fix it first, or delete it.`);
+  if (!file) throw new Error(mistake(name));
   return file;
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -80,11 +81,20 @@ export const colorRows = {
     }, "Reset this page");
   },
 
+  // The app leaves a theme file it can't read out of its list, and shows its default colors.
+  brokenCopy(t, name) {
+    return v_flex().w_full()
+      .child(h_flex().justify_between().child(this.heading(t, "Colors"))
+        .child(this.resetLink(t, "st-reset-colors", "Reset", (_e, cx) => this.resetColors(name, cx), "Reset colors")))
+      .child(this.card(t, [div().px(16).py(8).child(this.notice(t, mistake(name)))]));
+  },
+
   // Null where a color picked here wouldn't show. A layout can set colors over its theme's, and one with
   // a single theme for light and dark can't switch the mode that theme isn't made for.
   colorGroup(t) {
     const { theme: name, dark, colors: over = {} } = settings();
     const colors = colorsOf(name), base = colorsOf(baseOf(name));
+    if (!colors && base) return this.brokenCopy(t, name);
     if (!colors || !base || isLight(colors.background) === Boolean(dark)) return null;
     if (this.copyInUse?.to === name) this.copyInUse = null;
     const shown = SWATCHES.filter((swatch) => swatch.shows(colors) && !Object.hasOwn(over, swatch.key));
