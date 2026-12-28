@@ -739,8 +739,8 @@ step toast-long-name tab.new "{\"name\":\"Studio v2 done-check\",\"folder\":\"$a
 
 # FORK(astrolabe-theme): the second theme pair, dark then light, on the same busy window.
 step astrolabe-dark app.theme '{"name":"astrolabe-dark"}'
-step astrolabe-dark-state astrolabe-agents.view                                   # its sidebar By state, as the footer's button switches it
-step astrolabe-dark-terminals tab.new "{\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"tail\",\"-f\",\"/dev/null\"]}"  # FORK(terminal-rows): the Terminals list under the agents
+setup astrolabe-agents.view                                                      # the sidebar By state, as the footer's button switches it
+step astrolabe-dark-terminals tab.new "{\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"tail\",\"-f\",\"/dev/null\"]}"  # FORK(terminal-rows): the sidebar By state, the Terminals list under the agents
 setup astrolabe-agents.view
 setup astrolabe-agents.fold
 step astrolabe-dark-strip - move 300 158 26 158                                  # FORK(sidebar-strip): the collapsed sidebar, and its first mark's name card over the pane beside it
