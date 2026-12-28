@@ -32,7 +32,9 @@ export const shippedName = (name) => name.replace(/-custom(-\d+)?$/, "");
 /** A theme's file from its colors as the app gives them, for a built-in one that has none. */
 export function themeText(c) {
   return { background: c.background, foreground: c.terminal_foreground, selection: c.selection, cursor: c.cursor,
-    ansi: Array.from({ length: 16 }, (_, i) => c[`ansi${i}`]), colors: {} };
+    ansi: Array.from({ length: 16 }, (_, i) => c[`ansi${i}`]),
+    // Its status colors are its own, not worked out from the sixteen.
+    colors: { working: c.working, blocked: c.blocked, done: c.done } };
 }
 
 /** `file` with one color changed. baseFile, colors: the theme it is a copy of, as a file and as the app

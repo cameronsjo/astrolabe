@@ -3,7 +3,7 @@
 // file stays as it is, and light and dark each have their own copy.
 import { div, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, Popup } from "gpui-base";
-import { appHome, readTextFile, run, settings, theme, themes, writeTextFile } from "herdr";
+import { appHome, readTextFile, run, settings, themes, writeTextFile } from "herdr";
 import { fromHsv, isHex, isLight, recolor, shippedName, SWATCHES, themeText, toHsv } from "./fork-theme-file.js";
 
 const WIDE = 208, TALL = 128, HUE = 14;
@@ -28,12 +28,18 @@ const fileOf = (name) => `${appHome()}/themes/${name}.json`;
 /** The theme `name` is a copy of, or itself. */
 const baseOf = (name) => (colorsOf(shippedName(name)) ? shippedName(name) : name);
 const parsed = (text) => { try { return JSON.parse(text); } catch { return null; } };
+// Never written over: a file with a mistake in it is for the person to see.
+function readable(name, raw) {
+  const file = parsed(raw);
+  if (!file) throw new Error(`themes/${name}.json has a mistake in it. Fix it first, or delete it.`);
+  return file;
+}
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // The theme's file as an object. A built-in one has no file: it is written out from its colors.
 async function readTheme(name) {
   const raw = await readTextFile(fileOf(name));
-  return { raw, file: raw === null ? themeText(colorsOf(name)) : JSON.parse(raw) };
+  return { raw, file: raw === null ? themeText(colorsOf(name)) : readable(name, raw) };
 }
 
 // Where a first color goes: the copy's name, or the next number when the person has colors in that one.
@@ -74,10 +80,15 @@ export const colorRows = {
     }, "Reset this page");
   },
 
+  // Null where a color picked here wouldn't show. A layout can set colors over its theme's, and one with
+  // a single theme for light and dark can't switch the mode that theme isn't made for.
   colorGroup(t) {
-    const name = settings().theme, colors = colorsOf(name) ?? theme(), base = colorsOf(baseOf(name));
+    const { theme: name, dark, colors: over = {} } = settings();
+    const colors = colorsOf(name), base = colorsOf(baseOf(name));
+    if (!colors || !base || isLight(colors.background) === Boolean(dark)) return null;
     if (this.copyInUse?.to === name) this.copyInUse = null;
-    const shown = SWATCHES.filter((swatch) => swatch.shows(colors));
+    const shown = SWATCHES.filter((swatch) => swatch.shows(colors) && !Object.hasOwn(over, swatch.key));
+    if (!shown.length) return null;
     const row = h_flex().w_full().px(8).py(12).flex_wrap().gap_y(8)
       .children(shown.map((swatch) => this.swatch(t, swatch, colors, base)));
     const error = this.settingsErrors?.colors;
@@ -98,7 +109,7 @@ export const colorRows = {
       .child(div().w(40).h(26).rounded(6).border_1().border_color(open ? t.foreground : t.border).p(2)
         .child(div().size_full().rounded(4).border_1().border_color(t.border).bg(hex)))
       .child(div().text_size(12).text_color(t.muted).whitespace_nowrap().child(swatch.title));
-    const changed = base && base[swatch.key] !== colors[swatch.key];
+    const changed = base[swatch.key] !== colors[swatch.key];
     return Popup.new(`st-color-pop-${swatch.key}`, trigger).when(open, (el) => el.content(this.colorPicker(t, changed)));
   },
 
@@ -180,7 +191,7 @@ export const colorRows = {
       const { file: baseFile } = await readTheme(base);
       const own = name !== base;
       const target = own ? { name, raw: await readTextFile(fileOf(name)) } : await freeCopy(base, baseFile);
-      const next = recolor((own && parsed(target.raw)) || baseFile, baseFile, colors, swatch, hex);
+      const next = recolor(own ? readable(name, target.raw) : baseFile, baseFile, colors, swatch, hex);
       await writeTextFile(fileOf(target.name), `${JSON.stringify(next, null, 2)}\n`, target.raw);
       // The app takes up the copy a moment after it is asked to; a color saved before that goes there too.
       this.copyInUse = own ? this.copyInUse : { from: base, to: target.name };
@@ -188,14 +199,16 @@ export const colorRows = {
     });
   },
 
-  // The copy is written back to its theme's colors, so it is free for the next change.
+  // The copy gets its theme's colors back, so it is free for the next change. Anything else changed in it stays.
   resetColors(name, cx) {
     this.draft = null;
     this.colorWork(cx, async () => {
       const base = baseOf(name), { file } = await readTheme(base);
       this.copyInUse = null;
       run("app.theme", { name: base });
-      await writeTextFile(fileOf(name), `${JSON.stringify(file, null, 2)}\n`, await readTextFile(fileOf(name)));
+      const raw = await readTextFile(fileOf(name));
+      const next = SWATCHES.reduce((theme, swatch) => recolor(theme, file, colorsOf(base), swatch, null), readable(name, raw));
+      await writeTextFile(fileOf(name), `${JSON.stringify(next, null, 2)}\n`, raw);
     });
   },
 };

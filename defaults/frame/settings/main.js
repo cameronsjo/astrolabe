@@ -97,6 +97,7 @@ export default class Settings extends View {
 
   dismiss(cx) {
     if (this.picking) this.picking = null;
+    else if (this.draft) this.draft = null; // FORK(custom-look): an open color picker
     else if (!this.cancelHerdEdit()) {
       if (this.stack.length) this.popPage(cx);
       else this.closeWindow();

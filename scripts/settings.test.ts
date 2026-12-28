@@ -100,7 +100,7 @@ mock.module("gpui-kit", () => ({ View: class {}, div: makeElement, svg: makeElem
   uniform_list: makeElement, // FORK(font-picker): the font list in pages/look.js
 }));
 mock.module("gpui-base", () => ({
-  h_flex: makeElement, v_flex: makeElement, TextView: {}, Popup: { new: makeElement },
+  h_flex: makeElement, v_flex: makeElement, TextView: {}, Popup: { new: (_id: string, trigger: any) => makeElement().child(trigger) }, // FORK(custom-look): the trigger
   Scrollbar: { new: makeElement, vertical: makeElement },
   ScrollHandle: { new: () => ({ release() {} }) }, InputState: { new: makeElement }, Input: { new: makeElement },
   v_virtual_list: makeElement, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {}, release() {} }) }, // FORK(font-picker)
@@ -837,6 +837,16 @@ test("the first color makes a copy and uses it, the next one edits it, and Reset
     expect([copy("astrolabe-dark-custom").colors.raised, copy("astrolabe-dark-custom").colors.hue1]).toEqual(["#112233", "#445566"]);
     expect(themeFiles.get(path("astrolabe-dark"))).toBe(raw);
 
+    // No swatch where a color wouldn't show: a layout's own colors win, and so does the other mode's theme.
+    themesInUse = { ...themesInUse, dark: true } as any;
+    record = true;
+    expect(control(view.colorGroup({}), "st-color-raised")).toBeDefined();
+    themesInUse = { ...themesInUse, colors: { raised: "#000000" } } as any;
+    expect(control(view.colorGroup({}), "st-color-raised")).toBeUndefined();
+    themesInUse = { ...themesInUse, dark: false } as any;
+    expect(view.colorGroup({})).toBeNull();
+    record = false;
+
     view.saveColor(swatch("Panes"), "#ffffff", cx);
     await view.colorQueue;
     await Bun.sleep(0);
@@ -853,6 +863,15 @@ test("the first color makes a copy and uses it, the next one edits it, and Reset
     expect(themesInUse.theme).toBe("astrolabe-dark");
     expect(copy("astrolabe-dark-custom-2")).toEqual(JSON.parse(raw));
     expect(copy("astrolabe-dark-custom").colors.raised).toBe("#112233");
+
+    // A copy with a mistake in it is left as it is.
+    themeFiles.set(path("astrolabe-dark-custom"), "{ oops");
+    themesInUse = { ...themesInUse, theme: "astrolabe-dark-custom" };
+    view.saveColor(swatch("Cards"), "#778899", cx);
+    await view.colorQueue;
+    await Bun.sleep(0);
+    expect(view.settingsErrors.colors).toContain("has a mistake in it");
+    expect(themeFiles.get(path("astrolabe-dark-custom"))).toBe("{ oops");
   } finally {
     themeList = [];
     themesInUse = {};

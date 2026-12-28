@@ -415,7 +415,7 @@ export const lookPage = {
         this.row(t, "Dark", null, this.themePicker(t, false)),
         this.row(t, "Light", null, this.themePicker(t, true)),
       ], "For the layout you're in: each layout keeps its own light and dark theme."))
-      .child(this.colorGroup(t)) // FORK(custom-look)
+      .children([this.colorGroup(t)].filter(Boolean)) // FORK(custom-look)
       .child(this.group(t, "Size", typography.slice(0, 1))); // FORK(custom-look): the rest is on the Fonts and Terminal pages
   },
 };
