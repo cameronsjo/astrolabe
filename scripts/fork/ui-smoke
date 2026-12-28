@@ -738,7 +738,7 @@ step scenes-changed pane.split "$(pane_mod files)"                              
 setup tab.close
 # FORK(say): the bar you talk to, typed into: who needs you, then an agent read back before it starts.
 step say-needs astrolabe-say.needs
-pointer_or_sandbox type "start an agent on beta to add a retry test" >/dev/null 2>&1 || true
+step say-typed - type "start an agent on beta to add a retry test"
 step say-start - key Return
 pointer_or_sandbox key Escape >/dev/null 2>&1 || true
 setup astrolabe-projects.home
