@@ -2,16 +2,20 @@
 // (fork-pages.js) is found and changed right here; anything else is listed below with a button to its page.
 import { svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle } from "gpui-base";
-import { layout, shared, updates } from "herdr";
+import { layout, shared, unavailableLayoutOptions, updates } from "herdr";
 import { PAGES, PLACED } from "./fork-pages.js";
 import { optionRows } from "./fork-rows.js";
 
-const go = (page, rows) => rows.map(([title, about], i) => ({ title, about, key: `open-${page}-${i}`,
-  control: (t, view) => view.button(t, `st-open-${page}-${i}`, "Open", (_e, cx) => view.selectSection(page, cx)) }));
+const go = (page, rows, from = page) => rows.map(([title, about], i) => ({ title, about, key: `open-${from}-${i}`,
+  control: (t, view) => view.button(t, `st-open-${from}-${i}`, "Open", (_e, cx) => view.selectSection(page, cx)) }));
 
-// The layout's options that Look lists itself.
-const layoutRows = () => optionRows(Object.entries(layout()?.options ?? {})
-  .filter(([key, option]) => !PLACED.has(key) && (option.kind === "switch" || option.kind === "choice")).map(([key]) => key));
+// The layout's options that Look lists itself. One with a choice that needs a missing mod says so there.
+const layoutRows = () => {
+  const blocked = unavailableLayoutOptions() ?? {};
+  const options = Object.entries(layout()?.options ?? {}).filter(([key, option]) => !PLACED.has(key) && (option.kind === "switch" || option.kind === "choice"));
+  return [...optionRows(options.map(([key]) => key).filter((key) => !blocked[key])),
+    ...go("look", options.filter(([key]) => blocked[key]).map(([, option]) => [option.label, option.description]), "option")];
+};
 const checksUpdates = () => { const u = updates(); return !u.off_because && u.checks !== false; };
 
 // The settings on pages that draw themselves.

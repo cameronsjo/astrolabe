@@ -950,6 +950,9 @@ test("search finds rows by title, note, group and page, and opens the page of th
   expect(found("high contrast")).toEqual([["terminal", ["Minimum contrast"]]]);
   expect(find(view, [{ id: "tabs", title: "Tabs" }], "diff")[0].rows.map((r: any) => r.title)).toEqual(["Pane chips"]);
   expect(found("own switch")).toEqual([["look", ["My own switch"]]]);
+  unavailable = { mine: { active: false, choices: [] } };
+  expect(find(view, pages, "own switch")[0].rows[0].path).toBeUndefined(); // a button to Look, which says why
+  unavailable = {};
   Object.assign(shown, { options: real });
 
   let typed = "color mode";
