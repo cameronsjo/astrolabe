@@ -1774,3 +1774,7 @@ Added 2026-12-28 (Cameron picked it from three drawings). The rail numbered ever
 - Under a Mac's window buttons the strip holds the sidebar button itself, since the row above has no room; the tab row already makes way for those buttons.
 - The main layout's rail is upstream's, unchanged. Seams: `sheet-side/main.js` (an import, the button's click and the foot), `src/window.rs` (`mod fork_sidebar`).
 - Pins: `scripts/fork/sidebar-strip.test.ts`, `scripts/fork-mods.test.ts`, `src/mods/render_tests/fork_sidebar_tree.rs`, `src/window/fork_sidebar.rs`. ui-smoke: `astrolabe-dark-strip`.
+
+## A tab with only a mod pane has that pane's name
+
+- It read "Terminal". The tab row now shows the pane's name (the focused pane's when there are several); a name you gave the tab stays. `modName` in `astrolabe-tabs/marks.js`.

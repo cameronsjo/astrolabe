@@ -3138,6 +3138,18 @@ test("astrolabe-tabs: agent squares are one per agent pane, colored from the the
   expect(markColor("claude", theme)).toBe("#555555");
 });
 
+test("astrolabe-tabs: a tab with only mod panes is called after its pane", async () => {
+  const { modName } = await tabsModule("marks.js");
+  const mod = (id: string, tab: string, more: object) => tp(id, tab, { terminal: null, mod: "queue", title: "Work queue", name: null, focused: false, ...more });
+  const queue = mod("p1", "t1", {}), doc = mod("p2", "t1", { mod: "doc", title: "Plan", focused: true });
+  expect(modName([queue], "t1")).toBe("Work queue");
+  expect(modName([queue, doc], "t1")).toBe("Plan");
+  expect(modName([mod("p1", "t1", { name: "Mine" })], "t1")).toBe("Mine");
+  expect(modName([queue, tp("p3", "t1", { mod: undefined, terminal: "x" })], "t1")).toBe(null);
+  expect(modName([queue, mod("p4", "t1", { mod: undefined, browser: "web", title: "A page" })], "t1")).toBe(null);
+  expect(modName([queue], "t2")).toBe(null);
+});
+
 // FORK(astrolabe-tabs): the tab row reaches the app through a fixed set of imports, commands, layout
 // ids and shared keys (CAM-2381). An allowlist, so a new power in any of its files turns this red:
 // above all, nothing here may hide the approval blocks, write the relay state, or open an agent browser.
@@ -3273,7 +3285,7 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
     : el() },
     // The fades' gradient: mods paint it through the window global, which main.js reads as globalThis.window.
     Background: { linear_gradient: () => null }, PathBuilder: { fill: el }, globalThis: { window: { paint_path: el } } };
-  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ...screens, ...idle, ...blank, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, lastTerminals: toggles.lastTerminals, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
+  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ...screens, ...idle, ...blank, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, lastTerminals: toggles.lastTerminals, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, modName: marks.modName, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
   const Tabs = new Function(...Object.keys(env), `${strip(inlineTokens(await read("main.js")))}; return Tabs;`)(...Object.values(env));
   const row = new Tabs();
   let task: ((cx: any) => Promise<unknown>) | null = null;
