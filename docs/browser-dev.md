@@ -783,8 +783,8 @@ Smaller ones:
     rejected by 1Password) in **1Password → Settings → Browser → Add Browser**.
     Pick the copy you run, normally `~/Applications/Astrolabe.app`, and check
     the path in the list: another app can show the same name, and trusting that
-    one leaves the browser refused. If the wrong one is there, add yours and
-    remove it. To see whether 1Password refused the browser, read the newest log in
+    one leaves the browser refused. If the wrong one is there, remove that
+    entry and add yours. To see whether 1Password refused the browser, read the newest log in
     `~/Library/Group Containers/2BUA8C4S2C.com.1password/Library/Application Support/1Password/Data/logs/BrowserSupport/`:
     a refused browser's ends at
     `waiting for potential partner browser authorization`; a working one
