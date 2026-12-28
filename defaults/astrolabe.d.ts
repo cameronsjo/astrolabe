@@ -7,7 +7,7 @@
 //
 // `t` is always `theme()` from "herdr". `id` is the element's id. `cx` is the context the callback got.
 // Read a size when you draw it (`TEXT.body` in render), never into a constant of your own: the person's
-// settings can change it.
+// a later build may let it be changed.
 // The app sends Tab, ⌘., ⌘F, letters and the rows' keys to a mod that imports the part that reads them by
 // name (`import { rows } from "astrolabe"`, not `import * as`), and draws no header over one that imports `headRow`.
 

@@ -31,7 +31,9 @@ test("kit: astrolabe.d.ts names what it exports, no more and no less", async () 
 
 test("kit: the app knows the names that need its side", async () => {
   const rust = await readFile(new URL("../../src/fork/kit.rs", mods), "utf8");
-  for (const [, file, names] of rust.matchAll(/\("(\w+\.js)", &\[([^\]]+)\]\)/g)) {
+  const parts = [...rust.matchAll(/\("(\w+\.js)", &\[([^\]]+)\]\)/g)];
+  expect(parts.length).toBe(5);
+  for (const [, file, names] of parts) {
     const has = exported(await read(`astrolabe-kit/${file}`));
     for (const name of names.matchAll(/"(\w+)"/g)) expect(has, file).toContain(name[1]);
   }
@@ -41,4 +43,6 @@ test("starter: one file, made of the app's modules and the kit", async () => {
   expect((await readdir(new URL("astrolabe-starter/", mods))).sort()).toEqual(["main.js", "mod.json"]);
   const source = await read("astrolabe-starter/main.js");
   expect([...source.matchAll(/^import [^;]* from "([^"]+)";$/gm)].map((m) => m[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "astrolabe"]);
+  // What the filter's and the rows' own tests ask of a pane that carries the files.
+  for (const call of ["commands(cx", "filter.hear(", "filter.keep(", "filter.settle(", "filter.bar(", "filter.area(", "filter.none(", "list.hear(", "list.start(", "list.area(", "list.row("]) expect(source, call).toContain(call);
 });

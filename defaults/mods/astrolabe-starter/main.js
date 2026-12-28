@@ -20,7 +20,7 @@ export default class Starter extends View {
     this.newest = true; // else by name
     this.chosen = null;
     this.scroll = ScrollHandle.new();
-    this.list = rows(cx, (name) => this.items(name));
+    this.list = rows(cx, (name) => this.items(name), { moved: (_name, place) => this.scroll.scroll_to_item(place) });
     this.filter = new Filter({ mod: "astrolabe-starter", list: this.list, can: () => this.reads.at !== null, top: () => this.scroll.scroll_to_item(0), back: () => this.list.handle.focus() });
     commands(cx, (text, cx) => this.filter.hear(text, cx) || this.list.hear(text, cx));
 
@@ -35,7 +35,7 @@ export default class Starter extends View {
       id: "starter-fetch", label: "Fetch", doing: "Fetching", done: "Fetched", limit: 120_000,
       stopped: "Some branches may be up to date already.", failed: "The fetch didn't work.",
       run: async (go) => {
-        await go.must("git", ["fetch", "--prune"], this.at, "Git couldn't fetch.");
+        await go.must("git", ["fetch"], this.at, "Git couldn't fetch.");
         this.reads.tick(go.cx);
       },
     });
@@ -54,7 +54,7 @@ export default class Starter extends View {
   items(name) {
     const branch = this.reads.value?.find((b) => b.name === name);
     if (!branch) return [];
-    return [open(() => { this.chosen = this.chosen === name ? null : name; }, this.chosen === name ? "Hide last commit" : "Show last commit"), LINE, copy("Copy name", name)];
+    return [open(() => { this.chosen = this.chosen === name ? null : name; }, this.chosen === name ? "Hide last commit" : "Show last commit"), LINE, copy("Copy name", name, { exact: true })];
   }
 
   // The rows as they are drawn now: filtered, in the order picked.
@@ -90,14 +90,16 @@ export default class Starter extends View {
     const t = theme();
     this.list.start(this.folder);
     this.filter.keep(this.folder);
-    const pane = this.filter.area(v_flex().id("starter")).size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(TEXT.body).children(this.head(t));
+    // How the last fetch went shows over whatever comes below it.
+    const news = [this.fetches.line(t), this.reads.stale(t)].filter(Boolean);
+    const pane = this.filter.area(v_flex().id("starter")).size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(TEXT.body).children(this.head(t))
+      .when(news.length > 0, (el) => el.child(v_flex().flex_none().px(16).py(8).gap(8).children(news)));
     const waits = this.reads.pane(t);
     if (waits) return pane.child(waits);
-    const all = this.reads.value, shown = this.shown(), news = [this.fetches.line(t), this.reads.stale(t)].filter(Boolean);
+    const all = this.reads.value, shown = this.shown();
     if (!all.length) return pane.child(quiet(div, t, { id: "starter-empty", title: "No branches yet", hint: "The first commit makes one." }));
     this.filter.settle(shown.map((b) => b.name));
     return pane
-      .when(news.length > 0, (el) => el.child(v_flex().flex_none().px(16).py(8).gap(8).children(news)))
       .when(this.filter.shown, (el) => el.child(this.filter.bar(t, shown.length, all.length)))
       .child(this.list.area(v_flex().id("starter-rows")).track_scroll(this.scroll).flex_1().min_h(0).overflow_y_scrollbar().p(8)
         .children(shown.length ? shown.map((b) => this.row(t, b)) : [this.filter.none(t, "name")]));

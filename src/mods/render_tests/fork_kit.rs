@@ -37,6 +37,11 @@ fn the_starter_says_when_a_folder_has_no_branches_or_they_cannot_be_read(cx: &mu
     for want in ["The branches couldn't be read.", "\"Try again\"", "\"Details\""] {
         assert!(failed.contains(want), "missing {want}: {failed}");
     }
+    // A fetch that fails says so there too: its button stays at the top.
+    for rows in ["this.reads.at = Date.now(); this.reads.value = [];", "this.reads.report(new Error('no'));"] {
+        let fetch = starter(cx, &format!("{rows} this.fetches.report(new Error('no remote'));"));
+        assert!(fetch.contains("The fetch didn't work."), "{fetch}");
+    }
 }
 
 /// `mod.clone` gives a copy that is a mod of its own and still finds the kit.

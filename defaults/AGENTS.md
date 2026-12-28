@@ -1718,15 +1718,15 @@ Then set `title` and `palette` in its `mod.json`. `astrolabe.d.ts` beside this f
 | a button that runs something: busy, Stop, a limit, the error, Try again | `action`, `actions`, `failure`, `plain` |
 | filling a pane, and its first load, slow and failed states | `load`, then `.pane(t)` and `.stale(t)`; `quiet` when there is nothing |
 | the two rows at the top | `headRow` with `paneName` or `topTab`; `toolRow` with `segments`, `toolButton`, `mainButton` |
-| a list's right-click menu and keys | `rows` with `open`, `copy`, `item`, `LINE` |
+| a list's right-click menu and keys | `rows` with `open`, `copy`, `item`, `LINE`; give it `moved` to scroll to the picked row |
 | type to filter, Cmd-F in text | `Filter`, `Find` |
 | status, project colors, steps | `statusMark`, `spaceHue`, `star`, `stepLine` |
 | ages | `ago`, `age` |
 
 - Call `commands(cx, (text, cx) => …)` in `init` and never `nextCommand()`: it is what Tab and Stop reach the pane by.
-- Import by name, not `import * as`. The app reads the names to know which keys to send the pane, and that
+- Import by name, not `import * as`, in a file at the top of the mod's folder. The app reads the names to know which keys to send the pane, and that
   one with `headRow` needs no header drawn over it (on the astrolabe layout).
-- Read a size when you draw (`TEXT.body` inside `render`), never into a constant of your own: settings can change it.
+- Read a size when you draw (`TEXT.body` inside `render`), never into a constant of your own: a later build may let it be changed.
 - Colors come from `theme()`. Gold (`star`, `needsPill`) means "needs you" and nothing else.
 - The kit is the folder `mods/astrolabe-kit`. Don't edit it: like any shipped mod it is put back on the next start,
   and your edit is moved to `astrolabe-kit-edited`, which nothing imports. To change one part, copy that file into

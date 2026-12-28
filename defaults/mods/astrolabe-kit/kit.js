@@ -4,7 +4,7 @@
 // a small pane made of these parts, to clone.
 //
 // Read a size when you draw it (`TEXT.body` inside render), not into a constant of your own: a person's
-// settings can change it.
+// a later build may let it be changed.
 
 export * from "./tokens.js"; // sizes, spacing, corners, motion, hover and press, `quiet` for an empty pane
 export * from "./parts.js"; // the look's colors, project hues, status marks, step lines

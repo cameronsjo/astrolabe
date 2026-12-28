@@ -64,17 +64,22 @@ fn read(dir: &Path) -> u8 {
         .fold(0, |bits, source| bits | parts_in(&source))
 }
 
-/// The parts one file's `import { … } from "astrolabe"` lines name.
+/// The parts one file's `import { … } from "astrolabe"` names.
 fn parts_in(source: &str) -> u8 {
     let mut bits = 0;
-    for statement in source.split("\nimport ").map(|s| s.strip_prefix("import ").unwrap_or(s)) {
-        let Some((names, rest)) = statement.trim_start().strip_prefix('{').and_then(|s| s.split_once('}')) else { continue };
-        let Some(from) = rest.trim_start().strip_prefix("from") else { continue };
-        let from = from.trim_start();
-        if !from.starts_with("\"astrolabe\"") && !from.starts_with("'astrolabe'") {
+    for (at, _) in source.match_indices("astrolabe") {
+        // Read backwards from the module's name, so that how the import is laid out doesn't matter.
+        let quoted = |quote: char| source[..at].ends_with(quote) && source[at + "astrolabe".len()..].starts_with(quote);
+        if !quoted('"') && !quoted('\'') {
             continue;
         }
-        for name in names.split(',').filter_map(|name| name.split_whitespace().next()) {
+        let Some(before) = source[..at - 1].trim_end().strip_suffix("from") else { continue };
+        let Some((before, names)) = before.trim_end().strip_suffix('}').and_then(|s| s.rsplit_once('{')) else { continue };
+        let Some(before) = before.trim_end().strip_suffix("import") else { continue };
+        if before.lines().last().is_some_and(|line| !before.ends_with('\n') && line.contains("//")) {
+            continue;
+        }
+        for name in without_comments(names).split(',').filter_map(|name| name.split_whitespace().next()) {
             for (bit, (_, exports)) in PARTS.iter().enumerate() {
                 if exports.contains(&name) {
                     bits |= 1 << bit;
@@ -83,6 +88,13 @@ fn parts_in(source: &str) -> u8 {
         }
     }
     bits
+}
+
+fn without_comments(names: &str) -> String {
+    let lines: String = names.lines().flat_map(|line| [line.split("//").next().unwrap_or(""), "\n"]).collect();
+    let mut pieces = lines.split("/*");
+    let first = pieces.next().unwrap_or("").to_owned();
+    pieces.fold(first, |kept, piece| kept + piece.split_once("*/").map_or("", |(_, after)| after))
 }
 
 #[cfg(test)]
@@ -98,6 +110,10 @@ mod tests {
     fn a_mod_uses_the_parts_it_imports_from_the_kit() {
         assert_eq!(used("import { View } from \"gpui-kit\";\nimport {\n  TEXT, load as reads,\n  rows,\n} from 'astrolabe';\n"), ["actions.js", "rowkeys.js"]);
         assert_eq!(used("import { Filter, Find, headRow } from \"astrolabe\";"), ["rowfilter.js", "find.js", "toolbar.js"]);
+        assert_eq!(used("import {\n  TEXT, // sizes, action\n  rows, // the list\n  /* keys */ commands,\n} from \"astrolabe\";"), ["actions.js", "rowkeys.js"]);
+        assert_eq!(used("import{rows}from\"astrolabe\""), ["rowkeys.js"]);
+        assert_eq!(used("import { View } from \"gpui-kit\"; import { Find } from \"astrolabe\";"), ["find.js"]);
+        assert!(used("const name = \"astrolabe\"; const { rows } = {};").is_empty());
         assert!(used("import { TEXT, lift } from \"astrolabe\";").is_empty(), "sizes alone ask nothing of the app");
         assert!(used("// import { rows } from \"astrolabe\";\nimport { rows } from \"./mine.js\";\nimport { rows } from \"astrolabe-other\";").is_empty());
     }
