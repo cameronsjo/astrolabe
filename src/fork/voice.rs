@@ -330,6 +330,52 @@ mod imp {
             let () = unsafe { msg_send![&*ear.task, cancel] };
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use objc2::runtime::Sel;
+        use objc2::sel;
+
+        type Audio<'a> = &'a Block<dyn Fn(*mut AnyObject, *mut AnyObject)>;
+
+        /// No test machine has a microphone or anyone to allow it, so this checks what can be
+        /// checked: every method called above is there and takes and returns these types.
+        #[test]
+        fn macos_has_every_method_as_it_is_called() {
+            assert!(load(), "Speech and AVFoundation load");
+            let class = |name: &std::ffi::CStr| AnyClass::get(name).unwrap_or_else(|| panic!("no class {name:?}"));
+            let (speech, capture) = (class(c"SFSpeechRecognizer"), class(c"AVCaptureDevice"));
+            speech.metaclass().verify_sel::<(), isize>(sel!(authorizationStatus)).unwrap();
+            speech.metaclass().verify_sel::<(&Block<dyn Fn(isize)>,), ()>(sel!(requestAuthorization:)).unwrap();
+            capture.metaclass().verify_sel::<(&AnyObject,), isize>(sel!(authorizationStatusForMediaType:)).unwrap();
+            capture.metaclass().verify_sel::<(&AnyObject, &Block<dyn Fn(Bool)>), ()>(sel!(requestAccessForMediaType:completionHandler:)).unwrap();
+            let flags: [(&AnyClass, Sel); 3] = [(speech, sel!(supportsOnDeviceRecognition)), (speech, sel!(isAvailable)), (class(c"SFSpeechRecognitionResult"), sel!(isFinal))];
+            for (class, flag) in flags {
+                class.verify_sel::<(), Bool>(flag).unwrap();
+            }
+            speech.verify_sel::<(&AnyObject, Audio), *mut AnyObject>(sel!(recognitionTaskWithRequest:resultHandler:)).unwrap();
+            let request = class(c"SFSpeechAudioBufferRecognitionRequest");
+            request.verify_sel::<(Bool,), ()>(sel!(setRequiresOnDeviceRecognition:)).unwrap();
+            request.verify_sel::<(Bool,), ()>(sel!(setShouldReportPartialResults:)).unwrap();
+            request.verify_sel::<(&AnyObject,), ()>(sel!(setContextualStrings:)).unwrap();
+            request.verify_sel::<(&AnyObject,), ()>(sel!(appendAudioPCMBuffer:)).unwrap();
+            request.verify_sel::<(), ()>(sel!(endAudio)).unwrap();
+            class(c"SFSpeechRecognitionTask").verify_sel::<(), ()>(sel!(cancel)).unwrap();
+            class(c"SFSpeechRecognitionResult").verify_sel::<(), *mut AnyObject>(sel!(bestTranscription)).unwrap();
+            class(c"SFTranscription").verify_sel::<(), *mut AnyObject>(sel!(formattedString)).unwrap();
+            let (engine, node, format) = (class(c"AVAudioEngine"), class(c"AVAudioNode"), class(c"AVAudioFormat"));
+            engine.verify_sel::<(), *mut AnyObject>(sel!(inputNode)).unwrap();
+            engine.verify_sel::<(), ()>(sel!(prepare)).unwrap();
+            engine.verify_sel::<(&mut *mut AnyObject,), Bool>(sel!(startAndReturnError:)).unwrap();
+            engine.verify_sel::<(), ()>(sel!(stop)).unwrap();
+            node.verify_sel::<(usize,), *mut AnyObject>(sel!(outputFormatForBus:)).unwrap();
+            node.verify_sel::<(usize, u32, *const AnyObject, Audio), ()>(sel!(installTapOnBus:bufferSize:format:block:)).unwrap();
+            node.verify_sel::<(usize,), ()>(sel!(removeTapOnBus:)).unwrap();
+            format.verify_sel::<(), f64>(sel!(sampleRate)).unwrap();
+            format.verify_sel::<(), u32>(sel!(channelCount)).unwrap();
+        }
+    }
 }
 
 #[cfg(test)]
