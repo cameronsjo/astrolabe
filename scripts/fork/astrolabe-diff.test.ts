@@ -224,7 +224,7 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   for (const word of ["approve", "astrolabe-needs-you", "herdr-native", "send_key", "\"approval\""]) expect(`${word}: ${main.toLowerCase().includes(word.toLowerCase())}`).toBe(`${word}: false`);
 });
 
-type Scene = { own?: boolean; agents?: any[]; panes?: any[]; tab?: string; props?: any; exec?: (cmd: string, args: string[], opts?: any) => any };
+type Scene = { own?: boolean; drawn?: (look: any) => void; agents?: any[]; panes?: any[]; tab?: string; props?: any; exec?: (cmd: string, args: string[], opts?: any) => any };
 
 // main.js with stand-ins: every element is a no-op chain; exec, hc and run record their calls.
 async function pane(scene: Scene) {
@@ -247,6 +247,8 @@ async function pane(scene: Scene) {
     ...review,
   };
   Object.assign(env, await lookModule(env), await rowsModule(env));
+  const { diffLook } = env as any;
+  env.diffLook = (t: any, look: any) => { scene.drawn?.(look); return diffLook(t, look); };
   const Diff = new Function(...Object.keys(env), `${source}; return Diff;`)(...Object.values(env));
   const view = new Diff();
   const hears = (env.diffKeys as any)(view, { focus_handle: () => ({}) }); // some tests draw it without init()
@@ -1336,6 +1338,19 @@ test("astrolabe-diff: a click on a stop reviews that commit alone", async () => 
   p.view.pickCommit(1, p.cx);   // already on screen
   p.view.pickCommit(7, p.cx);   // gone
   expect([p.view.commitIndex, loads]).toEqual([1, 1]);
+});
+
+test("astrolabe-diff: the line gets the commit on screen, and the files their picks, so its stops show", async () => {
+  let look: any;
+  const p = await pane({ drawn: (x) => { look = x; } });
+  p.view.init({}, p.cx);
+  await p.settle();
+  showing(p.view);
+  Object.assign(p.view, { commits: [{ sha: SHA_A, parents: [], subject: "one" }, { sha: SHA_B, parents: [SHA_A], subject: "two" }], lastLook: SHA_A, reloadFiles() {} });
+  const drawn = () => { p.view.render(p.cx); return [look.picked, stops.stopsOf(look.commits, look.lastLook, look.picked, 5).stops.map((s: any) => s.word), look.filePicked("src/a.ts")]; };
+  expect(drawn()).toEqual([null, ["looked", "new"], false]);
+  p.view.pickCommit(1, p.cx);
+  expect(drawn()).toEqual([1, ["looked", "new"], false]);
 });
 
 test("astrolabe-diff: a caller can name the file to start on", async () => {

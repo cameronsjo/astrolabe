@@ -5,7 +5,7 @@ Astrolabe is a Mac app for running many coding agents at once. It shows what eac
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/fork/images/home-light.webp">
-  <img alt="Home: the agents that need you, every agent by project with its step line, and a dial of the day" src="docs/fork/images/home.webp">
+  <img alt="Home: the agents that need you, every agent by project with its step line, and each project as a constellation" src="docs/fork/images/home.webp">
 </picture>
 
 It is a personal fork of [Herdr](https://github.com/herdrdev/herdr-app), the desktop app for terminals and coding agents. It works with Claude Code, Codex and Pi, and ships as `Astrolabe.app`, signed and notarized, on [Releases](https://github.com/cameronsjo/astrolabe/releases). Some features came from an earlier fork of the Herdr terminal app, [cameronsjo/herdr](https://github.com/cameronsjo/herdr). A weekly job merges upstream's changes in; nothing here goes back upstream.
@@ -46,7 +46,7 @@ The screenshots are the real app with made-up projects. They show the Astrolabe 
 
 ### Watch the limits
 
-![The usage dial with each agent's context and spend](docs/fork/images/usage.webp)
+![The limit window as a night sky, with each agent's context and spend](docs/fork/images/usage.webp)
 
 **Usage** (called Cost in other themes) shows today's spend, each agent's context, and whether your pace fits the limit window. It warns past 80% and 95%, and keeps a history by project, PR, session, day and model.
 

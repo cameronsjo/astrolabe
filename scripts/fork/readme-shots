@@ -294,7 +294,7 @@ shoot timeline
 run tab.new "{\"name\":\"dev server\",\"folder\":\"$web\",\"argv\":[\"vite\",\"900\"]}"
 sleep 1
 run mod.open '{"name":"park-pane"}'
-sleep 12 # its notice goes
+sleep 22 # its notice goes: one with Undo stays 20 s
 run astrolabe-asks.parked
 shoot needs-you
 run astrolabe-projects.main
