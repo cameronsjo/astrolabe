@@ -17,12 +17,13 @@ tab.move id index by - Move a tab (the active one if no id) to a…
 tab.move_to_space space* id index - Move a tab to another space
 space.merge into* id - Move every tab of a space…
 tab.arrange id how* from - Arrange a tab's panes
-scene.show index* tab - Show a scene of the project
+scene.show index* tab - Show a project's scene
 scene.keep
 scene.new
 scene.back
 scene.name
 scene.remove
+voice.listen
 session.flip pane session - Flip to Chat or back
 session.start harness* folder* model permission_mode preset space_id allow_folder - Start a Chat in a folder
 pane.split direction* pane argv mod props - Split a pane…

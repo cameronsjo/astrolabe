@@ -26,6 +26,7 @@ mod fork_stop; // FORK(astrolabe-actions): ⌘. stops the focused pane's work
 mod fork_text_menu; // FORK(text-menu): the right-click menu over text you can read
 pub(crate) use fork_rows::go_to_terminal; // FORK(text-menu)
 pub(crate) use fork_text_menu::{pressed_find, text_pressed}; // FORK(text-menu)
+mod fork_say; // FORK(say): the microphone behind the bar you talk to
 mod fork_scenes; // FORK(scenes): saved arrangements of a tab's panes, one per number key
 mod fork_spaces; // FORK(spaces): moving a tab to another space, merging spaces
 mod fork_toasts; // FORK(toasts): where the toast stack hangs
@@ -4158,6 +4159,7 @@ impl AppWindow {
             "tab.move_to_space" | "space.merge" => self.fork_spaces(name, a, active_ctx, cx), // FORK(spaces)
             "tab.arrange" => self.fork_arrange(a, active_ctx, cx), // FORK(arrange)
             "scene.show" | "scene.keep" | "scene.new" | "scene.back" | "scene.name" | "scene.remove" => self.fork_scenes(name, a, person, window, cx), // FORK(scenes)
+            "voice.listen" => self.fork_say(a, person, cx), // FORK(say)
             "agent.dismiss" => self.fork_dismiss(a, window, cx), // FORK(attention)
             "session.flip" => self.fork_session_flip(a, window, cx), // FORK(astrolabe-session)
             "session.start" => self.fork_session_start(a, person, window, cx), // FORK(astrolabe-session)

@@ -508,8 +508,9 @@ fn no_scene(list: &[Scene]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::fork_mods::tests::{in_own_process, running_alone};
-    use super::*;
+    // By name: `super::*` also brings gpui's `test`, which would expand into itself.
+    use super::{AppWindow, Axis, Content, NOW, Node, Scene, Tab, Value, block, json, mods, scenes};
+    use crate::window::fork_mods::tests::{in_own_process, running_alone};
 
     const HERE: &str = "window::fork_scenes::tests";
 

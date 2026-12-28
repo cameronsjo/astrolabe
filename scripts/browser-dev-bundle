@@ -81,6 +81,7 @@ plist() {
     <key>LSMinimumSystemVersion</key><string>$min_os</string>
     <key>NSCameraUsageDescription</key><string>Allow websites in Herdr browser panes to use your camera when you grant permission.</string>
     <key>NSMicrophoneUsageDescription</key><string>Allow websites in Herdr browser panes to use your microphone when you grant permission.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Turns what you say to Astrolabe into words, on this Mac.</string>
 </dict></plist>
 PLIST
 }

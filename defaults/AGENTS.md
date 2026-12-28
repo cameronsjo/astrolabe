@@ -1494,6 +1494,14 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   With `from`, another tab's id on the same machine, that tab joins this one: its panes go to the
   right of this tab's and its terminals keep running. `{id, from, how: "apart"}` undoes that. The
   astrolabe sidebar does it when a row is dropped on an agent's row.
+<!-- FORK(say): the bar you talk to, in one block. -->
+- `cmd-e` on macOS, or "Talk to Astrolabe" in the palette (`astrolabe-say.talk`), opens a bar that
+  takes a sentence, said or typed: show an agent, open a pane, switch scene, start an agent, tell
+  one something, say what needs the person. It never approves, merges or ends anything.
+  `astrolabe-say.needs` answers "What needs me?"; `astrolabe-say.aloud` turns reading aloud on or
+  off (macOS). `voice.listen {on, ear, words}` is the bar's own microphone switch: refused on the
+  control socket.
+
 <!-- FORK(scenes): saved arrangements of a tab's panes, in one block. -->
 - `scene.show {index, tab?}` shows one of the project's scenes, saved arrangements of a tab's
   panes, by number or name (default tab: the calling terminal's). The agent stays where it is and

@@ -53,6 +53,7 @@
     "cmd-7": "tab.select:7",
     "cmd-8": "tab.select:8",
     "cmd-9": "tab.select:9",
+    "cmd-e": "astrolabe-say.talk",
     "cmd-alt-1": "scene.show:1",
     "cmd-alt-2": "scene.show:2",
     "cmd-alt-3": "scene.show:3",

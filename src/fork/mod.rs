@@ -60,3 +60,4 @@ pub mod tokens;
 mod ui_fonts; // FORK(ui-fonts)
 pub mod untrusted;
 pub mod update;
+pub mod voice; // FORK(say)

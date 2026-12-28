@@ -133,7 +133,7 @@ Arrange a tab's panes. Puts every pane of a tab (the shown one if no id) in one 
 
 ## `scene.show`
 
-Show a scene of the project. That is a saved arrangement of a tab's panes. `index` is its number (1 to 9) or its name; `tab` defaults to the caller's tab when run via `herdr-app do` from a Herdr terminal, else the shown one. The agent stays where it is, the panes beside it change, and nothing closes: what a scene leaves out goes off screen and keeps running (`panes` in `herdr-app ls` say `hidden`). A pane it has and the tab hasn't is opened; `missing` names what couldn't be.
+Show a project's scene. That is a saved arrangement of a tab's panes. `index` is its number (1 to 9) or its name; `tab` defaults to the caller's tab when run via `herdr-app do` from a Herdr terminal, else the shown one. The agent stays where it is, the panes beside it change, and nothing closes: what a scene leaves out goes off screen and keeps running (`panes` in `herdr-app ls` say `hidden`). A pane it has and the tab hasn't is opened; `missing` names what couldn't be.
 
 | Argument | Required |
 |---|---|
@@ -183,6 +183,16 @@ Remove a scene from its project. Its panes stay as they are; `scene.back` brings
 |---|---|
 | `index` | yes |
 | `tab` | no |
+
+## `voice.listen`
+
+Turn the microphone on or off for the bar you talk to. What is said goes to the astrolabe-say mod as `<ear>:heard:<words>`, `ear` being a number the bar makes up each time; `words` are names it may hear. macOS only, on this Mac's own speech recognition. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `on` | yes |
+| `ear` | no |
+| `words` | no |
 
 ## `session.flip`
 

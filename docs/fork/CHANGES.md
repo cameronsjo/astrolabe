@@ -30,7 +30,7 @@ Upstream files the fork changes that can't carry a `FORK(` comment. A sync resol
 - `Cargo.lock` and `THIRD-PARTY-NOTICES` (2026-12-10): `p521` 0.14.1, `ecdsa` 0.17.1, `elliptic-curve` 0.14.3, for RUSTSEC-2026-0662 (P-521 ECDSA nonce reuse on long prehashes; `cargo-deny` fails on 0.14.0). Pulled in by upstream's `llrt_crypto`, which backs the mod runtime's `crypto` module, so mod code can reach P-521 signing. After a sync takes upstream's lock, re-run `cargo update -p p521 --precise 0.14.1` and `just notices` until upstream's lock has it; drop this line then.
 - `docs/commands.md`: generated from `src/commands.rs` (`bun scripts/docs.ts`).
 - `defaults/keys.macos.json` and `defaults/keys.json` (JSON): `global` `cmd-alt-t` / `ctrl-alt-shift-t` → `held.reopen` (`FORK(held-close)`).
-- `defaults/keys.macos.json` (JSON): `global` `cmd-alt-1` to `cmd-alt-9` → `scene.show:1` to `:9` (`FORK(scenes)`).
+- `defaults/keys.macos.json` (JSON): `global` `cmd-alt-1` to `cmd-alt-9` → `scene.show:1` to `:9` (`FORK(scenes)`), and `cmd-e` → `astrolabe-say.talk` (`FORK(say)`).
 - `defaults/COMMANDS.md`: generated from `src/commands.rs` (`bun scripts/docs.ts`), beside `docs/commands.md`.
 - `defaults/layouts/main.json` (JSON): the `needs-you` child of `panel-body` (an `agents` block, props `{"view":"needs-you","bare":true}`), the Needs you panel.
 - `defaults/keys.json` and `defaults/keys.macos.json` (JSON): `global` `ctrl-shift-j` / `cmd-shift-j` → `astrolabe-needs-you.oldest-ask` (Linear CAM-2380), `ctrl-shift-i` / `cmd-shift-k` → `mod.open:astrolabe-capture` (Linear CAM-2387), and `ctrl-shift-.`, `ctrl->` / `cmd-.` → `pane.stop`.
@@ -296,6 +296,16 @@ Added 2026-12-27, from Cameron's pick of the mockups ("Flip the right side"). A 
 - Two rules hold at the start of every sync (`fork_scenes_settle`): the pane with the keyboard is on screen, and a tab shows at least one pane.
 - Seams: `src/window.rs` (the module, the `scene.*` line, `fork_scenes_settle`, `fork_mark_hidden`); `src/commands.rs` (six commands); `src/model.rs` (`remove_pane` goes to a pane on screen); `src/window/pane_size.rs`, `src/window/pane_drag.rs` (a pane off screen makes no split); `src/window/movable.rs` (`at: "top"` hangs a window as it does a popup); `defaults/herdr.d.ts` and `api/herdr.d.ts` (`hidden`); nine keys (§ Unmarked seams).
 - Four fork commands' first sentences got shorter, to keep `defaults/COMMANDS.md` under its cap.
+
+## Say It (`FORK(say)`)
+
+Added 2026-12-27, from Cameron's pick of the mockups ("The bar"). `⌘E` opens a bar over the work that takes one sentence, said or typed, and answers in one line. What it does and won't do: [say-it.md](say-it.md).
+
+- Speech is macOS's own, on the Mac only (`src/fork/voice.rs`, through `objc2` with no new crate; Speech and AVFoundation load the first time someone talks). A Mac with no on-device recognition says so; nothing is ever sent to be recognized elsewhere. Every sentence can be typed, on every platform.
+- Words reach the bar as the mod's own commands, which the control socket can send too. So each turn has a random number the bar makes up, and only words that carry it count. `voice.listen` is refused on the socket.
+- The bar runs only commands that show or open, `tab.new` after "go", `hc send` after 8 seconds, and closes only what it opened. It has no path to approve, deny, merge or end: those sentences open the place where the button is. `hc send` presses Enter, so it goes by the Diff pane's rule (`sendBlock`): only to an agent at its own prompt, looked at again when the wait ends.
+- Seams: `src/window.rs` (the module, the `voice.listen` line); `src/commands.rs` (one command); `src/window/movable.rs` (a negative `offset` stands a window on the bottom, in the line Scenes added); `scripts/package`, `scripts/install-macos`, `scripts/browser-dev-bundle` (the speech usage text, without which macOS ends the app when it asks); one key (§ Unmarked seams).
+- Pins: `scripts/fork/astrolabe-say.test.ts`, the unit tests in `voice.rs` and `fork_say.rs`, and `ui-smoke` steps `say-needs`, `say-start`, `say-light`. Speech itself is untested in CI: no runner has a microphone.
 
 ## Guard Range (`FORK(astrolabe-range)`)
 
