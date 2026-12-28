@@ -19,6 +19,7 @@ import { RowDrag, pickFill } from "./drag.js"; // FORK(tab-batch): rows dragged 
 import { STEPS_KEY, STEPS_EVERY_MS, pollSteps } from "./steps.js"; // FORK(astrolabe-steps)
 import { heldLabel, heldLine, heldDot } from "./held.js"; // FORK(held-close): the foot's Held line
 import { UNDO_KEY, undoState, undoLine } from "./undo.js"; // FORK(undo-line): the last thing taken away, with Undo
+import { Chats } from "./chats.js"; // FORK(astrolabe-sessions): closing a chat
 import { Clocks, rowWords, foldTerms, terminalTabs, underAgents } from "./terminals.js"; // FORK(terminal-rows): tabs with a terminal and no agent
 
 // FORK(tab-batch): the most the tab menu's popup takes; it is as tall as its items (that mod's mod.json says the same).
@@ -243,6 +244,7 @@ export default class Agents extends View {
     let seen = null;
     try { seen = JSON.parse(localStorage.getItem("terminals") ?? "null"); } catch { /* as with none kept */ }
     this.clocks = new Clocks(seen, Date.now());
+    this.chatRows = new Chats(); // FORK(astrolabe-sessions)
     this.coldByAddr = new Map(); // FORK(atmosphere): last Frozen cache state per live agent
     // The tab menu's Rename (astrolabe-agents.rename:<tab>) and Pick (astrolabe-agents.picked: take the
     // keyboard once the menu has closed and handed it to the pane, so Esc clears the picks).
@@ -250,6 +252,7 @@ export default class Agents extends View {
       for (;;) {
         const text = String(await nextCommand());
         if (text.startsWith("rename:")) this.startRename(text.slice("rename:".length), cx);
+        else if (this.chatRows.hear(text, cx)) continue; // FORK(astrolabe-sessions): a chat's menu, Close and Undo
         else if (text === "picked") this.takeKeys(cx);
         else if (text.startsWith("unmove:")) this.drag.undo(text.slice("unmove:".length)); // a move notice's Undo
         else if (text.startsWith("unjoin:")) this.drag.unjoin(text.slice("unjoin:".length), cx); // FORK(tab-join): a join notice's Undo
@@ -527,13 +530,18 @@ export default class Agents extends View {
   // FORK(astrolabe-sessions): a "Chats" header and a row per live relay session (tree.js relayChats):
   // its status mark, its project, its topic and harness. A click opens or focuses its Chat pane.
   chats(t, all, sp, ps = panes()) {
-    const list = relayChats(shared("astrolabe.sessions"), ps, all, sp);
+    const list = this.chatRows.shown(relayChats(shared("astrolabe.sessions"), ps, all, sp));
     if (!list.length) return [];
     const own = Boolean(look(t));
     const header = h_flex().id("relay-chats").px(8).pt(8).h(30).flex_none().gap(8).items_center().text_size(own ? TEXT.body : TEXT.meta).font_medium().when(own, (el) => el.mt(4))
       .child(div().text_color(t.dim).child("Chats"))
       .when(!own, (el) => el.child(div().text_color(t.dim).child(String(list.length))));
     const mark = (chat) => ({ status: chat.status, address: `chat-${chat.id}` });
+    const open = (chat) => () => {
+      run("astrolabe-projects.main", {}); // the home view lets go, even when this pane already has focus
+      const c = chat.click;
+      run(c.command, c.args);
+    };
     const row = (chat) => (own ? this.watch(h_flex().ml(INDENT), `chat-${chat.id}`) : h_flex())
       .id(`chat-row-${chat.id}`)
       .px(8)
@@ -543,16 +551,14 @@ export default class Agents extends View {
       .items_center()
       .gap(8)
       .tooltip(chat.inTerminal ? `${chat.title} · in a terminal` : chat.title)
-      .when(Boolean(chat.click), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(() => {
-        const c = chat.click;
-        run("astrolabe-projects.main", {}); // the home view lets go, even when this pane already has focus
-        run(c.command, c.args);
-      }))
+      .when(Boolean(chat.click), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(open(chat)))
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.chatRows.openMenu({ ...chat, open: open(chat) }); })
       .when(own, (el) => el.child(this.front(t, mark(chat))))
       .when(Boolean(chat.where) && (!own || this.over(`chat-${chat.id}`)), (el) => el.child(div().flex_none().max_w(96).truncate().text_color(t.dim).child(`${chat.where} ·`)))
       .child(div().flex_1().min_w(0).truncate().text_color(chat.status === "idle" && !own ? t.muted : t.foreground).child(chat.title))
       .when(Boolean(chat.harness) && (!own || this.over(`chat-${chat.id}`)), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(chat.harness)))
-      .when(!own, (el) => el.child(this.status(t, mark(chat))));
+      .when(!own, (el) => el.child(this.status(t, mark(chat))))
+      .child(this.chatRows.button(t, chat, !own || this.over(`chat-${chat.id}`)));
     return [header, ...list.map(row)];
   }
 
