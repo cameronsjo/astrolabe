@@ -12,8 +12,8 @@
 //   "Start <harness> in <project>" row per startable project in a "Projects" group.
 // - Agents (FORK(astrolabe-palette), Linear CAM-2384): on the astrolabe layout, a
 //   "Sessions" row per agent while typing; "Hand <agent> to another agent…" (the astrolabe-projects
-//   dialog), "Move <agent> to its own tab" (move-pane) and "Arrange panes side by
-//   side" (tab.arrange). With nothing typed, the focused agent's rows are "This agent".
+//   dialog), "Move <agent> to its own tab" (move-pane), "Arrange panes side by side" and
+//   "Equalize splits" (tab.arrange). With nothing typed, the focused agent's rows are "This agent".
 //   Typing also offers "What happened while I was away" (Home). The field
 //   reads "Search or run" (`searchWords`). tidy.js arranges and draws all of it there.
 
@@ -135,8 +135,8 @@ export function projectStarts(data, layoutName) {
 // in "Agent"; with nothing typed, only the focused agent's Hand and Move rows, in
 // "This agent". Hand is offered for a local agent, off Windows, when a project can
 // start (the dialog decides which projects cover its folder). Move only when its tab
-// has more than one pane (move-pane's own rule for a new tab). Arrange when the
-// focused tab has two or more panes. While typing, an "Actions" row opens the Asks
+// has more than one pane (move-pane's own rule for a new tab). Arrange and
+// Equalize when the focused tab has two or more panes. While typing, an "Actions" row opens the Asks
 // panel's recap.
 export const MAX_SESSIONS = 50;
 export function agentRows(s) {
@@ -178,8 +178,10 @@ export function agentRows(s) {
   if (s.typed) out.push({ name: "astrolabe-asks.show", args: {}, group: "Actions", title: "What happened while I was away", words: "recap since you left away missed summary asks", id: "astrolabe-asks.show:recap" });
   const here = tabs.get(s.focused?.tab);
   if ((Number(here?.panes) || 0) >= 2) {
-    const args = { how: "side-by-side" };
-    out.push({ name: "tab.arrange", args, group: "Pane", title: "Arrange panes side by side", words: "arrange layout columns even equal", id: `tab.arrange:${JSON.stringify(args)}` });
+    for (const [how, title, words] of [
+      ["side-by-side", "Arrange panes side by side", "arrange layout columns even equal"],
+      ["equal", "Equalize splits", "even equal panes same size balance resize layout"],
+    ]) out.push({ name: "tab.arrange", args: { how }, group: "Pane", title, words, id: `tab.arrange:${JSON.stringify({ how })}` });
   }
   return out;
 }

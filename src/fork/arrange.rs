@@ -1,7 +1,8 @@
 //! FORK(arrange): `tab.arrange`'s pure part (Linear CAM-2384). Puts every pane
 //! of a tab in one row, equal widths. `src/window/fork_arrange.rs` runs the
 //! command and swaps the tree in. It also joins one tab to another, side by
-//! side, and takes it apart again (Cameron, 2026-12-27).
+//! side, and takes it apart again (Cameron, 2026-12-27), and evens out a tab's
+//! splits without moving a pane (Cameron, 2026-12-28).
 
 use crate::layout::{Axis, Kind, Node, Size};
 use crate::model::{Model, Tab};
@@ -15,13 +16,7 @@ fn weight(n: &Node) -> Option<f32> {
     }
 }
 
-/// `root` as one row of its panes, in `panes()` order, each pane with weight 1
-/// and every other field kept; the row keeps the root's id.
-///
-/// `Err` when the tree holds a stack or a hidden node, so a flatten never
-/// shows a pane that was hidden. `Ok(None)` when there is nothing to change:
-/// fewer than two panes, or the root is already one row of them with equal weights.
-pub fn side_by_side(root: &Node) -> Result<Option<Node>, &'static str> {
+fn refuse_hidden(root: &Node) -> Result<(), &'static str> {
     if root
         .walk()
         .iter()
@@ -29,6 +24,17 @@ pub fn side_by_side(root: &Node) -> Result<Option<Node>, &'static str> {
     {
         return Err("a stacked or hidden pane group can't be arranged");
     }
+    Ok(())
+}
+
+/// `root` as one row of its panes, in `panes()` order, each pane with weight 1
+/// and every other field kept; the row keeps the root's id.
+///
+/// `Err` when the tree holds a stack or a hidden node, so a flatten never
+/// shows a pane that was hidden. `Ok(None)` when there is nothing to change:
+/// fewer than two panes, or the root is already one row of them with equal weights.
+pub fn side_by_side(root: &Node) -> Result<Option<Node>, &'static str> {
+    refuse_hidden(root)?;
     let panes = root.panes();
     if panes.len() < 2 {
         return Ok(None);
@@ -53,6 +59,38 @@ pub fn side_by_side(root: &Node) -> Result<Option<Node>, &'static str> {
     Ok(Some(Node::container(root.id.clone(), Axis::Row, row)))
 }
 
+/// How many panes `n` is across along `axis`, at its widest: a row of a row counts every pane in it, and a
+/// column is as wide as its widest part.
+fn span(n: &Node, axis: Axis) -> f32 {
+    let each = n.children().iter().map(|c| span(c, axis));
+    if n.axis() == Some(axis) { each.sum::<f32>().max(1.0) } else { each.fold(1.0, f32::max) }
+}
+
+/// `root` with its splits evened out: no pane moves, and each part of a row or column gets a share for every
+/// pane it is across ([`span`]). So three columns are thirds however they were split, and a pane beside a row
+/// of two is as wide as each of them.
+///
+/// `Err` as for [`side_by_side`]. `Ok(None)` when there is nothing to change: one pane, or even already.
+pub fn equal(root: &Node) -> Result<Option<Node>, &'static str> {
+    refuse_hidden(root)?;
+    let mut out = root.clone();
+    Ok((root.panes().len() > 1 && even(&mut out)).then_some(out))
+}
+
+/// Evens out `n`, and says whether any size on screen changes: weights in the same proportion look the same.
+fn even(n: &mut Node) -> bool {
+    let Some(axis) = n.axis() else { return false };
+    let (mut moved, mut first) = (false, None);
+    for c in n.children_mut().into_iter().flatten() {
+        moved |= even(c);
+        let share = span(c, axis);
+        let scale = weight(c).map(|w| w / share);
+        moved |= scale.is_none() || *first.get_or_insert(scale) != scale;
+        c.size = Some(Size::Weight { weight: share });
+    }
+    moved
+}
+
 /// A tab that was put beside another's panes: what taking it apart puts back.
 #[derive(Clone, Debug)]
 pub struct Joined {
@@ -66,22 +104,14 @@ pub struct Joined {
     pub closed: bool,
 }
 
-/// How many panes wide a tree is, so a joined tab of one pane beside a row of two gets a third.
-fn columns(n: &Node) -> f32 {
-    match &n.kind {
-        Kind::Row { children } => children.iter().map(columns).sum::<f32>().max(1.0),
-        Kind::Column { children } => children.iter().map(columns).fold(1.0, f32::max),
-        _ => 1.0,
-    }
-}
-
-/// A tab's tree as one cell of a row, with container id `id`.
+/// A tab's tree as one cell of a row, with container id `id`. Its share is its [`span`], so a joined tab of
+/// one pane beside a row of two gets a third.
 fn cell(root: &Node, id: String) -> Node {
     let mut n = match root.children() {
         [only] if root.floating.is_empty() && !matches!(root.kind, Kind::Stack { .. }) => only.clone(),
         _ => Node { id, ..root.clone() },
     };
-    n.size = Some(Size::Weight { weight: columns(root) });
+    n.size = Some(Size::Weight { weight: span(root, Axis::Row) });
     n
 }
 
@@ -366,8 +396,100 @@ mod tests {
         assert!(side_by_side(&px).unwrap().is_some());
     }
 
+    fn sized(mut n: Node, weight: f32) -> Node {
+        n.size = Some(Size::Weight { weight });
+        n
+    }
+
+    /// Each pane's share of the tab, in twelfths: (id, across, down).
+    fn shares(root: &Node) -> Vec<(String, i32, i32)> {
+        fn walk(n: &Node, w: f32, h: f32, out: &mut Vec<(String, i32, i32)>) {
+            if n.is_pane() {
+                return out.push((n.id.clone(), (w * 12.0).round() as i32, (h * 12.0).round() as i32));
+            }
+            let total: f32 = n.children().iter().filter_map(weight).sum();
+            for c in n.children() {
+                let part = weight(c).expect("a weight") / total;
+                match n.axis() {
+                    Some(Axis::Row) => walk(c, w * part, h, out),
+                    _ => walk(c, w, h * part, out),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, 1.0, 1.0, &mut out);
+        out
+    }
+
+    fn even_shares(root: &Node) -> Vec<(String, i32, i32)> {
+        let out = equal(root).unwrap().expect("changes");
+        assert_eq!(ids(&out), ids(root), "no pane moves");
+        assert_eq!(equal(&out), Ok(None), "even already");
+        shares(&out)
+    }
+
+    fn at(id: &str, across: i32, down: i32) -> (String, i32, i32) {
+        (id.to_owned(), across, down)
+    }
+
     #[test]
-    fn side_by_side_refuses_a_stack_or_hidden_node() {
+    fn equal_makes_thirds_of_three_columns_however_they_were_split() {
+        // Split right twice, as the app does it: 1/2, 1/4, 1/4.
+        let mut m = Model::default();
+        m.add_space("p1", "", "/a", Tab::new("t1", "", "a", "ta"));
+        m.split("a", Axis::Row, "b", "tb");
+        m.split("b", Axis::Row, "c", "tc");
+        let root = m.tab("t1").unwrap().root.clone();
+        assert_eq!(shares(&root), [at("a", 6, 12), at("b", 3, 12), at("c", 3, 12)]);
+        let thirds = [at("a", 4, 12), at("b", 4, 12), at("c", 4, 12)];
+        assert_eq!(even_shares(&root), thirds);
+        // A row inside a row.
+        let inner = Node::container("m", Axis::Row, vec![pane("b", "tb"), pane("c", "tc")]);
+        let root = Node::container("r", Axis::Row, vec![pane("a", "ta"), inner]);
+        assert_eq!(even_shares(&root), thirds);
+        // Rows the same way.
+        let inner = Node::container("m", Axis::Column, vec![pane("a", "ta"), pane("b", "tb")]);
+        let root = Node::container("r", Axis::Column, vec![inner, pane("c", "tc")]);
+        assert_eq!(even_shares(&root), [at("a", 12, 4), at("b", 12, 4), at("c", 12, 4)]);
+    }
+
+    #[test]
+    fn equal_evens_rows_and_columns_apart() {
+        // a beside b over c: halves across, and halves down on the right.
+        let col = Node::container("k", Axis::Column, vec![sized(pane("b", "tb"), 5.0), pane("c", "tc")]);
+        let root = Node::container("r", Axis::Row, vec![pane("a", "ta"), sized(col, 3.0)]);
+        assert_eq!(even_shares(&root), [at("a", 6, 12), at("b", 6, 6), at("c", 6, 6)]);
+        // a beside b over (c, d): a is as wide as c and as d.
+        assert_eq!(even_shares(&nested()), [at("a", 4, 12), at("b", 8, 6), at("c", 4, 6), at("d", 4, 6)]);
+    }
+
+    #[test]
+    fn equal_drops_pixel_sizes_and_keeps_every_other_field() {
+        let mut root = nested();
+        {
+            let b = root.find_mut("b").unwrap();
+            b.title = Some("build".into());
+            b.min = Some(120.0);
+            b.size = Some(Size::Px { px: 300.0 });
+        }
+        let out = equal(&root).unwrap().unwrap();
+        let mut want = root.find("b").unwrap().clone();
+        want.size = Some(Size::Weight { weight: 1.0 });
+        assert_eq!(out.find("b"), Some(&want));
+        assert_eq!(out.walk().iter().map(|n| &n.id).collect::<Vec<_>>(), root.walk().iter().map(|n| &n.id).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn equal_none_for_one_pane_or_even_already() {
+        assert_eq!(equal(&Node::container("r", Axis::Row, vec![sized(pane("a", "ta"), 0.3)])), Ok(None));
+        assert_eq!(equal(&pane("a", "ta")), Ok(None));
+        let two = |a: f32, b: f32| Node::container("r", Axis::Row, vec![sized(pane("a", "ta"), a), sized(pane("b", "tb"), b)]);
+        assert_eq!(equal(&two(0.5, 0.5)), Ok(None), "the same proportion is no change");
+        assert!(equal(&two(0.5, 0.4)).unwrap().is_some());
+    }
+
+    #[test]
+    fn side_by_side_and_equal_refuse_a_stack_or_hidden_node() {
         let stack = Node::new(
             "s",
             Kind::Stack {
@@ -377,12 +499,12 @@ mod tests {
             },
         );
         let root = Node::container("r", Axis::Row, vec![pane("a", "ta"), stack]);
-        assert!(side_by_side(&root).is_err());
+        assert!(side_by_side(&root).is_err() && equal(&root).is_err());
         let mut root = nested();
         root.find_mut("c").unwrap().hidden = true;
-        assert!(side_by_side(&root).is_err());
+        assert!(side_by_side(&root).is_err() && equal(&root).is_err());
         let mut root = nested();
         root.find_mut("k").unwrap().hidden = true;
-        assert!(side_by_side(&root).is_err());
+        assert!(side_by_side(&root).is_err() && equal(&root).is_err());
     }
 }
