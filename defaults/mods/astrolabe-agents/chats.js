@@ -3,7 +3,7 @@
 // so opening the session again shows the chat, and the next message starts its agent.
 
 import { div, svg } from "gpui-kit";
-import { exec, notify, openOverlay, copyId, panes, run, setShared, shared } from "herdr";
+import { exec, notify, openOverlay, copyId, panes, run, setShared, shared, spaces } from "herdr";
 import { RADIUS, liftText, sink } from "./tokens.js";
 import { UNDO_KEY, undoRecord } from "./undo.js";
 
@@ -11,6 +11,13 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const UNDO_MS = 20_000;
 const LAND_MS = 10_000; // a closed chat still listed after this is running again, or never ended
 const ASK = { width: 380, height: 170 };
+
+// Whether a pane is all its space holds. Closing it would close the space, which nobody asked for, so it
+// stays, as a chat that has ended.
+const lastOf = (p) => {
+  const space = spaces().find((s) => s.tabs?.some((x) => x.id === p.tab));
+  return space?.tabs.length === 1 && panes().filter((x) => x.tab === p.tab).length === 1;
+};
 
 export class Chats {
   constructor() {
@@ -56,7 +63,7 @@ export class Chats {
 
   // What came for the chats; false when it was something else.
   hear(text, cx) {
-    const [, verb, arg] = /^(row-pick|chat-end|chat-back):(.+)$/.exec(text) ?? [];
+    const [, verb, arg] = /^(row-pick|chat-ask|chat-end|chat-back):(.+)$/.exec(text) ?? [];
     if (!verb) return false;
     if (verb === "row-pick") {
       const menu = this.menu;
@@ -64,12 +71,17 @@ export class Chats {
         this.menu = null;
         menu.drawn[Number(arg.slice(-2))]?.run(cx);
       }
-    } else if (ID.test(arg)) verb === "chat-end" ? this.end(arg, cx) : this.back(arg, cx);
+    } else if (ID.test(arg)) {
+      if (verb === "chat-ask") { if (this.rows.has(arg)) this.ask(this.rows.get(arg), cx); } // a notice's Try again
+      else if (verb === "chat-end") this.end(arg, cx); // the question's Close chat
+      else this.back(arg, cx);
+    }
     return true;
   }
 
   // Closing an agent at work can't be put back whole, so that asks first.
-  ask(chat, cx) {
+  ask(was, cx) {
+    const chat = this.rows.get(was.id) ?? was; // it may have started work since the menu opened
     if (chat.status !== "working" && chat.status !== "blocked") return this.end(chat.id, cx);
     openOverlay({
       mod: "confirm", kind: "dialog", ...ASK, modal: true,
@@ -96,10 +108,10 @@ export class Chats {
     if (res.code !== 0 && !/not running/.test(`${res.stdout}${res.stderr}`)) {
       this.closed.delete(id);
       cx.notify();
-      notify({ title: "The chat didn't close", body: "Astrolabe's background service didn't end its agent.", level: "error", timeout: 86_400_000, verb: "Try again", action: { name: `astrolabe-agents.chat-end:${id}` } });
+      notify({ title: "The chat didn't close", body: "Astrolabe's background service didn't end its agent.", level: "error", timeout: 86_400_000, verb: "Try again", action: { name: `astrolabe-agents.chat-ask:${id}` } });
       return;
     }
-    for (const p of panes()) if (p?.mod === "astrolabe-session" && p.session === id && p.pane) run("pane.close", { pane: p.pane });
+    for (const p of panes()) if (p?.mod === "astrolabe-session" && p.session === id && p.pane && !lastOf(p)) run("pane.close", { pane: p.pane });
     // Nobody wrote in it: there is nothing to bring back.
     if (chat.used) {
       const undo = `astrolabe-agents.chat-back:${id}`;

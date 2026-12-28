@@ -5268,7 +5268,7 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js", "./tokens.js", "./parts.js", "./update.js", "./drag.js", "./steps.js", "./held.js", "./undo.js", "./chats.js", "./terminals.js"]);
   // FORK(astrolabe-sessions): chats.js ends one chat and nothing else: its one command is `astrolabe-ctl kill <id>`.
   const chats = await read("chats.js");
-  expect(herdrNames(chats).sort()).toEqual(["copyId", "exec", "notify", "openOverlay", "panes", "run", "setShared", "shared"]);
+  expect(herdrNames(chats).sort()).toEqual(["copyId", "exec", "notify", "openOverlay", "panes", "run", "setShared", "shared", "spaces"]);
   expect([...chats.matchAll(/(?<![.\w])exec\(([^{]*)\{/g)].map((m) => m[1])).toEqual(['"astrolabe-ctl", ["kill", id], ']);
   expect([...new Set([...chats.matchAll(/(?<![.\w])run\(\s*([^\s,)]+)/g)].map((m) => m[1]))].sort()).toEqual(['"astrolabe-projects.main"', '"pane.close"', '"pane.focus"', '"pane.menu"', '"tab.new"']);
   // FORK(terminal-rows): terminals.js is pure too.
@@ -5422,6 +5422,7 @@ test("astrolabe-agents: the Chats section draws after the projects; a row opens 
 
 test("astrolabe-agents: a chat's ✕ and menu close it, one at work asks first, and Undo opens it again", async () => {
   const kills: any[] = [];
+  const chatPanes: any[] = [{ pane: "pc", tab: "t-pc", mod: "astrolabe-session", session: "cc-used" }];
   let answer: any = { code: 0, stdout: "", stderr: "" };
   const scene = await treeScene({
     exec: async (...a: any[]) => { kills.push(a.slice(0, 2)); return answer; },
@@ -5431,7 +5432,7 @@ test("astrolabe-agents: a chat's ✕ and menu close it, one at work asks first, 
       { id: "cc-busy", harness: "claude-code", space: "s1", mode: "ui", live: true, topic: "Busy", state: "working", createdAtMs: 2 },
       { id: "cc-term", harness: "claude-code", space: "s1", mode: "terminal", live: true, topic: "Shell", state: "idle", createdAtMs: 1 },
     ],
-    chatPanes: [{ pane: "pc", mod: "astrolabe-session", session: "cc-used" }],
+    chatPanes,
   });
   let wake = () => {}; // ends the wait for the relay to stop listing a closed chat
   const later = { notify() {}, sleep: () => new Promise<void>((done) => { wake = done; }) };
@@ -5467,7 +5468,19 @@ test("astrolabe-agents: a chat's ✕ and menu close it, one at work asks first, 
   scene.view.chatRows.hear("chat-end:cc-busy", cx);
   await settle();
   expect(node("chat-row-cc-busy")).toBeDefined();
-  expect(scene.notes.at(-1)).toMatchObject({ level: "error", verb: "Try again", action: { name: "astrolabe-agents.chat-end:cc-busy" } });
+  expect(scene.notes.at(-1)).toMatchObject({ level: "error", verb: "Try again", action: { name: "astrolabe-agents.chat-ask:cc-busy" } });
+  // Try again asks again, as the chat is still at work.
+  const asked = scene.overlays.length;
+  scene.view.chatRows.hear("chat-ask:cc-busy", cx);
+  expect(scene.overlays.length).toBe(asked + 1);
+  // Its pane is all its space holds: closing that would ask to close the space, so it stays.
+  answer = { code: 0, stdout: "", stderr: "" };
+  scene.sp.push({ id: "lone", name: "Lone", tabs: [{ id: "t-lone" }] });
+  chatPanes[0] = { pane: "pc", tab: "t-lone", mod: "astrolabe-session", session: "cc-used" };
+  const ran = scene.runs.length;
+  await press("chat-close-cc-used");
+  expect(scene.runs.slice(ran)).toEqual([]);
+  answer = { code: 1, stdout: "", stderr: "no answer" };
   // One in a terminal ends there: no ✕, no Close. An odd id reaches no command.
   scene.view.overBox = "chat-cc-term";
   expect(node("chat-close-cc-term").handlers?.on_click).toBeUndefined();
