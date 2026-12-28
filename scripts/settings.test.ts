@@ -804,6 +804,11 @@ test("a picked color goes into a copy of the theme, with the colors that follow 
   expect(paper.colors.accent).toBe(light.colors.accent);
   expect(recolor(paper, light, resolved(light), swatch("Needs you"), null)).toEqual(light);
 
+  // A theme with no `colors` of its own comes back without any.
+  const atom = await read("atom-one-dark");
+  expect(atom.colors).toBeUndefined();
+  expect(recolor(recolor(atom, atom, resolved(atom), swatch("Cards"), "#112233"), atom, resolved(atom), swatch("Cards"), null)).toEqual(atom);
+
   expect(["astrolabe-dark", "astrolabe-dark-custom", "astrolabe-dark-custom-2"].map(shippedName)).toEqual(Array(3).fill("astrolabe-dark"));
   expect([isLight(dark.background), isLight(light.background)]).toEqual([false, true]);
   for (const hex of ["#000000", "#ffffff", "#e6c778", "#8c3a49", "#2f6142", "#5a35a8"]) expect(fromHsv(toHsv(hex))).toBe(hex);
@@ -869,6 +874,14 @@ test("the first color makes a copy and uses it, the next one edits it, and Reset
     await Bun.sleep(0);
     expect(view.settingsErrors.colors).toContain("has a mistake in it");
     expect(themeFiles.get(path("astrolabe-dark-custom"))).toBe("{ oops");
+    // The app no longer lists it: the page says why, and still offers the way back.
+    themeList = themeList.filter((x) => x.name !== "astrolabe-dark-custom");
+    await Bun.sleep(0);
+    record = true;
+    const broken = view.colorGroup({});
+    record = false;
+    expect([...renderedItems(broken)]).toContain("themes/astrolabe-dark-custom.json has a mistake in it. Fix it first, or delete it.");
+    expect(control(broken, "st-reset-colors")).toBeDefined();
   } finally {
     themeList = [];
     themesInUse = {};

@@ -59,6 +59,8 @@ export function recolor(file, baseFile, colors, { key, also }, hex) {
     put("needs_ink", hex && ink(hex));
     if (colors.accent === colors.needs_fill) put("accent_foreground", hex && ink(hex));
   }
+  // A theme without `colors` gets none, so its copy is the same as it again after a reset.
+  if (!baseFile.colors && !Object.keys(next.colors).length) delete next.colors;
   return next;
 }
 
