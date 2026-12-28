@@ -53,7 +53,7 @@ test("the tray's Parked lists and parked-end leave a listed hold's terminals out
   const tray = await readFile(new URL("../../defaults/mods/astrolabe-asks/tray.js", import.meta.url), "utf8");
   expect(tray.match(/parkedRows\(terminals\(\), panes\(\), ending, home\(\), shared\("fork\.held"\)\)/g)?.length).toBe(2);
   expect(tray).not.toMatch(/parkedRows\(terminals\(\), panes\(\), ending, home\(\)\)/);
-  for (const call of ["unheld(terminals()).filter((t) => !ending[idOf(t)])", "shells(unheld(terminals()), panes(), focused())", "planAgents(unheld(terminals()), panes()"]) expect(src).toContain(call);
+  for (const call of ["unheld(every).filter((t) => !ending[idOf(t)])", "shells(unheld(every), panes(), focused(), every)", "planAgents(unheld(every), panes()"]) expect(src).toContain(call);
 });
 
 test("the Held line sits in astrolabe-agents' foot, and sheet-side's chip steps aside where it does", async () => {
