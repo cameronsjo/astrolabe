@@ -12,11 +12,11 @@ export const markColor = (key, theme) => theme[MARK_COLORS[key] ?? OTHER_AGENT];
 export const agentMarks = (panes, tab, theme) =>
   panes.filter((p) => p.tab === tab && p.program?.agent).map((p) => ({ pane: p.pane, color: markColor(p.program.key, theme) }));
 
-// The name of a tab that holds mod panes and nothing else: the focused pane's, or the first one's.
+// The name of a tab that holds mod panes and nothing else: its first pane's, so that
+// it stays the same when another pane or tab takes the focus.
 // Null with a terminal or a web page in the tab, which names it as before.
 export const modName = (panes, tab) => {
   const own = panes.filter((p) => p.tab === tab);
   if (!own.length || own.some((p) => !p.mod || p.terminal || p.browser)) return null;
-  const pane = own.find((p) => p.focused) ?? own[0];
-  return pane.name || pane.title || null;
+  return own[0].name || own[0].title || null;
 };

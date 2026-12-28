@@ -3143,7 +3143,7 @@ test("astrolabe-tabs: a tab with only mod panes is called after its pane", async
   const mod = (id: string, tab: string, more: object) => tp(id, tab, { terminal: null, mod: "queue", title: "Work queue", name: null, focused: false, ...more });
   const queue = mod("p1", "t1", {}), doc = mod("p2", "t1", { mod: "doc", title: "Plan", focused: true });
   expect(modName([queue], "t1")).toBe("Work queue");
-  expect(modName([queue, doc], "t1")).toBe("Plan");
+  expect(modName([queue, doc], "t1")).toBe("Work queue"); // the focus moving renames nothing
   expect(modName([mod("p1", "t1", { name: "Mine" })], "t1")).toBe("Mine");
   expect(modName([queue, tp("p3", "t1", { mod: undefined, terminal: "x" })], "t1")).toBe(null);
   expect(modName([queue, mod("p4", "t1", { mod: undefined, browser: "web", title: "A page" })], "t1")).toBe(null);
