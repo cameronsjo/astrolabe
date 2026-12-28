@@ -1730,7 +1730,7 @@ Then set `title` and `palette` in its `mod.json`. `astrolabe.d.ts` beside this f
 
 | For | Import |
 |---|---|
-| text sizes, corners, widths, motion | `TEXT`, `RADIUS`, `WIDTH`, `widthFits`, `MOTION`, `rise` |
+| text sizes, corners, widths, motion | `TEXT`, `RADIUS`, `tall` for a row's height, `WIDTH`, `widthFits`, `MOTION`, `rise` |
 | hover and press | `lift`, `liftText` with `sink`; `dim` with `dimMore` on a filled button |
 | a button that runs something: busy, Stop, a limit, the error, Try again | `action`, `actions`, `failure`, `plain` |
 | filling a pane, and its first load, slow and failed states | `load`, then `.pane(t)` and `.stale(t)`; `quiet` when there is nothing |
@@ -1743,7 +1743,7 @@ Then set `title` and `palette` in its `mod.json`. `astrolabe.d.ts` beside this f
 - Call `commands(cx, (text, cx) => …)` in `init` and never `nextCommand()`: it is what Tab and Stop reach the pane by.
 - Import by name, not `import * as`, in a file at the top of the mod's folder. The app reads the names to know which keys to send the pane, and that
   one with `headRow` needs no header drawn over it (on the astrolabe layout).
-- Sizes are the designed ones. The app scales text, and swaps in the title font, by the person's settings (`look`) as it draws, so pass `TEXT.body` on as it is and don't work out a width or height from it.
+- Sizes are the designed ones. The app scales text and corners, and swaps in the title font, by the person's settings (`look`) as it draws, so pass `TEXT.body` on as it is and don't work out a width or height from it.
 - Colors come from `theme()`. Gold (`star`, `needsPill`) means "needs you" and nothing else.
 - The kit is the folder `mods/astrolabe-kit`. Don't edit it: like any shipped mod it is put back on the next start,
   and your edit is moved to `astrolabe-kit-edited`, which nothing imports. To change one part, copy that file into
