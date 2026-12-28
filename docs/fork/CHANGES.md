@@ -436,13 +436,13 @@ A pane header with room names the steps under their marks, at most five around t
 
 ### Home view (`FORK(astrolabe-home)`)
 
-With those colors, the home view leads with what needs you, lists every project's agents with their step lines, and draws the same agents as constellations in a night sky (a dawn one in light), with the corgi. Any other theme keeps the cards.
+With those colors, the home view leads with what needs you, lists every project's agents with their step lines, and draws the same agents as constellations in a night sky (plain warm paper in light), with the corgi. Any other theme keeps the cards.
 
 - `astrolabe-asks/homelook.js` draws it from the same data as the cards (`home.js`), and `homeview.js` runs its clicks. `constellations.js` holds the pure parts: the shapes, where each one goes, how the view splits its room. In a narrow or low window the sky's shapes go and the numbers show in words.
 - Each project is a constellation in its hue, one star per agent, chats too: lit while it works, small and faint when done or idle, and the gold four-point star with its name while it needs you. A click on a star goes to the agent, one on the project's name opens the project; the pointer names any star. Up to twelve stars each, and as many projects as the sky has room for, the ones that need you first; the list beside it has them all. A star keeps its place when its state changes (they go by address). It replaced a 24-hour dial (2026-12-27, Cameron: "I don't like this pocketwatch thing"); shared `astrolabe.day`, which only the dial read, is gone.
 - With those colors, what needs you is a filled card with no gold outline, the approval card too (`src/fork/astrolabe_card.rs`, wherever it shows); a row has an outline only while the arrow keys are on it.
 - A needs-you card has one button, Review: an approval is still given on the approval card.
-- `corgi.svg` is a picture; what changes is drawn. `assets/fonts/BodoniModa-Display.ttf` is Bodoni Moda (OFL) at weight 500 and optical size 28, basic Latin only, for the headline and the Usage pane's number. Seam: one marked line in `BUNDLED_FONTS` (`src/settings.rs`).
+- `corgi.svg` is a picture; what changes is drawn. `assets/fonts/Marcellus-Regular.ttf` is Marcellus (OFL), for the headline and the Usage pane's number (picked by Cameron on 2026-12-27; it replaced Bodoni Moda). Its name is reserved, so ship Google Fonts' file unchanged: no subset. Seam: one marked line in `BUNDLED_FONTS` (`src/settings.rs`).
 
 ### Chat in bubbles (`FORK(astrolabe-chat)`)
 
@@ -819,7 +819,7 @@ Added 2026-12-23. A second fork theme pair, `astrolabe-dark` and `astrolabe-ligh
 - `scripts/fork/theme-contrast.test.ts` holds both pairs to 4.5:1 for every text color on every surface (moved from `scripts/`, where no CI job ran it).
 - `needs`, `needs_fill`, `needs_ink` and `hue1` to `hue3` are extra names in the pair's `colors`: the needs-you mark, the needs-you row, and the project colors. A mod reads them from `theme()`, where any other theme leaves them unset, so a screen can follow a look without checking a theme's name. `parts.js` draws with them.
 - Changing a color later: an installed theme file is only rewritten when it equals a known earlier text, so add the old text to `PREVIOUS` in `src/settings/fork_artificer.rs` in the same change.
-- `sky1`, `sky2` and `star` color the sky on Home and in the Usage pane (`FORK(astrolabe-home)`). The dials' own colors went with the dials (`astrolabe_previous/*.v2.json`).
+- `sky1`, `sky2` and `star` color the sky on Home and in the Usage pane (`FORK(astrolabe-home)`). The dials' own colors went with the dials (`astrolabe_previous/*.v2.json`). In light, `sky1` and `sky2` are the same color, so the sky doesn't fade.
 - `scripts/fork/ui-smoke` shoots the busy window and the home view in each half (`astrolabe-dark`, `astrolabe-dark-home`, `astrolabe-light-home`, `astrolabe-light`), then goes back to Artificer.
 
 ## Decisions pane

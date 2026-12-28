@@ -1094,7 +1094,7 @@ pub const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/Geist-Italic.ttf"),
     include_bytes!("../assets/fonts/Geist-SemiBoldItalic.ttf"),
     include_bytes!("../assets/fonts/Geist-BoldItalic.ttf"),
-    include_bytes!("../assets/fonts/BodoniModa-Display.ttf"), // FORK(astrolabe-home): the headline and the Usage pane's number
+    include_bytes!("../assets/fonts/Marcellus-Regular.ttf"), // FORK(astrolabe-home): the headline and the Usage pane's number
     include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Italic-Variable.ttf"),
     SYMBOLS_FONT_FILE,

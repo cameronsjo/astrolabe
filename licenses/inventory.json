@@ -174,10 +174,10 @@
       ]
     },
     {
-      "name": "Bodoni Moda font",
-      "source": "https://github.com/indestructible-type/Bodoni",
+      "name": "Marcellus font",
+      "source": "https://github.com/google/fonts/tree/main/ofl/marcellus",
       "files": [
-        "assets/fonts/OFL-BodoniModa.txt"
+        "assets/fonts/OFL-Marcellus.txt"
       ]
     },
     {
