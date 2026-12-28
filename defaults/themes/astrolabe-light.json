@@ -50,9 +50,6 @@
     "hue3": "#2f6142",
     "sky1": "#d8cdea",
     "sky2": "#f0dcc8",
-    "star": "#fffaf0",
-    "dial1": "#fffaf0",
-    "dial2": "#ebe0f2",
-    "dial_hub": "#fbf3e1"
+    "star": "#fffaf0"
   }
 }

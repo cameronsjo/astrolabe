@@ -1,59 +1,77 @@
 // FORK(astrolabe-cost): the Usage pane when the theme names the look's colors (parts.js look): the
-// rate-limit window as a dial, a thick ring for what is used against a thin one for the time gone,
-// then today's spend and a row per agent. It draws what main.js hands it and runs only the callbacks
-// it is given. The rim is a picture (window.svg); everything that changes is drawn here.
+// rate-limit window as one night, a star crossing the sky as its time goes over an arc for what is
+// used, then today's spend and a row per agent. It draws what main.js hands it and runs only the
+// callbacks it is given.
 
-import { Background, PathBuilder, div, image } from "gpui-kit";
+import { Background, PathBuilder, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { DASH, PACE_WARN, money, percent } from "./cost.js";
+import { DASH, PACE_WARN, clock, money, percent } from "./cost.js";
 import { mix, polar, strokes } from "./draw.js";
 import { HEADLINE, look, spaceHue, star } from "./parts.js";
 import { plain } from "./actions.js";
 import { TEXT, RADIUS, lift, sink, widthFits } from "./tokens.js";
 import { hourMarks, windowOf, windowWords } from "./window.js";
 
-const { arc, disc } = strokes(PathBuilder);
+const { arc } = strokes(PathBuilder);
 const paint = (path, fill) => globalThis.window.paint_path(path, fill).absolute().top(0).left(0).size_full();
-// The rim's own ink: its colors are the picture's in every theme, so its marks are too.
-const RIM_INK = "#17122a";
-// From `wide` the dial sits beside the numbers; under it, above them. With less than 500 px for the
-// table, which is under `roomy`, or `roomyWide` with the dial beside it, a row's program and helpers
+// From `wide` the window sits beside the numbers; under it, above them. With less than 500 px for the
+// table, which is under `roomy`, or `roomyWide` with the window beside it, a row's program and helpers
 // go beneath its name. Under `padded` the pane's sides are half as deep.
 export const COST_CUTS = Object.freeze({ padded: 420, roomy: 564, wide: 860, roomyWide: 1012 });
 export const costPad = (fits) => (fits.padded ? 32 : 16);
 
-// The five-hour window on the face, `size` px wide: what is used, and where in it now is.
+// The window's sky: [x, y, size, opacity], in px of a picture 400 wide.
+const STARS = [
+  [15, 25, 2, 0.7], [22, 43, 1, 0.7], [87, 34, 1, 0.7], [62, 50, 2, 0.35], [208, 45, 1, 0.7], [226, 44, 2, 0.5], [237, 64, 1, 0.7], [330, 83, 2, 0.5],
+  [28, 115, 2, 0.7], [45, 110, 2, 0.35], [383, 28, 2, 0.5], [298, 22, 1, 0.7], [147, 18, 2, 0.35], [364, 128, 1, 0.7], [378, 176, 2, 0.35], [17, 190, 1, 0.7],
+];
+const HEIGHT = 340 / 400;
+
+// The five-hour window as one night, `size` px wide: the star crosses the sky as time goes, and the
+// thick arc under its path is what is used.
 //   limit: cost.js pace, or null.
-export function windowDial(t, limit, now, size) {
+export function windowSky(t, limit, now, size) {
   const own = look(t);
-  const k = size / 460, cx = 230 * k, cy = 262 * k;
+  const k = size / 400, cx = 200 * k, cy = 254 * k, high = size * HEIGHT, r = RADIUS.card;
   const at = windowOf(limit, now);
   const pct = limit?.pct ?? null;
   const used = pct !== null && pct >= PACE_WARN ? t.blocked : t.working;
-  const face = t.dial1 ?? t.surface;
-  const faint = (part) => mix(own.hues[1], face, part);
-  const line = 14 * k;
-  const cap = (deg) => { const [x, y] = polar(cx, cy, 126 * k, deg); return div().absolute().left(x - line / 2).top(y - line / 2).size(line).rounded(RADIUS.pill).bg(used); };
-  const sweep = pct === null ? 0 : pct * 3.6;
-  const [sx, sy] = polar(cx, cy, 146 * k, (at?.gone ?? 0) * 360);
-  const digits = 20 * k;
-  return div().id("cost-dial").relative().flex_none().w(size).h(466 * k)
-    .child(image("mods/astrolabe-cost/window.svg").absolute().top(0).left(0).w(size).h(466 * k))
-    .child(paint(disc(cx, cy, 169 * k), Background.linear_gradient(135, face, t.dial2 ?? t.canvas)))
-    .children(at ? hourMarks(at.start).flatMap(({ deg, label }) => {
-      const [x, y] = polar(cx, cy, 189 * k, deg);
-      return [
-        paint(PathBuilder.stroke(2 * k).move_to(...polar(cx, cy, 173 * k, deg)).line_to(...polar(cx, cy, 180 * k, deg)).build(), RIM_INK),
-        div().absolute().left(x - 14 * k).top(y - 10 * k).w(28 * k).h(20 * k).flex().items_center().justify_center().font_family(HEADLINE.face).text_size(digits).line_height(`${20 * k}px`).text_color(RIM_INK).child(label),
-      ];
-    }) : [])
-    // The two rings: time gone outside, thin, and use inside, thick.
-    .child(paint(arc(cx, cy, 146 * k, 0, 360, 3 * k), faint(0.3)))
-    .when(Boolean(at), (el) => el.child(paint(arc(cx, cy, 146 * k, 0, at.gone * 360, 3 * k), t.dim)))
-    .child(paint(arc(cx, cy, 126 * k, 0, 360, line), faint(0.22)))
-    .when(sweep > 0, (el) => el.child(paint(arc(cx, cy, 126 * k, 0, sweep, line), used)).when(sweep < 360, (el) => el.child(cap(0)).child(cap(sweep))))
-    .when(Boolean(at), (el) => el.child(div().absolute().left(sx - 14 * k).top(sy - 14 * k).child(star(own.needs, 28 * k))))
-    .child(v_flex().id("cost-used").absolute().left(cx - 110 * k).top(cy - 60 * k).w(220 * k).h(120 * k).items_center().justify_center()
+  const low = t.sky2 ?? t.canvas;
+  // Both arcs run from the left horizon over the top to the right one.
+  const deg = (part) => -90 + Math.max(0, Math.min(1, part)) * 180;
+  const path = 158 * k, thick = 126 * k, line = 14 * k;
+  const ends = (part, color) => { const [x, y] = polar(cx, cy, thick, deg(part)); return div().absolute().left(x - line / 2).top(y - line / 2).size(line).rounded(RADIUS.pill).bg(color); };
+  const band = (part, color) => [paint(arc(cx, cy, thick, deg(0), deg(part), line), color), ends(0, color), ends(part, color)];
+  const [sx, sy] = polar(cx, cy, path, deg(at?.gone ?? 0));
+  const words = (x, y, text) => div().absolute().left(x - 20).top(y - 8).w(40).h(16).flex().items_center().justify_center().text_size(TEXT.meta).text_color(t.dim).child(text);
+  const card = PathBuilder.fill().move_to(r, 0).line_to(size - r, 0).arc_to(r, r, 0, false, true, size, r).line_to(size, high - r).arc_to(r, r, 0, false, true, size - r, high)
+    .line_to(r, high).arc_to(r, r, 0, false, true, 0, high - r).line_to(0, r).arc_to(r, r, 0, false, true, r, 0).close().build();
+  const hill = PathBuilder.fill().move_to(0, 288 * k).cubic_bezier_to(256 * k, 288 * k, 88 * k, 270 * k, 176 * k, 304 * k).cubic_bezier_to(size, 288 * k, 304 * k, 278 * k, 360 * k, 280 * k)
+    .line_to(size, high - r).arc_to(r, r, 0, false, true, size - r, high).line_to(r, high).arc_to(r, r, 0, false, true, 0, high - r).close().build();
+  return div().id("cost-window").relative().flex_none().w(size).h(high)
+    .child(paint(card, Background.linear_gradient(180, t.sky1 ?? t.canvas, low)))
+    .children(STARS.map(([x, y, d, o]) => div().absolute().left(x * k).top(y * k).size(d).rounded(RADIUS.pill).bg(t.star ?? t.foreground).opacity(o)))
+    .child(paint(hill, t.canvas))
+    // Time: the star's path, brighter where it has been, with the hours along it.
+    .child(paint(arc(cx, cy, path, deg(0), deg(1), 1.5 * k), mix(t.dim, low, 0.45)))
+    .children(band(1, mix(t.dim, low, 0.16)))
+    .children(at ? [
+      paint(arc(cx, cy, path, deg(0), deg(at.gone), 2.5 * k), t.dim),
+      ...hourMarks(at.start).flatMap(({ at: part, label }) => {
+        const [x, y] = polar(cx, cy, path, deg(part));
+        return [
+          div().absolute().left(x - 2.5 * k).top(y - 2.5 * k).size(5 * k).rounded(RADIUS.pill).bg(t.dim),
+          // The star would cover the hour it stands at.
+          ...(Math.abs(part - at.gone) * Math.PI * path < 24 ? [] : [words(...polar(cx, cy, path + 8 * k + 12, deg(part)), label)]),
+        ];
+      }),
+    ] : [])
+    .children(pct !== null && pct > 0 ? band(pct / 100, used) : [])
+    .when(Boolean(at), (el) => el
+      .child(div().absolute().left(sx - 20 * k).top(sy - 20 * k).size(40 * k).rounded(RADIUS.pill).bg(own.needs + "24"))
+      .child(div().absolute().left(sx - 15 * k).top(sy - 15 * k).child(star(own.needs, 30 * k)))
+      .child(h_flex().absolute().left(16 * k).right(16 * k).top(308 * k).h(20 * k).items_center().justify_between().text_size(TEXT.meta).text_color(t.dim).child(clock(at.start)).child(clock(limit.reset))))
+    .child(v_flex().id("cost-used").absolute().left(cx - 110 * k).top(cy - 96 * k).w(220 * k).h(96 * k).items_center().justify_center()
       .child(div().when(pct !== null, (el) => el.font_family(HEADLINE.face)).text_size(58 * k).line_height(`${66 * k}px`).text_color(t.foreground).child(percent(pct)))
       .child(div().text_size(TEXT.meta).text_color(t.foreground).child(pct === null ? "no limit reported" : "used of this window")));
 }
@@ -74,7 +92,7 @@ export function costLook(t, { width, fits = widthFits(width, COST_CUTS), now, li
   const harness = limit?.terminal?.program?.name;
   const key = (color, words) => h_flex().gap(12).items_center().child(div().w(22).h(4).flex_none().rounded(RADIUS.pill).bg(color)).child(div().min_w(0).truncate().child(words));
   const left = v_flex().flex_none().w(size).max_w_full()
-    .child(windowDial(t, limit, now, size))
+    .child(windowSky(t, limit, now, size))
     .child(v_flex().id("cost-pace").pt(12).pl(8).gap(8).text_size(TEXT.body)
       .when(Boolean(limit), (el) => el.child(key(limit.pct >= PACE_WARN ? t.blocked : t.working, [`Usage, ${percent(limit.pct)}`, harness].filter(Boolean).join(" · "))))
       .when(Boolean(at), (el) => el.child(key(t.dim, `Time, ${percent(at.gone * 100)}`)))
