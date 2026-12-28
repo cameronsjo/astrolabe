@@ -932,3 +932,47 @@ test("a picked sound or folder is saved, and a cancel or a wrong file changes no
     picked = null;
   }
 });
+
+test("search finds rows by title, note, group and page, and opens the page of the ones it can't change", async () => {
+  const { find } = await import("../defaults/frame/settings/fork-search.js");
+  const view = new Settings();
+  view.handle = { focus() {} };
+  const pages = ["look", "fonts", "terminal", "alerts", "browser", "updates"].map((id) => ({ id, title: id }));
+  const found = (query: string) => find(view, pages, query).map((p: any) => [p.id, p.rows.map((r: any) => r.title)]);
+  expect(found("  ")).toEqual([]);
+  expect(found("title SIZE")).toEqual([["fonts", ["Title size"]]]);
+  expect(found("sounds").at(0)).toEqual(["alerts", ["Play sounds", "An agent needs you", "An agent finished"]]);
+  expect(found("giraffe")).toEqual([]);
+  // By a choice's name, by a switch inside a row, and a layout's own option that Look lists.
+  const real = shown.options;
+  const { options } = await Bun.file(new URL("../defaults/layouts/astrolabe.json", import.meta.url)).json();
+  shown.options = { ...options, mine: { kind: "switch", label: "My own switch", default: true } };
+  expect(found("high contrast")).toEqual([["terminal", ["Minimum contrast"]]]);
+  expect(find(view, [{ id: "tabs", title: "Tabs" }], "diff")[0].rows.map((r: any) => r.title)).toEqual(["Pane chips"]);
+  expect(found("own switch")).toEqual([["look", ["My own switch"]]]);
+  unavailable = { mine: { active: false, choices: [] } };
+  expect(find(view, pages, "own switch")[0].rows[0].path).toBeUndefined(); // a button to Look, which says why
+  unavailable = {};
+  Object.assign(shown, { options: real });
+
+  let typed = "color mode";
+  view.person = {};
+  view.searchInput = { value: () => typed, set_value(text: string) { typed = text; } };
+  record = true;
+  try {
+    expect([...renderedItems(view.results({}, pages))]).toContain("Color mode");
+    typed = "check for updates";
+    let opened = "";
+    view.selectSection = (page: string) => { opened = page; };
+    control(view.results({}, pages), "st-open-updates-1")!.click!(null, {});
+    expect(opened).toBe("updates");
+    typed = "giraffe";
+    expect([...renderedItems(view.results({}, pages))]).toContain("Nothing by that name.");
+    // Escape empties the field before it closes the window.
+    const closes = overlayChanges.length;
+    view.stack = [];
+    view.cancelHerdEdit = () => false;
+    view.dismiss({ notify() {} });
+    expect([typed, overlayChanges.length]).toEqual(["", closes]);
+  } finally { record = false; }
+});
