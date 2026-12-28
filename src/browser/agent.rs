@@ -362,7 +362,7 @@ pub fn select<'a>(caller: &Caller, all: &[Candidate<'a>]) -> Result<(&'a str, &'
             .iter()
             .find(|c| c.browser == w && c.space.is_none_or(|s| s == caller.space))
             .map(|c| (c.browser, "ASTROLABE_BROWSER"))
-            .ok_or_else(|| format!("ASTROLABE_BROWSER={w} is not a browser in this terminal's space: see `herdr-app ls`"));
+            .ok_or_else(|| format!("{w} (from ASTROLABE_BROWSER, or its old name HERDR_BROWSER) is not a browser in this terminal's space: see `herdr-app ls`"));
     }
     let in_space: Vec<&Candidate> = all.iter().filter(|c| c.space == Some(caller.space)).collect();
     let in_tab: Vec<&Candidate> = in_space.iter().copied().filter(|c| c.tab == Some(caller.tab)).collect();
@@ -1874,7 +1874,7 @@ mod tests {
         let caller = Caller { space: "sp1", tab: "tb1", wanted: Some("b2") };
         assert_eq!(select(&caller, &all), Ok(("b2", "ASTROLABE_BROWSER")));
         let caller = Caller { space: "sp1", tab: "tb1", wanted: Some("b3") };
-        assert_eq!(select(&caller, &all).unwrap_err(), "ASTROLABE_BROWSER=b3 is not a browser in this terminal's space: see `herdr-app ls`");
+        assert_eq!(select(&caller, &all).unwrap_err(), "b3 (from ASTROLABE_BROWSER, or its old name HERDR_BROWSER) is not a browser in this terminal's space: see `herdr-app ls`");
         // A layout block shows on every space: the override may name it.
         let layout = Candidate { space: None, tab: None, ..cand("side", None, 0) };
         let caller = Caller { space: "sp1", tab: "tb1", wanted: Some("side") };
@@ -2289,6 +2289,25 @@ mod tests {
         assert_eq!(out, json!({ "protocol": PROTOCOL, "success": true, "browser": {
             "cdpUrl": "ws://127.0.0.1:4000/tok", "directPage": true,
             "metadata": { "space": "sp1", "browser": "b1", "pane": "p2", "selection": "tab" } } }));
+    }
+
+    #[test]
+    fn a_launch_and_a_check_ask_for_the_browser_the_old_variable_names() {
+        let env = |k: &str| match k {
+            "HC_TERMINAL_ID" => Some("t3".to_owned()),
+            "AGENT_BROWSER_SESSION" => Some("herdr-abc".to_owned()),
+            "HERDR_BROWSER" => Some("b2".to_owned()),
+            _ => None,
+        };
+        let check = json!({ "protocol": PROTOCOL, "type": CHECK, "capability": CHECK, "request": {} });
+        for request in [launch(), check] {
+            let mut asked = Value::Null;
+            respond(&request, &env, |req| {
+                asked = req;
+                Err(no_browser())
+            });
+            assert_eq!(asked["browser"], "b2", "{}", request["type"]);
+        }
     }
 
     #[test]
