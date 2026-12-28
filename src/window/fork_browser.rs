@@ -66,6 +66,8 @@ pub(super) struct ForkBrowser {
     pub(super) pressed_terminal: Option<String>,
     /// FORK(row-picks): what `agent.dismiss` last put away on each terminal, for its `undo`.
     pub(super) dismissals: HashMap<String, fork_attention::Dismissed>,
+    /// FORK(scenes): what each tab's scene is, and what can be taken back.
+    pub(super) scenes: fork_scenes::Scenes,
     /// Inline `Cmd+F` browser find-bar state.
     find_state: FindBarState,
     /// Shared GPUI input state for the inline `Cmd+F` browser find bar.
@@ -86,6 +88,7 @@ impl ForkBrowser {
     pub(super) fn new() -> Self {
         Self {
             dismissals: HashMap::new(),
+            scenes: Default::default(),
             browsers: crate::browser::Browsers::new(),
             layout_page: None,
             control_focus: None,
@@ -572,6 +575,7 @@ impl AppWindow {
         let shown = self.option_projection.as_ref().map_or(&self.chrome, |p| &p.tree);
         crate::fork::astrolabe_session::reconcile_window(window.window_handle().window_id(), &self.model, shown);
         self.sync_browser_keys(window, cx);
+        self.fork_scenes_publish(); // FORK(scenes)
     }
 
     /// The Astrolabe review modal's layer (`astrolabe_modal::layer`), and a

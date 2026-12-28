@@ -17,7 +17,7 @@ pub(super) const GRIP_SHIFT: f32 = WIDE + 4.;
 /// What the button of `pane` says: None without one (the tab has no other pane), else how
 /// many panes the tab has while this one fills it.
 fn fills(tab: &Tab, pane: &str) -> Option<Option<usize>> {
-    let count = tab.root.panes().len();
+    let count = crate::fork::scenes::on_screen(&tab.root).len(); // FORK(scenes): not the ones off screen
     if count < 2 || !tab.root.find(pane).is_some_and(Node::is_pane) {
         return None;
     }

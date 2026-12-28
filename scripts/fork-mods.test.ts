@@ -3173,7 +3173,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
   // action.command call, so a literal pane.close there (a bare close takes the focused pane, maybe
   // an agent's terminal) fails here.
   // The cost chip's open command lives there too (costAction).
-  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close", "astrolabe-cost.open"];
+  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "pane.focus", "browser.open", "browser.close", "astrolabe-cost.open"];
   // Home's tab: shows it, closes it, and the record of which (read only: screens.js imports nothing).
   const SCREEN_COMMANDS = ["astrolabe-projects.home", "astrolabe-projects.home_close", "astrolabe-projects.home_closed"];
   const allowed = (f: string, c: string) => f === "screens.js" ? SCREEN_COMMANDS.includes(c) : f === "toggles.js" ? TOGGLE_COMMANDS.includes(c) : COMMANDS.includes(c) || (f === "sidebar.js" && c === "sidebar.width") || (f === "main.js" && c === "space.colors") || (f === "blank.js" && c === "herdr.pinned"); // read only: the project hues, a terminal's pin label
@@ -3527,7 +3527,7 @@ test("astrolabe-tabs: the all-tabs button reads \"13 tabs\" and opens the tab pi
 });
 
 test("astrolabe-tabs: every click the row can make sends only allowed commands, and a close names only its own kind of pane", async () => {
-  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close"];
+  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "pane.focus", "browser.open", "browser.close"];
   const MOD = { files: "files", diff: "astrolabe-diff" } as Record<string, string>;
   const agent = { agent: true, key: "claude" };
   const scenes = [
@@ -3541,6 +3541,9 @@ test("astrolabe-tabs: every click the row can make sends only allowed commands, 
     // The tab's only pane is a Files pane: its toggle has no click; the others still open.
     { name: "lone", panes: [tp("f1", "t1", { mod: "files", focused: true })],
       want: { "toggle-web": ["browser.open", "f1"], "toggle-diff": ["pane.split", "f1"], "toggle-files": null } },
+    // FORK(scenes): a Diff pane a scene put off screen comes back, and doesn't count beside the agent.
+    { name: "put away", panes: [tp("p1", "t1", { terminal: "1", focused: true, program: agent }), tp("c1", "t1", { mod: "astrolabe-diff", hidden: true })],
+      want: { "toggle-web": ["browser.open", "p1"], "toggle-diff": ["pane.focus", "c1"], "toggle-files": ["pane.split", "p1"] } },
   ];
   // FORK(astrolabe-cost): the cost chip asks for the Cost pane, or closes this tab's Cost pane
   // (never the focused agent's terminal, never another tab's, never the tab's only pane).
@@ -3600,7 +3603,7 @@ test("astrolabe-tabs: a real wheel turn sends only tab.prev or tab.next", async 
 });
 
 test("astrolabe-tabs: the row's other states (sidebar hidden, Windows, narrow, a double click) send no toggle command outside a toggle", async () => {
-  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close"];
+  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "pane.focus", "browser.open", "browser.close"];
   const panes = [tp("p1", "t1", { terminal: "1", cwd: "/a", focused: true, program: { agent: true, key: "claude" } }), tp("f1", "t1", { mod: "files" })];
   for (const state of [
     { sidebarHidden: true, platform: "windows" },

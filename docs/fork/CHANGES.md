@@ -30,6 +30,7 @@ Upstream files the fork changes that can't carry a `FORK(` comment. A sync resol
 - `Cargo.lock` and `THIRD-PARTY-NOTICES` (2026-12-10): `p521` 0.14.1, `ecdsa` 0.17.1, `elliptic-curve` 0.14.3, for RUSTSEC-2026-0662 (P-521 ECDSA nonce reuse on long prehashes; `cargo-deny` fails on 0.14.0). Pulled in by upstream's `llrt_crypto`, which backs the mod runtime's `crypto` module, so mod code can reach P-521 signing. After a sync takes upstream's lock, re-run `cargo update -p p521 --precise 0.14.1` and `just notices` until upstream's lock has it; drop this line then.
 - `docs/commands.md`: generated from `src/commands.rs` (`bun scripts/docs.ts`).
 - `defaults/keys.macos.json` and `defaults/keys.json` (JSON): `global` `cmd-alt-t` / `ctrl-alt-shift-t` → `held.reopen` (`FORK(held-close)`).
+- `defaults/keys.macos.json` (JSON): `global` `cmd-alt-1` to `cmd-alt-9` → `scene.show:1` to `:9` (`FORK(scenes)`).
 - `defaults/COMMANDS.md`: generated from `src/commands.rs` (`bun scripts/docs.ts`), beside `docs/commands.md`.
 - `defaults/layouts/main.json` (JSON): the `needs-you` child of `panel-body` (an `agents` block, props `{"view":"needs-you","bare":true}`), the Needs you panel.
 - `defaults/keys.json` and `defaults/keys.macos.json` (JSON): `global` `ctrl-shift-j` / `cmd-shift-j` → `astrolabe-needs-you.oldest-ask` (Linear CAM-2380), `ctrl-shift-i` / `cmd-shift-k` → `mod.open:astrolabe-capture` (Linear CAM-2387), and `ctrl-shift-.`, `ctrl->` / `cmd-.` → `pane.stop`.
@@ -285,6 +286,16 @@ Brought up to date with `master` on 2026-12-26 (merge of `origin/master` into th
 `tab.end {ids}` (added 2026-12-26) closes several tabs a mod's own dialog asked about, as one: the sidebar's End dialog and menu (`astrolabe-tab-batch`) used `tab.close` with `confirmed: true`, so those tabs ended with no way back. Every tab is held, one with no terminal running too, and goes back to its place in its space (`HeldTab.index`, which one tab's Undo uses as well; before, it came back after the shown tab). Nothing closes while a named machine's layout can't be saved, as for `tab.close`. A space whose every tab is named is held whole, so its tabs keep their order and the app doesn't ask "Close space?" again; one toast's Undo runs `held.reopen {ids}`, which puts all of it back and leaves the person where they are. It is a new command because `tab.close` once per tab would raise one toast per tab and one question per emptied project. Tabs on another machine still end at once. The dialog says for how long it can be undone (`fork.held`'s `hold_s`), and says nothing for those tabs or with `hold_close_s` 0. Seams: one more `dispatch` line in `src/window.rs`, one row and `ids` on `held.reopen` in `src/commands.rs`. Pins: `held_close.rs`'s `end_plan` test, `held_end_flow` in `fork_held.rs`, `scripts/fork-mods.test.ts`.
 
 A second master merge the same day took in the Needs you and Parked redesign: the sidebar's Parked row and `parkedCount` are gone (master's), the Held line stays in the foot under the update line, and Home's new Parked list (`tray.js` `home()`) also passes `fork.held`.
+
+## Scenes (`FORK(scenes)`)
+
+Added 2026-12-27, from Cameron's pick of the mockups ("Flip the right side"). A project keeps up to nine saved arrangements of a tab's panes; `⌥⌘1` to `⌥⌘9` show them. The agent stays put and what a scene leaves out goes off screen, still running. How it behaves: [scenes.md](scenes.md).
+
+- Rust, not a mod: a mod can't read a tab's tree, can't change it, and `run` doesn't say what it made.
+- Off screen is upstream's own `hidden` on a node, which it already leaves undrawn with its terminal and copy kept. No pane is parked, so nothing idle-ends it.
+- Two rules hold at the start of every sync (`fork_scenes_settle`): the pane with the keyboard is on screen, and a tab shows at least one pane.
+- Seams: `src/window.rs` (the module, the `scene.*` line, `fork_scenes_settle`, `fork_mark_hidden`); `src/commands.rs` (six commands); `src/model.rs` (`remove_pane` goes to a pane on screen); `src/window/pane_size.rs`, `src/window/pane_drag.rs` (a pane off screen makes no split); `src/window/movable.rs` (`at: "top"` hangs a window as it does a popup); `defaults/herdr.d.ts` and `api/herdr.d.ts` (`hidden`); nine keys (§ Unmarked seams).
+- Four fork commands' first sentences got shorter, to keep `defaults/COMMANDS.md` under its cap.
 
 ## Guard Range (`FORK(astrolabe-range)`)
 

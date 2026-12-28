@@ -328,6 +328,8 @@ Never stop a server or session you didn't start.
 
 - Open a folder without making a second space for it:
   `herdr-app do open-folder.open:~/code/app` goes to the space already there, else makes one.
+- Show another of the project's saved pane arrangements in your tab: `herdr-app do scene.show '{"index":2}'`
+  (a number or a name). Nothing closes: what it leaves out goes off screen and keeps running.
 - Move the shown space with its git worktree spaces: `herdr-app do space-groups.up` (or `.down`).
 - A tab names itself (`name-sync`). A terminal started with a name (`hc run --name fix-login …`)
   names its tab when it is the only named terminal there and nobody named the tab; a tab

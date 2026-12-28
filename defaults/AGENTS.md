@@ -1494,6 +1494,15 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   With `from`, another tab's id on the same machine, that tab joins this one: its panes go to the
   right of this tab's and its terminals keep running. `{id, from, how: "apart"}` undoes that. The
   astrolabe sidebar does it when a row is dropped on an agent's row.
+<!-- FORK(scenes): saved arrangements of a tab's panes, in one block. -->
+- `scene.show {index, tab?}` shows one of the project's scenes, saved arrangements of a tab's
+  panes, by number or name (default tab: the calling terminal's). The agent stays where it is and
+  the panes beside it change. Nothing closes: a pane the scene leaves out goes off screen, keeps
+  running and says `hidden: true` in `panes()`; `pane.focus` brings it back. `missing` in the
+  answer names panes it couldn't open. `cmd-alt-1` to `cmd-alt-9` on macOS; "Scenes: choose one" in
+  the palette (`astrolabe-scenes.open`) anywhere. `scene.keep`, `scene.new`, `scene.back`,
+  `scene.name` and `scene.remove` change the saved scenes and are the person's: the control socket
+  refuses them. The background mod `astrolabe-scenes` draws the pictures, which hang under the tab row.
 <!-- FORK(atmosphere): pass-through glass atmospheres over panes, in one block. -->
 - `pane.atmosphere {preset: "embers" | "shimmer" | "frost" | "snow" | "off", pane?, seconds?}`
   draws a pass-through glass particle overlay over `pane` (default: the calling terminal's or
