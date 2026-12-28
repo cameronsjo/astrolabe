@@ -458,8 +458,8 @@ sleep "$settle"
 sleep 2  # the first open is written down as read
 "$sandbox" click 1075 102 >/dev/null 2>&1 || true
 sleep 1
-"$sandbox" drag 640 214 760 214 >/dev/null 2>&1 || true                         # the words the note is about
-"$sandbox" click 900 726 >/dev/null 2>&1 || true
+"$sandbox" drag 560 335 716 335 >/dev/null 2>&1 || true                         # the words the note is about
+"$sandbox" click 900 741 >/dev/null 2>&1 || true
 "$sandbox" type "He should look up here." >/dev/null 2>&1 || true
 step doc-draft - key Return
 sed -e 's/^The keeper did not look up\./The keeper turned the page and did not look up./' "$draft" >"$draft.new"

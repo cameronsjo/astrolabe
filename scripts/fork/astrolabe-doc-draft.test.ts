@@ -101,7 +101,7 @@ async function open({ disk = new Map([["/b/ch/chapter-3.md", DRAFT]]), store = n
     View: class {}, div: () => el(), svg: () => el("svg"), h_flex: () => el(), v_flex: () => el(),
     Popover: { new: (id: string) => el("Popover", id) }, Editor: { new: () => el("Editor") }, EditorState: { new: ({ value }: any) => ({ on() {}, value: () => value, set_value(v: string) { value = v; }, release() {} }) },
     TextView: { markdown: (id: string) => el("TextView", id) }, Input: { new: () => el("Input") }, InputState, ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
-    props: () => ({ file, agent: agent?.address, ...props }), home: () => "/h", appHome: () => "/app", agents: () => (agent ? [agent] : []), spaces: () => [], terminals: () => [], theme: () => ({ ansi1: "#111111", ansi4: "#444444", foreground: "#ffffff", done: "#00ff00", accent: "#ffcc00" }),
+    props: () => ({ file, agent: agent?.address, ...props }), home: () => "/h", appHome: () => "/app", agents: () => (agent ? [agent] : []), spaces: () => [], terminals: () => [], theme: () => ({ ansi1: "#111111", ansi5: "#555555", foreground: "#ffffff", done: "#00ff00", accent: "#ffcc00" }),
     settings: () => ({}), checking: () => false, run() {}, shared: () => null, setShared() {}, window: () => ({ platform: mac ? "macos" : "linux" }), appWindow: () => ({ platform: mac ? "macos" : "linux" }),
     localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
     readTextFile: async (p: string) => disk.get(p) ?? null,

@@ -103,9 +103,9 @@ export class Draft extends Review {
   }
 
   mark(text, t) {
-    if (this.shows("long")) for (const r of this.points().long) text = text.highlight_range(r.start, r.end, t.ansi4 + "26");
+    if (this.shows("long")) for (const r of this.points().long) text = text.highlight_range(r.start, r.end, t.ansi5 + "26");
     const at = this.at >= 0 ? this.places()[this.at] : null;
-    if (at) text = text.highlight_range(at.start, at.end, t.ansi4 + "59");
+    if (at) text = text.highlight_range(at.start, at.end, t.ansi5 + "59");
     if (this.saying) text = text.highlight_range(this.saying.start, this.saying.end, t.foreground + "1f");
     return super.mark(text, t);
   }
@@ -218,7 +218,7 @@ export class Draft extends Review {
     const row = h_flex().id("doc-draft").h(36).flex_none().px(narrow ? 8 : 12).gap(narrow ? 2 : 4).items_center().text_size(TEXT.meta).font_medium().border_b(1).border_color(t.border);
     if (this.unchecked) row.child(div().px(8).font_normal().text_color(t.dim).child("Too long to check"));
     else row.child(kind("phrases", "Stock phrases", "Stock", t.ansi1, "Wording readers have seen too often"))
-      .child(kind("long", "Long sentences", "Long", t.ansi4, `Sentences of more than ${LONG_WORDS} words`));
+      .child(kind("long", "Long sentences", "Long", t.ansi5, `Sentences of more than ${LONG_WORDS} words`));
     return row
       .when(n > 0, (el) => el.child(act("doc-draft-prev", "↑", "The one before", (cx) => this.step(-1, cx))).child(act("doc-draft-next", "↓", "The next one", (cx) => this.step(1, cx))))
       .when(this.at >= 0 && !narrow, (el) => el.child(div().flex_none().font_normal().text_color(t.dim).child(`${this.at + 1} of ${n}`)))
