@@ -1,4 +1,4 @@
-//! FORK(astrolabe-kit): one package every application may import by name, from a folder the host picks.
+//! FORK(mod-kit): one package every application may import by name, from a folder the host picks.
 //! An application's modules are otherwise its own files and its manifest's Git packages, so code that
 //! many applications share had to be copied into each. The kit joins the Git packages where they are
 //! registered, and follows their rules: its own imports stay in its folder, and each version of an

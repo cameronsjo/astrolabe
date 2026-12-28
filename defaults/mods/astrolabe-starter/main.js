@@ -1,4 +1,4 @@
-// FORK(astrolabe-kit): a small pane made of the Astrolabe kit, to clone and change:
+// FORK(mod-kit): a small pane made of the Astrolabe kit, to clone and change:
 //
 //   astrolabe do mod.clone '{"name":"astrolabe-starter","as":"my-pane"}'
 //

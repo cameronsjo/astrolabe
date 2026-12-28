@@ -1,4 +1,4 @@
-//! FORK(astrolabe-kit): `import { … } from "astrolabe"` in the app's own runtime: the starter pane, drawn
+//! FORK(mod-kit): `import { … } from "astrolabe"` in the app's own runtime: the starter pane, drawn
 //! from the kit, as shipped and as someone's own copy of it.
 
 use super::fork_needs_you::draw_with;

@@ -1,4 +1,4 @@
-// FORK(astrolabe-kit): `import { … } from "astrolabe"`: the kit hands on every shared part, its types name
+// FORK(mod-kit): `import { … } from "astrolabe"`: the kit hands on every shared part, its types name
 // what it exports, and the starter is made of nothing else. The copies themselves are held equal by each
 // part's own test; src/mods/render_tests/fork_kit.rs draws the starter in the app's own runtime.
 import { test, expect } from "bun:test";

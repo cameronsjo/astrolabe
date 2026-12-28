@@ -1,4 +1,4 @@
-// FORK(astrolabe-kit): what `import { … } from "astrolabe"` gives a mod: the parts Astrolabe's own panes
+// FORK(mod-kit): what `import { … } from "astrolabe"` gives a mod: the parts Astrolabe's own panes
 // are made of. The files beside this one are the same byte-for-byte copies those panes carry. The guide is
 // in the app home's AGENTS.md ("The Astrolabe kit"), the types in astrolabe.d.ts, and astrolabe-starter is
 // a small pane made of these parts, to clone.

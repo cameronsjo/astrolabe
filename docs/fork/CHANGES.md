@@ -1717,7 +1717,7 @@ Added 2026-12-27. The astrolabe sidebar listed agents only, so a plain shell cou
 
 - The pane is named "Usage", as its button is, and has the shared top row (`toolbar.js`, so it joins `OWN_HEAD`) with today's sum in it. An agent that reports neither context nor spend is not a row of dashes: those are one line, "The other agents report no usage", with "Show them". A click anywhere on a row goes to its pane.
 
-## The mod kit (`FORK(astrolabe-kit)`)
+## The mod kit (`FORK(mod-kit)`)
 
 Added 2026-12-28. `import { … } from "astrolabe"` gives any mod the shared parts: `tokens.js`, `parts.js`, `actions.js`, `toolbar.js`, `rowkeys.js`, `rowfilter.js`, `find.js` and `times.js`. Until now a mod could import only its own files, so each part was copied into every mod that used it, and a new mod had to copy up to eight files that then went stale.
 

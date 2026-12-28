@@ -1,4 +1,4 @@
-//! FORK(astrolabe-kit): `import { … } from "astrolabe"`, the shared parts as one module any mod can use:
+//! FORK(mod-kit): `import { … } from "astrolabe"`, the shared parts as one module any mod can use:
 //! sizes and motion, marks, buttons that work and stop, toolbars, row menus and keys, filter, find, times.
 //! The kit is a folder of plain files, `mods/astrolabe-kit`, put back on every start like any shipped mod.
 //!
@@ -15,8 +15,8 @@ use std::{
 
 use crate::mods::Found;
 
-/// The kit's types, beside `herdr.d.ts` in the app home. A test holds them to what the kit exports.
-pub const DECLARATIONS: &str = include_str!("../../defaults/astrolabe.d.ts");
+/// The kit's types, a file beside `herdr.d.ts` in the app home. A test holds them to what the kit exports.
+pub const TYPES: (&str, &str) = ("astrolabe.d.ts", include_str!("../../defaults/astrolabe.d.ts"));
 
 const FOLDER: &str = "astrolabe-kit";
 

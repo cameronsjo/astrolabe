@@ -1667,7 +1667,7 @@ impl AppWindow {
     /// Also while the pane fills its tab: the fill button (`fork_fill`) says so and ends that.
     pub(super) fn fork_own_head(&self, content: Option<&Content>) -> bool {
         let menu = self.chrome.terminal_menu.as_deref();
-        // FORK(astrolabe-kit): so does a mod that takes its rows from the kit.
+        // FORK(mod-kit): so does a mod that takes its rows from the kit.
         let kit = |name: &str| self.view_mod(name).is_some_and(|m| crate::fork::kit::imports(m, "toolbar.js"));
         own_head(menu, content) || (menu == Some("astrolabe-menu") && matches!(content, Some(Content::Mod { name, .. }) if kit(name)))
     }

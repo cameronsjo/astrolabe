@@ -116,7 +116,7 @@ pub fn write_workspace() -> std::io::Result<()> {
         let _ = std::fs::remove_file(dir.join("CLAUDE.md"));
     }
     write_if_changed(&dir.join("herdr.d.ts"), DECLARATIONS)?;
-    write_if_changed(&dir.join("astrolabe.d.ts"), crate::fork::kit::DECLARATIONS)?; // FORK(astrolabe-kit)
+    write_if_changed(&dir.join(crate::fork::kit::TYPES.0), crate::fork::kit::TYPES.1)?; // FORK(mod-kit)
     let types = herdr_shell::type_declarations(&crate::browser::element::components()); // FORK(browser): declares herdr-native's nativeView
     write_if_changed(&dir.join("gpui-kit.d.ts"), &types)?;
     let _ = std::fs::remove_dir_all(frame_dir());
@@ -1886,7 +1886,7 @@ pub fn install_check_policy() {
 
 /// What mods may touch, and the `herdr` module they import.
 pub fn install_policy() -> async_channel::Receiver<Request> {
-    crate::fork::kit::install(&mods_dir()); // FORK(astrolabe-kit): mods may import "astrolabe"
+    crate::fork::kit::install(&mods_dir()); // FORK(mod-kit): the package every mod may import
     herdr_shell::policy::update_default(|p| {
         with_mod_fs_hints(p).with_capabilities(capabilities())
             .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))

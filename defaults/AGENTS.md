@@ -1693,7 +1693,7 @@ Rules:
   `window()` is null when there is no window (`herdr-app check`), so use `?.`.
   See `herdr.d.ts` for what each platform reports.
 
-<!-- FORK(astrolabe-kit): the shared parts as one module, in one block. -->
+<!-- FORK(mod-kit): the shared parts as one module, in one block. -->
 ### The Astrolabe kit
 
 `import { … } from "astrolabe"` gives a mod the parts this build's own panes are made of, so it looks and
