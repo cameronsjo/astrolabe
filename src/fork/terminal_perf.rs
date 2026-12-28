@@ -2,7 +2,7 @@
 //! sprite classification, row shaping (`row_ops`), and GPUI grid painting.
 //!
 //! Run with:
-//! `HERDR_TERMINAL_PERF_BENCH=1 ./target/release/herdr-app`
+//! `ASTROLABE_TERMINAL_PERF_BENCH=1 ./target/release/herdr-app`
 //!
 //! Measures `CLOCK_THREAD_CPUTIME_ID` (on-CPU thread time, immune to OS
 //! scheduler preemption on busy machines), macOS retired instructions via
@@ -621,7 +621,7 @@ pub fn bench_row_ops_and_paint(_results: &mut Vec<BenchResult>) {
         for r in &all {
             r.print();
         }
-        if let Ok(path) = std::env::var("HERDR_TERMINAL_PERF_JSON") {
+        if let Ok(path) = std::env::var("ASTROLABE_TERMINAL_PERF_JSON") {
             let mut combined: Vec<serde_json::Value> = Vec::new();
             if let Ok(prev) = std::fs::read_to_string(&path)
                 && let Ok(serde_json::Value::Array(arr)) = serde_json::from_str(&prev)
@@ -643,11 +643,11 @@ pub fn bench_main() -> i32 {
     for r in &vt_results {
         r.print();
     }
-    if let Ok(path) = std::env::var("HERDR_TERMINAL_PERF_JSON") {
+    if let Ok(path) = std::env::var("ASTROLABE_TERMINAL_PERF_JSON") {
         let json: Vec<serde_json::Value> = vt_results.iter().map(BenchResult::to_json).collect();
         let _ = std::fs::write(&path, serde_json::to_string_pretty(&json).unwrap_or_default());
     }
-    if std::env::var_os("HERDR_TERMINAL_PERF_VT_ONLY").is_some() {
+    if std::env::var_os("ASTROLABE_TERMINAL_PERF_VT_ONLY").is_some() {
         return 0;
     }
     let mut paint_results = Vec::new();

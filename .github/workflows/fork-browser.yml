@@ -247,7 +247,7 @@ jobs:
       - name: Native view spike
         if: env.BROWSER == 'true'
         env:
-          HERDR_NATIVE_VIEW_TEST: "1"
+          ASTROLABE_NATIVE_VIEW_TEST: "1"
         run: cargo test --locked --features browser-webkit --config 'profile.dev.package."*".opt-level=0' --test fork_native_view
       - name: Upload the spike's screen capture
         if: always() && env.BROWSER == 'true'
