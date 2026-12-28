@@ -88,6 +88,7 @@ let themeList: unknown[] = [];
 let themesInUse: Record<string, string> = {};
 const themeFiles = new Map<string, string>();
 let platform = "linux";
+let picked: string[] | null = null; // what the system's file picker gives
 let herdEnabled = true;
 const overlayChanges: unknown[][] = [];
 let wslList: { code: number; stdout: string; stderr: string } | Error;
@@ -108,7 +109,7 @@ mock.module("gpui-base", () => ({
 mock.module("herdr", () => ({
   theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), themes: () => themeList, fonts: () => [], settings: () => ({ zoom: 1, ...themesInUse }),
   monoFonts: async () => [], // FORK(font-picker)
-  addFont: () => [], pickFiles: async () => null, pickFolder: async () => null, // FORK(custom-look)
+  addFont: () => [], pickFiles: async () => picked, pickFolder: async () => picked?.[0] ?? null, // FORK(custom-look)
   telemetry: () => ({}), playSound: () => {}, props: () => ({ overlay: "settings" }),
   closeOverlay: (id: string) => overlayChanges.push(["close", id]),
   openOverlay: (spec: unknown) => overlayChanges.push(["open", spec]),
@@ -896,11 +897,30 @@ test("a picked sound or folder is saved, and a cancel or a wrong file changes no
   let work = Promise.resolve();
   const cx = { notify() {}, spawn: (f: any) => (work = f(cx)) };
   await view.load();
-  const pick = async (answer: () => unknown) => { view.pickInto(["sounds", "blocked"], async () => answer(), cx); await Bun.sleep(1); await work; };
-  await pick(() => "/music/ping.mp3");
-  expect(JSON.parse(disk.raw!)).toEqual({ sounds: { enabled: false, blocked: "/music/ping.mp3" } });
-  await pick(() => null);
-  await pick(() => { throw new Error("That is not a sound file."); });
-  expect(view.settingsErrors["sounds.blocked"]).toBe("That is not a sound file.");
-  expect(disk.writes).toBe(1);
+  const choose = async (group: string, id: string, answer: string[] | null) => {
+    picked = answer;
+    control(view[group]({}), id)!.click!(null, cx);
+    await Bun.sleep(1);
+    await work;
+  };
+  record = true;
+  platform = "macos";
+  try {
+    await choose("alerts", "st-c-sounds-blocked-choose", ["/music/ping.mp3"]);
+    expect(JSON.parse(disk.raw!)).toEqual({ sounds: { enabled: false, blocked: "/music/ping.mp3" } });
+    await choose("alerts", "st-c-sounds-blocked-choose", null);
+    await choose("alerts", "st-c-sounds-blocked-choose", ["/x/notes.txt"]);
+    expect(view.settingsErrors["sounds.blocked"]).toStartWith("That is not a sound file.");
+    expect(disk.writes).toBe(1);
+    await choose("browserGroups", "st-c-browser-clips_folder-choose", ["/notes/Clips"]);
+    expect(JSON.parse(disk.raw!).browser).toEqual({ clips_folder: "/notes/Clips" });
+    // A value of the wrong kind still draws, so it can be put right here.
+    view.person = { browser: { clips_folder: 5 }, sounds: { done: 5 } };
+    expect([...renderedItems(view.browserGroups({}))]).toContain("~/Documents/Clips");
+    expect([...renderedItems(view.alerts({}))]).toContain("Default sound");
+  } finally {
+    record = false;
+    platform = "linux";
+    picked = null;
+  }
 });

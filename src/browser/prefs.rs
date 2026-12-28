@@ -83,9 +83,12 @@ pub fn parse(text: &str) -> BrowserPrefs {
     let Some(section) = val.get("browser") else {
         return BrowserPrefs::default();
     };
-    // A mistake in another field must not turn saving sign-ins back on.
+    // A mistake in one field must not undo the others: Settings still shows what they say.
     self::section(section).unwrap_or_else(|| BrowserPrefs {
         keep_sign_ins: section.get("keep_sign_ins").and_then(serde_json::Value::as_bool).unwrap_or(true),
+        agent_access: section.get("agent_access").and_then(|mode| serde_json::from_value(mode.clone()).ok()).unwrap_or(AgentAccessMode::Auto),
+        block_trackers: section.get("block_trackers").and_then(serde_json::Value::as_bool).unwrap_or(true),
+        clips_folder: section.get("clips_folder").and_then(serde_json::Value::as_str).map(str::to_owned),
         ..BrowserPrefs::default()
     })
 }
@@ -162,6 +165,8 @@ mod tests {
         assert!(!parse(r#"{ "browser": { "keep_sign_ins": false } }"#).keep_sign_ins);
         assert!(!parse(r#"{ "browser": { "keep_sign_ins": false, "agent_strip": "yes" } }"#).keep_sign_ins);
         assert!(p.block_trackers);
+        let kept = parse(r#"{ "browser": { "agent_access": "confirm", "block_trackers": false, "clips_folder": "/c", "agent_strip": "yes" } }"#);
+        assert_eq!((kept.agent_access, kept.block_trackers, kept.clips_folder.as_deref()), (AgentAccessMode::Confirm, false, Some("/c")));
         assert!(p.extensions.is_empty());
         assert_eq!(p.clips_folder, None);
         assert_eq!(parse(r#"{ "browser": { "clips_folder": "~/Vault/Clips" } }"#).clips_folder.as_deref(), Some("~/Vault/Clips"));

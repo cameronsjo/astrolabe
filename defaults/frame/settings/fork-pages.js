@@ -82,15 +82,15 @@ const tabs = () => [
   ] },
 ];
 
-const sound = (title, which) => ({ title, about: (file) => file?.split(/[\\/]/).pop() ?? "Default sound", path: ["sounds", which], kind: "own",
+const sound = (title, which) => ({ title, about: (file) => (typeof file === "string" && file.split(/[\\/]/).pop()) || "Default sound", path: ["sounds", which], kind: "own",
   control: (t, view, id) => h_flex().gap(8)
     .child(view.button(t, `${id}-play`, "Play", () => playSound(which)))
     .child(view.button(t, `${id}-choose`, "Choose…", (_e, cx) => view.pickInto(["sounds", which], async () => {
       const [file] = (await pickFiles({ prompt: "Use" })) ?? [];
-      if (file && !SOUND.test(file)) throw new Error("That is not a sound file. MP3 works everywhere.");
+      if (file && !(mac() || window()?.platform === "windows" ? SOUND : LINUX_SOUND).test(file)) throw new Error("That is not a sound file. MP3 works everywhere.");
       return file;
     }, cx))) });
-const SOUND = /\.(mp3|m4a|aac|wav|aiff?|caf)$/i;
+const SOUND = /\.(mp3|m4a|aac|wav|aiff?|caf)$/i, LINUX_SOUND = /\.(mp3|m4a|aac|wav|aiff?|ogg|oga|opus|flac)$/i;
 
 const alerts = () => [
   { title: "Sounds", rows: [
@@ -112,20 +112,21 @@ const alerts = () => [
 ];
 
 const CLIPS = "~/Documents/Clips";
+const clips = (person) => { const path = at(person, ["browser", "clips_folder"]); return typeof path === "string" ? short(path) : CLIPS; };
 const short = (path) => (path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
 
 const browser = () => (mac() ? [
   { title: "Privacy", rows: [
-    { title: "Keep me signed in", about: "Brings back sign-ins after a restart.", path: ["browser", "keep_sign_ins"], def: true, kind: "switch" },
-    { title: "Block trackers", path: ["browser", "block_trackers"], def: true, kind: "switch" },
+    { title: "Keep me signed in", about: "Brings back sign-ins that would end with a restart.", path: ["browser", "keep_sign_ins"], def: true, kind: "switch" },
+    { title: "Block trackers", about: "For browser panes opened from now on.", path: ["browser", "block_trackers"], def: true, kind: "switch" },
   ] },
   { title: "Agents", rows: [
-    { title: "Agent access", about: "For browser panes an agent opens.", path: ["browser", "agent_access"], def: "auto", kind: "choice", choices: [["auto", "Automatic"], ["click", "One click"], ["confirm", "Ask me"]] },
+    { title: "Agent access", about: "For browser panes an agent opens from now on.", path: ["browser", "agent_access"], def: "auto", kind: "choice", choices: [["auto", "Automatic"], ["click", "One click"], ["confirm", "Ask me"]] },
   ] },
   { title: "Saved pages", rows: [
     { title: "Folder", about: "Where pages saved as Markdown go.", path: ["browser", "clips_folder"], def: CLIPS, kind: "own",
       control: (t, view, id) => h_flex().min_w(0).gap(10).items_center()
-        .child(div().min_w(0).max_w(220).truncate().text_size(12.5).text_color(t.muted).child(short(at(view.person, ["browser", "clips_folder"]) ?? CLIPS)))
+        .child(div().min_w(0).max_w(220).truncate().text_size(12.5).text_color(t.muted).child(clips(view.person)))
         .child(view.button(t, `${id}-choose`, "Choose…", (_e, cx) => view.pickInto(["browser", "clips_folder"], () => pickFolder({ prompt: "Use" }), cx))) },
   ] },
 ] : []);
@@ -156,10 +157,11 @@ export const forkPages = {
   browserGroups(t) { return this.forkGroups(t, browser()); },
   tabs(t) { return this.forkGroups(t, tabs()); },
 
-  // "Reset this page", for a page made of rows.
+  // "Reset this page", for a page made of rows. Browser also has the person's lists of sites, so each
+  // row there has its own Reset only.
   pageAction(t) {
     if (this.section === "look") return this.lookReset(t);
-    return Object.hasOwn(PAGES, this.section) ? this.resetPage(t, PAGES[this.section]()) : null;
+    return this.section !== "browser" && Object.hasOwn(PAGES, this.section) ? this.resetPage(t, PAGES[this.section]()) : null;
   },
 
   // Asks for a file or folder, and saves it at `path`; closing the picker changes nothing.

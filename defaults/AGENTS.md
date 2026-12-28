@@ -208,7 +208,7 @@ status row; the agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers
 show their folder's git branch.
 
-Under Settings > Look, Pane gaps sets the space between split panes
+In Settings (Spacing, Tabs and sidebar, Alerts), Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
 the sidebar to a rail or hides it. Space marks shows each space as a
 color dot or as a colored square with its first letter or leading emoji,
@@ -400,6 +400,8 @@ export default class MyMenu extends View {
 
 Add an `options` object at the root of the layout. While the layout is active,
 its options appear in file order in the layout's card at the top of Settings > Look.
+Options with a key the Astrolabe layout uses (`pane_gaps`, `space_marks`, `toast_position` …) are on
+Spacing, Tabs and sidebar or Alerts instead. <!-- FORK(custom-look) -->
 
 ```json
 {
@@ -1047,7 +1049,7 @@ What's about the user, never a look:
 { "zoom": 1, "sounds": { "enabled": true } }
 ```
 
-- `layouts` holds choices made in Settings > Look, under
+- `layouts` holds choices made in Settings, under
   `layouts.<layout name>.<option key>`. A chosen value is saved even if it
   equals the declared default. Unknown keys and outdated values stay in
   the file. Missing or invalid choices use the layout’s declared defaults.
