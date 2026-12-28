@@ -69,7 +69,7 @@ browser-webkit = [
     "objc2-foundation/NSUUID", "objc2-foundation/NSValue",
 ]
 # Automated tests of agent access only: a debug build with this feature,
-# launched with HERDR_DEV_AGENT_ACCESS=1, lets the control socket turn agent
+# launched with ASTROLABE_DEV_AGENT_ACCESS=1, lets the control socket turn agent
 # access on, so it no longer needs the person's click. Never in a build
 # people use (`just browser-dev` and `browser-build` leave it out; release
 # builds ignore it). Goes with an engine feature:
@@ -88,7 +88,7 @@ name = "shot_pixels"
 path = "tests/shot_pixels.rs"
 harness = false
 
-# FORK(browser): spike for the browser pane on GPUI's NativeView; a no-op unless macOS + browser-webkit + HERDR_NATIVE_VIEW_TEST.
+# FORK(browser): spike for the browser pane on GPUI's NativeView; a no-op unless macOS + browser-webkit + ASTROLABE_NATIVE_VIEW_TEST.
 [[test]]
 name = "fork_native_view"
 path = "tests/fork_native_view.rs"

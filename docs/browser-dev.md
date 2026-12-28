@@ -547,7 +547,7 @@ How it works: Herdr gives its local terminals `AGENT_BROWSER_PROVIDER=herdr`,
 `AGENT_BROWSER_PLUGINS` (Herdr's own provider, `herdr-app
 __agent-browser-provider`, first) and an `AGENT_BROWSER_SESSION` of their
 own. The provider asks the window over the control socket for the caller's
-browser (`HERDR_BROWSER=<id>` picks one in the caller's space; else the
+browser (`ASTROLABE_BROWSER=<id>` picks one in the caller's space; else the
 browser in its tab, else the one in its space the person focused last) and
 gets `ws://127.0.0.1:<port>/<token>`: a 256-bit token for that one page.
 Herdr's proxy passes CDP messages from that socket to the page's in-process
@@ -608,7 +608,7 @@ tested `0.45.1` is installed. Terminals started before this build, or by `hc run
 have the environment; `AGENT_BROWSER_PROVIDER=` opts a terminal out.
 agent-browser's daemon reads the provider's environment once, when its
 session starts, so to pick another browser run
-`export HERDR_BROWSER=<id> AGENT_BROWSER_SESSION=$AGENT_BROWSER_SESSION-<id>`
+`export ASTROLABE_BROWSER=<id> AGENT_BROWSER_SESSION=$AGENT_BROWSER_SESSION-<id>`
 before the next agent-browser command.
 
 What this does and doesn't protect (state this wherever the prototype is
@@ -672,7 +672,7 @@ the `dev-agent-access` Cargo feature. `just browser-dev` and
 behind `debug_assertions` and the feature; the test
 `builds_without_the_dev_feature_have_no_dev_switch` pins it).
 
-Started with `HERDR_DEV_AGENT_ACCESS=1` in its own environment, such a
+Started with `ASTROLABE_DEV_AGENT_ACCESS=1` in its own environment, such a
 build lets `herdr-app do browser.agent_access --on true` turn access on, so
 an agent can test the whole path without a person's click. It is read once
 at launch and removed from the environment (terminals never inherit it),
