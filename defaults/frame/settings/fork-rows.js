@@ -48,8 +48,10 @@ export function optionRows(keys, words = {}) {
 const keyOf = (row) => row.path.join(".");
 // What the row shows: the file's value, else what the app says is in use, else the default.
 const valueOf = (view, row) => at(view.person, row.path) ?? row.now?.() ?? row.def;
+// A row over several settings (`parts`) is changed when one of them is.
 const changed = (view, row) => {
-  const value = at(view.person, row.path);
+  if (row.parts) return row.parts.some((part) => changed(view, part));
+  const value = row.path && at(view.person, row.path);
   return value !== undefined && value !== null && !near(value, row.def);
 };
 
@@ -103,9 +105,11 @@ export const forkRows = {
     const id = `st-c-${keyOf(row).replaceAll(".", "-")}`;
     const set = (v, cx) => this.setRow(row, v, cx);
     if (row.kind === "switch") return this.toggle(t, id, Boolean(value), (_e, cx) => set(!value, cx));
-    if (row.kind === "choice") return this.segmented(t, id, row.choices, value, set);
-    if (row.kind === "menu") return this.menu(t, keyOf(row), row.choices.find(([v]) => v === value)?.[1] ?? String(value),
-      row.choices.map(([v, label]) => ({ label, on: v === value, choose: (cx) => set(v, cx) })));
+    // The app keeps some numbers as 32-bit floats and writes 1.6 back as 1.600000023841858.
+    const picked = row.choices?.find(([v]) => near(v, value));
+    if (row.kind === "choice") return this.segmented(t, id, row.choices, picked?.[0], set);
+    if (row.kind === "menu") return this.menu(t, keyOf(row), picked?.[1] ?? String(value),
+      row.choices.map(([v, label]) => ({ label, on: v === picked?.[0], choose: (cx) => set(v, cx) })));
     if (row.kind === "font") return this.fontButton(t, keyOf(row), value, row.def);
     if (row.kind === "step") {
       const shown = `${Math.round(value * (row.percent ? 100 : 1) * 100) / 100}${row.unit ?? (row.percent ? "%" : "")}`;
@@ -115,16 +119,27 @@ export const forkRows = {
   },
 
   forkRow(t, row) {
-    if (!row.path) return this.row(t, row.title, row.about, row.control(t, this), row.key);
+    if (!row.path) return this.row(t, row.title, row.about, this.withReset(t, row, row.key, row.control(t, this)), row.key);
     const key = keyOf(row), value = valueOf(this, row);
     // `now` is what's in use: a layout can set its own, which wins over the file.
     const used = row.now?.();
     const about = used !== undefined && !near(used, value) ? "This layout overrides your saved value."
       : typeof row.about === "function" ? row.about(value) : row.about;
-    return this.row(t, row.title, about, h_flex().max_w_full().gap(8).items_center().justify_end().flex_wrap()
+    return this.row(t, row.title, about, this.withReset(t, row, key, this.rowControl(t, row, value)), key);
+  },
+
+  withReset(t, row, key, control) {
+    return h_flex().max_w_full().gap(8).items_center().justify_end().flex_wrap()
       .when(changed(this, row), (el) => el.child(this.resetLink(t, `st-reset-${key}`, "Reset",
-        (_e, cx) => this.setRow(row, null, cx), `Reset ${row.title}`)))
-      .child(this.rowControl(t, row, value)), key);
+        (_e, cx) => this.resetRows([row], cx, key), `Reset ${row.title}`)))
+      .child(control);
+  },
+
+  // In one save.
+  resetRows(rows, cx, key) {
+    this.change((p) => {
+      for (const { path } of rows.flatMap((row) => row.parts ?? [row])) put(p, path, undefined);
+    }, cx, key);
   },
 
   // A page's groups: `[{ title, rows, caption }]`, leaving out a group with nothing to show.
@@ -135,10 +150,8 @@ export const forkRows = {
 
   // In the header, once something on the page is changed.
   resetPage(t, groups) {
-    const rows = groups.flatMap((g) => g.rows).filter((row) => row.path && changed(this, row));
+    const rows = groups.flatMap((g) => g.rows).filter((row) => (row.path || row.parts) && changed(this, row));
     if (!rows.length) return null;
-    return this.resetLink(t, "st-reset-page", "Reset this page", (_e, cx) => this.change((p) => {
-      for (const row of rows) put(p, row.path, undefined);
-    }, cx), "Reset this page");
+    return this.resetLink(t, "st-reset-page", "Reset this page", (_e, cx) => this.resetRows(rows, cx), "Reset this page");
   },
 };

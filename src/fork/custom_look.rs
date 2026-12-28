@@ -27,6 +27,23 @@ pub fn chat_text_size() -> f32 {
     CHAT.get()
 }
 
+/// The sizes a native view's rows are as tall as. When this changes, a list has to measure again.
+pub fn sizes() -> (f32, f32) {
+    (chat_text_size(), herdr_shell::fork_custom_look::text_scale())
+}
+
+/// The sizes gpui-base's own parts fall back to (a menu, a code block, an editor given no size).
+pub fn style(theme: &mut gpui_base::Theme) {
+    let (now, designed) = (&mut theme.tokens.typography, gpui_base::TypographyTokens::default());
+    for (now, designed) in [
+        (&mut now.xs, designed.xs), (&mut now.sm, designed.sm), (&mut now.md, designed.md),
+        (&mut now.lg, designed.lg), (&mut now.xl, designed.xl), (&mut now.mono_md, designed.mono_md),
+    ] {
+        now.size = designed.size * herdr_shell::fork_custom_look::text_scale();
+        now.line_height = designed.line_height * herdr_shell::fork_custom_look::text_scale();
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Look {
     shell: CustomLook,

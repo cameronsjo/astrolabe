@@ -54,7 +54,7 @@ const CHIPS = ["web", "doc", "diff", "files", "queue", "timeline", "studio", "fo
 
 const tabs = () => [
   { title: "Tab row", rows: optionRows(CHIPS).length ? [
-    { title: "Pane chips", about: "The buttons at the right of the tab row that open a pane.", key: "chips", control: chipsMenu },
+    { title: "Pane chips", about: "The buttons at the right of the tab row that open a pane.", key: "chips", parts: optionRows(CHIPS), control: chipsMenu },
   ] : [] },
   { title: "Sidebar", rows: optionRows(["space_marks", "update_line"], { update_line: { title: "Update note" } }) },
   { title: "Closing", rows: [

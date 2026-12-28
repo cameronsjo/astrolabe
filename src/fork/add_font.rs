@@ -8,10 +8,15 @@ use herdr_shell::{HostError, HostResult, HostValue};
 
 /// Larger than any one family in use (Noto Sans CJK's collection is about 20 MB).
 const MAX_BYTES: u64 = 64 << 20;
+/// Fonts in one collection.
+const MAX_FACES: u32 = 256;
 
-/// The first bytes of a TrueType, OpenType or collection file.
+/// Whether every font in the file can be read. A broken one kept here would be tried at every start.
 fn is_font(bytes: &[u8]) -> bool {
-    [&[0, 1, 0, 0][..], b"true", b"OTTO", b"ttcf"].iter().any(|magic| bytes.starts_with(magic))
+    // A TrueType or OpenType file, or a collection. Not `true`, which macOS's loader takes for an old resource file.
+    let kind = [&[0, 1, 0, 0][..], b"OTTO", b"ttcf"].iter().any(|magic| bytes.starts_with(magic));
+    let fonts = ttf_parser::fonts_in_collection(bytes).unwrap_or(1);
+    kind && (1..=MAX_FACES).contains(&fonts) && (0..fonts).all(|ix| ttf_parser::Face::parse(bytes, ix).is_ok())
 }
 
 /// Copies `from` into `dir` and says where it is. The same file again keeps the copy that is there;
@@ -43,7 +48,8 @@ fn keep(from: &Path, dir: &Path) -> Result<PathBuf, String> {
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                if fs::read(&to).is_ok_and(|there| there == bytes) {
+                let same_size = fs::metadata(&to).is_ok_and(|there| there.len() == meta.len());
+                if same_size && fs::read(&to).is_ok_and(|there| there == bytes) {
                     return Ok(to);
                 }
             }
@@ -84,12 +90,16 @@ mod tests {
             fs::write(from.join(name), bytes).unwrap();
             from.join(name)
         };
-        let font = file("Mine.TTF", include_bytes!("../../assets/fonts/Geist.ttf"));
+        let geist: &[u8] = include_bytes!("../../assets/fonts/Geist.ttf");
+        let font = file("Mine.TTF", geist);
         assert_eq!(keep(&font, &dir), Ok(dir.join("Mine.ttf")));
         assert_eq!(keep(&font, &dir), Ok(dir.join("Mine.ttf")), "the same file is there already");
-        let other = file("Mine.ttf", b"OTTO another");
-        assert_eq!(keep(&other, &dir), Ok(dir.join("Mine-2.ttf")));
-        for (name, bytes) in [("page.html", &b"OTTO"[..]), ("fake.ttf", b"<html>"), ("none", b"OTTO")] {
+        let other = file("Mine.otf", include_bytes!("../../assets/fonts/Marcellus-Regular.ttf"));
+        fs::rename(&other, from.join("Mine.ttf")).unwrap();
+        assert_eq!(keep(&from.join("Mine.ttf"), &dir), Ok(dir.join("Mine-2.ttf")));
+        // One font whose table list runs past the end of the file.
+        let torn = [&b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10"[..], b"\0\x01\0\0\xff\xff\0\0\0\0\0\0"].concat();
+        for (name, bytes) in [("page.html", geist), ("none", geist), ("fake.ttf", b"<html>"), ("half.ttf", &geist[..200]), ("torn.ttc", &torn[..])] {
             assert!(keep(&file(name, bytes), &dir).is_err(), "{name}");
         }
         assert!(keep(&from.join("gone.ttf"), &dir).is_err());

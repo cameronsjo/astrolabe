@@ -719,6 +719,20 @@ test("Reset this page shows once something is changed, and puts the page back in
     expect(JSON.parse(disk.raw!)).toEqual({ copy_on_select: false });
     expect(disk.writes).toBe(1);
     expect(view.pageAction({})).toBeNull();
+
+    // A row over several settings resets with the page, and a rounded number still finds its choice.
+    const { PAGES } = await import("../defaults/frame/settings/fork-pages.js");
+    const contrast = PAGES.terminal()[0].rows[0];
+    let picked: unknown;
+    view.segmented = (_t: unknown, _id: string, _o: unknown, current: unknown) => { picked = current; return recordElement(); };
+    view.rowControl({}, contrast, 1.600000023841858);
+    expect(picked).toBe(1.6);
+    const chip = { path: ["layouts", "example", "chip_web"], def: true };
+    view.person = { layouts: { example: { chip_web: false } } };
+    expect(view.resetPage({}, [{ rows: [{ key: "chips", parts: [chip] }] }])).not.toBeNull();
+    disk.raw = JSON.stringify(view.person);
+    await settled((cx) => view.resetRows([{ parts: [chip] }], cx));
+    expect(JSON.parse(disk.raw!)).toEqual({});
   } finally {
     record = false;
   }

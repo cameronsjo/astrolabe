@@ -75,7 +75,7 @@ impl SessionView {
         let wide = needs_width(text);
         let has_copy = *complete && !text.trim().is_empty();
         // FORK(text-look): the look picked in the Doc pane's Aa menu, when chat follows it.
-        let style = self.text_look.as_ref().map_or_else(|| TextViewStyle::from_theme(&Theme::global(cx)), |look| look.style(cx));
+        let style = self.text_look.as_ref().map_or_else(|| crate::fork::look::said_style(cx), |look| look.style(cx));
 
         let mut container = div().min_w(px(0.)).flex().flex_col().gap(px(4.)).text_size(look::said()).line_height(look::said_line());
         if let Some(look) = &self.text_look {

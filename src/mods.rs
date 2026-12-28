@@ -1833,6 +1833,7 @@ pub fn apply_theme(cx: &mut App) {
             theme.appearance = if crate::settings::get().dark { gpui_base::ThemeAppearance::Dark } else { gpui_base::ThemeAppearance::Light };
             theme.tokens.colors = colors;
             crate::fork::scrollbar::style(theme); // FORK(scrollbar)
+            crate::fork::custom_look::style(theme); // FORK(custom-look)
         }
         Err(e) => tracing::error!("theme did not map onto mod tokens: {e}"),
     }

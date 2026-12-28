@@ -47,6 +47,11 @@ pub fn text_scale() -> f32 {
     LOOK.with_borrow(|look| look.text_scale)
 }
 
+/// How much larger than designed titles are.
+pub fn title_scale() -> f32 {
+    LOOK.with_borrow(|look| look.title_scale)
+}
+
 /// The family to draw `face` with: the picked title font for [`TITLE_FACE`], else `face` itself.
 pub(crate) fn family(face: SharedString) -> SharedString {
     if face == TITLE_FACE { LOOK.with_borrow(|look| look.title_font.clone()) } else { face }

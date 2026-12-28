@@ -405,6 +405,8 @@ pub struct TimelineView {
     /// What the list draws, in order; `list` holds each one's measured height.
     items: Vec<Item>,
     list: ListState,
+    /// `custom_look::sizes` as last drawn.
+    sizes: (f32, f32),
     drawn: Instant,
     parked: bool,
     wake_tx: async_channel::Sender<()>,
@@ -550,6 +552,7 @@ impl TimelineView {
             copied: None,
             items,
             list,
+            sizes: crate::fork::custom_look::sizes(),
             drawn: Instant::now(),
             parked: false,
             wake_tx,
@@ -919,6 +922,11 @@ impl TimelineView {
 impl Render for TimelineView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keep_reading();
+        let sizes = crate::fork::custom_look::sizes();
+        if sizes != self.sizes {
+            self.sizes = sizes;
+            self.list.remeasure();
+        }
         if self.unresolved {
             return note_element("That isn't a recognized Claude Code, Pi, Antigravity, Codex, or Relay session source.");
         }
