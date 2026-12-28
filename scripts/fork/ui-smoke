@@ -584,12 +584,13 @@ close_overlays
 step terminal-beside pane.split '{"direction":"right","argv":["bash"]}'  # FORK(terminal-rows): a terminal in an agent's tab has a row under it
 step move-pane mod.open '{"name":"move-pane"}'
 close_overlays
-# FORK(fill-tab): the same split pane filling its tab, then both panes with their buttons.
+# FORK(fill-tab): the same split pane filling its tab, then the tab's panes back with their buttons.
 step fill-tab pane.zoom '{}'
-step fill-tab-back pane.zoom '{}'
-# FORK(arrange): a third pane makes half, a quarter and a quarter; evened out they are thirds. Then two halves again.
+setup pane.zoom '{}'
+# FORK(arrange): a third pane makes half, a quarter and a quarter; evened out, the shot has thirds. Then two halves again.
+# (One shot for both: the run is at its cap of 150 steps.)
 setup pane.split '{"direction":"right","argv":["bash"]}'
-step equal-splits tab.arrange '{"how":"equal"}'
+step fill-tab-back tab.arrange '{"how":"equal"}'
 setup pane.close
 setup tab.arrange '{"how":"equal"}'
 # FORK(browser-profiles): the browser bar's profile menu. No engine here keeps named profiles, so it lists Personal alone.
