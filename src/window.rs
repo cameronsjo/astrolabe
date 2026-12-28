@@ -1963,7 +1963,7 @@ impl AppWindow {
                 TerminalEvent::Ended => this.terminal_ended(&block, window, cx),
                 TerminalEvent::ContextMenu(at) => {
                     this.fork.pressed_terminal = Some(block.clone()); // FORK(text-menu)
-                    this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr, "text": true }), Some(*at), window, cx) // FORK(text-menu): text
+                    this.open_menu("pane", this.fork_terminal_target(&block, &addr, cx), Some(*at), window, cx) // FORK(text-menu): text, mouse
                 }
                 TerminalEvent::Notice { title, body } => this.error_notice(title, body, window, cx),
             });

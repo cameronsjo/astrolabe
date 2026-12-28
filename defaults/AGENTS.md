@@ -380,7 +380,7 @@ its `mod.json` overlay width/height override those defaults. It gets
 right-clicking a different terminal must act on the one clicked. A terminal
 shown outside a tab (a layout terminal block, a window) has no pane:
 `target.pane` is its block's id, not in `panes()`, so leave out pane items
-there, as the shipped menu does. For example:
+there, as the shipped menu does. A press on the terminal itself, not on its row, adds `text: true`, and `mouse`: whether its program takes the mouse. <!-- FORK(text-menu) --> For example:
 
 ```js
 import { View, div } from "gpui-kit";

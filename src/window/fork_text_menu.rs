@@ -83,6 +83,13 @@ pub(super) fn note_press(copy: u64) -> impl IntoElement {
 }
 
 impl AppWindow {
+    /// What a press on a terminal tells its menu. `text`: it was on the terminal itself, not on its row.
+    /// `mouse`: the program in it takes the mouse, so sending it right-clicks would do something.
+    pub(super) fn fork_terminal_target(&self, slot: &str, terminal: &str, cx: &App) -> Value {
+        let mouse = self.terms.get(slot).is_some_and(|term| term.view.read(cx).takes_mouse(Modifiers::default()));
+        json!({ "pane": slot.trim_end_matches(SWAP), "terminal": terminal, "text": true, "mouse": mouse })
+    }
+
     /// The pane's own menu (Split, Zoom, Close), unless the press opens another one. A mod whose empty
     /// space has a use for the right button says `"pane_menu": false` in its `mod.json`.
     fn fork_empty_press(&mut self, copy: u64, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -295,6 +302,75 @@ mod tests {
                 assert!(ask(serde_json::json!({ "terminal": 7 })).is_err());
             })
         });
+    }
+
+    #[test]
+    fn a_terminals_menu_knows_whether_its_program_takes_the_mouse() {
+        crate::window::fork_mods::tests::in_own_process("window::fork_text_menu::tests", "program_mouse");
+    }
+
+    #[gpui::test]
+    fn program_mouse(cx: &mut gpui::TestAppContext) {
+        if !crate::window::fork_mods::tests::running_alone("program_mouse") {
+            return;
+        }
+        let layout = serde_json::json!({ "id": "context", "type": "block", "content": { "tab": "active" } });
+        let (view, cx) = crate::window::tests::open_window(cx, "unused", "export default () => null;", layout);
+        let term = view.update_in(cx, |this, window, cx| {
+            this.model = crate::model::Model::default();
+            this.model.add_space("space", "test", "/", crate::window::Tab::new("tab", "", "a", "probe-a"));
+            this.model.focus_pane("a");
+            this.live.insert("probe-a".into(), serde_json::json!({ "address": "probe-a" }));
+            this.sync(window, cx);
+            this.terms["a"].view.clone()
+        });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.executor().advance_clock(std::time::Duration::from_millis(100));
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
+            }
+        };
+        settle(cx);
+        // Right-clicks the terminal: what its menu was told, or `None` when no menu opened.
+        let press = |modifiers: gpui::Modifiers, cx: &mut gpui::VisualTestContext| {
+            let at = view.read_with(cx, |this, _| this.bounds.borrow()["a"].center());
+            cx.simulate_mouse_move(at, None, modifiers);
+            cx.simulate_mouse_down(at, gpui::MouseButton::Right, modifiers);
+            cx.simulate_mouse_up(at, gpui::MouseButton::Right, modifiers);
+            settle(cx);
+            let told = view.update_in(cx, |this, window, cx| {
+                let popup = this.overlays.iter().find(|o| matches!(o.kind, crate::window::OverlayKind::Popup))?;
+                let (id, slot) = (popup.id.clone(), popup.slot.clone());
+                let target = this.copies[&slot].inst.props["target"].clone();
+                this.close_overlay(&id, window, cx);
+                Some(target)
+            });
+            settle(cx);
+            told
+        };
+        let output = |bytes: &[u8], cx: &mut gpui::VisualTestContext| {
+            term.update(cx, |term, cx| term.ingest_test_output(bytes, cx));
+            settle(cx);
+        };
+        let target = |mouse: bool| Some(serde_json::json!({ "pane": "a", "terminal": "probe-a", "text": true, "mouse": mouse }));
+        let shift = gpui::Modifiers::shift();
+        assert_eq!(press(Default::default(), cx), target(false), "a shell's prompt");
+        output(b"\x1b[?1000h\x1b[?1006h", cx);
+        assert_eq!(press(Default::default(), cx), target(true), "a program that takes the mouse");
+        // Sent to the program: a plain press is its own, and Shift still opens the menu.
+        view.update(cx, |this, cx| {
+            this.live.insert("probe-a".into(), serde_json::json!({ "address": "probe-a", "labels": { "herdr.right-click": "program" } }));
+            this.tell_term(&term, "probe-a", cx);
+        });
+        assert_eq!(press(Default::default(), cx), None, "the program's own right-click");
+        assert_eq!(press(shift, cx), target(true), "Shift+right-click is always the menu");
+        // The program quit with the setting on: a plain press opens the menu again.
+        output(b"\x1b[?1006l\x1b[?1000l", cx);
+        assert_eq!(press(Default::default(), cx), target(false));
     }
 
     #[test]
