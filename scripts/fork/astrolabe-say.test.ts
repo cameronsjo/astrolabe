@@ -97,11 +97,11 @@ function el(): any {
 }
 const flat = (node: any): any[] => [node, ...node.calls.filter((c: any[]) => c[0] === "child" || c[0] === "children").flatMap((c: any[]) => (Array.isArray(c[1]) ? c[1] : [c[1]]).flatMap((n: any) => (n?.calls ? flat(n) : [n])))];
 
-async function bar({ all = [] as any[], ask = "talk", shared = {} as any, known = [{ key: "claude", name: "Claude Code", run: ["claude"], installed: true }], sendCode = 0 } = {}) {
+async function bar({ all = [] as any[], ask = "talk", shared = {} as any, known = [{ key: "claude", name: "Claude Code", run: ["claude"], installed: true }], sendCode = 0, agentsLater = null as any } = {}) {
   const src = inlineTokens(`${(await text("defaults/mods/astrolabe-say/say.js")).replace(/^export /gm, "")}\n${(await text("defaults/mods/astrolabe-say/main.js")).replace(/^import [^;]*"\.\/say\.js";\n/m, "")}`)
     .replace(/^import [^;]*;\n/gm, "").replace("export default class", "return class");
   const did: any[] = [], heard: ((s: string) => void)[] = [], timers: any[] = [];
-  let clock = 1_000_000;
+  let clock = 1_000_000, draws = 0;
   const input: any = { text: "", on(e: string, f: any) { this[`_${e}`] = f; }, value() { return this.text; }, set_value(v: string) { this.text = v; this._change?.(null, { notify() {} }); }, focus() { did.push(["focus input"]); } };
   const spaces = [{ id: "s1", name: "web", folder: "/web", machine: null, tabs: [{ id: "tab-t1", name: "login fix" }] as any[] }, { id: "s2", name: "docs site", folder: "/docs", machine: null, tabs: [] as any[] }];
   const paneList: any[] = all.map((a) => ({ pane: a.pane, tab: a.tab, terminal: a.address, cwd: "/web", mod: a.mod }));
@@ -109,7 +109,7 @@ async function bar({ all = [] as any[], ask = "talk", shared = {} as any, known 
     View: class {}, div: el, svg: el, v_flex: el, h_flex: el, InputState: { new: () => input }, Input: { new: () => el() }, checking: () => false, agents: () => all, spaces: () => spaces, panes: () => paneList,
     closeOverlay: (id: string) => did.push(["close", id]), openOverlay: (s: any) => { did.push(["open", s]); return "o1"; }, nextCommand: () => new Promise<string>((f) => heard.push(f)),
     execStoppable: (...a: any[]) => { did.push(["exec", ...a]); return Object.assign(Promise.resolve({ code: 0 }), { cancel() {} }); }, focused: () => ({ space: "s1", tab: "tab-t1", pane: "p-t1" }),
-    hc: async (args: string[]) => { did.push(["hc", args]); return { code: sendCode, stdout: "", stderr: "no" }; }, knownAgents: async () => known, props: () => ({ ask, overlay: "o1" }),
+    hc: async (args: string[]) => { did.push(["hc", args]); return { code: sendCode, stdout: "", stderr: "no" }; }, knownAgents: async () => (agentsLater ? await agentsLater : known), props: () => ({ ask, overlay: "o1" }),
     run: (...a: any[]) => did.push(["run", ...a]), setShared: (k: string, v: any) => { shared[k] = v; }, shared: (k: string) => shared[k], theme: () => ({ accent: "gold", solid: "ink" }), window: () => ({ platform: "macos" }),
     Date: { now: () => clock },
   };
@@ -119,9 +119,9 @@ async function bar({ all = [] as any[], ask = "talk", shared = {} as any, known 
   view.init({}, cx);
   const flush = () => new Promise((r) => setTimeout(r, 0));
   return {
-    view, did, shared, all, spaces, paneList, input, flush,
+    view, did, shared, all, draws: () => draws, spaces, paneList, input, flush,
     line: () => view.answer?.line, ran: (name: string) => did.filter((d) => d[0] === "run" && d[1] === name).map((d) => d[2]),
-    pass: async (ms: number) => { for (const end = clock + ms; clock < end;) { clock += 100; for (const f of timers) f(cx); } await flush(); },
+    pass: async (ms: number) => { for (const end = clock + ms; clock < end;) { clock += 100; for (const f of timers) f({ notify() { draws++; } }); } await flush(); },
     mic: async (s: string) => { heard.shift()?.(s); await flush(); },
     say: async (s: string) => { view.said(s); await flush(); },
     press: async (id: string) => { flat(view.render().node).find((n: any) => n?.calls?.some((c: any[]) => c[0] === "id" && c[1] === id)).calls.find((c: any[]) => c[0] === "on_click")[1]({}, { stop_propagation() {}, notify() {} }); await flush(); },
@@ -247,6 +247,26 @@ test("starting an agent is read back and waits for go", async () => {
   expect([b.line(), b.ran("tab.close")]).toEqual(["Ending it needs your click.", []]);
   await b.press("say-undo");
   expect(b.ran("tab.close")).toEqual([{ id: "new1" }]);
+});
+
+test("an answer that comes after a wait is drawn, and a new sentence meanwhile drops it", async () => {
+  let ready = (_: any) => {};
+  const b = await bar({ all: three(), agentsLater: new Promise((f) => (ready = f)) });
+  await b.pass(200);
+  const before = b.draws();
+  await b.pass(200);
+  expect(b.draws()).toBe(before); // nothing new, nothing drawn
+  await b.say("start an agent on web to add a test");
+  expect(b.line()).toBe("Looking at what's installed in web");
+  await b.pass(100);
+  ready([{ key: "claude", name: "Claude Code", run: ["claude"], installed: true }]);
+  await b.flush();
+  const waiting = b.draws();
+  await b.pass(100);
+  expect([b.line(), b.draws()]).toEqual(["Start Claude Code in web?", waiting + 1]);
+  await b.say("start an agent on web to add another");
+  await b.say("show me login fix");
+  expect(b.line()).toBe("Here's login fix.");
 });
 
 test("a project or a program it doesn't know starts nothing", async () => {

@@ -173,7 +173,8 @@ export default class Say extends View {
   // Returns whether anything on screen changed.
   tick(now) {
     if (this.closed) return false;
-    let changed = false;
+    let changed = this.fresh;
+    this.fresh = false;
     if (now < this.grab) this.input.focus();
     if (this.ear) {
       if (this.words && now - this.at >= PAUSE_MS) { this.finish(); changed = true; }
@@ -201,6 +202,7 @@ export default class Say extends View {
   say({ line, more = "", rows = [], buttons = [], ctx = null, read = line, stay = null }) {
     this.answer = { heard: this.heard ?? "", line, more, rows, buttons };
     this.ctx = ctx;
+    this.fresh = true; // drawn at the next tick: an answer can come after a wait, with no event to draw on
     // One that waits for you stays; it also listens, if you were talking.
     this.until = ctx?.wait ? 0 : Date.now() + (stay ?? (rows.length ? READ_MS : STAY_MS));
     const turn = this.turn, again = this.spoken && Boolean(ctx);
@@ -453,6 +455,10 @@ export default class Say extends View {
     if (!space) return void this.say({ line: "Open a project first." });
     const place = clean(space.name, 40);
     if (!brief) return void this.say({ line: `Start one in ${place}. To do what?`, ctx: { wait: true, brief: { project: space.id, harness } } });
+    // Asking the project's shell what is installed can take a second.
+    this.answer = { heard: this.heard, line: `Looking at what's installed in ${place}`, more: "", rows: [], buttons: [] };
+    this.fresh = true;
+    this.until = 0;
     let known;
     try { known = await knownAgents({ on: space.machine }); } catch { known = []; }
     if (turn !== this.turn || this.closed) return;
