@@ -26,6 +26,7 @@ test("filter: every copy is the same bytes, and its mod uses all of it", async (
     const copy = await readFile(new URL(`${m}/rowfilter.js`, mods), "utf8").catch(() => null);
     if (copy === null) continue;
     expect(copy, `${m}/rowfilter.js`).toBe(canonical);
+    if (m === "astrolabe-kit") continue; // hands it on (astrolabe-kit.test.ts)
     copies++;
     const all = await Promise.all((await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "rowfilter.js").map((f) => readFile(new URL(`${m}/${f}`, mods), "utf8")));
     for (const call of ["hear", "keep", "settle", "bar", "area", "none"]) expect(all.some((s) => new RegExp(`filter\\.${call}\\(`).test(s)), `${m} never calls filter.${call}`).toBe(true);
