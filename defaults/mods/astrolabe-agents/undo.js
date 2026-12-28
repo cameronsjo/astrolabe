@@ -9,7 +9,7 @@ import { TEXT, RADIUS, tall, dim, dimMore } from "./tokens.js";
 export const UNDO_KEY = "astrolabe.undo";
 const UNDO_FOR = 600_000;
 // Shared state is any mod's to write: only an undo runs from this line.
-const UNDOES = /^(astrolabe-projects\.restore|astrolabe-agents\.un(?:move|join)):./;
+const UNDOES = /^(astrolabe-projects\.restore|astrolabe-agents\.(?:unmove|unjoin|chat-back)):./;
 
 export function undoRecord(label, action, now = Date.now()) {
   return { label, action, until: now + UNDO_FOR };

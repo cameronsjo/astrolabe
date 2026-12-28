@@ -1202,6 +1202,9 @@ What's about the user, never a look:
   terminal content, names of files, folders, spaces or the person's own
   mods; nothing from herdr-core. `DO_NOT_TRACK=1` or `HERDR_TELEMETRY=0`
   turns it off for one run. A build from source never sends.
+  In Astrolabe none of this runs: it never collects or sends, whatever this
+  field says, and `telemetry()` always answers `enabled: false`.
+  <!-- FORK(no-telemetry) -->
 
 ## Programs: `programs.json`
 
@@ -1709,6 +1712,43 @@ Rules:
   and stop when it turns false. Read it in `render` and restart when true.
   `window()` is null when there is no window (`herdr-app check`), so use `?.`.
   See `herdr.d.ts` for what each platform reports.
+
+<!-- FORK(mod-kit): the shared parts as one module, in one block. -->
+### The Astrolabe kit
+
+`import { … } from "astrolabe"` gives a mod the parts this build's own panes are made of, so it looks and
+behaves like them. Use it for a new pane instead of drawing a button, a toolbar or a list by hand. Start from
+the small working one (the palette's "Starter pane" shows it):
+
+```sh
+herdr-app do mod.clone '{"name":"astrolabe-starter","as":"my-pane"}'
+herdr-app check ~/.config/herdr-app/mods/my-pane
+herdr-app do tab.new '{"mod":"my-pane"}'
+```
+
+Then set `title` and `palette` in its `mod.json`. `astrolabe.d.ts` beside this file has every name with its types.
+
+| For | Import |
+|---|---|
+| text sizes, corners, widths, motion | `TEXT`, `RADIUS`, `WIDTH`, `widthFits`, `MOTION`, `rise` |
+| hover and press | `lift`, `liftText` with `sink`; `dim` with `dimMore` on a filled button |
+| a button that runs something: busy, Stop, a limit, the error, Try again | `action`, `actions`, `failure`, `plain` |
+| filling a pane, and its first load, slow and failed states | `load`, then `.pane(t)` and `.stale(t)`; `quiet` when there is nothing |
+| the two rows at the top | `headRow` with `paneName` or `topTab`; `toolRow` with `segments`, `toolButton`, `mainButton` |
+| a list's right-click menu and keys | `rows` with `open`, `copy`, `item`, `LINE`; give it `moved` to scroll to the picked row |
+| type to filter, Cmd-F in text | `Filter`, `Find` |
+| status, project colors, steps | `statusMark`, `spaceHue`, `star`, `stepLine` |
+| ages | `ago`, `age` |
+
+- Call `commands(cx, (text, cx) => …)` in `init` and never `nextCommand()`: it is what Tab and Stop reach the pane by.
+- Import by name, not `import * as`, in a file at the top of the mod's folder. The app reads the names to know which keys to send the pane, and that
+  one with `headRow` needs no header drawn over it (on the astrolabe layout).
+- Sizes are the designed ones. The app scales text, and swaps in the title font, by the person's settings (`look`) as it draws, so pass `TEXT.body` on as it is and don't work out a width or height from it.
+- Colors come from `theme()`. Gold (`star`, `needsPill`) means "needs you" and nothing else.
+- The kit is the folder `mods/astrolabe-kit`. Don't edit it: like any shipped mod it is put back on the next start,
+  and your edit is moved to `astrolabe-kit-edited`, which nothing imports. To change one part, copy that file into
+  your mod with the files it imports, and import it from there.
+- A mod that uses the kit runs only in this build, not in upstream's Herdr.
 
 ### UI
 

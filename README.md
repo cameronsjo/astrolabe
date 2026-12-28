@@ -290,7 +290,7 @@ On macOS, Finder and Dock launches don’t inherit shell environment variables. 
 What's New opens after select updates and is available from the command palette.
 Builds from source do not update themselves.
 
-Usage telemetry is on by default in releases. Turn it off in Settings → Privacy.
+Astrolabe never sends usage data. <!-- FORK(no-telemetry) -->
 Mods are trusted code, not sandboxed extensions. Read [security and privacy](docs/security.md) before installing someone else's mod.
 
 ## For agents

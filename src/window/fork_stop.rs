@@ -57,7 +57,7 @@ impl AppWindow {
         }
         let slot = self.stop_target(window, cx).filter(|slot| reader == "rowkeys.js" || self.model.tab_of(slot).is_some())?;
         let copy = self.copies.get(&slot)?;
-        self.view_mod(&copy.inst.name)?.dir.join(reader).is_file().then_some(copy.id)
+        crate::fork::kit::has(self.view_mod(&copy.inst.name)?, reader).then_some(copy.id)
     }
 
     /// `stop_slot`, when it is drawn: a Chat behind Home is still the focused pane.

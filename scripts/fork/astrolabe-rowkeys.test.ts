@@ -21,7 +21,7 @@ test("rows: every copy is the same bytes, and its mod reads its keys", async () 
     const copy = await readFile(new URL(`${m}/rowkeys.js`, mods), "utf8").catch(() => null);
     if (copy === null) continue;
     expect(copy, `${m}/rowkeys.js`).toBe(canonical);
-    if (m === "astrolabe-guide") continue;
+    if (m === "astrolabe-guide" || m === "astrolabe-kit") continue;
     const all = await Promise.all((await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "rowkeys.js").map((f) => readFile(new URL(`${m}/${f}`, mods), "utf8")));
     expect(all.some((s) => /\.hear\(/.test(s)), `${m} never calls hear()`).toBe(true);
   }

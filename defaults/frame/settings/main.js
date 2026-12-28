@@ -7,7 +7,7 @@ import { lookPage } from "./pages/look.js";
 import { herdEnabled, herdPage } from "./pages/herd.js";
 import { alertsPage } from "./pages/alerts.js";
 import { updatesPage } from "./pages/updates.js";
-import { privacyPage } from "./pages/privacy.js";
+import { privacyPage } from "./fork-privacy.js"; // FORK(no-telemetry): not ./pages/privacy.js
 import { linksPage } from "./fork-links.js"; // FORK(browser-links)
 import { forkPages } from "./fork-pages.js"; // FORK(custom-look)
 import { colorsFor } from "./fork-rows.js"; // FORK(custom-look)
