@@ -5766,6 +5766,7 @@ impl AppModules {
         root: std::path::PathBuf,
         dependencies: BTreeMap<String, MaterializedDependency>,
     ) -> ApplicationModuleLease {
+        let dependencies = crate::fork_kit::add(dependencies); // FORK(astrolabe-kit)
         let generation = self.next_generation.get().wrapping_add(1);
         self.next_generation.set(generation);
         let sources = Rc::new(code_cache::SourceFiles::default());

@@ -23,6 +23,8 @@ mod fork_queue_pane;
 mod fork_sidebar_tree;
 // FORK(astrolabe-doc): the Doc pane, in render_tests/fork_doc_pane.rs.
 mod fork_doc_pane;
+// FORK(astrolabe-kit): the starter, drawn from the kit, in render_tests/fork_kit.rs.
+mod fork_kit;
 // FORK(app-update): What's new names fork builds, in render_tests/fork_whatsnew.rs.
 mod fork_whatsnew;
 use super::*;
@@ -213,6 +215,7 @@ impl Staged {
         ));
         std::fs::create_dir_all(&path).unwrap();
         let staged = Self(path);
+        crate::fork::kit::install(&staged.0.join("mods")); // FORK(astrolabe-kit): mods here import this copy's kit
         for (folder, files) in [("mods", DEFAULT_MODS), ("frame", FRAME_MODS)] {
             for (name, bytes) in files {
                 let path = staged.0.join(folder).join(name);
@@ -229,6 +232,7 @@ impl Staged {
                 let entry = entry.unwrap();
                 // FORK(browser-links): a link handler alone has no view to describe.
                 if entry.path().join("link.js").is_file() && !entry.path().join("main.js").is_file() { continue; }
+                if entry.file_name() == "astrolabe-kit" { continue; } // FORK(astrolabe-kit): parts to import, no view
                 assert!(entry.path().join("main.js").is_file(), "missing main.js: {:?}", entry.path());
                 entries.push(format!("{folder}/{}", entry.file_name().to_str().unwrap()));
             }

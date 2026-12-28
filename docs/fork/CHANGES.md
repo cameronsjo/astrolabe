@@ -1716,3 +1716,16 @@ Added 2026-12-27. The astrolabe sidebar listed agents only, so a plain shell cou
 ## Usage lists the agents with numbers
 
 - The pane is named "Usage", as its button is, and has the shared top row (`toolbar.js`, so it joins `OWN_HEAD`) with today's sum in it. An agent that reports neither context nor spend is not a row of dashes: those are one line, "The other agents report no usage", with "Show them". A click anywhere on a row goes to its pane.
+
+## The mod kit (`FORK(astrolabe-kit)`)
+
+Added 2026-12-28. `import { … } from "astrolabe"` gives any mod the shared parts: `tokens.js`, `parts.js`, `actions.js`, `toolbar.js`, `rowkeys.js`, `rowfilter.js`, `find.js` and `times.js`. Until now a mod could import only its own files, so each part was copied into every mod that used it, and a new mod had to copy up to eight files that then went stale.
+
+- **How it resolves.** The mod runtime already loads Git packages named in a manifest. The kit joins them where they are registered (`crates/herdr-shell/src/fork_kit.rs`; one line in `engine/quickjs/mod.rs`), so it follows their rules: its imports stay in its folder, an edit to it is seen on the next load, and each mod gets its own copy of its state, as with a file of its own.
+- **Where it is.** `defaults/mods/astrolabe-kit/`, no `main.js`, so it is no pane. It is installed and put back like any shipped mod.
+- **What the app has to know.** Tab, ⌘., ⌘F, letters and the rows' keys go only to a mod that reads them, which was told by the file being in its folder. `src/fork/kit.rs` also reads the names a mod imports from the kit, and a mod that imports `headRow` gets no header over it, with no entry in `OWN_HEAD`.
+- **Types**: `defaults/astrolabe.d.ts`, written to the app home beside `herdr.d.ts`.
+- **Starter**: `astrolabe-starter` (palette: Starter pane) lists the space's git branches in about 100 lines. `mod.clone` copies it under a new name.
+- The shipped panes keep their byte-for-byte copies for now; moving them to the kit is a change of its own.
+- Seams: `crates/herdr-shell/src/lib.rs`, `crates/herdr-shell/src/engine/quickjs/mod.rs`, `src/mods.rs` (two lines), `src/mods/render_tests.rs`.
+- Pins: `scripts/fork/astrolabe-kit.test.ts`, `src/mods/render_tests/fork_kit.rs`, `src/fork/kit.rs`.

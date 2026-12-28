@@ -843,6 +843,10 @@ wait "$held" || { failed=$((failed + 1)); printf 'drag onto a chat\tfailed\t\n' 
 step files-drag-chat-dropped
 setup tab.close
 fi
+setup tab.new '{"mod":"astrolabe-starter"}'                                         # FORK(astrolabe-kit): the pane a new mod starts from
+sleep 3
+step astrolabe-starter
+setup tab.close
 step astrolabe-dark-guide tab.new '{"mod":"astrolabe-guide"}'                       # FORK(astrolabe-actions): every shared part in every state
 appearance light
 setup app.theme '{"name":"astrolabe-light"}'

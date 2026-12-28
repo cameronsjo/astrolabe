@@ -54,7 +54,7 @@ test("toolbar: every pane with the two rows holds the same bytes, and the app gi
   for (const m of await readdir(mods)) {
     const copy = await readFile(new URL(`${m}/toolbar.js`, mods), "utf8").catch(() => null);
     if (copy === null) continue;
-    own.push(m);
+    if (m !== "astrolabe-kit") own.push(m); // a mod that imports the kit is found by that (src/fork/kit.rs)
     expect(copy, `${m}/toolbar.js`).toBe(canonical);
   }
   const rust = await readFile(new URL("../../src/window/fork_browser.rs", mods), "utf8");
