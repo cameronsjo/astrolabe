@@ -2,6 +2,7 @@
   "place": "none",
   "title": "Agents",
   "commands": [
-    { "command": "astrolabe-agents.view", "title": "Astrolabe: Group agents by project or by state", "words": "sidebar view projects state switch grouping" }
+    { "command": "astrolabe-agents.view", "title": "Astrolabe: Group agents by project or by state", "words": "sidebar view projects state switch grouping" },
+    { "command": "astrolabe-agents.fold", "title": "Astrolabe: Collapse or expand the sidebar", "words": "sidebar fold strip narrow toggle hide show" }
   ]
 }
