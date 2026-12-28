@@ -32,16 +32,10 @@ pub fn sizes() -> (f32, f32) {
     (chat_text_size(), herdr_shell::fork_custom_look::text_scale())
 }
 
-/// The sizes gpui-base's own parts fall back to (a menu, a code block, an editor given no size).
+/// Code in a text view or an editor given no size of its own takes the theme's.
 pub fn style(theme: &mut gpui_base::Theme) {
-    let (now, designed) = (&mut theme.tokens.typography, gpui_base::TypographyTokens::default());
-    for (now, designed) in [
-        (&mut now.xs, designed.xs), (&mut now.sm, designed.sm), (&mut now.md, designed.md),
-        (&mut now.lg, designed.lg), (&mut now.xl, designed.xl), (&mut now.mono_md, designed.mono_md),
-    ] {
-        now.size = designed.size * herdr_shell::fork_custom_look::text_scale();
-        now.line_height = designed.line_height * herdr_shell::fork_custom_look::text_scale();
-    }
+    let size = gpui_base::TypographyTokens::default().mono_md.size;
+    theme.tokens.typography.mono_md.size = size * herdr_shell::fork_custom_look::text_scale();
 }
 
 #[derive(Clone, Debug, PartialEq)]

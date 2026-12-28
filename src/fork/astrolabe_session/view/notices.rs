@@ -71,7 +71,7 @@ impl SessionView {
     /// Markdown in a box of its own, which scrolls when it is long.
     fn render_note(&mut self, id: u64, text: &str, cx: &mut Context<Self>) -> AnyElement {
         let state = cached_markdown_entity(&mut self.markdown_cache, &mut self.markdown_cache_order, (id, 0, 0), text, cx);
-        let style = self.text_look.as_ref().map_or_else(|| crate::fork::look::said_style(cx), |look| look.style(cx));
+        let style = self.text_look.as_ref().map_or_else(|| TextViewStyle::from_theme(&Theme::global(cx)), |look| look.style(cx));
         // A title in a note is no louder than its words, only heavier.
         let style = style.with_heading(|_| gpui::StyleRefinement::default().text_size(tokens::text::BODY).font_weight(FontWeight::SEMIBOLD));
         div()

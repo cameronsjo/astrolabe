@@ -11,12 +11,22 @@ const MAX_BYTES: u64 = 64 << 20;
 /// Fonts in one collection.
 const MAX_FACES: u32 = 256;
 
+/// A font with a name and letters, all of it in the file: half a download still starts like a font.
+fn is_whole(bytes: &[u8], ix: u32) -> bool {
+    ttf_parser::Face::parse(bytes, ix).is_ok_and(|face| {
+        let inside = |offset: u32, length: u32| u64::from(offset) + u64::from(length) <= bytes.len() as u64;
+        face.raw_face().table_records.into_iter().all(|table| inside(table.offset, table.length))
+            && face.tables().name.is_some_and(|name| !name.names.is_empty())
+            && face.tables().cmap.is_some()
+    })
+}
+
 /// Whether every font in the file can be read. A broken one kept here would be tried at every start.
 fn is_font(bytes: &[u8]) -> bool {
     // A TrueType or OpenType file, or a collection. Not `true`, which macOS's loader takes for an old resource file.
     let kind = [&[0, 1, 0, 0][..], b"OTTO", b"ttcf"].iter().any(|magic| bytes.starts_with(magic));
     let fonts = ttf_parser::fonts_in_collection(bytes).unwrap_or(1);
-    kind && (1..=MAX_FACES).contains(&fonts) && (0..fonts).all(|ix| ttf_parser::Face::parse(bytes, ix).is_ok())
+    kind && (1..=MAX_FACES).contains(&fonts) && (0..fonts).all(|ix| is_whole(bytes, ix))
 }
 
 /// Copies `from` into `dir` and says where it is. The same file again keeps the copy that is there;
@@ -99,7 +109,7 @@ mod tests {
         assert_eq!(keep(&from.join("Mine.ttf"), &dir), Ok(dir.join("Mine-2.ttf")));
         // One font whose table list runs past the end of the file.
         let torn = [&b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10"[..], b"\0\x01\0\0\xff\xff\0\0\0\0\0\0"].concat();
-        for (name, bytes) in [("page.html", geist), ("none", geist), ("fake.ttf", b"<html>"), ("half.ttf", &geist[..200]), ("torn.ttc", &torn[..])] {
+        for (name, bytes) in [("page.html", geist), ("none", geist), ("fake.ttf", b"<html>"), ("head.ttf", &geist[..200]), ("half.ttf", &geist[..60_000]), ("torn.ttc", &torn[..])] {
             assert!(keep(&file(name, bytes), &dir).is_err(), "{name}");
         }
         assert!(keep(&from.join("gone.ttf"), &dir).is_err());

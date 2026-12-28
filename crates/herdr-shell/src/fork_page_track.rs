@@ -37,7 +37,8 @@ const BODIES: std::ops::RangeInclusive<f64> = 6.0..=96.0;
 const TITLE: (f32, f32, f32) = (36., 1.15, 28.);
 const SECTION: (f32, f32, f32) = (18., 1.3, 20.);
 
-/// A title at the size picked in Settings, which is a share of the designed one.
+/// A title at the size picked in Settings, which is a share of the designed one. It also
+/// keeps in step with the document's own text, as every heading does.
 fn title() -> (f32, f32, f32) {
     (TITLE.0 * crate::fork_custom_look::title_scale(), TITLE.1, TITLE.2)
 }
