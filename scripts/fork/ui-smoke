@@ -577,7 +577,7 @@ step settings-spacing app.settings '{"section":"spacing"}'
 step settings-terminal app.settings '{"section":"terminal"}'
 step settings-tabs app.settings '{"section":"tabs"}'
 step settings-alerts app.settings '{"section":"alerts"}'
-pointer_or_sandbox click 276 123 >/dev/null 2>&1 || true                          # the search field over the page list
+pointer_or_sandbox click 276 123 >/dev/null 2>&1 || failed=$((failed + 1))                          # the search field over the page list
 step settings-search - type "size"
 # Settings is a window, which a bare overlay.close leaves open; it covered later shots.
 app "do" overlay.close '{"id":"settings"}' >/dev/null 2>&1 || true
