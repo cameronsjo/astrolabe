@@ -34,6 +34,7 @@ export default class Settings extends View {
     this.handle = cx.focus_handle();
     this.picking = null;
     this.initLook();
+    this.initColors(); // FORK(custom-look)
     this.initHerd();
     this.initLinks(); // FORK(browser-links)
     this.selectSection(props()?.section ?? "look", cx);
@@ -96,6 +97,7 @@ export default class Settings extends View {
 
   dismiss(cx) {
     if (this.picking) this.picking = null;
+    else if (this.draft) this.draft = null; // FORK(custom-look): an open color picker
     else if (!this.cancelHerdEdit()) {
       if (this.stack.length) this.popPage(cx);
       else this.closeWindow();

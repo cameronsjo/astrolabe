@@ -28,7 +28,7 @@ const CORNERS_KEY: &str = "look.corners";
 
 thread_local! {
     static CHAT: Cell<f32> = const { Cell::new(CHAT_TEXT_SIZE as f32) };
-    static SPACE: Cell<Space> = const { Cell::new(Space { rows: 1., terminal_margin: None, reduce_motion: None }) };
+    static SPACE: Cell<Space> = const { Cell::new(Space { rows: 1., plain: false, terminal_margin: None, reduce_motion: None }) };
 }
 
 /// The size of running text in a chat, px.
@@ -41,6 +41,16 @@ pub fn chat_text_size() -> f32 {
 pub fn terminal_padding(layout: [f32; 2]) -> [f32; 2] {
     let [side, top] = layout;
     SPACE.get().terminal_margin.map_or(layout, |margin| [margin, (top + margin - side).max(0.)])
+}
+
+/// With a plain background picked, a theme's sky is the color of its panes and its stars are clear.
+pub fn sky(theme: &mut std::collections::BTreeMap<String, String>) {
+    if SPACE.get().plain && theme.contains_key("sky1") {
+        let flat = theme.get("surface").or_else(|| theme.get("background")).cloned().unwrap_or_default();
+        for (key, color) in [("sky1", flat.clone()), ("sky2", flat), ("star", "#00000000".to_owned())] {
+            theme.insert(key.to_owned(), color);
+        }
+    }
 }
 
 /// Whether to reduce motion, if Settings says so either way.
@@ -66,6 +76,8 @@ pub fn style(theme: &mut gpui_base::Theme) {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Space {
     rows: f32,
+    /// Home and Usage without the night sky.
+    plain: bool,
     terminal_margin: Option<f32>,
     reduce_motion: Option<bool>,
 }
@@ -101,6 +113,7 @@ fn parse(settings: &Value) -> Look {
                 Some("roomy") => 1.25,
                 _ => 1.,
             },
+            plain: section["background"].as_str() == Some("plain"),
             terminal_margin: section["terminal_margin"].as_f64().map(|n| n.clamp(*TERMINAL_MARGINS.start(), *TERMINAL_MARGINS.end()) as f32),
             reduce_motion: match section["motion"].as_str() {
                 Some("reduced") => Some(true),
@@ -153,7 +166,7 @@ mod tests {
 
     #[test]
     fn nothing_set_is_the_designed_look() {
-        let designed = Look { shell: CustomLook::default(), space: Space { rows: 1., terminal_margin: None, reduce_motion: None }, chat_text_size: 15. };
+        let designed = Look { shell: CustomLook::default(), space: Space { rows: 1., plain: false, terminal_margin: None, reduce_motion: None }, chat_text_size: 15. };
         for settings in [json!(null), json!({}), json!({"look": null}), json!({"look": []}), json!({"look": {"title_font": " ", "text_size": "big", "title_size": null, "rows": 3, "corners": "oval", "motion": true, "terminal_margin": "wide"}})] {
             assert_eq!(parse(&settings), designed, "{settings}");
         }
@@ -187,6 +200,18 @@ mod tests {
         let parts = include_str!("../../defaults/mods/astrolabe-agents/parts.js");
         let face = herdr_shell::fork_custom_look::TITLE_FACE;
         assert!(parts.contains(&format!("export const HEADLINE = {{ face: \"{face}\", size: {TITLE_SIZE},")));
+    }
+
+    #[test]
+    fn a_plain_background_takes_the_sky_away_where_there_is_one() {
+        let theme = |colors: &[(&str, &str)]| colors.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<std::collections::BTreeMap<_, _>>();
+        let night = theme(&[("surface", "#272838"), ("sky1", "#211f32"), ("sky2", "#34304a"), ("star", "#e9e4f5")]);
+        let plain = |of: &std::collections::BTreeMap<String, String>| { let mut t = of.clone(); sky(&mut t); t };
+        assert_eq!(plain(&night), night);
+        set(parse(&json!({"look": {"background": "plain"}})));
+        assert_eq!(plain(&night), theme(&[("surface", "#272838"), ("sky1", "#272838"), ("sky2", "#272838"), ("star", "#00000000")]));
+        let none = theme(&[("surface", "#ffffff")]);
+        assert_eq!(plain(&none), none);
     }
 
     #[test]
