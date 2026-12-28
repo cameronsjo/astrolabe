@@ -359,6 +359,37 @@ test("parked agents: Forget can be undone, and End all ends the idle shells alon
   expect(w.notes.at(-1).title).toBe("Kept 1 shell with a job in the background");
 });
 
+test("parked agents: a helper whose tab was just closed still keeps what started it", async () => {
+  const shell = (address: string, over = {}) => ({ address, state: "live", pid: 5, status: null, program: { shell: true }, foreground: { pid: 5, argv: ["-zsh"] }, ...over });
+  const helper = (parent: string, over = {}) => agent({ address: `${parent}-helper`, parent, status: "blocked", ...over });
+  const held = (...terminals: string[]) => ({ count: 1, items: [{ id: "tab-1", terminals }] });
+  // End all: t5's helper waits for an answer in a tab that is only held, and ending t5 would end it.
+  const w = app({ all: [shell("t5"), helper("t5"), shell("t6")] }), [v] = await views(w);
+  w.store["fork.held"] = held("t5-helper");
+  w.store["parked-end.since"] = { t5: { at: 0 }, t6: { at: 0 } };
+  await v.sweep(49);
+  expect(w.runs).toEqual([["terminal.kill", { terminal: "t6" }]]);
+  // By itself, after the hours in Settings: the shell and the agent with a held helper stay, the others go.
+  const e = app({ all: [shell("t5"), helper("t5"), shell("t6"), agent(), helper("t1")] }), [x] = await views(e);
+  e.store["fork.held"] = held("t5-helper", "t1-helper");
+  x.tick(e.cx); e.now = 4 * H; x.tick(e.cx);
+  await e.settle();
+  expect(e.runs).toEqual([["terminal.kill", { terminal: "t6" }]]);
+  // Closed while the hour's check ran.
+  const c = app(), [y] = await views(c);
+  c.during = () => { c.all = [agent(), helper("t1")]; c.store["fork.held"] = held("t1-helper"); };
+  y.tick(c.cx); c.now = H; y.tick(c.cx);
+  await c.settle();
+  expect([c.runs, c.store[ENDED]]).toEqual([[], undefined]);
+  // One in the seconds its own End can be undone counts too.
+  const u = app({ all: [shell("t5"), helper("t5")] }), [z] = await views(u);
+  u.store["parked-end.ending"] = { "t5-helper": { session: S, at: 4 * H } };
+  u.store["parked-end.since"] = { t5: { at: 0, pid: 5 } };
+  z.prev = new Set(["t5"]); u.now = 4 * H; z.tick(u.cx);
+  await u.settle();
+  expect(u.runs).toEqual([]);
+});
+
 test("parked agents: an ended one is listed once, after its terminal is gone", () => {
   const ended = add([], comeback(agent()).record, 0);
   expect(endedRows(ended, [], null, "/h")).toMatchObject([{ id: S, title: "Fix login", sub: "Claude · my.app" }]);
