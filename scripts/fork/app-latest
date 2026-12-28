@@ -6,7 +6,7 @@
 #   scripts/fork/app-latest
 #
 # It looks at the newest builds of master, the pushes whose fork-mac-build run
-# passed (HERDR_APP_LATEST_SCAN of them, default 10), newest first, and moves
+# passed (ASTROLABE_LATEST_SCAN of them, default 10), newest first, and moves
 # app-latest to the first that passes every check below and is newer than what
 # app-latest holds. Builds, not commits: one merge brings a whole branch's commits
 # with it, so a build that took an hour was out of reach behind them. Looking at the last
@@ -40,8 +40,8 @@ set -uo pipefail
 # The repo's name before 2026-12-25. A build from then names it in its manifest and
 # its attestation, for good. Nothing else may be built under it.
 repo_was=${REPO_WAS:-cameronsjo/herdr-app}
-scan=${HERDR_APP_LATEST_SCAN:-10}
-[[ $scan =~ ^[1-9][0-9]?$ ]] || { echo "app-latest: HERDR_APP_LATEST_SCAN must be 1 to 99" >&2; exit 1; }
+scan=${ASTROLABE_LATEST_SCAN:-10}
+[[ $scan =~ ^[1-9][0-9]?$ ]] || { echo "app-latest: ASTROLABE_LATEST_SCAN must be 1 to 99" >&2; exit 1; }
 required=(.github/workflows/ci.yml .github/workflows/fork-browser.yml .github/workflows/fork-mac-build.yml .github/workflows/fork-astrolabe.yml)
 # Path-filtered on push: a run whose jobs all skipped counts as a pass, and a commit
 # with no run takes the result of the newest earlier one (relay_before).

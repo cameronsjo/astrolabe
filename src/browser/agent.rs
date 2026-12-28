@@ -312,9 +312,9 @@ pub fn access_off(browser: &str) -> String {
 pub fn ambiguous(browsers: &[&str]) -> String {
     // agent-browser's daemon reads the provider's environment once, when it
     // starts (often on the command that got this error), so a new
-    // HERDR_BROWSER needs a new session too.
+    // ASTROLABE_BROWSER needs a new session too.
     format!(
-        "two or more browsers here ({}): run `export HERDR_BROWSER=<id> AGENT_BROWSER_SESSION=$AGENT_BROWSER_SESSION-<id>`, then agent-browser again (a running agent-browser session keeps the environment it started with)",
+        "two or more browsers here ({}): run `export ASTROLABE_BROWSER=<id> AGENT_BROWSER_SESSION=$AGENT_BROWSER_SESSION-<id>`, then agent-browser again (a running agent-browser session keeps the environment it started with)",
         browsers.join(", ")
     )
 }
@@ -340,12 +340,19 @@ pub struct Candidate<'a> {
 pub struct Caller<'a> {
     pub space: &'a str,
     pub tab: &'a str,
-    /// `HERDR_BROWSER`.
+    /// [`wanted_browser`].
     pub wanted: Option<&'a str>,
 }
 
+/// The browser the terminal's environment names: `ASTROLABE_BROWSER`, else
+/// `HERDR_BROWSER`, its name before 2026-12-28, which running terminals and
+/// scripts may still export.
+fn wanted_browser(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    ["ASTROLABE_BROWSER", "HERDR_BROWSER"].iter().find_map(|name| env(name).filter(|b| !b.is_empty()))
+}
+
 /// The browser an agent in `caller` means, and how it was chosen:
-/// `HERDR_BROWSER` (within the caller's space, or a layout block), else the
+/// `ASTROLABE_BROWSER` (within the caller's space, or a layout block), else the
 /// only browser in the caller's tab, else the one in its space the person
 /// focused last, else the only one in its space. DevTools windows are never
 /// browsers here.
@@ -354,8 +361,8 @@ pub fn select<'a>(caller: &Caller, all: &[Candidate<'a>]) -> Result<(&'a str, &'
         return all
             .iter()
             .find(|c| c.browser == w && c.space.is_none_or(|s| s == caller.space))
-            .map(|c| (c.browser, "HERDR_BROWSER"))
-            .ok_or_else(|| format!("HERDR_BROWSER={w} is not a browser in this terminal's space: see `herdr-app ls`"));
+            .map(|c| (c.browser, "ASTROLABE_BROWSER"))
+            .ok_or_else(|| format!("ASTROLABE_BROWSER={w} is not a browser in this terminal's space: see `herdr-app ls`"));
     }
     let in_space: Vec<&Candidate> = all.iter().filter(|c| c.space == Some(caller.space)).collect();
     let in_tab: Vec<&Candidate> = in_space.iter().copied().filter(|c| c.tab == Some(caller.tab)).collect();
@@ -1055,7 +1062,7 @@ pub fn respond_with_version(
                 }
                 return fail(e);
             };
-            let browser = env("HERDR_BROWSER").filter(|b| !b.is_empty());
+            let browser = wanted_browser(env);
             match attach(json!({ "terminal": terminal, "session": null, "browser": browser, "check": true })) {
                 Ok(r) => {
                     let mut data = json!({ "browser": r["browser"], "selection": r["selection"], "ready": true });
@@ -1082,7 +1089,7 @@ pub fn respond_with_version(
             if env("AGENT_BROWSER_SESSION").is_none_or(|s| s.is_empty()) && session.as_str() != Some(own_session(&terminal).as_str()) {
                 return fail(needs_own_session(&terminal));
             }
-            let browser = env("HERDR_BROWSER").filter(|b| !b.is_empty());
+            let browser = wanted_browser(env);
             match attach(json!({ "terminal": terminal, "session": session, "browser": browser })) {
                 Ok(r) => json!({ "protocol": PROTOCOL, "success": true, "browser": {
                     "cdpUrl": r["cdpUrl"], "directPage": true,
@@ -1816,10 +1823,10 @@ mod tests {
     #[test]
     fn builds_without_the_dev_feature_have_no_dev_switch() {
         // SAFETY: test-only; no other test reads this variable.
-        unsafe { std::env::set_var("HERDR_DEV_AGENT_ACCESS", "1") };
+        unsafe { std::env::set_var("ASTROLABE_DEV_AGENT_ACCESS", "1") };
         read_dev_switch();
         assert!(!dev_switch());
-        unsafe { std::env::remove_var("HERDR_DEV_AGENT_ACCESS") };
+        unsafe { std::env::remove_var("ASTROLABE_DEV_AGENT_ACCESS") };
     }
 
     // ---- selecting the caller's browser
@@ -1843,7 +1850,7 @@ mod tests {
     }
 
     #[test]
-    fn two_browsers_with_no_way_to_choose_ask_for_herdr_browser() {
+    fn two_browsers_with_no_way_to_choose_ask_for_astrolabe_browser() {
         let caller = Caller { space: "sp1", tab: "tb1", wanted: None };
         let all = [cand("b1", Some("tb1"), 0), cand("b2", Some("tb1"), 0)];
         assert_eq!(select(&caller, &all).unwrap_err(), ambiguous(&["b1", "b2"]));
@@ -1852,16 +1859,26 @@ mod tests {
     }
 
     #[test]
-    fn herdr_browser_overrides_within_the_callers_space_only() {
+    fn the_old_browser_variable_still_works_and_the_new_one_wins() {
+        let wanted = |vars: &[(&str, &str)]| wanted_browser(&|name| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string()));
+        assert_eq!(wanted(&[("ASTROLABE_BROWSER", "b2")]).as_deref(), Some("b2"));
+        assert_eq!(wanted(&[("HERDR_BROWSER", "b1")]).as_deref(), Some("b1"));
+        assert_eq!(wanted(&[("HERDR_BROWSER", "b1"), ("ASTROLABE_BROWSER", "b2")]).as_deref(), Some("b2"));
+        assert_eq!(wanted(&[("HERDR_BROWSER", "b1"), ("ASTROLABE_BROWSER", "")]).as_deref(), Some("b1"));
+        assert_eq!(wanted(&[("HERDR_BROWSER", "")]), None);
+    }
+
+    #[test]
+    fn astrolabe_browser_overrides_within_the_callers_space_only() {
         let all = [cand("b1", Some("tb1"), 0), cand("b2", Some("tb2"), 0), Candidate { space: Some("sp2"), ..cand("b3", Some("tb9"), 0) }];
         let caller = Caller { space: "sp1", tab: "tb1", wanted: Some("b2") };
-        assert_eq!(select(&caller, &all), Ok(("b2", "HERDR_BROWSER")));
+        assert_eq!(select(&caller, &all), Ok(("b2", "ASTROLABE_BROWSER")));
         let caller = Caller { space: "sp1", tab: "tb1", wanted: Some("b3") };
-        assert_eq!(select(&caller, &all).unwrap_err(), "HERDR_BROWSER=b3 is not a browser in this terminal's space: see `herdr-app ls`");
+        assert_eq!(select(&caller, &all).unwrap_err(), "ASTROLABE_BROWSER=b3 is not a browser in this terminal's space: see `herdr-app ls`");
         // A layout block shows on every space: the override may name it.
         let layout = Candidate { space: None, tab: None, ..cand("side", None, 0) };
         let caller = Caller { space: "sp1", tab: "tb1", wanted: Some("side") };
-        assert_eq!(select(&caller, &[layout]), Ok(("side", "HERDR_BROWSER")));
+        assert_eq!(select(&caller, &[layout]), Ok(("side", "ASTROLABE_BROWSER")));
     }
 
     #[test]
@@ -1881,7 +1898,7 @@ mod tests {
         assert_eq!(access_off("b1"), "agent access is off for b1: ask the person to turn on agent access for b1");
         assert_eq!(
             ambiguous(&["b1", "b2"]),
-            "two or more browsers here (b1, b2): run `export HERDR_BROWSER=<id> AGENT_BROWSER_SESSION=$AGENT_BROWSER_SESSION-<id>`, then agent-browser again (a running agent-browser session keeps the environment it started with)"
+            "two or more browsers here (b1, b2): run `export ASTROLABE_BROWSER=<id> AGENT_BROWSER_SESSION=$AGENT_BROWSER_SESSION-<id>`, then agent-browser again (a running agent-browser session keeps the environment it started with)"
         );
         assert_eq!(person_profile("b1"), "b1 uses the person's profile: agents can only drive a browser opened with --profile agent");
     }

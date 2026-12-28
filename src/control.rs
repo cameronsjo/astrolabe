@@ -321,7 +321,7 @@ mod tests {
     /// here. In a process of its own: the socket's path comes from the app home.
     #[test]
     fn notification_text_is_sent_as_typed() {
-        const CHILD: &str = "HERDR_TEST_NOTIFY_CLIENT";
+        const CHILD: &str = "ASTROLABE_TEST_NOTIFY_CLIENT";
         if std::env::var_os(CHILD).is_none() {
             let home = crate::test_tmp().join(format!("herdr-notify-{}", std::process::id()));
             std::fs::create_dir_all(&home).unwrap();
@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn client_spawns_hc_connect_only_when_placement_needs_caller() {
         use std::os::unix::fs::PermissionsExt;
-        const CHILD: &str = "HERDR_TEST_CALLER_GATE";
+        const CHILD: &str = "ASTROLABE_TEST_CALLER_GATE";
         if std::env::var_os(CHILD).is_none() {
             let home = crate::test_tmp().join(format!("herdr-caller-gate-{}", std::process::id()));
             let bin = home.join("bin");

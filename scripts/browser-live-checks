@@ -10,7 +10,7 @@
 # to a results file it names at the end.
 set -euo pipefail
 
-herdr=${HERDR_APP_CLI:-/tmp/hbd.dev/herdr-app}
+herdr=${ASTROLABE_CLI:-/tmp/hbd.dev/herdr-app}
 url=${LIVE_CHECKS_URL:-http://127.0.0.1:8765/browser-live-checks.html}
 out=${TMPDIR:-/tmp}/herdr-live-checks-$(date +%Y%m%d-%H%M%S).txt
 
@@ -18,7 +18,7 @@ if [ -z "${AGENT_BROWSER_PROVIDER:-}" ]; then
   echo "browser-live-checks: run this in a terminal inside the dev app; AGENT_BROWSER_PROVIDER is unset here." >&2
   exit 1
 fi
-[ -x "$herdr" ] || { echo "browser-live-checks: no dev CLI at $herdr (set HERDR_APP_CLI)." >&2; exit 1; }
+[ -x "$herdr" ] || { echo "browser-live-checks: no dev CLI at $herdr (set ASTROLABE_CLI)." >&2; exit 1; }
 command -v agent-browser >/dev/null || { echo "browser-live-checks: agent-browser is not installed." >&2; exit 1; }
 
 record() { printf '%-28s %s\n' "$1" "$2" | tee -a "$out"; }
@@ -36,7 +36,7 @@ echo "Engine and build: $("$herdr" --version 2>/dev/null || echo unknown)" | tee
 echo; echo "== 1. Open the page and the consent dialog"
 "$herdr" "do" browser.open --profile agent --url "$url"
 read -r -p "Browser id in the new pane's header (e.g. b3): " id
-export HERDR_BROWSER=$id AGENT_BROWSER_SESSION=${AGENT_BROWSER_SESSION:-herdr}-$id
+export ASTROLABE_BROWSER=$id AGENT_BROWSER_SESSION=${AGENT_BROWSER_SESSION:-herdr}-$id
 pause "Click 'Allow agent…' in that pane's header. When the dialog shows, press Tab, then Space, but first read the next line"
 echo "  Expected: Return and Esc cancel; Space presses whichever button has the focus ring."
 ask dialog-keys "Did Tab move the focus ring and Space press only the focused button?"

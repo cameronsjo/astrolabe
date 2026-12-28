@@ -293,11 +293,11 @@ test.skipIf(skip)("a newest build that fails a check is skipped, an older one mo
   expect(r.latest.version).toBe("0.1.21-fork-000412");
 });
 
-test.skipIf(skip)("it looks at HERDR_APP_LATEST_SCAN builds, 1 to 99, not at the commits a merge brings", () => {
+test.skipIf(skip)("it looks at ASTROLABE_LATEST_SCAN builds, 1 to 99, not at the commits a merge brings", () => {
   master(SHA);
   ready();
-  expect(run({ HERDR_APP_LATEST_SCAN: "0" }).code).toBe(1);
-  expect(run({ HERDR_APP_LATEST_SCAN: "3" }).code).toBe(0);
+  expect(run({ ASTROLABE_LATEST_SCAN: "0" }).code).toBe(1);
+  expect(run({ ASTROLABE_LATEST_SCAN: "3" }).code).toBe(0);
   expect(calls()).toContain("/fork-mac-build.yml/runs?event=push&branch=master&status=success&per_page=3 ");
   expect(calls()).not.toContain("/commits?");
 });

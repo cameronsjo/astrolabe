@@ -10,7 +10,7 @@
 # helpers, no CEF_PATH.
 #
 # --dev-agent-access: automated tests only. A debug build with the
-# `dev-agent-access` feature: launched with HERDR_DEV_AGENT_ACCESS=1, its
+# `dev-agent-access` feature: launched with ASTROLABE_DEV_AGENT_ACCESS=1, its
 # control socket can turn agent access on, which drops the consent property
 # (docs/browser-dev.md). Never show or hand out such a bundle.
 #
@@ -85,7 +85,7 @@ plist() {
 PLIST
 }
 warn_dev() {
-  if [[ -n $dev ]]; then echo "WARNING: built with $features: its control socket can turn agent access on (HERDR_DEV_AGENT_ACCESS=1); for automated tests only" >&2; fi
+  if [[ -n $dev ]]; then echo "WARNING: built with $features: its control socket can turn agent access on (ASTROLABE_DEV_AGENT_ACCESS=1); for automated tests only" >&2; fi
 }
 
 if [[ $engine == browser-webkit ]]; then
