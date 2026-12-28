@@ -1763,3 +1763,14 @@ Added 2026-12-28. `import { … } from "astrolabe"` gives any mod the shared par
 - The shipped panes keep their byte-for-byte copies for now; moving them to the kit is a change of its own.
 - Seams: `crates/herdr-shell/src/lib.rs`, `crates/herdr-shell/src/engine/quickjs/mod.rs`, `src/mods.rs` (two lines), `src/mods/render_tests.rs`.
 - Pins: `scripts/fork/astrolabe-kit.test.ts`, `src/mods/render_tests/fork_kit.rs`, `src/fork/kit.rs`.
+
+## The collapsed sidebar is a strip of marks (`FORK(sidebar-strip)`)
+
+Added 2026-12-28 (Cameron picked it from three drawings). The rail numbered every agent, which said neither which one was which nor whose, and Home and Search were gone from it. On the astrolabe layout the collapsed sidebar is now 52 px wide.
+
+- **What it draws** (`astrolabe-agents/strip.js`): Home and Search; per project its color and a mark for each agent at work, waiting or finished; the idle ones as `+N`. The agent shown now keeps its mark while idle. At the foot, the loose terminals' count, Needs you (`astrolabe-asks`) and Settings, where the machines are too.
+- **Names**: resting on a mark opens a card with its name, what it is doing and its project (`card.js`, a `HoverCard`, so it draws over the panes). `astrolabe-asks` and `sheet-side` keep byte-for-byte copies.
+- **One way to fold**: the sidebar's button and ⌘B used to differ (a rail, or no sidebar at all). Both now run `astrolabe-agents.fold`. The key and the View menu go through `src/window/fork_sidebar.rs`, called from the fork's `page_key`. A sidebar hidden by `layout.hide` or `layout.toggle` from a command still comes back with ⌘B.
+- Under a Mac's window buttons the strip holds the sidebar button itself, since the row above has no room; the tab row already makes way for those buttons.
+- The main layout's rail is upstream's, unchanged. Seams: `sheet-side/main.js` (an import, the button's click and the foot), `src/window.rs` (`mod fork_sidebar`).
+- Pins: `scripts/fork/sidebar-strip.test.ts`, `scripts/fork-mods.test.ts`, `src/mods/render_tests/fork_sidebar_tree.rs`, `src/window/fork_sidebar.rs`. ui-smoke: `astrolabe-dark-strip`.

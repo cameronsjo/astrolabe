@@ -218,17 +218,21 @@ fn the_sidebar_tree_marks_the_shown_tab_and_lists_elsewhere_last(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn the_sidebar_rail_numbers_agents_in_tree_order(cx: &mut TestAppContext) {
+fn the_collapsed_sidebar_marks_the_agents_at_work_by_project(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
-    let rail = tree_scene(cx, "[]", 60);
-    let order = ["ag-d1", "ag-c1", "ag-c3", "ag-c4", "ag-x1", "ag-p1", "ag-o1", "ag-o2"];
-    for pair in order.windows(2) {
-        assert!(at(&rail, pair[0]) < at(&rail, pair[1]), "{} before {}: {rail}", pair[0], pair[1]);
+    let strip = tree_scene(cx, "[]", 52);
+    // FORK(sidebar-strip): Home and Search, then each project's color, its marks and how many are idle.
+    for pair in ["strip-home", "strip-search", "strip-proj-s1", "ag-d1", "strip-proj-s2", "ag-o1", "strip-idle-s2"].windows(2) {
+        assert!(at(&strip, pair[0]) < at(&strip, pair[1]), "{} before {}: {strip}", pair[0], pair[1]);
     }
-    assert!(!rail.contains("proj-"), "{rail}");
-    // CAM-2592: d1's helper h1 has no pane and is blocked; the rail draws no helper rows, so d1 takes the mark.
-    assert!(node(&rail, "ag-d1").contains("\"!\""), "{rail}");
-    assert!(rail.contains("\"»\""), "{rail}");
+    // Two idle agents in Other: a count, no marks, and their names are on its card.
+    assert!(!strip.contains("\"ag-o2\"") && !strip.contains("\"ag-p1\"") && node(&strip, "strip-idle-s2").contains("\"+2\""), "{strip}");
+    assert!(strip.contains("Waits for your approval · Other"), "{strip}");
+    // CAM-2592: d1's helper h1 has no pane and is blocked; the strip draws no helper rows, so d1 takes the mark.
+    assert!(node(&strip, "ag-d1").contains("\"!\"") && strip.contains("A helper needs you · Work"), "{strip}");
+    // On Linux the row above has room for the sidebar button; under a Mac's window buttons it has none.
+    let mac = json!({"platform":"macos","titlebar":"none","buttons":true,"maximized":false,"fullscreen":false,"active":true,"visible":true});
+    assert!(!strip.contains("strip-expand") && tree_scene_in(cx, "[]", 52, Some(mac)).contains("strip-expand"));
 }
 
 /// CAM-2608: on macOS outside full screen the window buttons take sheet-side's top row,

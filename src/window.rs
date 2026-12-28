@@ -22,6 +22,7 @@ mod fork_fill; // FORK(fill-tab): the button that makes a pane fill its tab
 mod fork_find; // FORK(find): ⌘F in a pane that shows text
 mod fork_home; // FORK(astrolabe-home): ⌘W closes Home, not the tab behind it
 mod fork_rows; // FORK(text-menu): the rows of a pane: their menu and keys
+mod fork_sidebar; // FORK(sidebar-strip): ⌘B folds the Astrolabe sidebar to its strip
 mod fork_stop; // FORK(astrolabe-actions): ⌘. stops the focused pane's work
 mod fork_text_menu; // FORK(text-menu): the right-click menu over text you can read
 pub(crate) use fork_rows::go_to_terminal; // FORK(text-menu)

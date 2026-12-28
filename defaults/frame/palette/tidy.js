@@ -89,6 +89,7 @@ const NAMES = {
   "astrolabe-projects.main": ["Show tabs", "Tab", "home back"],
   "astrolabe-needs-you.oldest-ask": ["Go to the oldest ask", "Agent", "jump needs you blocked waiting"],
   "astrolabe-agents.view": ["Group agents by project or state", "Tools", "sidebar view switch"],
+  "astrolabe-agents.fold": ["Collapse or expand the sidebar", "Tools", "toggle hide show narrow"],
   "astrolabe-asks.show": ["Open Needs you", "Tools", "asks panel approvals"],
   "astrolabe-asks.parked": ["Open Parked", "Tools", "parked terminals ended bring back"],
   "astrolabe-asks.refresh": ["Refresh Needs you", "Tools", "asks panel reload"],

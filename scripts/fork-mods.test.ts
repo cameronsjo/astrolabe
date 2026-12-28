@@ -3714,6 +3714,7 @@ function element() {
       else if (method === "children") node.children.push(...args[0].map((c: any) => c?.node ?? c));
       else if (method === "when" && args[0]) args[1](el);
       else if (method === "tooltip") node.tooltip = args[0];
+      else if (method === "trigger" || method === "content") node.children.push(args[0]?.node ?? args[0]); // FORK(sidebar-strip): a HoverCard's two parts
       else if (typeof args[0] === "number") node.css[String(method)] = args[0];
       return el;
     };
@@ -3729,7 +3730,7 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 type Worker = { address: string; space: string; tab: string; parent: string; // "" for an agent with no parent
   status?: string; pinned?: boolean; reason?: string; dismissed?: boolean };
 // `opts.folded`: the space ids folded by hand (default ["s2"]: Other folded, Work open).
-async function treeScene(opts: { theme?: Record<string, string>; width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[]; trouble?: unknown; extraPanes?: object[]; stored?: Record<string, string>; only?: string; noBlocked?: boolean; otherMachine?: string; empty?: string; commands?: string[] } = {}) {
+async function treeScene(opts: { theme?: Record<string, string>; width?: number; window?: object; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[]; trouble?: unknown; extraPanes?: object[]; stored?: Record<string, string>; only?: string; noBlocked?: boolean; otherMachine?: string; empty?: string; commands?: string[]; front?: string } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
@@ -3757,7 +3758,7 @@ async function treeScene(opts: { theme?: Record<string, string>; width?: number;
   const tab = (id: string, name: string, active: boolean) => ({ id, name, named: true, active });
   const workerTabs = (space: string) => workers.filter((w, i) => w.space === space && workers.findIndex((v) => v.tab === w.tab) === i).map((w) => tab(w.tab, `Worker ${w.address}`, false));
   const sp = [
-    { id: "s1", name: "Work", folder: "/fixture/work", machine: null, active: true, tabs: [tab("tA", "Fix login", true), tab("tB", "Docs", false), tab("tE", "Empty", false), ...workerTabs("s1")] },
+    { id: "s1", name: "Work", folder: "/fixture/work", machine: null, active: true, tabs: [tab("tA", "Fix login", (opts.front ?? "tA") === "tA"), tab("tB", "Docs", opts.front === "tB"), tab("tE", "Empty", false), ...workerTabs("s1")] },
     { id: "s2", name: opts.otherName ?? "Other", folder: "/fixture/other", machine: opts.otherMachine ?? null, active: false, tabs: [tab("tO", "Queue", true), tab("tP", "Kept", false), ...workerTabs("s2")] },
   ];
   const parentOf = new Map(workers.map((w) => [w.address, w.parent]));
@@ -3812,13 +3813,13 @@ async function treeScene(opts: { theme?: Record<string, string>; width?: number;
     props: () => ({}), run: (command: string, args: unknown) => { runs.push([command, args]); if (command === "tab.move_to_space") moveTab(args); if (command === "tab.arrange") arrange(args); if (command === "pane.rename") { const own: any = list.find((a: any) => a.pane === (args as any).pane); if (own) own.pane_name = (args as any).name || null; } return null; }, agents: () => list, terminals: () => terminals,
     focused: () => null, spaces: () => sp, settings: () => ({ zoom: 1 }), notify: (n: unknown) => { notes.push(n); }, theme: () => opts.theme ?? {},
     shared: (k: string) => (read(`shared:${k}`), k === "fork.outside-agents" ? opts.outside ?? [] : k === "astrolabe.trouble" ? opts.trouble :  k === "layout" ? "astrolabe" : k === "astrolabe.projects" ? opts.projects : k === "astrolabe.sessions" ? opts.sessions : written[k]),
-    home: () => "/home/me",
+    home: () => "/home/me", keys: () => [{ section: "global", action: "layout.toggle:sidebar", keys: "cmd-b" }],
     setShared: (k: string, v: unknown) => { written[k] = v; }, setAgentOrder: (o: string[]) => orders.push(o),
-    openOverlay: (spec: unknown) => { overlays.push(spec); }, window: () => ({ platform: "linux" }), layout: () => ({ id: "sidebar", size: { px: opts.width ?? 268 }, terminal_menu: "astrolabe-menu" }),
+    openOverlay: (spec: unknown) => { overlays.push(spec); }, window: () => opts.window ?? ({ platform: "linux" }), layout: () => ({ id: "sidebar", size: { px: opts.width ?? 268 }, terminal_menu: "astrolabe-menu" }),
     panes: () => (read("panes"), [...list.map((a: any) => ({ pane: a.pane, terminal: a.address, name: a.pane_name ?? null })), ...(opts.chatPanes ?? []), ...(opts.extraPanes ?? [])]), layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
     ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, nextCommand: () => (opts.commands?.length ? Promise.resolve(opts.commands.shift()) : new Promise(() => {})),
     InputState: { new: ({ value }: any) => { const on: Record<string, any> = {}; const state = { text: value, on: (k: string, f: any) => { on[k] = f; }, fire: (k: string, cx: any) => on[k]?.(null, cx), focus() {}, blur() {}, release() {}, set_selected_range() {}, value: () => state.text }; inputs.push(state); return state; } },
-    Input: { new: element },
+    Input: { new: element }, HoverCard: { new: (id: string) => element().id(id) },
     copyId: () => 7, exec: opts.exec ?? (async () => ({ code: 0, stdout: "", stderr: "" })),
     approvalCard: element, div: element, image: element, svg: svgEl, h_flex: element, v_flex: element,
   };
@@ -4149,7 +4150,7 @@ test("astrolabe-agents: the header switches to the state view, headed groups who
   at(again.nodes, "view-projects").handlers.on_click({}, cx);
   again = scene.redraw();
   expect(again.ids[0]).toBe("proj-s1");
-  // The rail keeps its numbers in tree order whichever view is picked.
+  // The strip follows the tree whichever view is picked.
   const rail = await treeScene({ width: 60 });
   expect(rail.nodes.some((n) => n.id === "agents-head")).toBe(false);
 });
@@ -4349,15 +4350,15 @@ test("astrolabe-agents: an agent left in a worker's tab names its own pane, not 
   expect(scene.row("ag-s9")).not.toContain("Worker w1");
 });
 
-test("astrolabe-agents: a blocked worker keeps a row in every state, and the rail numbers every worker", async () => {
+test("astrolabe-agents: a blocked worker keeps a row in every state, and the strip marks every worker at work", async () => {
   // Blocked under its parent: its row and its Needs you chip, folded count or not.
   const scene = await treeScene({ workers: [{ address: "w5", space: "s1", tab: "tW5", parent: "d1", status: "blocked" }] });
   expect(scene.ids.slice(scene.ids.indexOf("ag-d1"), scene.ids.indexOf("ag-d1") + 3)).toEqual(["ag-d1", "sub-w5", "sub-h1"]);
   expect(nodesOf(scene.nodes.find((n) => n.id === "sub-w5")).some((n) => n.id === "needs-p-w5")).toBe(true);
   expect(scene.ids).not.toContain("grp-tW5");
-  // The rail draws no helper rows: each worker keeps its own numbered row there.
+  // The strip draws no helper rows: each worker at work keeps its own mark there.
   const rail = await workerScene(60);
-  for (const w of ["ag-w1", "ag-w2", "ag-w3", "ag-w4"]) expect(rail.ids).toContain(w);
+  for (const w of rail.list.filter((a: any) => /^w/.test(a.address))) expect(`${w.address} ${rail.ids.includes(`ag-${w.address}`)}`).toBe(`${w.address} ${w.status !== "idle"}`);
 });
 
 test("astrolabe-agents: the tree draws project, tab group and agents; folded projects keep blocked and pinned rows", async () => {
@@ -4449,9 +4450,11 @@ test("astrolabe-agents: the keyboard walk reaches a nested worker right after it
   expect(order.slice(order.indexOf("d1"), order.indexOf("d1") + 3)).toEqual(["d1", "w1", "w2"]);
   expect(new Set(order).size).toBe(order.length);
   for (const a of ["c1", "x1", "d1", "o1", "o2", "p1", "w1", "w2", "w3", "w4"]) expect(order).toContain(a);
-  // On the rail every agent has its own numbered row, in tree order.
+  // On the strip each worker walks in its own place, and the marks follow that order.
   const rail = await workerScene(60);
-  expect(rail.orders.at(-1)).toEqual(rail.ids.map((id: string) => id.replace(/^ag-/, "")));
+  const walk = rail.orders.at(-1)!, marks = rail.ids.map((id: string) => id.replace(/^ag-/, ""));
+  expect(walk.filter((a: string) => marks.includes(a))).toEqual(marks);
+  expect([...walk].sort()).toEqual(rail.list.map((a: any) => a.address).sort());
 });
 
 test("astrolabe-agents: a folded project draws no helper count, which would open nothing there", async () => {
@@ -4474,10 +4477,10 @@ test("astrolabe-agents: two projects with one name each show their folder's last
 });
 
 test("astrolabe-agents: on the rail a blocked helper with its own row doesn't also mark its parent", async () => {
-  // w4 is blocked with its own pane (in Other); on the rail it has its own numbered row with the mark.
+  // w4 is blocked with its own pane (in Other); on the strip it has its own mark.
   const rail = await treeScene({ width: 60, helpers: [], workers: [{ address: "w4", space: "s2", tab: "tW4", parent: "o2", status: "blocked" }] });
   expect(rail.row("ag-w4")).toContain("!");
-  expect(rail.row("ag-o2")).not.toContain("!");
+  expect(rail.ids).not.toContain("ag-o2"); // idle, so in the count
 });
 
 test("astrolabe-agents tree.js: projects in the projects file with no space yet (CAM-2610)", async () => {
@@ -4540,17 +4543,65 @@ test("astrolabe-agents tree.js: shared project names and folder tails", async ()
   expect(treeOrder(tree)).toEqual(["p", "q", "k"]);
 });
 
-test("astrolabe-agents: Elsewhere follows the projects only when an outside agent exists; the rail numbers rows in tree order", async () => {
+test("astrolabe-agents: Elsewhere follows the projects only when an outside agent exists; the strip marks agents in tree order", async () => {
   const outside = await treeScene({ outside: [{ id: "cm1", name: "cmux-agent", status: "working" }] });
   const all = outside.nodes.map((n) => n.id).filter(Boolean);
   expect(all.indexOf("outside-agents")).toBeGreaterThan(all.indexOf("ag-p1"));
   expect(all).toContain("outside-row-cm1");
   const rail = await treeScene({ width: 60 });
-  expect(rail.ids).toEqual(["ag-d1", "ag-c1", "ag-x1", "ag-p1", "ag-o1", "ag-o2"]);
-  expect(rail.row("ag-d1")).toContain("1");
-  expect(rail.row("ag-p1")).toContain("4");
+  expect(rail.ids).toEqual(["ag-d1", "ag-c1", "ag-o1"]);
   expect(rail.nodes.some((n) => n.id === "parked-row")).toBe(false);
-  expect(rail.nodes.some((n) => n.id === "collapse")).toBe(true);
+  // Nor does an outside agent have a mark there.
+  expect((await treeScene({ width: 60, outside: [{ id: "cm1", name: "cmux-agent", status: "working" }] })).nodes.some((n) => n.id === "outside-agents")).toBe(false);
+});
+
+// FORK(sidebar-strip): the collapsed sidebar, from Cameron's pick of 2026-12-27.
+test("astrolabe-agents: the collapsed sidebar marks agents at work, counts the idle ones and the loose terminals, and opens again", async () => {
+  const theme = JSON.parse(await readFile(new URL("../defaults/themes/astrolabe-dark.json", import.meta.url), "utf8")).colors;
+  const cx = { stop_propagation() {}, notify() {} };
+  const mac = { platform: "macos", titlebar: "none", fullscreen: false };
+  const scene = await treeScene({ theme, width: 52, window: mac });
+  const at = (id: string) => scene.nodes.find((n) => n.id === id);
+  const said = (id: string) => textOf(at(`card-${id}`).children[1]).replace(/\s+/g, " ").trim();
+  const click = (id: string) => { const before = scene.runs.length; at(id).handlers.on_click({}, cx); return scene.runs.slice(before); };
+  // Under a Mac's window buttons the strip holds the sidebar button; elsewhere the row above has it.
+  expect(["strip-expand", "strip-home", "strip-search"].map((id) => Boolean(at(id)))).toEqual([true, true, true]);
+  expect(said("strip-expand")).toBe("Expand sidebar ⌘B");
+  for (const window of [{ ...mac, fullscreen: true }, { platform: "linux" }]) expect((await treeScene({ width: 52, window })).nodes.some((n) => n.id === "strip-expand")).toBe(false);
+  // Each project's hue, its agents at work, then how many are idle.
+  expect(nodesOf(at("strip-proj-s1")).some((n) => n.css.w === 12 && n.css.h === 3 && n.fill === theme.hue1)).toBe(true);
+  expect(said("strip-proj-s1")).toBe("Work 1 needs you, 1 working");
+  expect(said("ag-c1")).toMatch(/^Fix login.* Working · Work$|^Task c1 Working · Work$/);
+  expect(said("ag-o1")).toBe("Task o1 Waits for your approval · Other");
+  expect([textOf(at("strip-idle-s2")), said("strip-idle-s2")]).toEqual(["+2", "2 idle Kept, Task o2"]);
+  // A click shows what the mark stands for; a count opens the sidebar, where the idle ones are.
+  expect(click("ag-c1")).toEqual([["astrolabe-projects.main", {}], ["pane.focus", { pane: "p-c1" }]]);
+  expect(click("strip-proj-s2")).toEqual([["astrolabe-projects.main", {}], ["space.select", { id: "s2" }]]);
+  for (const id of ["strip-expand", "strip-idle-s1"]) expect(click(id)).toEqual([["layout.resize", { id: "sidebar", px: 268 }]]);
+  // Wide, the same command folds it to the strip's width and keeps the width it had.
+  const wide = await treeScene({ width: 300, commands: ["fold"] });
+  await new Promise((done) => setTimeout(done, 0));
+  expect(wide.runs).toContainEqual(["layout.resize", { id: "sidebar", px: 52 }]);
+  expect(wide.written['["sidebar.width","astrolabe"]']).toBe(300);
+  // No terminals of their own: no count. One in a tab with no agent: a count that opens the sidebar.
+  expect(at("strip-terminals")).toBeUndefined();
+  const shell = { address: "sh1", state: "live", status: null, program: null, parent: null };
+  const terms = await treeScene({ width: 52, helpers: [shell], extraPanes: [{ pane: "p-sh1", terminal: "sh1", tab: "tE" }] });
+  expect(textOf(terms.nodes.find((n) => n.id === "strip-terminals")).trim()).toBe("1");
+  // An idle agent whose helper works is at work. A project names its machine.
+  const busy = await treeScene({ width: 52, otherMachine: "vps", helpers: [{ address: "h9", parent: "o2", state: "live", status: "working", program: null }] });
+  const card = (id: string) => textOf(busy.nodes.find((n) => n.id === `card-${id}`).children[1]).replace(/\s+/g, " ").trim();
+  expect(card("ag-o2")).toBe("Task o2 A helper is working · Other · vps");
+  expect(card("strip-idle-s2")).toBe("1 idle Kept");
+  // Alone in the shown tab, an agent's mark is filled though another pane has the keyboard.
+  const fill = async (front?: string) => (await treeScene({ theme: { ...theme, selected: "#5e1ec7" }, width: 52, front })).nodes.find((n) => n.id === "ag-d1").fill;
+  expect([await fill("tB"), await fill()]).toEqual(["#5e1ec7", undefined]);
+  // A helper with a pane has its own mark, so its parent doesn't count the same work twice, nor the work of a helper under that one.
+  const own = await treeScene({ width: 52, otherName: `Other\u202e${"x".repeat(200)}`, workers: [{ address: "w1", space: "s2", tab: "tW1", parent: "o2" }], helpers: [{ address: "g1", parent: "w1", state: "live", status: "working", program: null }] });
+  const sum = textOf(own.nodes.find((n) => n.id === "card-strip-proj-s2").children[1]);
+  expect(sum).toContain("1 needs you, 1 working");
+  expect(sum).not.toContain("\u202e");
+  expect(sum.length).toBeLessThan(90);
 });
 
 async function treeJs() {
@@ -5071,7 +5122,8 @@ test("astrolabe-agents: only the Needs you chip and the working spinner move in 
 // handler in the tree, fired, runs only show, select, focus, pin, peek and resize.
 test("astrolabe-agents: every click in the tree runs only allowed commands", async () => {
   // astrolabe-projects.main: a row's click lets go of the home view, which only shows the tabs (CAM-2799).
-  const allowed = new Set(["space.select", "tab.select", "pane.focus", "mod.open", "terminal.pin", "terminal.peek", "layout.resize", "session.flip", "tab.new", "astrolabe-projects.main", "pane.menu", "pane.close"]);
+  // app.palette and astrolabe-projects.home: the strip's Search and Home (FORK(sidebar-strip)).
+  const allowed = new Set(["app.palette", "astrolabe-projects.home", "space.select", "tab.select", "pane.focus", "mod.open", "terminal.pin", "terminal.peek", "layout.resize", "session.flip", "tab.new", "astrolabe-projects.main", "pane.menu", "pane.close"]);
   const seen = new Set<string>();
   for (const scene of [await busyScene(), await busyScene(60)]) {
     const cx = { stop_propagation() {}, notify() {}, spawn: (f: any) => f({ notify() {}, sleep: async () => {} }) };
@@ -5240,7 +5292,7 @@ test("astrolabe-agents main.js: Quit to update runs app.update, What's new runs 
 test("astrolabe-agents: each file uses only its allowed imports, commands and shared keys", async () => {
   const { readdir } = await import("node:fs/promises");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
-  expect((await readdir(dir)).sort()).toEqual(["chats.js", "drag.js", "fork.js", "held.js", "logo.svg", "main.js", "mod.json", "parts.js", "star-outline.svg", "star.svg", "steps.js", "terminals.js", "tokens.js", "tree.js", "trouble.js", "undo.js", "update.js"]);
+  expect((await readdir(dir)).sort()).toEqual(["card.js", "chats.js", "drag.js", "fork.js", "held.js", "logo.svg", "main.js", "mod.json", "parts.js", "star-outline.svg", "star.svg", "steps.js", "strip.js", "terminals.js", "tokens.js", "tree.js", "trouble.js", "undo.js", "update.js"]);
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const read = async (f: string) => code(await readFile(new URL(f, dir), "utf8"));
   const [main, tree, fork, trouble, update] = await Promise.all(["main.js", "tree.js", "fork.js", "trouble.js", "update.js"].map(read));
@@ -5265,7 +5317,9 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(imports(await read("undo.js")).map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "./tokens.js"]);
   // main.js: these sources, and from herdr only these names.
   const sources = imports(main).map((i) => i.match(/"([^"]+)";$/)?.[1]);
-  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js", "./tokens.js", "./parts.js", "./update.js", "./drag.js", "./steps.js", "./held.js", "./undo.js", "./chats.js", "./terminals.js"]);
+  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js", "./tokens.js", "./parts.js", "./update.js", "./drag.js", "./steps.js", "./held.js", "./undo.js", "./chats.js", "./strip.js", "./terminals.js"]);
+  // FORK(sidebar-strip): strip.js and card.js only draw: main.js runs every click.
+  for (const f of ["strip.js", "card.js"]) expect(herdrNames(await read(f))).toEqual([]);
   // FORK(astrolabe-sessions): chats.js ends one chat and nothing else: its one command is `astrolabe-ctl kill <id>`.
   const chats = await read("chats.js");
   expect(herdrNames(chats).sort()).toEqual(["copyId", "exec", "notify", "openOverlay", "panes", "run", "setShared", "shared", "spaces"]);

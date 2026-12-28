@@ -27,8 +27,9 @@ import { v_flex, h_flex, InputState, Input, ScrollHandle, TextView } from "gpui-
 import { agents, askAnswer, askAnswerReady, checking, closeOverlay, exec, layout, nextCommand, notify, openOverlay, panes, props, reviewAnswer, reviewFile, run, settings, setShared, shared, spaces, theme, window } from "herdr";
 import { arrange, countRows, listedRows, restLine, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, snapshot, recapLines, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, relayAsks, waitingRows, inboxCount, ageLabel, agentName, askView, askLinkConfirm, typedAnswer, answerHint, answerResult, tidied, clean, reviewRows, openReviews, reviewVerb } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
-import { TEXT, RADIUS, rise, riseSoon, lift, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, rise, riseSoon, lift, liftText, sink, dim, dimMore } from "./tokens.js";
 import { look, star } from "./parts.js"; // FORK(astrolabe-parts)
+import { named } from "./card.js"; // FORK(sidebar-strip)
 import { Tray, TRAY_W, TRAY_H } from "./tray.js";
 import { HomeView, homeInFront, homeStack } from "./homeview.js"; // FORK(astrolabe-home)
 
@@ -318,7 +319,7 @@ export default class Asks extends View {
 
   // The sidebar's Needs you row (CAM-2797): a dot, "Needs you" and the one count; "· N changes
   // while away" after an absence; "· 10 can wait", quiet, when only uncounted rows are listed;
-  // "· all clear" with nothing listed above the folded line. On the rail, the count alone.
+  // "· all clear" with nothing listed above the folded line. On the collapsed sidebar, the count alone.
   row(t) {
     const { data, relay, uncounted, n, recap } = this.inbox();
     const rest = restLine(uncounted);
@@ -336,14 +337,20 @@ export default class Asks extends View {
     const pill = (el) => el.child(div().id("asks-count").flex_none().h(18).px(8).rounded(RADIUS.card).flex().items_center().bg(t.accent).text_color(ink).text_size(TEXT.meta).font_semibold().child(String(n)));
 
     if (narrow) {
-      const tip = `Needs you: ${[n, why, rest || (!why && known && n === 0 ? "all clear" : "")].filter((w) => w !== "").join(", ")}`;
-      return h_flex().size_full().bg(t.chrome).items_center().justify_center().child(
-        div().id("asks-rail").size(22).rounded(RADIUS.control).flex().items_center().justify_center().cursor_pointer()
-          .bg(n > 0 ? look(t)?.fill ?? t.accent : t.raised).text_color(n > 0 ? look(t)?.ink ?? ink : t.dim).text_size(TEXT.meta).font_semibold()
-          .tooltip(tip)
+      // FORK(sidebar-strip): the count, filled while something waits, with the look's star.
+      const own = look(t), on = n > 0;
+      const line = [why, rest || (!why && known && n === 0 ? "all clear" : "")].filter(Boolean).join(", ");
+      const ink = own?.ink ?? t.accent_foreground ?? t.background;
+      return h_flex().size_full().bg(t.chrome).items_center().justify_center().child(named(t, "asks-rail",
+        div().id("asks-rail").w(36).h(32).gap(2).rounded(RADIUS.control).flex().items_center().justify_center().cursor_pointer()
+          .text_size(TEXT.meta).font_semibold().accessibility_label(`Needs you, ${known || on ? n : "not known yet"}`)
+          .when(on, (el) => el.bg(own?.fill ?? t.accent).text_color(ink).hover(dim).active(dimMore))
+          .when(!on, (el) => el.text_color(t.dim).hover(liftText(t)).active(sink))
           .on_click(() => toggleNeeds())
-          .child(known || n > 0 ? String(n) : "?"),
-      );
+          .when(on && Boolean(own), (el) => el.child(star(ink, 12)))
+          .child(known || on ? String(n) : "?"),
+        on ? `${n} ${n === 1 ? "needs" : "need"} you` : "Needs you",
+        line ? line[0].toUpperCase() + line.slice(1) : "Opens Home"));
     }
 
     const own = look(t); // the look's own colors: the row that waits on you is filled, with a star
