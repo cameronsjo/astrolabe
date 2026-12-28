@@ -9,7 +9,7 @@ import { DASH, PACE_WARN, clock, money, percent } from "./cost.js";
 import { mix, polar, strokes } from "./draw.js";
 import { HEADLINE, look, spaceHue, star } from "./parts.js";
 import { plain } from "./actions.js";
-import { TEXT, RADIUS, lift, sink, tall, widthFits } from "./tokens.js";
+import { TEXT, RADIUS, corner, lift, sink, tall, widthFits } from "./tokens.js";
 import { hourMarks, windowOf, windowWords } from "./window.js";
 
 const { arc } = strokes(PathBuilder);
@@ -32,7 +32,7 @@ const HEIGHT = 340 / 400;
 //   limit: cost.js pace, or null.
 export function windowSky(t, limit, now, size) {
   const own = look(t);
-  const k = size / 400, cx = 200 * k, cy = 254 * k, high = size * HEIGHT, r = RADIUS.card;
+  const k = size / 400, cx = 200 * k, cy = 254 * k, high = size * HEIGHT, r = corner(RADIUS.card);
   const at = windowOf(limit, now);
   const pct = limit?.pct ?? null;
   const used = pct !== null && pct >= PACE_WARN ? t.blocked : t.working;

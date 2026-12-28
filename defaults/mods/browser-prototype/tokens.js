@@ -24,11 +24,21 @@ export const SPACE = Object.freeze([0, 1, 2, 4, 8, 12, 16, 24, 32, 48]);
 // as a shared value (src/fork/custom_look.rs). Call it where the row is drawn. A row as high as its
 // text takes it for its padding instead.
 export function tall(height) {
+  return Math.round(height * times("look.rows"));
+}
+
+// A radius (px) for a shape drawn as a path. `.rounded(RADIUS.card)` needs nothing: the app makes a
+// box's corners as square or round as Settings says.
+export function corner(radius) {
+  return radius * times("look.corners");
+}
+
+function times(key) {
   try {
-    const times = shared("look.rows");
-    return typeof times === "number" ? Math.round(height * times) : height;
+    const n = shared(key);
+    return typeof n === "number" ? n : 1;
   } catch {
-    return height;
+    return 1;
   }
 }
 

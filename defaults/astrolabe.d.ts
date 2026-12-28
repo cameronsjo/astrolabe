@@ -28,6 +28,8 @@ export const SPACE: readonly number[];
 export const RADIUS: Readonly<{ mark: number; control: number; card: number; pill: number }>;
 /** The height to draw a row at that was designed `height` px tall: Settings makes rows compact or roomy. `.h(tall(30))`. */
 export function tall(height: number): number;
+/** A radius for a shape drawn as a path. A box's `.rounded(RADIUS.card)` follows Settings by itself. */
+export function corner(radius: number): number;
 /** The widths where a pane stops being narrow, and where it is wide, px. */
 export const WIDTH: Readonly<{ medium: number; wide: number }>;
 /** Whether `width` reaches `cut`. `was`: the last answer (null at first), so a divider near the cut doesn't flicker. */

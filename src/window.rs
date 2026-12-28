@@ -1217,7 +1217,7 @@ impl AppWindow {
         if !problems.is_empty() {
             self.report_layout(&problems.join("; "));
         }
-        let looked = crate::fork::custom_look::apply(); // FORK(custom-look)
+        let looked = crate::fork::custom_look::apply(cx); // FORK(custom-look)
         if settings::set(s) || looked {
             for term in self.terms.values() {
                 term.view.read(cx).refresh_theme();

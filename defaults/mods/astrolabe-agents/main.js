@@ -474,7 +474,7 @@ export default class Agents extends View {
       .hover(lift(t)).active(sink)
       .when(Boolean(look(t)) && Boolean(k.program?.name), (el) => el.tooltip(k.program.name)) // no icon says it
       .on_click(() => (this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)))
-      .children(s.lines.map(l => div().self_start().mt(-4).w(7).h(17).mr(2).flex_none()
+      .children(s.lines.map(l => div().self_start().mt(-4).w(7).h(4 + Math.round(tall(26) / 2)).mr(2).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
@@ -1050,7 +1050,7 @@ export default class Agents extends View {
     // when an agent needs you, how many work, its total, and a dot when one has finished, whatever
     // else goes on. Its machine gives way to the "!", so the name keeps its room.
     // FORK(tab-batch): a project's row while dragged rows are over it or a row under it.
-    const dropRow = (id, p, small = false) => this.drag.into(h_flex().when(Boolean(skin) && !small, (el) => el.mt(4)).id(id).px(8).when(!small, (el) => el.pt(4)).h(small ? 26 : 30).flex_none().rounded(RADIUS.card).items_center().gap(8)
+    const dropRow = (id, p, small = false) => this.drag.into(h_flex().when(Boolean(skin) && !small, (el) => el.mt(4)).id(id).px(8).when(!small, (el) => el.pt(4)).h(tall(small ? 26 : 30)).flex_none().rounded(RADIUS.card).items_center().gap(8)
       .bg(/^#[0-9a-f]{6}$/i.test(hues.get(p.space.id) ?? "") ? `${hues.get(p.space.id)}26` : t.selected)
       .when(!nameHue(p), (el) => el.child(mark(p, small)))
       .child(div().flex_1().min_w(0).truncate().font_medium().text_color(nameHue(p) ?? t.foreground).child(p.space.name || ""))

@@ -6,6 +6,7 @@
 use std::{cell::Cell, ops::RangeInclusive};
 
 pub use herdr_shell::fork_custom_look::corner;
+use gpui_base::ReduceMotionPreference;
 use herdr_shell::fork_custom_look::{CustomLook, DEFAULT_TITLE_FONT};
 use serde_json::Value;
 
@@ -22,6 +23,8 @@ const TERMINAL_MARGINS: RangeInclusive<f64> = 0.0..=32.0;
 
 /// The shared value mods read (`tokens.js` `tall`): how tall a row is, times its designed height.
 const ROWS_KEY: &str = "look.rows";
+/// The same for corners, for a mod that draws them as a path (`corner`).
+const CORNERS_KEY: &str = "look.corners";
 
 thread_local! {
     static CHAT: Cell<f32> = const { Cell::new(CHAT_TEXT_SIZE as f32) };
@@ -112,23 +115,35 @@ fn parse(settings: &Value) -> Look {
 fn set(look: Look) -> bool {
     let chat = CHAT.replace(look.chat_text_size) != look.chat_text_size;
     let was = SPACE.replace(look.space);
-    if was.rows != look.space.rows {
-        crate::mods::set_shared(ROWS_KEY.into(), look.space.rows.into());
-    }
-    if was.reduce_motion != look.space.reduce_motion {
-        super::a11y::motion_changed();
-    }
     herdr_shell::fork_custom_look::set(look.shell) || chat || was != look.space
 }
 
 /// Takes the look from settings.json as it is now; true when it changed. The window calls this
 /// wherever it applies the other settings. A file that is broken or can't be read keeps the look.
-pub fn apply() -> bool {
-    match std::fs::read_to_string(crate::settings::path()) {
-        Ok(text) => serde_json::from_str::<Value>(&text).is_ok_and(|settings| set(parse(&settings))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => set(parse(&Value::Null)),
-        Err(_) => false,
+pub fn apply(cx: &mut gpui::App) -> bool {
+    let settings = match std::fs::read_to_string(crate::settings::path()) {
+        Ok(text) => serde_json::from_str::<Value>(&text).ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Value::Null),
+        Err(_) => None,
+    };
+    let Some(look) = settings.map(|settings| parse(&settings)) else { return false };
+    // Said each time: shared values outlive the app, so the last ones can be from before an edit.
+    // The same value again does nothing.
+    crate::mods::set_shared(ROWS_KEY.into(), look.space.rows.into());
+    crate::mods::set_shared(CORNERS_KEY.into(), look.shell.corners.into());
+    let motion = look.space.reduce_motion;
+    let moved = reduce_motion() != motion;
+    let changed = set(look);
+    if moved {
+        // The kit's own transitions, then what the fork and its mods draw.
+        gpui_base::set_reduce_motion_preference(match motion {
+            Some(true) => ReduceMotionPreference::Reduce,
+            Some(false) => ReduceMotionPreference::Allow,
+            None => ReduceMotionPreference::System,
+        }, cx);
+        super::a11y::motion_changed();
     }
+    changed
 }
 
 #[cfg(test)]
@@ -152,18 +167,18 @@ mod tests {
     }
 
     #[test]
-    fn spacing_is_read_and_reaches_mods_and_terminals() {
+    fn spacing_is_read_and_reaches_terminals() {
         let look = parse(&json!({"look": {"rows": "roomy", "corners": "square", "motion": "reduced", "terminal_margin": 12}}));
         assert_eq!(look.shell.corners, 0.);
         assert_eq!(terminal_padding([6., 18.]), [6., 18.], "a layout's own, until one is picked");
         assert!(set(look));
-        assert_eq!(crate::mods::shared(ROWS_KEY), Some(json!(1.25)));
+        assert_eq!(SPACE.get().rows, 1.25);
         assert_eq!(terminal_padding([6., 18.]), [12., 24.]);
-        assert!(super::super::a11y::calm() && super::super::a11y::reduce_motion());
+        assert!(super::super::a11y::reduce_motion());
         assert!(set(parse(&json!({"look": {"motion": "full", "terminal_margin": 0}}))));
         assert_eq!(terminal_padding([10., 6.]), [0., 0.], "never less than none");
-        assert!(!super::super::a11y::calm() && !super::super::a11y::reduce_motion());
-        assert_eq!(crate::mods::shared(ROWS_KEY), Some(json!(1.)));
+        assert!(!super::super::a11y::reduce_motion());
+        assert_eq!(SPACE.get().rows, 1.);
     }
 
     /// The designed sizes here are the ones the mods draw with.
