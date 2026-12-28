@@ -45,6 +45,10 @@ Do not assume every download is notarized or signed.
 
 ## Telemetry
 
+<!-- FORK(no-telemetry) -->
+**Astrolabe never collects or sends usage data**, whatever `settings.json` or the environment says, and it deletes what an earlier build kept on disk.
+Update checks still go online, as set in Settings → Updates. The rest of this section describes upstream's own releases.
+
 Usage telemetry is **on by default**. Release builds send a small daily report to `https://telemetry.herdr.dev/v1/report` with a random install ID.
 Reports include app and core versions, OS and architecture, bucketed usage time and counts, known agent names, built-in layout names, mod counts, app command names, and fixed event counters.
 Custom layout names become `custom`; custom mod names are not sent.
