@@ -287,7 +287,7 @@ test("the pane asks once per range, grouping and new turn, and a late answer nev
   expect(pane.history).toBeNull();
 });
 
-// ---- the Usage dial (costlook.js), under a theme that names the look ----
+// ---- the Usage pane (costlook.js), under a theme that names the look ----
 
 const at = (h: number, m = 0) => new Date(2026, 11, 7, h, m).getTime();
 test("the window: how much has gone, and its hours where they fall", () => {
@@ -296,8 +296,8 @@ test("the window: how much has gone, and its hours where they fall", () => {
   expect(W.windowOf(limit(at(19)), at(12))).toBeNull(); // a longer window: its start is not known
   expect(W.windowOf(limit(at(19)), at(14) - 5000)?.gone).toBe(0); // a clock a little behind
   expect(W.windowOf(null, at(12))).toBeNull();
-  expect(W.hourMarks(at(14))).toEqual([2, 3, 4, 5, 6].map((h, i) => ({ deg: i * 72, label: String(h) })));
-  expect(W.hourMarks(at(10, 30)).map((x: any) => [Math.round(x.deg), x.label])).toEqual([[36, "11"], [108, "12"], [180, "1"], [252, "2"], [324, "3"]]);
+  expect(W.hourMarks(at(14))).toEqual([2, 3, 4, 5, 6].map((h, i) => ({ at: i / 5, label: String(h) })));
+  expect(W.hourMarks(at(10, 30)).map((x: any) => [x.at, x.label])).toEqual([[0.1, "11"], [0.3, "12"], [0.5, "1"], [0.7, "2"], [0.9, "3"]]);
 });
 
 test("the window in words: where the pace leads, and nothing about it too early", () => {
@@ -340,7 +340,7 @@ async function drawLook(over: Record<string, unknown> = {}) {
 }
 test("the Usage pane: the window, today's spend and a row per agent; a row goes to its pane", async () => {
   const { words, byId, went, t } = await drawLook();
-  for (const w of ["38%", "used of this window", "Usage, 38% · Claude Code", "Time, 54%", "Yesterday $31.20", "Runs on", "agent t1", "Codex", "81%", "$1.50", "1", "–"]) expect(words).toContain(w);
+  for (const w of ["38%", "used of this window", "Usage, 38% · Claude Code", "Time, 54%", "2:00 PM", "7:00 PM", "Yesterday $31.20", "Runs on", "agent t1", "Codex", "81%", "$1.50", "1", "–"]) expect(words).toContain(w);
   byId("cost-row-t1").calls.find((c: any[]) => c[0] === "on_click")[1]();
   expect(went).toEqual(["p-t1"]);
   const fill = byId("cost-ctx-t1").calls.find((c: any[]) => c[0] === "child")[1].calls.find((c: any[]) => c[0] === "bg")[1];
@@ -362,8 +362,12 @@ test("the Usage pane: agents that report nothing are one line, until asked for",
   byId("cost-quiet-show").calls.find((c: any[]) => c[0] === "on_click")[1]();
   expect(shown).toBe(1);
 });
-test("the Usage pane: the dial fits a pane of 260 px, with shallower sides", async () => {
-  const width = (v: any) => v.byId("cost-dial").calls.find((c: any[]) => c[0] === "w")[1];
+test("the Usage pane: the star hides the hour it stands at", async () => {
+  expect((await drawLook()).words).toContain("5");
+  expect((await drawLook({ now: at(17, 5) })).words).not.toContain("5");
+});
+test("the Usage pane: the window fits a pane of 260 px, with shallower sides", async () => {
+  const width = (v: any) => v.byId("cost-window").calls.find((c: any[]) => c[0] === "w")[1];
   expect(width(await drawLook({ width: 260 }))).toBe(228);
   expect(width(await drawLook({ width: 480 }))).toBe(360);
   expect(width(await drawLook({ width: 1180 }))).toBe(400);
@@ -376,5 +380,9 @@ test("the Usage pane: a narrow one moves the program and helpers under the name;
   const none = await drawLook({ limit: null, spend: null, yesterday: null, line: null, rows: [] });
   for (const w of ["–", "no limit reported", "No agents running."]) expect(none.words).toContain(w);
   expect(none.byId("cost-spend-bar")).toBeUndefined();
+  // A reset days off: its start is not known, so no hours.
+  const week = (await drawLook({ limit: { pct: 12, reset: at(19) + 2 * 86400000 } })).words;
+  expect(week).toContain("12%");
+  expect(week.some((w) => /^\d+(:\d\d [AP]M)?$/.test(w) && w !== "1")).toBe(false); // "1" is a row's helpers
   expect(none.words.some((w) => /^(0%|\$0\.00)/.test(w))).toBe(false);
 });
