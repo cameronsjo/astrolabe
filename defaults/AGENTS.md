@@ -1185,6 +1185,9 @@ What's about the user, never a look:
   terminal content, names of files, folders, spaces or the person's own
   mods; nothing from herdr-core. `DO_NOT_TRACK=1` or `HERDR_TELEMETRY=0`
   turns it off for one run. A build from source never sends.
+  In Astrolabe none of this runs: it never collects or sends, whatever this
+  field says, and `telemetry()` always answers `enabled: false`.
+  <!-- FORK(no-telemetry) -->
 
 ## Programs: `programs.json`
 
