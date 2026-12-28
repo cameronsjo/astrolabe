@@ -75,12 +75,12 @@ impl Track {
             Some(Bridged::Number(size)) if BODIES.contains(size) => *size,
             _ => BODY,
         };
-        Some(Self { line, ring, ground, face: face.into(), link: color(4), size })
+        Some(Self { line, ring, ground, face: crate::fork_custom_look::family(face.into()), link: color(4), size })
     }
 
-    /// How much larger than drawn above the headings are: the body's size, and the app's zoom.
+    /// How much larger than drawn above the headings are: the body's size, and the app's zoom and text size.
     fn scale(&self) -> f32 {
-        (self.size / BODY) as f32 * pixel_scale()
+        (self.size / BODY) as f32 * pixel_scale() * crate::fork_custom_look::text_scale()
     }
 
     fn style(&self, cx: &App) -> TextViewStyle {

@@ -557,6 +557,10 @@ step tab-apart tab.arrange "{\"id\":\"$into\",\"from\":\"$from\",\"how\":\"apart
 step settings app.settings
 # FORK(browser-links): Settings > Browser, where web links from terminals open.
 step settings-browser app.settings '{"section":"browser"}'
+# FORK(custom-look): the pages made of rows.
+step settings-fonts app.settings '{"section":"fonts"}'
+step settings-terminal app.settings '{"section":"terminal"}'
+step settings-tabs app.settings '{"section":"tabs"}'
 # Settings is a window, which a bare overlay.close leaves open; it covered later shots.
 app "do" overlay.close '{"id":"settings"}' >/dev/null 2>&1 || true
 close_overlays

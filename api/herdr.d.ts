@@ -56,6 +56,12 @@ export function mermaidSvg(source: string, colors?: { dark?: boolean; fill?: str
  *  are added. */
 export function monoFonts(): Promise<string[]>;
 
+// FORK(custom-look): Settings' "Add a font file".
+/** Copies a font file (.ttf, .otf or .ttc) into the app home's `fonts/` and loads it, and returns
+ *  the family names that added; none when the app had them already. Throws a line to show when
+ *  the file isn't a font. */
+export function addFont(path: string): string[];
+
 // FORK(review-items): review items a session raised (docs/fork/review-items.md).
 /** Reads one `review_dir` off the UI thread: a row per item folder, with its state
  *  (`open`, `answered`, `delivered`, `closed`, `expired`, `orphaned`, `superseded`, `stuck`,

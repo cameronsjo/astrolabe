@@ -20,8 +20,9 @@ const STEP_DOTS = 7;
 // get three different hues.
 const PROJECT_TOKENS = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 
-// The look's display face, for a screen's one headline (and a number that stands alone).
-export const HEADLINE = { face: "Marcellus", size: 42, line: 50 };
+// The look's display face, for a screen's one headline (and a number that stands alone). The name
+// stands for the title font picked in Settings, and the app scales text set in it by the title size.
+export const HEADLINE = { face: "Astrolabe Title", size: 42, line: 50 };
 
 // The look's own colors, or null when the theme doesn't name them all.
 //   needs: the mark for "needs you". fill, ink: a row filled with it, and the text on that row.

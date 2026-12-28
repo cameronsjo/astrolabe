@@ -1085,6 +1085,17 @@ What's about the user, never a look:
   layout leaves them unset.
 - `font`, `font_size`, `font_weight`, `font_weight_bold`, `ui_font`: used where
   the layout doesn't set its own. Herdr (main) leaves these unset. Bigger panels: `zoom`.
+<!-- FORK(custom-look): sizes and the title font, read by src/fork/custom_look.rs -->
+- `look`: what the person tuned in Settings → Fonts. All live, all optional:
+  `title_font` (default `"Marcellus"`; Home, Usage and document titles),
+  `title_size` (px of a screen's headline, default 42, 28..60; other titles keep their share of it),
+  `text_size` (percent, default 100, 85..130; all text in panels, not terminals; `zoom` still
+  changes everything), `chat_text_size` (px, default 15, 12..22).
+  Mods write the designed sizes and need nothing for this. To draw in the title font, a mod
+  uses `font_family("Astrolabe Title")`, a name that stands for the person's pick.
+  To use a font file that isn't installed, put it in the home's `fonts/`, or
+  call `addFont(path)` from a mod, which copies it there and loads it at once.
+<!-- /FORK(custom-look) -->
 - `font_ligatures`: programming ligatures are off by default; set `true` to
   enable them in terminal fonts such as JetBrains Mono and Fira Code. The cursor
   and background changes (including selections) break ligatures so individual cells stay clear.
@@ -1145,7 +1156,7 @@ What's about the user, never a look:
   Finder launches load the login shell's PATH, with the usual install
   folders as a fallback.
 - `option_as_alt`: macOS only, `"auto"` (default), `"on"`, `"off"`, `"left"`, or `"right"`.
-  Available in Settings → Keyboard.
+  Available in Settings → Terminal. <!-- FORK(custom-look) -->
   `"auto"` sends Option as Alt on US, US International, ABC and ABC-India;
   other layouts keep native Option text and dead keys. `"on"` enables terminal
   Alt shortcuts (including Option+E without composition); `"off"` keeps native

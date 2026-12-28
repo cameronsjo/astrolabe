@@ -183,7 +183,7 @@ fn set(parts: &mut Parts, part: &str, property: &str, value: PartValue) -> Optio
         PartValue::Number(n) if range.contains(&n) => Some(n as f32),
         _ => None,
     };
-    let size = || number(SIZES).map(scaled_px);
+    let size = || number(SIZES).map(|n| scaled_px(n * crate::fork_custom_look::text_scale()));
     let color = || match value {
         PartValue::Color(color) => Some(color),
         PartValue::Number(_) => None,

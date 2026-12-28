@@ -10,17 +10,34 @@
 
 use gpui::{AnimationExt as _, Pixels, Styled as _, prelude::FluentBuilder as _, px};
 
+/// A designed text size. Where it is drawn it grows with the text size picked in Settings
+/// (`custom_look.rs`), as text in the mods does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextSize(f32);
+
+impl From<TextSize> for f32 {
+    fn from(size: TextSize) -> Self {
+        size.0 * herdr_shell::fork_custom_look::text_scale()
+    }
+}
+
+impl From<TextSize> for gpui::AbsoluteLength {
+    fn from(size: TextSize) -> Self {
+        px(size.into()).into()
+    }
+}
+
 /// Text sizes. Four, held strictly; `META` (12) is the floor.
 pub mod text {
-    use super::*;
+    use super::TextSize;
     /// A panel or pane heading, weight 600.
-    pub const TITLE: Pixels = px(18.);
+    pub const TITLE: TextSize = TextSize(18.);
     /// Rows, labels and running text.
-    pub const BODY: Pixels = px(13.);
+    pub const BODY: TextSize = TextSize(13.);
     /// Secondary lines, counts, chips, buttons, key hints.
-    pub const META: Pixels = px(12.);
+    pub const META: TextSize = TextSize(12.);
     /// Code, paths, hashes (with the terminal font).
-    pub const MONO: Pixels = px(12.);
+    pub const MONO: TextSize = TextSize(12.);
 }
 
 /// Corner radii: small colored marks, controls (buttons, inputs, badges),
@@ -169,10 +186,10 @@ mod tests {
 
     #[test]
     fn native_tokens_match_the_mods_tokens() {
-        assert_eq!(text::TITLE, px(get("TEXT", "title")));
-        assert_eq!(text::BODY, px(get("TEXT", "body")));
-        assert_eq!(text::META, px(get("TEXT", "meta")));
-        assert_eq!(text::MONO, px(get("TEXT", "mono")));
+        assert_eq!(text::TITLE, TextSize(get("TEXT", "title")));
+        assert_eq!(text::BODY, TextSize(get("TEXT", "body")));
+        assert_eq!(text::META, TextSize(get("TEXT", "meta")));
+        assert_eq!(text::MONO, TextSize(get("TEXT", "mono")));
         assert_eq!(radius::MARK, px(get("RADIUS", "mark")));
         assert_eq!(radius::CONTROL, px(get("RADIUS", "control")));
         assert_eq!(radius::CARD, px(get("RADIUS", "card")));

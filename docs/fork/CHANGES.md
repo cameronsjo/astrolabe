@@ -1716,3 +1716,15 @@ Added 2026-12-27. The astrolabe sidebar listed agents only, so a plain shell cou
 ## Usage lists the agents with numbers
 
 - The pane is named "Usage", as its button is, and has the shared top row (`toolbar.js`, so it joins `OWN_HEAD`) with today's sum in it. An agent that reports neither context nor spend is not a row of dashes: those are one line, "The other agents report no usage", with "Show them". A click anywhere on a row goes to its pane.
+
+## Settings that change the look without a build (`FORK(custom-look)`)
+
+Added 2026-12-28. Title font, title size, panel text size and chat text size were numbers in code. Now they are in `settings.json`'s `look` object and apply live, and three pages in Settings (Fonts, Terminal, Tabs and sidebar) carry them together with settings that were in the file only.
+
+- **Where a size changes:** one place, `herdr-shell`'s `fork_custom_look.rs`, as a mod's box is resolved into a style. Every mod follows, upstream's too, and none reads a setting. `finish` scales the box's text size and a line height given in px. A box in the title font (`font_family("Astrolabe Title")`, what `HEADLINE.face` in `parts.js` now says) gets the picked family and the title's own scale instead. Sizes in rem follow through the window's rem. Rejected: reading the setting in `tokens.js`, which the mods with their own sizes, and all of upstream's, would have missed.
+- **Native views:** `tokens::text` sizes are a `TextSize` that scales where it is drawn; `look::said()` is the chat's size. `src/fork/custom_look.rs` reads the section wherever the window applies its other settings, and keeps the look while the file is broken.
+- **Pages as data:** `defaults/frame/settings/fork-pages.js` lists rows (a path in the file, a default, a control) and `fork-rows.js` draws, saves and resets them. A value equal to its default leaves the file. A layout option shown on one of these pages (`PLACED`) isn't listed under Look as well. Another page is another list.
+- **Your own fonts:** `addFont(path)` (`src/fork/add_font.rs`) copies a font into the home's `fonts/` and loads it, so the lists have it at once.
+- With a theme that names a `needs` color, what is on or picked in Settings takes the text's color instead of the accent (`colorsFor`), because that accent means "needs you".
+- Seams: `crates/herdr-shell/src/lib.rs` (`mod`), `materialize.rs` (two calls to `finish`), `src/window.rs` (`apply_look`, the rem size), `src/mods.rs` (`addFont`), `defaults/frame/settings/main.js` (the sections, the old `keyboard` name, the page action, `colorsFor`, the mixin), `pages/look.js` (the import, `PLACED`, `saveFont`, the arrow on the font button, the size group), `defaults/herdr.d.ts` and `api/herdr.d.ts`, the stand-ins in `scripts/settings.test.ts`, `tests/kitchen_sink.rs`, `tests/fixtures/kitchen-sink/main.js` and `src/mods/render_tests.rs`. Upstream's `pages/keyboard.js` stays in the tree unused: its choice is a row in Terminal.
+- Pins: `fork_custom_look.rs`, `custom_look.rs` and `add_font.rs` tests; the last three tests in `scripts/settings.test.ts`.

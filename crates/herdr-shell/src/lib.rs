@@ -65,6 +65,7 @@ pub use syntax::highlight_code_block; // FORK(code-highlight): fenced code-block
 mod fork_svg; // FORK(mermaid): drawings the app made, shown in a document
 pub use fork_svg::allow_drawing; // FORK(mermaid)
 pub mod fork_bench; // FORK(panel-bench): which mod's script renders cost what
+pub mod fork_custom_look; // FORK(custom-look): the sizes and title font picked in Settings
 mod fork_editor_find; // FORK(find): EditorState find
 mod fork_editor_scroll; // FORK(files-remember): EditorState scroll_y
 mod fork_mark_lines; // FORK(mark-lines): EditorState mark_lines

@@ -12,9 +12,14 @@ use crate::{fork::tokens, layout::HeaderContent};
 /// The project colors in the order spaces take them (`parts.js` `PROJECT_TOKENS`; a test holds them equal).
 const PROJECT_TOKENS: [&str; 6] = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 
-/// Running text in a chat, and its lines, open enough to read at length.
-pub const SAID: Pixels = px(15.);
-pub const SAID_LINE: Pixels = px(23.);
+/// Running text in a chat, and its lines, open enough to read at length: 23px for the designed 15.
+pub fn said() -> Pixels {
+    px(super::custom_look::chat_text_size())
+}
+
+pub fn said_line() -> Pixels {
+    px((super::custom_look::chat_text_size() * 23. / 15.).round())
+}
 
 /// How round a chat's bubbles and its message box are: more than a card, so they read as speech.
 pub const BUBBLE: Pixels = px(20.);

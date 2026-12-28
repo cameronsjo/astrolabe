@@ -104,6 +104,7 @@ mock.module("gpui-base", () => ({
 mock.module("herdr", () => ({
   theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), themes: () => [], fonts: () => [], settings: () => ({ zoom: 1 }),
   monoFonts: async () => [], // FORK(font-picker)
+  addFont: () => [], pickFiles: async () => null, // FORK(custom-look)
   telemetry: () => ({}), playSound: () => {}, props: () => ({ overlay: "settings" }),
   closeOverlay: (id: string) => overlayChanges.push(["close", id]),
   openOverlay: (spec: unknown) => overlayChanges.push(["open", spec]),
@@ -678,4 +679,79 @@ test("font picker arrow keys apply each font live, Enter keeps it and Escape put
   await settle();
   expect(view.picking).toBeNull();
   expect(JSON.parse(disk.raw!).font).toBeUndefined();
+});
+
+// FORK(custom-look): the pages written as data (fork-pages.js).
+test("a fork row saves its value, leaves a default out of the file, and resets", async () => {
+  const { at, put } = await import("../defaults/frame/settings/fork-rows.js");
+  const person: any = { look: { title_size: 48 }, keep: 1 };
+  put(person, ["look", "text_size"], 110);
+  expect(person).toEqual({ look: { title_size: 48, text_size: 110 }, keep: 1 });
+  expect(at(person, ["look", "text_size"])).toBe(110);
+  put(person, ["look", "text_size"], undefined);
+  put(person, ["look", "title_size"], undefined);
+  put(person, ["layouts", "example", "zebra"], undefined);
+  expect(person).toEqual({ keep: 1 });
+  expect(() => put({ look: "big" }, ["look", "title_size"], 30)).toThrow("look must be an object");
+
+  resetDisk('{"look":{"title_size":59},"font_size":15}');
+  const view = new Settings();
+  const { PAGES } = await import("../defaults/frame/settings/fork-pages.js");
+  const row = (title: string) => PAGES.fonts().flatMap((g: any) => g.rows).find((r: any) => r.title === title);
+  await settled((cx) => view.stepRow(row("Title size"), 2, cx));
+  expect(JSON.parse(disk.raw!)).toEqual({ look: { title_size: 60 }, font_size: 15 });
+  await settled((cx) => view.setRow(row("Title size"), null, cx));
+  await settled((cx) => view.stepRow(row("Size"), -1, cx));
+  expect(JSON.parse(disk.raw!)).toEqual({});
+});
+
+test("Reset this page shows once something is changed, and puts the page back in one save", async () => {
+  resetDisk('{"font_size":20,"look":{"title_font":"Didot"},"copy_on_select":false}');
+  record = true;
+  try {
+    const view = new Settings();
+    await view.load();
+    view.section = "tabs";
+    expect(view.pageAction({})).toBeNull();
+    view.section = "fonts";
+    const button = view.pageAction({});
+    await settled((cx) => button.click(null, cx));
+    expect(JSON.parse(disk.raw!)).toEqual({ copy_on_select: false });
+    expect(disk.writes).toBe(1);
+    expect(view.pageAction({})).toBeNull();
+  } finally {
+    record = false;
+  }
+});
+
+test("every row on the fork's pages draws, and each layout option shows on one page only", async () => {
+  const { PAGES, PLACED } = await import("../defaults/frame/settings/fork-pages.js");
+  const { options } = await Bun.file(new URL("../defaults/layouts/astrolabe.json", import.meta.url)).json();
+  for (const key of PLACED) expect(Object.keys(options)).toContain(key);
+  const real = shown.options;
+  record = true;
+  platform = "macos";
+  try {
+    shown.options = options;
+    const view = new Settings();
+    view.handle = { focus() {} };
+    const seen: string[] = [];
+    for (const [page, groups] of Object.entries(PAGES) as [string, () => any[]][]) {
+      for (const row of groups().flatMap((g) => g.rows)) {
+        const items = [...renderedItems(view.forkRow({}, row))];
+        expect(items).toContain(row.title);
+        seen.push((row.path ?? [page, row.key]).join("."));
+      }
+      expect(control(view[page]({}), "st-reset-page")).toBeUndefined();
+    }
+    expect(new Set(seen).size).toBe(seen.length);
+    expect(seen).toContain("option_as_alt");
+    const left = [...renderedItems(view.layoutOptionRows({}))];
+    expect(left).toContain("Pane gaps");
+    expect(left).not.toContain("Space marks");
+  } finally {
+    Object.assign(shown, { options: real });
+    record = false;
+    platform = "linux";
+  }
 });

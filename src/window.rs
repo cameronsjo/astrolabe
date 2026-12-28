@@ -1217,7 +1217,8 @@ impl AppWindow {
         if !problems.is_empty() {
             self.report_layout(&problems.join("; "));
         }
-        if settings::set(s) {
+        let looked = crate::fork::custom_look::apply(); // FORK(custom-look)
+        if settings::set(s) || looked {
             for term in self.terms.values() {
                 term.view.read(cx).refresh_theme();
             }
@@ -6851,7 +6852,7 @@ impl Render for AppWindow {
         let _timed = crate::bench::timed(&crate::bench::WINDOW_US);
         crate::bench::frame_start();
         crate::terminal::next_frame();
-        window.set_rem_size(px(settings::ui_font_size()));
+        window.set_rem_size(px(settings::ui_font_size() * herdr_shell::fork_custom_look::text_scale())); // FORK(custom-look): text_scale
         // A terminal the person clicked into becomes the focused pane.
         let clicked = self
             .terms
