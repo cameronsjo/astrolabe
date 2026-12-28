@@ -1415,7 +1415,8 @@ export default class Agents extends View {
       // Folded, a blocked helper draws without the tree lines of helpers that are not drawn.
       rows.push(...drawn.map((s) => this.subRow(t, open ? s : { t: s.t, lines: [] }, shown, false)));
     }
-    if (!collapsed) rows.push(...this.chats(t, all, sp, ps)); // FORK(astrolabe-sessions): the relay's live sessions
+    const chats = this.chats(t, all, sp, ps); // on the rail too: a notice there asks by the chat's state now
+    if (!collapsed) rows.push(...chats); // FORK(astrolabe-sessions): the relay's live sessions
     // FORK(terminal-rows): the plain terminals with no agent's row to stand under: none opened them, it ended,
     // or its row is folded away with its project or its heading. In either view, under one heading. They stand
     // under the scrolling tree, so a long list of agents never hides them, and scroll on their own.

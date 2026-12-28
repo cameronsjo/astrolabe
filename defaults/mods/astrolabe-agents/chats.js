@@ -12,12 +12,19 @@ const UNDO_MS = 20_000;
 const LAND_MS = 10_000; // a closed chat still listed after this is running again, or never ended
 const ASK = { width: 380, height: 170 };
 
-// Whether a pane is all its space holds. Closing it would close the space, which nobody asked for, so it
-// stays, as a chat that has ended.
-const lastOf = (p) => {
-  const space = spaces().find((s) => s.tabs?.some((x) => x.id === p.tab));
-  return space?.tabs.length === 1 && panes().filter((x) => x.tab === p.tab).length === 1;
-};
+// The chat's panes to close. A space that holds nothing else keeps one, as a chat that has ended: closing
+// the last would close the space, which nobody asked for.
+function closing(id) {
+  const all = panes(), mine = (p) => p?.mod === "astrolabe-session" && p.session === id && Boolean(p.pane);
+  const spaceOf = (p) => spaces().find((s) => s.tabs?.some((x) => x.id === p.tab))?.id;
+  const kept = new Set(all.filter((p) => !mine(p)).map(spaceOf));
+  return all.filter(mine).filter((p) => {
+    const space = spaceOf(p);
+    if (space === undefined || kept.has(space)) return true;
+    kept.add(space);
+    return false;
+  });
+}
 
 export class Chats {
   constructor() {
@@ -111,7 +118,7 @@ export class Chats {
       notify({ title: "The chat didn't close", body: "Astrolabe's background service didn't end its agent.", level: "error", timeout: 86_400_000, verb: "Try again", action: { name: `astrolabe-agents.chat-ask:${id}` } });
       return;
     }
-    for (const p of panes()) if (p?.mod === "astrolabe-session" && p.session === id && p.pane && !lastOf(p)) run("pane.close", { pane: p.pane });
+    for (const p of closing(id)) run("pane.close", { pane: p.pane });
     // Nobody wrote in it: there is nothing to bring back.
     if (chat.used) {
       const undo = `astrolabe-agents.chat-back:${id}`;

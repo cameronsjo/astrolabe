@@ -5480,6 +5480,12 @@ test("astrolabe-agents: a chat's ✕ and menu close it, one at work asks first, 
   const ran = scene.runs.length;
   await press("chat-close-cc-used");
   expect(scene.runs.slice(ran)).toEqual([]);
+  // Open twice there: one goes, one stays.
+  wake();
+  await settle();
+  chatPanes[1] = { ...chatPanes[0], pane: "pd" };
+  await press("chat-close-cc-used");
+  expect(scene.runs.slice(ran)).toEqual([["pane.close", { pane: "pd" }]]);
   answer = { code: 1, stdout: "", stderr: "no answer" };
   // One in a terminal ends there: no ✕, no Close. An odd id reaches no command.
   scene.view.overBox = "chat-cc-term";
