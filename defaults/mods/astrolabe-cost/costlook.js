@@ -43,7 +43,7 @@ export function windowSky(t, limit, now, size) {
   const ends = (part, color) => { const [x, y] = polar(cx, cy, thick, deg(part)); return div().absolute().left(x - line / 2).top(y - line / 2).size(line).rounded(RADIUS.pill).bg(color); };
   const band = (part, color) => [paint(arc(cx, cy, thick, deg(0), deg(part), line), color), ends(0, color), ends(part, color)];
   const [sx, sy] = polar(cx, cy, path, deg(at?.gone ?? 0));
-  const words = (x, y, text) => div().absolute().left(x - 20).top(y - 8).w(40).h(16).flex().items_center().justify_center().text_size(TEXT.meta).text_color(t.dim).child(text);
+  const words = (x, y, text) => div().absolute().left(Math.max(10, Math.min(size - 10, x)) - 20).top(y - 8).w(40).h(16).flex().items_center().justify_center().text_size(TEXT.meta).text_color(t.dim).child(text);
   const card = PathBuilder.fill().move_to(r, 0).line_to(size - r, 0).arc_to(r, r, 0, false, true, size, r).line_to(size, high - r).arc_to(r, r, 0, false, true, size - r, high)
     .line_to(r, high).arc_to(r, r, 0, false, true, 0, high - r).line_to(0, r).arc_to(r, r, 0, false, true, r, 0).close().build();
   const hill = PathBuilder.fill().move_to(0, 288 * k).cubic_bezier_to(256 * k, 288 * k, 88 * k, 270 * k, 176 * k, 304 * k).cubic_bezier_to(size, 288 * k, 304 * k, 278 * k, 360 * k, 280 * k)
@@ -73,7 +73,7 @@ export function windowSky(t, limit, now, size) {
       .child(h_flex().absolute().left(16 * k).right(16 * k).top(308 * k).h(20 * k).items_center().justify_between().text_size(TEXT.meta).text_color(t.dim).child(clock(at.start)).child(clock(limit.reset))))
     .child(v_flex().id("cost-used").absolute().left(cx - 110 * k).top(cy - 96 * k).w(220 * k).h(96 * k).items_center().justify_center()
       .child(div().when(pct !== null, (el) => el.font_family(HEADLINE.face)).text_size(58 * k).line_height(`${66 * k}px`).text_color(t.foreground).child(percent(pct)))
-      .child(div().text_size(TEXT.meta).text_color(t.foreground).child(pct === null ? "no limit reported" : "used of this window")));
+      .child(div().whitespace_nowrap().text_size(TEXT.meta).text_color(t.foreground).child(pct === null ? "no limit reported" : "used of this window")));
 }
 
 // The agents that report nothing, in a line under the rows.

@@ -380,7 +380,7 @@ test("the Usage pane: a narrow one moves the program and helpers under the name;
   const none = await drawLook({ limit: null, spend: null, yesterday: null, line: null, rows: [] });
   for (const w of ["–", "no limit reported", "No agents running."]) expect(none.words).toContain(w);
   expect(none.byId("cost-spend-bar")).toBeUndefined();
-  // A reset days off: its start is not known, so no hours and no star.
+  // A reset days off: its start is not known, so no hours.
   const week = (await drawLook({ limit: { pct: 12, reset: at(19) + 2 * 86400000 } })).words;
   expect(week).toContain("12%");
   expect(week.some((w) => /^\d+(:\d\d [AP]M)?$/.test(w) && w !== "1")).toBe(false); // "1" is a row's helpers
