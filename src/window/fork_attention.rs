@@ -5,6 +5,18 @@
 use super::*;
 use crate::fork::attention;
 
+/// FORK(row-picks): a dismissal, for its undo: the agent's turn, the labels it changed as they were, and what it wrote.
+pub(super) struct Dismissed {
+    turn: u64,
+    was: serde_json::Map<String, Value>,
+    wrote: Value,
+}
+
+/// A label's text; one that isn't there is as good as empty.
+fn label<'a>(rec: &'a Value, key: &str) -> &'a str {
+    rec.get("labels").and_then(|l| l.get(key)).and_then(Value::as_str).unwrap_or_default()
+}
+
 impl AppWindow {
     /// Every tick: removes the attention label from agents that work again,
     /// and reads working agents' screens for the stall check. Also publishes
@@ -62,8 +74,27 @@ impl AppWindow {
     /// are answered in the agent. The row changes when the core echoes the
     /// labels; a failed write opens an error toast (the command has already
     /// answered ok by then).
+    /// FORK(row-picks): `terminal` may name several, with commas between, and `undo` brings each one's note or error back.
     pub(super) fn fork_dismiss(&mut self, a: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let t = Self::arg(a, "terminal").unwrap_or_default().to_owned();
+        let undo = a.get("undo").and_then(Value::as_bool) == Some(true);
+        for t in Self::arg(a, "terminal").unwrap_or_default().split(',').map(str::to_owned) {
+            if undo { self.fork_undismiss(t, window, cx) } else { self.fork_dismiss_one(t, window, cx) }
+        }
+    }
+
+    /// Writes back the labels a dismissal changed, while the agent is still in that turn.
+    fn fork_undismiss(&mut self, t: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dismissed { turn, was, wrote }) = self.fork.dismissals.remove(&t) else { return };
+        let Some(rec) = self.live.get(&t).filter(|rec| rec.get("turn").and_then(Value::as_u64) == Some(turn)) else { return };
+        // A label written since says something newer, so it stays.
+        let mine = was.iter().filter(|(k, v)| [v.as_str(), wrote[*k].as_str()].contains(&Some(label(rec, k))));
+        let labels: serde_json::Map<_, _> = mine.map(|(k, v)| (k.clone(), v.clone())).collect();
+        if !labels.is_empty() {
+            self.fork_write_dismissal(t, Value::Object(labels), window, cx);
+        }
+    }
+
+    fn fork_dismiss_one(&mut self, t: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rec) = self.live.get(&t) else { return self.fail(format!("no running terminal {t:?}")) };
         let turn = rec.get("turn").and_then(Value::as_u64);
         let mut labels = match attention::dismissal(rec) {
@@ -79,6 +110,14 @@ impl AppWindow {
         if let Some(turn) = turn {
             labels["herdr.seen"] = json!(turn.to_string());
         }
+        if let Some(turn) = turn {
+            let was = labels.as_object().into_iter().flatten().map(|(k, _)| (k.clone(), json!(label(rec, k)))).collect();
+            self.fork.dismissals.insert(t.clone(), Dismissed { turn, was, wrote: labels.clone() });
+        }
+        self.fork_write_dismissal(t, labels, window, cx);
+    }
+
+    fn fork_write_dismissal(&mut self, t: String, labels: Value, window: &mut Window, cx: &mut Context<Self>) {
         let core = self.core.clone();
         let params = json!({ "terminal": t, "labels": labels });
         cx.spawn_in(window, async move |this, cx| {
@@ -87,5 +126,63 @@ impl AppWindow {
             let _ = this.update_in(cx, |this, window, cx| this.command_error("agent.dismiss", &format!("could not label terminal {t}: {e:#}"), window, cx));
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn several_are_dismissed_and_brought_back() {
+        crate::window::fork_mods::tests::in_own_process("window::fork_attention::tests", "dismiss_and_undo");
+    }
+
+    #[gpui::test]
+    fn dismiss_and_undo(cx: &mut gpui::TestAppContext) {
+        if !crate::window::fork_mods::tests::running_alone("dismiss_and_undo") {
+            return;
+        }
+        let (view, cx) = crate::window::tests::open_window(cx, "unused", "", json!({ "id": "context", "type": "block", "content": { "tab": "active" } }));
+        let calls: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let log = calls.clone();
+        let core = crate::hc::scripted(move |method, params| {
+            if method == "terminal.label" {
+                log.lock().unwrap().push(params.clone());
+            }
+            Ok(json!({}))
+        });
+        view.update(cx, |this, _| {
+            this.core = core;
+            this.live.insert("a".into(), json!({ "state": "live", "status": "error", "turn": 4, "labels": { "herdr.seen": "3" } }));
+            this.live.insert("b".into(), json!({ "state": "live", "status": "idle", "turn": 2, "labels": { "herdr.attention": "look" } }));
+            this.live.insert("c".into(), json!({ "state": "live", "status": "error", "turn": 1, "labels": {} }));
+        });
+        let run = |cx: &mut gpui::VisualTestContext, args: Value| {
+            let out = view.update_in(cx, |this, window, cx| this.run_as("agent.dismiss", args, true, window, cx));
+            assert!(out.get("error").is_none(), "{out}");
+            cx.run_until_parked();
+            let mut said = std::mem::take(&mut *calls.lock().unwrap());
+            said.sort_by_key(|p| p["terminal"].as_str().map(str::to_owned));
+            said
+        };
+        assert_eq!(run(cx, json!({ "terminal": "a,b,c" })), [
+            json!({ "terminal": "a", "labels": { "herdr.dismissed": "4", "herdr.seen": "4" } }),
+            json!({ "terminal": "b", "labels": { "herdr.attention": "", "herdr.seen": "2" } }),
+            json!({ "terminal": "c", "labels": { "herdr.dismissed": "1", "herdr.seen": "1" } }),
+        ]);
+        // One that has worked since keeps what its new turn says. Undo works once.
+        view.update(cx, |this, _| { this.live.insert("c".into(), json!({ "state": "live", "status": "error", "turn": 2, "labels": {} })); });
+        let undo = json!({ "terminal": "a,b,c", "undo": true });
+        assert_eq!(run(cx, undo.clone()), [
+            json!({ "terminal": "a", "labels": { "herdr.dismissed": "", "herdr.seen": "3" } }),
+            json!({ "terminal": "b", "labels": { "herdr.attention": "look", "herdr.seen": "" } }),
+        ]);
+        assert!(run(cx, undo.clone()).is_empty());
+        // Nor is a note written since put back to the old one.
+        run(cx, json!({ "terminal": "b" }));
+        view.update(cx, |this, _| { this.live.insert("b".into(), json!({ "state": "live", "status": "idle", "turn": 2, "labels": { "herdr.attention": "newer", "herdr.seen": "2" } })); });
+        assert_eq!(run(cx, undo), [json!({ "terminal": "b", "labels": { "herdr.seen": "" } })]);
     }
 }

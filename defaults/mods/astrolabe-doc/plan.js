@@ -2,6 +2,8 @@
 // answer a review item gets, and what changed between the version read and the one shown.
 // No host calls here, so the tests import it directly.
 
+import { age } from "./times.js";
+
 // Notes the person pins to quotes. A quote is cut to this many characters, the
 // bridge's limit (it cuts longer ones), and at most this many notes go in one answer.
 export const QUOTE_MAX = 400;
@@ -98,7 +100,7 @@ export function isWaiting(list, dir) {
 }
 
 // How long ago, for the strip.
-const waited = (m) => !Number.isFinite(m) || m < 1 ? "just now" : m < 60 ? `${Math.floor(m)} min` : m < 2880 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 1440)} d`;
+const waited = (m) => !Number.isFinite(m) || m < 1 ? "just now" : age(m * 60000);
 
 // The strip under the tabs, by the item's state (docs/fork/review-items.md § States; "gone": its
 // folder is no longer there). `level` picks the color: wait (gold), sent (green), ended (gray).

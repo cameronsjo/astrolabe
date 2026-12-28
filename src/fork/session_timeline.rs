@@ -15,8 +15,8 @@
 //! No model runs here. Each row is one thing the person typed (or another
 //! session sent), with its time, reply summary, touched files, commits, errors,
 //! duration, and the pull requests and issues created during the turn.
-//! Compactions get their own row. The facts line holds the harness, model,
-//! start time, branch or worktree folder (never bare `HEAD`), and counts.
+//! Compactions get their own row. The facts line says the harness, when it
+//! started and how much it did (`session_timeline_view.rs`, `facts_line`).
 //!
 //! Transcripts grow to tens of megabytes, past what a mod may read, so
 //! [`Reader`] keeps its place: each [`Reader::poll`] parses only the bytes

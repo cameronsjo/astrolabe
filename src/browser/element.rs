@@ -11,7 +11,8 @@
 //! `browser-prototype` mod (`defaults/mods/browser-prototype/`) draws; and
 //! `address`, the spot in a browser pane's header bar where the window paints
 //! that page's whole address (CAM-2531, `AppWindow::fork_header_address`), so
-//! no mod ever holds the address text. The app still owns everything else about the page: whether it opens
+//! no mod holds the address text but the bar's own, while its box is open
+//! (`address::for_bar`). The app still owns everything else about the page: whether it opens
 //! (`registry`), which block owns it, who has the keyboard (`keyboard_page`),
 //! and agent access.
 //!
@@ -116,6 +117,7 @@ fn catalog() -> Result<FrozenComponentRegistry, RegistryError> {
     crate::fork::astrolabe_card::register(&mut registry)?; // FORK(astrolabe): `approvalCard(id)`, the native approval card
     crate::fork::astrolabe_session::register(&mut registry)?; // FORK(astrolabe-session): `sessionView(id)`, the native session pane
     crate::fork::session_timeline_view::register(&mut registry)?; // FORK(session-timeline): `sessionTimeline(path, offset)`, the Timeline pane's list
+    crate::fork::row_menu::register(&mut registry)?; // FORK(text-menu): `rowSpot(copy)`, where a pane's row with the keyboard is
     registry.freeze()
 }
 
@@ -281,7 +283,7 @@ mod tests {
     fn the_catalog_builds_with_native_view_in_herdr_native() {
         let c = catalog().expect("catalog");
         assert_eq!(c.module_specifier(), Some(MODULE));
-        assert_eq!(c.descriptors().map(|d| d.name()).collect::<Vec<_>>(), ["NativeView", crate::fork::astrolabe_card::COMPONENT, crate::fork::astrolabe_session::COMPONENT, crate::fork::session_timeline_view::COMPONENT]);
+        assert_eq!(c.descriptors().map(|d| d.name()).collect::<Vec<_>>(), ["NativeView", crate::fork::astrolabe_card::COMPONENT, crate::fork::astrolabe_session::COMPONENT, crate::fork::session_timeline_view::COMPONENT, crate::fork::row_menu::COMPONENT]);
     }
 
     #[test]

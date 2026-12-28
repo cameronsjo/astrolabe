@@ -65,6 +65,9 @@ pub use syntax::highlight_code_block; // FORK(code-highlight): fenced code-block
 mod fork_svg; // FORK(mermaid): drawings the app made, shown in a document
 pub use fork_svg::allow_drawing; // FORK(mermaid)
 pub mod fork_bench; // FORK(panel-bench): which mod's script renders cost what
+mod fork_editor_find; // FORK(find): EditorState find
+mod fork_editor_scroll; // FORK(files-remember): EditorState scroll_y
+pub mod fork_kit; // FORK(mod-kit): the package every application may import
 mod fork_mark_lines; // FORK(mark-lines): EditorState mark_lines
 mod fork_page_track; // FORK(page-track): TextView page_track
 mod fork_text_colors; // FORK(textview-colors): TextView code_color and word_color
@@ -287,6 +290,7 @@ pub fn set_development_mode(enabled: bool) {
 /// installed too.
 pub fn init(cx: &mut App) {
     gpui_base::init(cx);
+    root::install_key_bindings(cx);
     // HERDR (H1): pin global layout direction to LTR regardless of system
     // locale so sliders, input arrow keys/selection, and rich-text alignment
     // match master. Paragraph BiDi alignment (unicode_bidi::get_base_direction)

@@ -10,6 +10,8 @@ async function load(name: string, names: string[], env: Record<string, unknown> 
   let main = await readFile(new URL(`../defaults/mods/${name}/main.js`, import.meta.url), "utf8");
   // FORK(review-items): the needs-you copy's review scan lives in its own file, with no imports.
   if (main.includes('from "./reviews.js"')) main = (await readFile(new URL(`../defaults/mods/${name}/reviews.js`, import.meta.url), "utf8")).replace(/^export /gm, "") + "\n" + main;
+  // FORK(blank-shell): park-pane's check for a shell nobody used, with no imports.
+  if (main.includes('from "./blank.js"')) main = (await readFile(new URL(`../defaults/mods/${name}/blank.js`, import.meta.url), "utf8")).replace(/^export /gm, "") + "\n" + main;
   const source = inlineTokens(main)
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1");
   return new Function("View", "div", ...Object.keys(env), `${source}; return { ${names.join(", ")} };`)(class {}, () => ({}), ...Object.values(env));
@@ -1074,6 +1076,7 @@ test("browser-prototype: a page tab's name, hover text and menu", async () => {
   const commands = (rows: any[], id: string) => rows.find((r) => r[0] === id)[2];
   expect(commands(menuRows(pages[1], pages), "others")).toEqual([["browser.page_show", { browser: "b2" }], ["browser.page_close", { browser: "b1" }], ["browser.page_close", { browser: "b3" }]]);
   expect(commands(menuRows(pages[1], pages), "tab")).toEqual([["browser.page_to_tab", { browser: "b2" }]]);
+  expect(menuRows(pages[1], [pages[1]]).map((r: any[]) => r[0])).toEqual(["reload", "close"]);
   // A page asleep has nothing to reload: it opens.
   expect(menuRows(pages[2], pages)[0]).toEqual(["open", "Open", [["browser.page_show", { browser: "b3" }]]]);
   // The shown tab is scrolled to once, and again only when it, its place or the count changes.
@@ -1860,9 +1863,9 @@ test("palette: typing a task label finds its session, and the recap row opens th
   const rows = agentRows({ ...base, typed: true });
   expect(rows.find((r: any) => r.group === "Sessions" && r.words.includes("flaky sync"))?.args).toEqual({ terminal: "t1" });
   const recap = rows.filter((r: any) => r.title === "What happened while I was away");
-  expect(recap).toEqual([expect.objectContaining({ name: "astrolabe-asks.open", args: {}, group: "Actions" })]);
+  expect(recap).toEqual([expect.objectContaining({ name: "astrolabe-asks.show", args: {}, group: "Actions" })]);
   // Only while typing: the untyped list keeps This agent's rows alone.
-  expect(agentRows(base).some((r: any) => r.name === "astrolabe-asks.open")).toBe(false);
+  expect(agentRows(base).some((r: any) => r.name === "astrolabe-asks.show")).toBe(false);
 });
 
 test("palette: the astrolabe layout reads Search or run; other layouts keep upstream's", async () => {
@@ -2018,16 +2021,13 @@ test("astrolabe layout sits on the one-row frame", async () => {
   // The frame's order: lookups by id find a node anywhere, so pin each container's children.
   const ids = (id: string) => (id === "root" ? doc : find(doc, id)).children.map((c: any) => c.id);  expect(ids("root")).toEqual(["sidebar", "work"]);
   expect(ids("sidebar")).toEqual(["sidebar-top", "sidebar-lists", "asks", "sidebar-footer"]);
-  // FORK(astrolabe-asks): the Asks dock sits right of the sheet, hidden unless the Asks panel option is on.
-  expect(ids("work-body")).toEqual(["sheet-left-margin", "sheet", "sheet-right-margin", "asks-dock"]);
-  expect(content("asks-dock")).toEqual({ mod: "astrolabe-asks", props: { part: "dock" } });
-  expect(find(doc, "asks-dock").hidden).toBe(true);
-  expect(doc.options.asks_panel).toMatchObject({ kind: "switch", default: false, set: { on: { "asks-dock": { hidden: false } } } });
+  // FORK(astrolabe-home): what needs you is on Home alone: nothing sits right of the sheet.
+  expect(ids("work-body")).toEqual(["sheet-left-margin", "sheet", "sheet-right-margin"]);
   // FORK(astrolabe-projects): main shares a stack with the projects view shown while no space has a tab (CAM-2352).
   expect(ids("sheet")).toEqual(["work-main"]);
   expect(ids("work-main")).toEqual(["main", "first-open"]);
   expect(find(doc, "work-main")).toMatchObject({ type: "stack", active: "main" });
-  expect(content("first-open")).toEqual({ mod: "astrolabe-projects", props: { part: "first-open" } });
+  expect(content("first-open")).toEqual({ mod: "astrolabe-asks", props: { part: "home" } });
 
   // Sidebar: 268 px, full height (the root's first child), stock top and foot.
   expect(doc.children[0].id).toBe("sidebar");
@@ -2070,12 +2070,13 @@ test("astrolabe layout sits on the one-row frame", async () => {
 
   // Root options: no sidebar_button (its Hide would hide the Asks row, where relay approvals show) and no helpers.
   // The tab row's chips each have a switch that defaults on; the tab row reads them, no node changes.
-  const chips = ["web", "doc", "diff", "files", "queue", "timeline", "studio", "cost"].map((k) => `chip_${k}`);
-  expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "desktop_notices", "pane_gaps", "parked_auto_end", "space_marks", "toast_max", "toast_on_finish", "toast_position", "update_line"].sort());
+  const chips = ["web", "doc", "diff", "files", "queue", "timeline", "studio", "folio", "cost"].map((k) => `chip_${k}`);
+  expect(Object.keys(doc.options).sort()).toEqual([...chips, "desktop_notices", "pane_gaps", "parked_agent_end", "parked_auto_end", "space_marks", "toast_max", "toast_on_finish", "toast_position", "update_line"].sort());
   // FORK(parked-end): the parked-end mod reads parked_auto_end (hours) itself; 4 h by default.
   expect(doc.options.parked_auto_end).toMatchObject({ kind: "choice", default: "4" });
   expect(doc.options.parked_auto_end.choices.map((c: { value: string }) => c.value)).toEqual(["off", "1", "4", "24"]);
   expect(doc.options.parked_auto_end.set).toBeUndefined();
+  expect(doc.options.parked_agent_end).toMatchObject({ kind: "choice", default: "1" });
   // "Updated to" goes to the sidebar's foot (astrolabe-agents update.js), not the frame's pill.
   expect(doc.options.update_line).toMatchObject({ kind: "switch", default: true });
   // The window reads toast_position itself (src/window/fork_toasts.rs): no node changes, top center by default.
@@ -2107,7 +2108,7 @@ test("astrolabe layout sits on the one-row frame", async () => {
 
 // FORK(browser): the browser bar's pure parts, its imports and its class removed.
 async function loadBar() {
-  const source = (await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
+  const source = inlineTokens(await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
   return new Function(`${source}; return { decide, plainWords, strictHost, stillHeld, WORD, NUMBER_WORD };`)();
 }
@@ -2224,7 +2225,7 @@ test("browser bar: a held query's note lasts until the page moves off the addres
 // stubbed: the input's submit, the Search button, Esc, typing and follow(). Elements are a
 // chainable stand-in that keeps each id's handlers and children.
 async function barHarness() {
-  const source = (await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
+  const source = inlineTokens(await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
   const runs: [string, any][] = [];
   const byId: Record<string, any> = {};
@@ -2256,23 +2257,70 @@ async function barHarness() {
   const page: any = { browser: "b1", url: "https://example.test", zoom: 100, viewport: null, loading: false };
   const opened: any[] = [];
   const profiles: any = { on: false, list: [] };
-  const BrowserBar = new Function("run", "InputState", "Input", "h_flex", "div", "svg", "browsers", "nativeView", "openOverlay", "shared", "badge", "profilesOf",
+  const settings: any = { zoom: 1 };
+  const BrowserBar = new Function("run", "InputState", "Input", "h_flex", "div", "svg", "browsers", "nativeView", "openOverlay", "shared", "badge", "profilesOf", "Strip", "settings", "browserAddress",
     `${source}; return BrowserBar;`)(
     (name: string, args: any) => runs.push([name, args]), FakeInput, { new: el }, el, el, el, () => [page], el,
-    (o: any) => opened.push(o), () => profiles, (_t: any, name: string) => `(${name[0]})`, (s: any) => s);
+    (o: any) => opened.push(o), () => profiles, (_t: any, name: string) => `(${name[0]})`, (s: any) => s, class {}, () => settings, () => page.whole ?? null);
   const cx = { notify() {}, stop_propagation() {}, timer: { after(_ms: number, f: () => void) { f(); } } };
   const theme = new Proxy({}, { get: () => "#000000" });
   const bar = new BrowserBar();
-  const draw = () => { for (const k of Object.keys(byId)) delete byId[k]; bar.render(theme, { browser: "b1", pane: "p1" }, cx, false); };
+  const draw = (rows = false, pane = {}, beside = 0) => { for (const k of Object.keys(byId)) delete byId[k]; bar.render(theme, { browser: "b1", pane: "p1", ...pane }, cx, rows, beside); };
   const fire = (name: string) => bar.input.on_[name]({}, cx);
   const navigates = () => runs.filter(([name]) => name === "browser.navigate");
   const text = (n: any): string[] => n.children.flatMap((c: any) => (typeof c === "string" ? [c] : c?.children ? text(c) : []));
-  return { bar, runs, byId, cx, page, draw, fire, navigates, text, opened, profiles };
+  return { bar, runs, byId, cx, page, draw, fire, navigates, text, opened, profiles, settings };
 }
+
+// FORK(browser-tabs): in the header's second row the bar has no +, which sits by the tabs, and a
+// puzzle piece when the person's page has web extensions to open.
+test("browser bar: the puzzle piece opens the extensions, only in two rows and only with some loaded", async () => {
+  const { byId, cx, page, draw, runs } = await barHarness();
+  page.profile = "person";
+  draw(false, { extensions: true });
+  expect([byId["pb-new-p1"], byId["pb-exts-p1"]].map(Boolean)).toEqual([true, false]);
+  draw(true);
+  expect([byId["pb-new-p1"], byId["pb-exts-p1"]].map(Boolean)).toEqual([false, false]);
+  draw(true, { extensions: true });
+  byId["pb-exts-p1"].handlers.on_click({}, cx);
+  // The pane takes the keyboard first when it doesn't have it.
+  expect(runs).toEqual([["pane.focus", { pane: "p1" }], ["browser.extension_action", { browser: "b1" }]]);
+  runs.length = 0;
+  draw(true, { extensions: true, focused: true });
+  byId["pb-exts-p1"].handlers.on_click({}, cx);
+  expect(runs).toEqual([["browser.extension_action", { browser: "b1" }]]);
+  page.profile = "agent";
+  draw(true, { extensions: true });
+  expect(byId["pb-exts-p1"]).toBeUndefined();
+});
+
+// FORK(astrolabe-widths): the bar's own room decides, so its width is divided by the zoom.
+test("browser bar: the first measurement goes by the cut, then the bar holds until 8 px past it", async () => {
+  for (const zoom of [1, 1.5]) {
+    const { bar, byId, cx, draw, settings } = await barHarness();
+    settings.zoom = zoom;
+    draw();
+    const over = (width: number) => { byId["pb-p1"].handlers.on_size_change({ width: width * zoom }, cx); return bar.narrow; };
+    expect(over(342)).toBe(false);
+    expect(over(334)).toBe(false);
+    expect(over(330)).toBe(true);
+    expect(over(342)).toBe(true);
+    expect(over(349)).toBe(false);
+  }
+});
+
+// The buttons that come beside the bar under the pointer take 112 px of it.
+test("browser bar: what it shows is the same before the pointer comes and under it", async () => {
+  for (const [width, narrow] of [[440, true], [470, false]] as const) {
+    const { bar, byId, cx, draw } = await barHarness();
+    const over = (w: number, beside: number) => { draw(false, {}, beside); byId["pb-p1"].handlers.on_size_change({ width: w }, cx); return bar.narrow; };
+    expect([over(width, 112), over(width - 112, 0), over(width, 112)]).toEqual([narrow, narrow, narrow]);
+  }
+});
 
 // FORK(browser-profiles): the button names the page's profile, and an agent's page has none.
 test("browser bar: the profile button names the page's profile and opens the menu on it", async () => {
-  const { bar, byId, cx, page, draw, text, opened, profiles } = await barHarness();
+  const { byId, cx, page, draw, text, opened, profiles } = await barHarness();
   page.profile = "person";
   page.profile_id = null;
   draw();
@@ -2283,22 +2331,102 @@ test("browser bar: the profile button names the page's profile and opens the men
   byId["pb-prof-p1"].handlers.on_click({}, cx);
   expect(opened).toEqual([{ mod: "browser-profiles", kind: "popup", width: 276, props: { browser: "b1" } }]);
   profiles.list = [{ id: "A", name: "Work" }];
-  bar.narrow = false;
   draw();
-  expect(text(byId["pb-prof-p1"])).toEqual(["(P)", "Personal"]);
+  expect(text(byId["pb-prof-p1"])).toEqual(["(P)"]); // the letter alone, at any width
   page.profile_id = "A";
-  draw();
-  expect(text(byId["pb-prof-p1"])).toEqual(["(W)", "Work"]);
-  bar.narrow = true;
   draw();
   expect(text(byId["pb-prof-p1"])).toEqual(["(W)"]);
   page.profile_id = "gone";
-  bar.narrow = false;
   draw();
-  expect(text(byId["pb-prof-p1"])).toEqual(["(R)", "Removed profile"]);
+  expect(text(byId["pb-prof-p1"])).toEqual(["(R)"]);
   page.profile = "agent";
   draw();
   expect(byId["pb-prof-p1"]).toBeUndefined();
+});
+
+test("browser bar: one magnifier opens the zoom menu, and says what isn't at its default", async () => {
+  const { bar, byId, cx, page, draw, text, opened, runs } = await barHarness();
+  const says = () => { draw(); return text(byId["pb-zoom-p1"]).join(""); };
+  expect(says()).toBe("");
+  byId["pb-zoom-p1"].handlers.on_click({}, cx);
+  expect(opened).toEqual([{ mod: "browser-zoom", kind: "popup", width: 272, props: { browser: "b1" } }]);
+  expect(runs).toEqual([]);
+  page.zoom = 125;
+  page.viewport = { preset: "phone" };
+  expect(says()).toBe("125%"); // narrow until it is measured
+  expect(byId["pb-ext-p1"]).toBeUndefined();
+  bar.narrow = false;
+  expect(says()).toBe("125% · Phone");
+  expect(byId["pb-ext-p1"]).toBeDefined(); // without the pointer over the bar
+  page.zoom = 100;
+  page.viewport = { preset: null, width: 800, height: 600 };
+  expect(says()).toBe("800×600");
+});
+
+test("the zoom menu: its keys change its own page and leave it open", async () => {
+  const src = (await readFile(new URL("../defaults/mods/browser-zoom/main.js", import.meta.url), "utf8"))
+    .replace(/^import [^\n]*\n/gm, "").replace("export default class", "class").replace(/^export /gm, "");
+  const ran: any[] = [];
+  let closed = 0;
+  let page: any = { browser: "b1", zoom: 100, viewport: null };
+  const Menu = new Function("View", "browsers", "closeOverlay", "props", "run", `${src}; return ZoomMenu;`)(
+    class {}, () => [{ browser: "b0" }, page].filter(Boolean), () => closed++, () => ({ browser: "b1", overlay: "o1" }), (...a: any[]) => ran.push(a));
+  const cx = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }) };
+  const menu = new Menu();
+  menu.init({}, cx);
+  const press = (...keys: string[]) => { for (const key of keys) menu.key({ key }, cx); return ran.splice(0); };
+  const zoom = (step: string) => ["browser.zoom", { browser: "b1", step }];
+  const size = (preset: string) => ["browser.viewport", { browser: "b1", preset }];
+  expect(press("right", "left", "0", "enter")).toEqual([zoom("in"), zoom("out"), zoom("reset"), zoom("reset")]);
+  expect(press("down", "right", "left", "enter")).toEqual([size("phone"), size("fit")]);
+  page.viewport = { preset: "tablet" };
+  expect(press("right", "left")).toEqual([size("tablet"), size("phone")]);
+  page.viewport = { preset: null, width: 800, height: 600 };
+  expect(press("right")).toEqual([size("fit")]);
+  menu.key({ key: "right", modifiers: { platform: true } }, cx); // some other shortcut
+  expect(ran).toEqual([]);
+  expect(closed).toBe(0);
+  page = null; // the page closed under it
+  expect(press("up", "right")).toEqual([]);
+  press("escape");
+  expect(closed).toBe(1);
+});
+
+test("the zoom menu: each button does what it shows, and none works past the ends or without a page", async () => {
+  const src = (await readFile(new URL("../defaults/mods/browser-zoom/main.js", import.meta.url), "utf8"))
+    .replace(/^import [^\n]*\n/gm, "").replace("export default class", "class").replace(/^export /gm, "");
+  const byId: Record<string, any> = {};
+  const el = () => {
+    const e: any = { calls: {} };
+    const proxy: any = new Proxy(e, { get: (_t, name: string) => name === "calls" ? e.calls : (...a: any[]) => {
+      if (name === "when") { if (a[0]) a[1](proxy); } else e.calls[name] = a;
+      if (name === "id") byId[a[0]] = e.calls;
+      return proxy;
+    } });
+    return proxy;
+  };
+  const ran: any[] = [];
+  let page: any = { browser: "b1", zoom: 100, viewport: { preset: "phone" } };
+  const Menu = new Function("View", "browsers", "closeOverlay", "props", "run", "theme", "div", "svg", "v_flex", "h_flex", "liftText", "sink", "TEXT", "RADIUS", "STATE",
+    `${src}; return ZoomMenu;`)(class {}, () => [page].filter(Boolean), () => {}, () => ({ browser: "b1" }), (...a: any[]) => ran.push(a),
+    () => ({ foreground: "f", muted: "m", hover: "h", surface: "s", selected: "x", popover: "p" }), el, el, el, el, () => {}, () => {}, {}, {}, {});
+  const cx = { notify() {}, focus_handle: () => ({ focus() {} }) };
+  const menu = new Menu();
+  menu.init({}, cx);
+  const click = (id: string) => { for (const k in byId) delete byId[k]; menu.render(cx); byId[id].on_click?.[0]({}, cx); return ran.splice(0).map(([c, a]) => [c, a.step ?? a.preset, a.browser]); };
+  expect(click("bz-out")).toEqual([["browser.zoom", "out", "b1"]]);
+  expect(click("bz-reset")).toEqual([["browser.zoom", "reset", "b1"]]);
+  expect(click("bz-in")).toEqual([["browser.zoom", "in", "b1"]]);
+  expect(click("bz-fit")).toEqual([["browser.viewport", "fit", "b1"]]);
+  expect(click("bz-tablet")).toEqual([["browser.viewport", "tablet", "b1"]]);
+  expect(click("bz-phone")).toEqual([]); // the one it has
+  expect(byId["bz-phone"].bg).toEqual(["x"]);
+  page.zoom = 500;
+  expect(click("bz-in")).toEqual([]);
+  page.zoom = 25;
+  expect(click("bz-out")).toEqual([]);
+  page = null;
+  for (const id of ["bz-out", "bz-reset", "bz-in", "bz-fit", "bz-phone", "bz-tablet"]) expect(click(id)).toEqual([]);
 });
 
 test("browser bar: Enter holds a token, only Search sends it, Esc and typing clear the hold", async () => {
@@ -2345,6 +2473,92 @@ test("browser bar: Enter holds a token, only Search sends it, Esc and typing cle
   h.fire("change");
   expect(h.bar.held).toBe(null);
   expect(h.navigates()).toEqual([]);
+});
+
+// Cameron, 2026-12-27: the bar showed a page's whole address, and the opened field only its host.
+test("browser bar: the opened field holds the whole address, to edit or copy", async () => {
+  const h = await barHarness();
+  const whole = "https://example.test/settings/new?scopes=repo#top";
+  h.page.whole = whole;
+  const click = () => { h.draw(); h.byId["pb-addr-p1"].handlers.on_mouse_down({}, h.cx); h.draw(); h.fire("focus"); h.draw(); };
+  click();
+  expect(h.bar.input.value()).toBe(whole);
+  // Enter on it unchanged only leaves, a second one before the keyboard goes too.
+  h.fire("submit");
+  h.fire("submit");
+  expect(h.navigates()).toEqual([]);
+  h.fire("blur");
+  h.draw();
+  // Closed, the bar keeps only what browsers() gives.
+  expect([h.bar.whole, h.bar.input.value()]).toEqual([null, "https://example.test"]);
+  // The path cut off by hand is another address.
+  click();
+  h.bar.input.set_value("https://example.test");
+  h.fire("submit");
+  expect(h.navigates()).toEqual([["browser.navigate", { browser: "b1", url: "https://example.test" }]]);
+  h.fire("blur");
+  // Esc puts the whole address back.
+  click();
+  h.bar.input.set_value("something else");
+  h.byId["pb-url-p1"].handlers.on_key_down({ key: "escape" }, h.cx);
+  expect(h.bar.input.value()).toBe(whole);
+  h.fire("blur");
+  // cmd-l while typing keeps what is typed.
+  click();
+  h.bar.input.set_value("half typed");
+  h.bar.open(h.cx);
+  expect(h.bar.input.value()).toBe("half typed");
+  h.fire("blur");
+  // A page change while the box opens doesn't put the host over the address.
+  h.draw();
+  h.byId["pb-addr-p1"].handlers.on_mouse_down({}, h.cx);
+  h.page.url = "https://moved.test";
+  h.draw();
+  expect(h.bar.input.value()).toBe(whole);
+  h.fire("focus");
+  // Held and left: Esc on it still has the whole address to go back to.
+  h.bar.input.set_value("madeupKey0000000000000000Q");
+  h.fire("submit");
+  h.fire("blur");
+  h.draw();
+  h.fire("focus");
+  h.byId["pb-url-p1"].handlers.on_key_down({ key: "escape" }, h.cx);
+  expect(h.bar.input.value()).toBe(whole);
+  h.fire("blur");
+  h.draw();
+  expect([h.bar.whole, h.bar.input.value()]).toEqual([null, "https://moved.test"]);
+  h.page.url = "https://example.test";
+  h.draw();
+  // With no whole address to be had, the host as before.
+  h.page.whole = null;
+  click();
+  expect(h.bar.input.value()).toBe("https://example.test");
+});
+
+test("browser bar: a space in the shown address's path is part of it, and other text after an address is held", async () => {
+  const { decide } = await loadBar();
+  const shown = "https://a.test/cb?token=T";
+  expect(decide(shown + "&q=two words", shown)).toEqual({ open: "https://a.test/cb?token=T&q=two%20words" });
+  for (const s of ["https://b.test/x my notes", "https://a.test/x https://b.test/y?token=T", "https://a.test two words"]) expect([s, "held" in decide(s, shown)]).toEqual([s, true]);
+  expect("held" in decide("https://a.test/x two", "https://a.test")).toBe(true);
+});
+
+// The next page must never start with the last one's address in its box: Enter would open it.
+test("browser bar: another page's box starts empty, whether the last one was open or not", async () => {
+  for (const state of ["closed", "opening", "editing", "blurred"]) {
+    const h = await barHarness();
+    h.page.whole = "https://example.test/reset?token=T";
+    h.draw(false, { focused: true });
+    if (state !== "closed") h.byId["pb-addr-p1"].handlers.on_mouse_down({}, h.cx);
+    if (state === "editing" || state === "blurred") h.fire("focus");
+    if (state === "blurred") h.fire("blur");
+    Object.assign(h.page, { browser: "b2", url: "about:blank", whole: null });
+    h.draw(false, { browser: "b2", focused: true });
+    expect([state, h.bar.whole, h.bar.input.value()]).toEqual([state, null, ""]);
+    if (state !== "editing") h.fire("focus");
+    h.fire("submit");
+    expect(h.navigates()).toEqual([]);
+  }
 });
 
 // CAM-2531: while the field is edited the address slot stays in the bar at zero width, so the
@@ -2425,16 +2639,18 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
   // FORK(astrolabe-cost): context.js (the context chip) and cost.js, its pure copy of the cost rules.
-  for (const f of ["main.js", "fork.js", "browser.js", "trouble.js", "context.js", "cost.js", "parts.js", "tokens.js", "badge.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "fork.js", "browser.js", "trouble.js", "context.js", "cost.js", "parts.js", "tokens.js", "badge.js", "strip.js"]) files[f] = code(await read(f));
 
-  const SOURCES = ["./parts.js", "./tokens.js", "./badge.js", "gpui-kit", "gpui-base", "herdr", "herdr-native", "./fork.js", "./browser.js", "./trouble.js", "./context.js", "./cost.js"];
+  const SOURCES = ["./parts.js", "./tokens.js", "./badge.js", "./strip.js", "gpui-kit", "gpui-base", "herdr", "herdr-native", "./fork.js", "./browser.js", "./trouble.js", "./context.js", "./cost.js"];
   const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout", "nextCommand"];
   const COMMANDS = [
     "pane.focus", "pane.split", "pane.zoom", "pane.close",
     "browser.navigate", "browser.back", "browser.forward", "browser.reload",
-    "browser.zoom", "browser.viewport", "browser.open_external", "browser.devtools",
+    "browser.open_external", "browser.devtools",
     "browser.markdown", // CAM-2836: the page as markdown on the clipboard
-    "browser.page_new", // FORK(browser-tabs): the bar's + button
+    "browser.page_new", // FORK(browser-tabs): the + button
+    "browser.page_show", "browser.page_close", "browser.page_to_tab", // FORK(browser-tabs): the page tabs (strip.js)
+    "browser.extension_action", // the puzzle piece
   ];
   // FORK(astrolabe-trouble): only trouble.js may scroll (Read the log) and send a key (Stop it).
   const TROUBLE_COMMANDS = ["terminal.scroll", "terminal.send_key"];
@@ -2453,7 +2669,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     // FORK(astrolabe-cost): only context.js reads terminals() and opens the Cost pane.
     // FORK(astrolabe-trouble): only trouble.js reads agents() for a stall and shared state for a crash.
     // FORK(astrolabe-head): fork.js reads terminals() and spaces() for an agent pane's session name.
-    const herdrOk = (n: string) => HERDR.includes(n) || ((f === "context.js" || f === "fork.js") && n === "terminals") || (f === "fork.js" && (n === "spaces" || n === "shared" || n === "settings")) || ((f === "tokens.js" || f === "browser.js") && n === "shared") || (f === "trouble.js" && (n === "agents" || n === "shared"));
+    const herdrOk = (n: string) => HERDR.includes(n) || ((f === "context.js" || f === "fork.js") && n === "terminals") || (f === "browser.js" && n === "browserAddress") || (f === "fork.js" && (n === "spaces" || n === "shared" || n === "settings")) || ((f === "tokens.js" || f === "browser.js" || f === "strip.js") && n === "shared") || ((f === "browser.js" || f === "strip.js") && n === "settings") || (f === "trouble.js" && (n === "agents" || n === "shared"));
     for (const n of herdr) expect(`${f}: herdr.${n}`).toBe(`${f}: herdr.${herdrOk(n) ? n : "<not allowed>"}`);
     // CAM-2531: herdr-native gives only nativeView, and only the address slot: the bar never places
     // a page (or an approval card), it only says where the window paints the address.
@@ -2465,7 +2681,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     // double-quoted literal or button()'s parameter, never a template.
     // "astrolabe.trouble" is a shared-state key trouble.js reads, not a command.
     // FORK(astrolabe-head, astrolabe-session): fork.js's Take over turns a browser's agent access off, and flipButton runs session.flip when astrolabe.session is set.
-    const commandOk = (c: string) => COMMANDS.includes(c) || (f === "fork.js" && (c === "space.colors" || c === "browser.agent_access" || c === "session.flip" || c === "astrolabe.session" || c === "astrolabe.steps")) || (f === "context.js" && c === "astrolabe-cost.open") || (f === "browser.js" && c === "browser.profiles") || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c)));
+    const commandOk = (c: string) => COMMANDS.includes(c) || (f === "fork.js" && (c === "space.colors" || c === "browser.agent_access" || c === "session.flip" || c === "astrolabe.session" || c === "astrolabe.steps")) || (f === "context.js" && c === "astrolabe-cost.open") || ((f === "browser.js" || f === "strip.js") && c === "browser.profiles") || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c)));
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${commandOk(c) ? c : "<not allowed>"}`);
     for (const [, arg] of src.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(`${f}: ${arg.startsWith('"') || arg === "command" || (f === "trouble.js" && TEMPLATES.includes(arg)) ? "ok" : arg}`).toBe(`${f}: ok`);
     // FORK(astrolabe-parts): fork.js reads one shared value, the project colors; tokens.js, Reduce motion.
@@ -2473,8 +2689,8 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     if (f !== "trouble.js") expect(src).not.toContain("astrolabe-trouble.");
     // The only overlay is the move dialog.
     const overlays = [...src.matchAll(/\bopenOverlay\(([^)]*)/g)].map((m) => m[1]);
-    // CAM-2836: and the bar's markdown menu. FORK(browser-profiles): and its profile menu.
-    for (const o of overlays) expect(o).toMatch(/^\{\s*mod:\s*"(move-pane|browser-markdown|browser-profiles)"/);
+    // CAM-2836: and the bar's markdown menu. FORK(browser-profiles): and its profile menu. And its zoom menu.
+    for (const o of overlays) expect(o).toMatch(/^\{\s*mod:\s*"(move-pane|browser-markdown|browser-profiles|browser-zoom)"/);
   }
   // The one key trouble.js sends is Escape, to the pane's own terminal: never Enter, never a letter.
   expect([...files["trouble.js"].matchAll(/run\("terminal\.send_key",\s*(\{[^}]*\})/g)].map((m) => m[1])).toEqual(["{ keys: \"escape\", terminal: p.terminal }"]);
@@ -2533,10 +2749,10 @@ const person = (browser: string) => ({ browser, profile: "person", chrome: "full
 
 test("astrolabe-tabs: only built toggles have a row, no Music, and Web only on macOS", async () => {
   const { TOGGLES, shownToggles } = await tabsModule("toggles.js");
-  expect(TOGGLES.map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue", "timeline", "studio"]);
-  expect(shownToggles("macos").map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue", "timeline", "studio"]);
-  expect(shownToggles("linux").map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue", "timeline", "studio"]);
-  expect(shownToggles("windows").map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue", "timeline", "studio"]);
+  expect(TOGGLES.map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue", "timeline", "studio", "folio"]);
+  expect(shownToggles("macos").map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue", "timeline", "studio", "folio"]);
+  expect(shownToggles("linux").map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue", "timeline", "studio", "folio"]);
+  expect(shownToggles("windows").map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue", "timeline", "studio", "folio"]);
   expect(TOGGLES.find((t: any) => t.key === "doc").mod).toBe("astrolabe-doc");
   expect(TOGGLES.find((t: any) => t.key === "diff").mod).toBe("astrolabe-diff");
   expect(TOGGLES.find((t: any) => t.key === "files").mod).toBe("files");
@@ -2546,9 +2762,9 @@ test("astrolabe-tabs: only built toggles have a row, no Music, and Web only on m
 
 test("astrolabe-tabs: a chip switched off in the layout's options is not shown; a missing option shows it", async () => {
   const { shownToggles, chipShown } = await tabsModule("toggles.js");
-  expect(shownToggles("macos", { chip_web: false, chip_diff: false, chip_timeline: false }).map((t: any) => t.key)).toEqual(["doc", "files", "queue", "studio"]);
-  expect(shownToggles("macos", { chip_web: true }).map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue", "timeline", "studio"]);
-  expect(shownToggles("linux", {}).map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue", "timeline", "studio"]);
+  expect(shownToggles("macos", { chip_web: false, chip_diff: false, chip_timeline: false }).map((t: any) => t.key)).toEqual(["doc", "files", "queue", "studio", "folio"]);
+  expect(shownToggles("macos", { chip_web: true }).map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue", "timeline", "studio", "folio"]);
+  expect(shownToggles("linux", {}).map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue", "timeline", "studio", "folio"]);
   expect(chipShown("cost", undefined)).toBe(true);
   expect(chipShown("cost", { chip_cost: false })).toBe(false);
   // Only false hides: a stray value from another layout is not a no.
@@ -2787,20 +3003,78 @@ test("astrolabe-timeline: a saved recap keeps no images, so opening it fetches n
   }
 });
 
-test("astrolabe-timeline: a recap's answer becomes a lead line and up to four labelled bullets", async () => {
+test("astrolabe-timeline: a recap's answer becomes a lead line and up to eight labelled bullets", async () => {
   const { parseRecap, readRecord } = await timelineModule();
   const text = "## Recap\n\n**Yes, one side quest**; one detour.\n\n- **Yours:** PR link in the toast\n* Found: the check never ran\n1. plain item\n- four\n- five\n";
   expect(parseRecap(text)).toEqual({
     lead: "Yes, one side quest; one detour.",
-    items: [{ label: "Yours", text: "PR link in the toast" }, { label: "Found", text: "the check never ran" }, { label: "", text: "plain item" }, { label: "", text: "four" }],
+    items: [{ label: "Yours", text: "PR link in the toast" }, { label: "Found", text: "the check never ran" }, { label: "", text: "plain item" }, { label: "", text: "four" }, { label: "", text: "five" }],
   });
   expect(parseRecap("- only: bullets\n- two")).toEqual({ lead: "only: bullets", items: [{ label: "", text: "two" }] });
   expect(parseRecap("")).toBeNull();
   expect(parseRecap("# Heading only")).toBeNull();
   expect(parseRecap("a\u202eb\u0007c")?.lead).toBe("a b c");
-  expect(parseRecap("x".repeat(300))?.lead.length).toBe(200);
+  expect(parseRecap("x".repeat(400))?.lead.length).toBe(300);
+  expect(parseRecap(`L\n${"- b\n".repeat(9)}`)?.items.length).toBe(8);
+  // A long bullet stays whole, and a cut never leaves half a link.
+  expect(parseRecap(`L\n- ${"y".repeat(500)}`)?.items[0].text.length).toBe(500);
+  expect(parseRecap(`L\n- ${"y".repeat(590)} [a page](https://x.example/long)`)?.items[0].text).toBe(`${"y".repeat(590)}…`);
   expect(readRecord(JSON.stringify({ at: 5, lead: "L", items: [{ label: "a", text: "b" }, { label: 1 }] }))).toEqual({ at: 5, lead: "L", items: [{ label: "a", text: "b" }] });
   for (const bad of ["{", "null", '{"at": -1, "lead": "L", "items": []}', '{"at": 1, "lead": "", "items": []}', '{"at": 1, "lead": "L"}']) expect(readRecord(bad), bad).toBeNull();
+});
+
+test("astrolabe-timeline: what waits on the person comes apart from the rest, and a record names Claude only when Claude wrote it", async () => {
+  const { RECAP_DEFAULT, madeAt, parts, readRecord, writerOf } = await timelineModule();
+  expect(parts([{ label: "Waiting", text: "a" }, { label: "Left", text: "b" }, { label: "", text: "c" }]))
+    .toEqual({ waiting: ["a"], rows: [{ label: "Left", text: "b" }, { label: "", text: "c" }] });
+  expect([writerOf(RECAP_DEFAULT), writerOf(["/usr/local/bin/claude"]), writerOf(["codex"])]).toEqual(["Claude", "Claude", ""]);
+  expect(readRecord('{"at": 1, "by": "Claude", "lead": "L", "items": []}')?.by).toBe("Claude");
+  expect(readRecord('{"at": 9e15, "lead": "L", "items": []}')).toBeNull(); // no such date
+  expect(readRecord('{"at": 1, "lead": "L", "items": [{"label": "", "text": "`f` __b__ [i](https://x.example/__init__.py)"}]}')?.items[0].text).toBe("f b [i](https://x.example/__init__.py)");
+  expect(readRecord('{"at": 1, "by": "Mallory", "lead": "L", "items": []}')?.by).toBeUndefined();
+  const at = Date.UTC(2026, 11, 26, 1, 5); // 7:05 PM the day before, six hours west
+  expect(madeAt(at, at + 60_000, -360)).toBe("7:05 PM");
+  expect(madeAt(at, at + 86_400_000, -360)).toBe("Dec 25, 7:05 PM");
+  expect(madeAt(Date.UTC(2026, 0, 1, 0, 30), Date.UTC(2026, 0, 1, 9), 0)).toBe("12:30 AM");
+});
+
+test("astrolabe-timeline: a recap line holds words and https links, and every other mark shows as typed", async () => {
+  const { linked, parseRecap, unlinked } = await timelineModule();
+  // What the text view reads back: escaped punctuation as itself.
+  const seen = (s: string) => linked(s).replace(/\\([!-/:-@[-`{-~])/g, "$1");
+  expect(seen("See [the spec](https://x.example/a_b), then [this](http://x.example) or [run](file:///etc/x)"))
+    .toBe("See [the spec](https://x.example/a_b), then this or run");
+  expect(unlinked("See [the spec](https://x.example/a) now")).toBe("See the spec now");
+  // Every mark in the words is escaped, `www.` and `a@b.c` too, so the text view makes nothing of them.
+  expect(linked("<img src=x> # a | *b* [r] $1 www.x.example a@b.c"))
+    .toBe("\\<img src\\=x\\> \\# a \\| \\*b\\* \\[r\\] \\$1 www\\.x\\.example a\\@b\\.c");
+  expect([linked("- a"), linked("12. a"), linked("![a](https://x.example/p.png)")]).toEqual(["\\- a", "12\\. a", "\\![a](https://x.example/p.png)"]);
+  // A bare address is a link with its scheme off; its sentence's full stop and brackets stay out.
+  expect(seen("PR https://x.example/my_repo/3#a-1.")).toBe("PR [x.example/my_repo/3#a-1](https://x.example/my_repo/3#a-1).");
+  expect(seen("<https://x.example/a>")).toBe("<[x.example/a](https://x.example/a)>");
+  expect(seen("[A](https://x.example/A_(b))")).toBe("[A](https://x.example/A_(b))");
+  expect(seen("https://x.example/s?ids[]=1&n=2 https://x.example/Xc_")).toBe("[x.example/s?ids[]=1&n=2](https://x.example/s?ids%5B%5D=1&n=2) [x.example/Xc_](https://x.example/Xc_)");
+  expect(parseRecap("L\n- Merged **https://x.example/5** today")?.items[0].text).toBe("Merged https://x.example/5 today");
+  // Words that look like an address say where the link goes, and one that hides its host is no link.
+  expect(seen("[https://good.example/1](https://other.example/2)")).toBe("[other.example/2](https://other.example/2)");
+  expect(seen("[good.example/login](https://other.example/2)")).toBe("[good.example/login (other.example)](https://other.example/2)");
+  expect(seen("[localhost:3000/a](https://other.example/2) [1.1.1.1](https://other.example/2) [other.example](https://other.example/2)"))
+    .toBe("[localhost:3000/a (other.example)](https://other.example/2) [1.1.1.1 (other.example)](https://other.example/2) [other.example](https://other.example/2)");
+  expect(seen("[(https://good.example)](https://other.example/2)")).toBe("[(https://good.example) (other.example)](https://other.example/2)");
+  expect(seen("[a](https://good.example@other.example/2)")).toBe("a");
+  // Nothing in an address closes the link, opens math or an image, or is read as an entity.
+  expect(linked("[a](https://x.example/$![)")).toBe("[a](https://x.example/%24%21%5B)");
+  expect(linked("[a](https://x.example/?a=1&b=2)")).toBe("[a](https://x.example/?a=1\\&b=2)");
+  expect(seen("https://www.x.example](https://other.example/)")).toBe("[www.x.example](https://www.x.example)]([other.example/](https://other.example/))");
+  // The mark of a cut never joins an address before it. A cut leaves out the whole link it goes through.
+  for (const link of ["https://x.example/pull/1234567", "[A](https://x.example/A_(bcdefgh))"]) {
+    expect(parseRecap(`${"y".repeat(280)} ${link} z ${"z".repeat(50)}`)?.lead).toBe(`${"y".repeat(280)}…`);
+  }
+  expect(parseRecap(`${"y".repeat(272)} https://x.example/pull/12 and more words`)?.lead).toBe(`${"y".repeat(272)} https://x.example/pull/12…`);
+  for (const by of [" ", ", "]) {
+    const cut = parseRecap(`${"y".repeat(250)} https://x.example/12${by}https://x.example/${"3".repeat(40)} and more`)!.lead;
+    expect(seen(cut)).toBe(`${"y".repeat(250)} [x.example/12](https://x.example/12)${by.trim()}…`);
+  }
 });
 
 test("astrolabe-tabs: Web opens a blank person browser with only url, place and pane", async () => {
@@ -2871,23 +3145,26 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
-  for (const f of ["main.js", "sidebar.js", "toggles.js", "marks.js", "cost.js", "parts.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "sidebar.js", "toggles.js", "marks.js", "cost.js", "parts.js", "idle.js", "blank.js", "screens.js"]) files[f] = code(await read(f));
 
   const SOURCES: Record<string, string[]> = {
-    "main.js": ["gpui-kit", "gpui-base", "herdr", "./sidebar.js", "./toggles.js", "./marks.js", "./cost.js", "./tokens.js", "./parts.js"],
+    "main.js": ["gpui-kit", "gpui-base", "herdr", "./sidebar.js", "./toggles.js", "./marks.js", "./cost.js", "./tokens.js", "./parts.js", "./idle.js", "./blank.js", "./screens.js"],
     "sidebar.js": ["herdr"],
     "parts.js": ["gpui-kit", "./tokens.js"], // FORK(astrolabe-parts)
+    "idle.js": [], // FORK(astrolabe-tabs): whether a tab has anything running, pure
+    "blank.js": [], // FORK(blank-shell): whether nobody used a shell, pure
+    "screens.js": [], // FORK(astrolabe-tabs): which full screens stand as tabs, pure
     "toggles.js": [],
     "marks.js": [],
     // FORK(astrolabe-cost): the cost chip's rules, pure (CAM-2386).
     "cost.js": [],
   };
   const HERDR: Record<string, string[]> = {
-    "main.js": ["spaces", "panes", "browsers", "run", "notify", "openOverlay", "theme", "window", "shared", "setShared", "layout", "layoutOptions", "settings", "terminals"],
+    "main.js": ["spaces", "panes", "browsers", "run", "notify", "openOverlay", "theme", "window", "shared", "setShared", "layout", "layoutOptions", "settings", "terminals", "exec", "hc"],
     "sidebar.js": ["layout", "layoutOptions", "run", "setShared", "shared", "window"],
   };
   const COMMANDS = [
-    "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next",
+    "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next", "tab.close",
     "layout.show", "layout.hide", "layout.resize",
     "window.minimize", "window.maximize", "window.close",
     "astrolabe-projects.main", // a tab click leaves the home view (CAM-2799)
@@ -2897,7 +3174,9 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
   // an agent's terminal) fails here.
   // The cost chip's open command lives there too (costAction).
   const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close", "astrolabe-cost.open"];
-  const allowed = (f: string, c: string) => f === "toggles.js" ? TOGGLE_COMMANDS.includes(c) : COMMANDS.includes(c) || (f === "sidebar.js" && c === "sidebar.width") || (f === "main.js" && c === "space.colors"); // read only: the project hues
+  // Home's tab: shows it, closes it, and the record of which (read only: screens.js imports nothing).
+  const SCREEN_COMMANDS = ["astrolabe-projects.home", "astrolabe-projects.home_close", "astrolabe-projects.home_closed"];
+  const allowed = (f: string, c: string) => f === "screens.js" ? SCREEN_COMMANDS.includes(c) : f === "toggles.js" ? TOGGLE_COMMANDS.includes(c) : COMMANDS.includes(c) || (f === "sidebar.js" && c === "sidebar.width") || (f === "main.js" && c === "space.colors") || (f === "blank.js" && c === "herdr.pinned"); // read only: the project hues, a terminal's pin label
   for (const [f, src] of Object.entries(files)) {
     // run is never bound to another name (an alias would slip past the run( scans below).
     const body = src.replace(/^\s*import\b[^;]*;/gm, "");
@@ -2914,7 +3193,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${allowed(f, c) ? c : "<not allowed>"}`);
     // run() takes a literal, a choice between two literals, or (once, in main.js) the toggle's action.
     for (const [, arg] of src.matchAll(/\brun\(\s*([^,)]+)/g)) {
-      const ok = /^"[a-z][a-z-]*\.[a-z_]+"$/.test(arg.trim()) || /^[^"]+\?\s*"[a-z]+\.[a-z_]+"\s*:\s*"[a-z]+\.[a-z_]+"$/.test(arg.trim()) || (f === "main.js" && arg.trim() === "action.command");
+      const ok = /^"[a-z][a-z-]*\.[a-z_]+"$/.test(arg.trim()) || /^[^"]+\?\s*"[a-z]+\.[a-z_]+"\s*:\s*"[a-z]+\.[a-z_]+"$/.test(arg.trim()) || (f === "main.js" && ["action.command", "s.open", "s.close"].includes(arg.trim()));
       expect(`${f}: run(${arg.trim()})`).toBe(`${f}: run(${ok ? arg.trim() : "<not a literal>"})`);
     }
     // Layout ids it names: the sidebar and the margin that stands in for it. Never the approval blocks.
@@ -2928,16 +3207,17 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     for (const [, key] of src.matchAll(/\bsetShared\(\s*([^,]+),/g)) expect(`${f}: setShared(${key.trim()})`).toBe(`${f}: setShared(${key.trim() === "sidebarWidthKey()" || (f === "sidebar.js" && key.trim() === "key") ? key.trim() : "<not allowed>"})`);
     // No browser it opens names a profile or chrome: it gets the person's, with full chrome.
     expect(`${f}: ${src.match(/\b(profile|chrome)\s*:/)?.[0] ?? "none"}`).toBe(`${f}: none`);
-    // The only overlays are the tab's right-click menu and, when the tabs overflow, the tab picker
+    // The only overlays are the tab's right-click menu, the End dialog its ✕ asks with and, when the tabs overflow, the tab picker
     // (the one cmd-p opens) to list them all.
-    for (const [, o] of src.matchAll(/\bopenOverlay\(([^)]*)/g)) expect(o).toMatch(/^\{\s*mod:\s*"(menu|picker)"/);
+    for (const [, o] of src.matchAll(/\bopenOverlay\(([^)]*)/g)) expect(o).toMatch(/^\{\s*mod:\s*("(menu|picker)"|"astrolabe-tab-batch", kind: "dialog", \.\.\.END_DIALOG, props: \{ part: "end", )/);
   }
   expect([...files["main.js"].matchAll(/\baction\.command\b/g)].length).toBe(1);
+  expect([...files["main.js"].matchAll(/\bs\.(?:open|close)\b/g)].map(([m]) => m)).toEqual(["s.open", "s.close"]);
 });
 
 // The tab row's main.js and sidebar.js, imports replaced by stand-ins: every element records its id
 // and the handlers it is given, and run() records each call with the element whose handler made it.
-async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown>; scroll?: { viewport: number; content: number; offset?: number }; tabs?: any[]; zoom?: number }) {
+async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown>; scroll?: { viewport: number; content: number; offset?: number }; tabs?: any[]; zoom?: number; stack?: "main" | "first-open"; terminals?: any[]; screen?: string; ps?: string; shared?: Record<string, unknown> }) {
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export default class (\w+)/m, "class $1").replace(/^export /gm, "");
   const nodes: { id: string | null; handlers: [string, Function][]; texts: string[] }[] = [];
@@ -2972,24 +3252,28 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
     openOverlay: (o: any) => (overlays.push(o), "o1"),
     theme: () => scene.theme ?? new Proxy({}, { get: (_t, k) => (/^(needs|hue)/.test(String(k)) ? undefined : "#202020") }),
     window: () => ({ platform: scene.platform ?? "macos", titlebar: "none", buttons: true, fullscreen: false }),
-    shared: () => null,
+    shared: (k: string) => scene.shared?.[k] ?? null,
     setShared: () => null,
-    layout: () => ({ id: "root", children: [{ id: "sidebar", hidden: Boolean(scene.sidebarHidden), size: { px: 268 } }, { id: "sheet-left-margin", hidden: !scene.sidebarHidden }] }),
+    layout: () => ({ id: "root", children: [{ id: "sidebar", hidden: Boolean(scene.sidebarHidden), size: { px: 268 } }, { id: "sheet-left-margin", hidden: !scene.sidebarHidden },
+      ...(scene.stack ? [{ id: "work-main", type: "stack", active: scene.stack, children: [{ id: "main" }, { id: "first-open", content: { mod: "astrolabe-asks", props: { part: "home" } } }] }] : [])] }),
     layoutOptions: () => scene.options ?? {},
     settings: () => ({ zoom: scene.zoom ?? 1 }),
-    terminals: () => [],
+    terminals: () => scene.terminals ?? [],
+    hc: async () => ({ code: 0, stdout: scene.screen ?? "❯ make\nok\n❯\n" }),
+    exec: async () => ({ code: 0, stdout: scene.ps ?? " 1\n" }),
   };
   const sidebarNames = ["SIDEBAR", "DEFAULT_SIDEBAR_WIDTH", "expanded", "findNode", "railWidth", "sidebarMode", "sidebarWidthKey", "resizeSidebar", "rememberWidth", "toggleSidebar", "hideSidebar", "showSidebar"];
   const sidebar = new Function(...Object.keys(herdr), `${strip(await read("sidebar.js"))}; return { ${sidebarNames.join(", ")} };`)(...Object.values(herdr));
   const toggles = await tabsModule("toggles.js");
   const marks = await tabsModule("marks.js");
   const cost = await tabsModule("cost.js");
+  const screens = await tabsModule("screens.js"), idle = await tabsModule("idle.js"), blank = await tabsModule("blank.js");
   const ui = { View: class {}, div: el, svg: el, Button: { new: (id: string) => el().id(id) }, h_flex: el, Scrollbar: { horizontal: el }, ScrollHandle: { new: () => scene.scroll
     ? { viewport_size: () => ({ width: scene.scroll!.viewport, height: 35 }), content_size: () => ({ width: scene.scroll!.content, height: 35 }), offset: () => ({ x: scene.scroll!.offset ?? 0, y: 0 }), scroll_to_item() {} }
     : el() },
     // The fades' gradient: mods paint it through the window global, which main.js reads as globalThis.window.
     Background: { linear_gradient: () => null }, PathBuilder: { fill: el }, globalThis: { window: { paint_path: el } } };
-  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, lastTerminals: toggles.lastTerminals, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
+  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ...screens, ...idle, ...blank, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, lastTerminals: toggles.lastTerminals, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
   const Tabs = new Function(...Object.keys(env), `${strip(inlineTokens(await read("main.js")))}; return Tabs;`)(...Object.values(env));
   const row = new Tabs();
   let task: ((cx: any) => Promise<unknown>) | null = null;
@@ -2997,16 +3281,92 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
   row.rowWidth = scene.rowWidth ?? 1400;
   const rendered = nodes.length;
   row.render({ notify() {} });
-  const cx = { stop_propagation() {}, notify() {} };
+  const jobs: Promise<unknown>[] = [];
+  const cx = { stop_propagation() {}, notify() {}, spawn: (f: any) => jobs.push(f(cx)) };
   const event = { click_count: scene.clickCount ?? 1, pressed_button: "left", delta: { y: 0 }, delta_lines: null, touch_phase: "ended", width: 1400, ...(scene.event ?? {}) };
   for (const node of nodes.slice()) for (const [, handler] of node.handlers) {
     from = node.id ?? "<no id>";
     handler(event, cx);
   }
+  await Promise.all(jobs);
   return { calls, notes, row, task: () => task, ids: nodes.map((n) => n.id), nodes, overlays, clicks: (id: string) => nodes.filter((n) => n.id === id).flatMap((n) => n.handlers.filter(([k]) => k === "on_click")),
     // The size-change handlers of the first render: the scroll area's and every tab slot's.
     sizeHandlers: () => nodes.slice(rendered).filter((n) => n.id === "tab-scroll" || n.id?.startsWith("tab-slot-")).flatMap((n) => n.handlers.filter(([k]) => k === "on_size_change").map(([, h]) => h)) };
 }
+
+// FORK(astrolabe-tabs): Home is a tab: a click shows it, its ✕ closes it, and only it.
+test("astrolabe-tabs: Home's tab opens and closes Home, and the pane toggles wait while Home covers the tab", async () => {
+  const panes = [tp("p1", "t1", { terminal: "1", cwd: "/a", focused: true })];
+  const press = (scene: any, id: string) => {
+    let stopped = 0;
+    scene.calls.length = 0;
+    for (const [, click] of scene.clicks(id)) click({ click_count: 1 }, { stop_propagation: () => stopped++, notify() {} });
+    return [scene.calls.map((c: any) => c.command), stopped];
+  };
+  const behind = await tabRowScene({ panes, stack: "main" });
+  expect(press(behind, "screen-home")).toEqual([["astrolabe-projects.home"], 0]);
+  // The ✕ sits on the tab: its press goes no further, or it would open Home as it closes it.
+  expect(press(behind, "screen-close-home")).toEqual([["astrolabe-projects.home_close"], 1]);
+  expect(behind.ids).toContain("toggle-diff");
+  const front = await tabRowScene({ panes, stack: "first-open" });
+  expect(front.clicks("screen-home")).toEqual([]);
+  expect(press(front, "screen-close-home")[0]).toEqual(["astrolabe-projects.home_close"]);
+  expect(front.ids.filter((id) => id?.startsWith("toggle-"))).toEqual([]);
+  expect(front.ids).toContain("tab-t1");
+  // Closed: gone, unless it is what shows. With no tab to go back to it has no ✕.
+  const closed = { "astrolabe-projects.home_closed": true };
+  expect((await tabRowScene({ panes, stack: "main", shared: closed })).ids).not.toContain("screen-home");
+  const only = await tabRowScene({ panes: [], tabs: [], stack: "first-open", shared: closed });
+  expect(only.ids).toContain("screen-home");
+  expect(only.ids).not.toContain("screen-close-home");
+  // A narrow window keeps the icon; another layout has no Home.
+  const narrow = await tabRowScene({ panes, stack: "main", rowWidth: 500 });
+  expect([narrow.ids.includes("screen-home"), narrow.ids.includes("screen-close-home")]).toEqual([true, false]);
+  expect((await tabRowScene({ panes })).ids).not.toContain("screen-home");
+});
+
+// FORK(astrolabe-tabs): a tab's ✕ asks first when something runs in it, and never selects the tab.
+test("astrolabe-tabs: a tab's close asks when something is running, and closes an idle one by name", async () => {
+  const pane = tp("p1", "t2", { terminal: "1" });
+  const idle = { address: "1", pid: 7, status: null, program: { shell: true }, foreground: { pid: 7, argv: ["-zsh"] } };
+  const press = async (terminals: any[], panes: any[] = [pane], count = 1, more: any = {}) => {
+    const scene = await tabRowScene({ panes, terminals, ...more }), jobs: Promise<unknown>[] = [];
+    scene.calls.length = scene.overlays.length = 0;
+    let stopped = 0;
+    for (const [, click] of scene.clicks("tab-close-t2")) click({ click_count: count }, { stop_propagation: () => stopped++, notify() {}, spawn: (f: any) => jobs.push(f({})) });
+    await Promise.all(jobs);
+    // The release reaches the tab as well, with no press of its own.
+    scene.row.pressed = null;
+    for (const [k, up] of scene.nodes.filter((n: any) => n.id === "tab-t2" || n.id === "tab-slot-t2").flatMap((n: any) => n.handlers)) if (k === "on_mouse_up") up({}, {});
+    expect(stopped).toBe(1);
+    return { calls: scene.calls.map(({ command, args }: any) => [command, args]), asks: scene.overlays };
+  };
+  const asks = [{ mod: "astrolabe-tab-batch", kind: "dialog", width: 400, height: 260, modal: true, props: { part: "end", tabs: ["t2"], name: "Terminal", names: ["Terminal"] } }];
+  const RUNNING: Record<string, any[]> = {
+    "an agent": [{ ...idle, status: "idle", program: { agent: true, shell: false }, foreground: { pid: 7, argv: ["claude"] } }],
+    "a program": [{ ...idle, foreground: { pid: 9, argv: ["vim"] } }],
+    "a script, which is a shell too": [{ ...idle, foreground: { pid: 9, argv: ["bash", "deploy.sh"] } }],
+    "a shell started on a script": [{ ...idle, foreground: { pid: 7, argv: ["bash", "deploy.sh"] } }],
+    "a shell with a helper agent": [idle, { address: "2", parent: "1", status: "working" }],
+    "nothing known in front": [{ ...idle, foreground: undefined }],
+    "a terminal not listed yet": [],
+  };
+  for (const [name, terminals] of Object.entries(RUNNING)) expect([name, await press(terminals)]).toEqual([name, { calls: [], asks }]);
+  const closed = { calls: [["tab.close", { id: "t2" }]], asks: [] };
+  expect(await press([idle])).toEqual(closed);
+  expect(await press([], [tp("p1", "t2", { terminal: null, mod: "files" })])).toEqual(closed);
+  // A shell nobody typed in is held too, with no notice: a cleared one looks the same. One with a job in its background says so.
+  const screen = "~/code\n❯\n";
+  expect(await press([idle], [pane], 1, { screen })).toEqual({ calls: [["tab.close", { id: "t2", quiet: true }]], asks: [] });
+  expect(await press([idle], [pane], 1, { screen, ps: " 1\n 7\n" })).toEqual(closed);
+  expect(await press([idle], [pane, tp("p2", "t2", { terminal: null, mod: "files" })], 1, { screen })).toEqual(closed);
+  const copy = (mod: string) => readFile(new URL(`../defaults/mods/${mod}/blank.js`, import.meta.url), "utf8");
+  expect(await copy("astrolabe-tabs")).toBe(await copy("park-pane"));
+  // A double-click's second press lands on whatever slid under the pointer.
+  expect(await press([idle], [pane], 2)).toEqual({ calls: [], asks: [] });
+  const batch = await readFile(new URL("../defaults/mods/astrolabe-tab-batch/main.js", import.meta.url), "utf8");
+  expect(batch).toContain("END_DIALOG = { width: 400, height: 260, modal: true }");
+});
 
 // CAM-2591: the row remembers the terminal focused last, so a toggle clicked while a mod pane has
 // focus pins that terminal's folder, not the tab's first terminal's.
@@ -3196,7 +3556,7 @@ test("astrolabe-tabs: every click the row can make sends only allowed commands, 
   for (const kept of ["toggle-web", "toggle-diff", "cost-chip"]) expect(on.ids).toContain(kept);
   // As the tree's click test on master: every command any fired handler (or render) sends is in one
   // allowed set, and the scenes reach every toggle command, so that check is not empty.
-  const allowed = new Set([...TOGGLE_COMMANDS, "astrolabe-cost.open", "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next", "layout.show", "layout.hide", "layout.resize", "window.minimize", "window.maximize", "window.close", "astrolabe-projects.main"]);
+  const allowed = new Set([...TOGGLE_COMMANDS, "astrolabe-cost.open", "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next", "layout.show", "layout.hide", "layout.resize", "window.minimize", "window.maximize", "window.close", "astrolabe-projects.main", "tab.close"]);
   const seen = new Set<string>();
   for (const scene of scenes) {
     const { calls, clicks } = await tabRowScene(scene);
@@ -3211,6 +3571,8 @@ test("astrolabe-tabs: every click the row can make sends only allowed commands, 
         if (c.command === "pane.split") expect(c.args.mod).toBe(MOD[id.slice(7)]);
       }
     }
+    // Only a tab's ✕ closes a tab: its own, by id, and never past the app's own question.
+    for (const c of calls.filter((c) => c.command === "tab.close")) expect(`${c.from} ${JSON.stringify(c.args)}`).toBe(`${c.from} ${JSON.stringify({ id: c.from.slice("tab-close-".length) })}`);
     // Nothing else (render, tabs, caption buttons, the sidebar, the wheel) sends a toggle command.
     for (const c of calls.filter((c) => !c.from.startsWith("toggle-"))) expect(`${scene.name} ${c.from}: ${TOGGLE_COMMANDS.includes(c.command) ? c.command : "ok"}`).toBe(`${scene.name} ${c.from}: ok`);
     expect(calls.filter((c) => c.from === "render").length).toBeLessThan(3);
@@ -3256,7 +3618,7 @@ test("astrolabe-tabs: the row's other states (sidebar hidden, Windows, narrow, a
 test("astrolabe-tabs: a toggle the host refuses says so in a toast", async () => {
   const { calls, notes } = await tabRowScene({ panes: [tp("p1", "t1", { terminal: "1", focused: true })], fail: "pane.split" });
   expect(calls.filter((c) => c.command === "pane.split")).toEqual([]);
-  expect(notes.map((n) => [n.title, n.level])).toEqual([["Doc: the pane did not change", "error"], ["Diff: the pane did not change", "error"], ["Files: the pane did not change", "error"], ["Queue: the pane did not change", "error"], ["Timeline: the pane did not change", "error"], ["Studio: the pane did not change", "error"]]);
+  expect(notes.map((n) => [n.title, n.level])).toEqual([["Doc: the pane did not change", "error"], ["Diff: the pane did not change", "error"], ["Files: the pane did not change", "error"], ["Queue: the pane did not change", "error"], ["Timeline: the pane did not change", "error"], ["Studio: the pane did not change", "error"], ["Folio: the pane did not change", "error"]]);
 });
 
 test("astrolabe-tabs: a Files or Changes pane a toggle opened stays on the folder it was opened for", async () => {
@@ -3266,7 +3628,7 @@ test("astrolabe-tabs: a Files or Changes pane a toggle opened stays on the folde
       panes: () => [{ pane: "p9", cwd: null }],
       // The new pane took focus: a mod pane, with no folder of its own.
       focused: () => ({ pane: "p9", terminal: null, cwd: null }),
-      props: () => props,
+      props: () => props, copyId: () => 1,
     });
     const pinned = (await load(mod, ["location"], env({ bare: true, folder: "/repo/a", on: "vps" }))).location();
     expect(`${mod}: ${pinned.cwd} on ${pinned.on}`).toBe(`${mod}: /repo/a on vps`);
@@ -3343,7 +3705,11 @@ function element() {
     return (...args: any[]) => {
       if (method === "id") node.id = args[0];
       else if (method === "loop" || method === "spin" || method === "frames") node.motion.push(String(method));
-      else if (typeof method === "string" && /^on_(click|mouse_down|key_down|hover)$/.test(method)) node.handlers[method] = args[args.length - 1];
+      else if (typeof method === "string" && /^on_(click|mouse_down|mouse_up|mouse_move|window_mouse_move|window_mouse_up|key_down|hover)$/.test(method)) {
+        node.handlers[method] = args[args.length - 1];
+        if (args.length > 1) node.handlers[`${method}:${args[0]}`] = args[1];
+      }
+      else if (method === "bg") node.fill = args[0];
       else if (method === "child") node.children.push(args[0]?.node ?? args[0]);
       else if (method === "children") node.children.push(...args[0].map((c: any) => c?.node ?? c));
       else if (method === "when" && args[0]) args[1](el);
@@ -3363,7 +3729,7 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 type Worker = { address: string; space: string; tab: string; parent: string; // "" for an agent with no parent
   status?: string; pinned?: boolean; reason?: string; dismissed?: boolean };
 // `opts.folded`: the space ids folded by hand (default ["s2"]: Other folded, Work open).
-async function treeScene(opts: { theme?: Record<string, string>; width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[]; trouble?: unknown; extraPanes?: object[]; stored?: Record<string, string>; only?: string; noBlocked?: boolean; otherMachine?: string; empty?: string } = {}) {
+async function treeScene(opts: { theme?: Record<string, string>; width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[]; trouble?: unknown; extraPanes?: object[]; stored?: Record<string, string>; only?: string; noBlocked?: boolean; otherMachine?: string; empty?: string; commands?: string[] } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
@@ -3410,26 +3776,55 @@ async function treeScene(opts: { theme?: Record<string, string>; width?: number;
   const runs: [string, unknown][] = [];
   const written: Record<string, unknown> = {};
   const overlays: unknown[] = [];
+  const notes: any[] = [];
+  const stuck = new Set<string>(); // tabs the core won't move
+  // The core's tab.move_to_space: a space with no tab left goes away.
+  const moveTab = ({ id, space, index }: any) => {
+    const from = sp.findIndex((s) => s.tabs.some((x) => x.id === id)), to = sp.find((s) => s.id === space);
+    if (from < 0 || !to || stuck.has(id)) return;
+    const [moved] = sp[from].tabs.splice(sp[from].tabs.findIndex((x) => x.id === id), 1);
+    to.tabs.splice(index ? index - 1 : to.tabs.length, 0, moved);
+    if (!sp[from].tabs.length) sp.splice(from, 1);
+  };
+  // FORK(tab-join): the core's tab.arrange with `from`: the joined tab goes, and "apart" puts it back.
+  const joined = new Map<string, any>();
+  const arrange = ({ id, from, how }: any) => {
+    if (how === "apart") {
+      const j = stuck.has(from) ? null : joined.get(from);
+      if (!j) return;
+      joined.delete(from);
+      j.space.tabs.splice(j.at, 0, j.tab);
+      return;
+    }
+    const space = sp.find((s) => s.tabs.some((x) => x.id === from));
+    if (!space || stuck.has(from) || !sp.some((s) => s.tabs.some((x) => x.id === id))) return;
+    const at = space.tabs.findIndex((x) => x.id === from);
+    joined.set(from, { space, at, tab: space.tabs.splice(at, 1)[0] });
+    if (!space.tabs.length) sp.splice(sp.indexOf(space), 1);
+  };
   const inputs: any[] = [];
   const store = new Map<string, string>([["folded", JSON.stringify(opts.folded ?? ["s2"])], ...Object.entries(opts.stored ?? {})]);
   const svgEl = (path: string) => { const e = element(); e.node.svg = path; return e; };
+  const reads: Record<string, number> = {}; // host reads by name (shared ones as `shared:<key>`)
+  const read = (name: string) => { reads[name] = (reads[name] ?? 0) + 1; };
   const globals: Record<string, unknown> = {
     View: class {}, localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
-    props: () => ({}), run: (command: string, args: unknown) => { runs.push([command, args]); return null; }, agents: () => list, terminals: () => terminals,
-    focused: () => null, spaces: () => sp, theme: () => opts.theme ?? {},
-    shared: (k: string) => (k === "fork.outside-agents" ? opts.outside ?? [] : k === "astrolabe.trouble" ? opts.trouble :  k === "layout" ? "astrolabe" : k === "astrolabe.projects" ? opts.projects : k === "astrolabe.sessions" ? opts.sessions : written[k]),
+    props: () => ({}), run: (command: string, args: unknown) => { runs.push([command, args]); if (command === "tab.move_to_space") moveTab(args); if (command === "tab.arrange") arrange(args); if (command === "pane.rename") { const own: any = list.find((a: any) => a.pane === (args as any).pane); if (own) own.pane_name = (args as any).name || null; } return null; }, agents: () => list, terminals: () => terminals,
+    focused: () => null, spaces: () => sp, settings: () => ({ zoom: 1 }), notify: (n: unknown) => { notes.push(n); }, theme: () => opts.theme ?? {},
+    shared: (k: string) => (read(`shared:${k}`), k === "fork.outside-agents" ? opts.outside ?? [] : k === "astrolabe.trouble" ? opts.trouble :  k === "layout" ? "astrolabe" : k === "astrolabe.projects" ? opts.projects : k === "astrolabe.sessions" ? opts.sessions : written[k]),
     home: () => "/home/me",
     setShared: (k: string, v: unknown) => { written[k] = v; }, setAgentOrder: (o: string[]) => orders.push(o),
     openOverlay: (spec: unknown) => { overlays.push(spec); }, window: () => ({ platform: "linux" }), layout: () => ({ id: "sidebar", size: { px: opts.width ?? 268 }, terminal_menu: "astrolabe-menu" }),
-    panes: () => [...list.map((a) => ({ pane: a.pane, terminal: a.address })), ...(opts.chatPanes ?? []), ...(opts.extraPanes ?? [])], layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
-    ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, nextCommand: () => new Promise(() => {}),
+    panes: () => (read("panes"), [...list.map((a: any) => ({ pane: a.pane, terminal: a.address, name: a.pane_name ?? null })), ...(opts.chatPanes ?? []), ...(opts.extraPanes ?? [])]), layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
+    ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, nextCommand: () => (opts.commands?.length ? Promise.resolve(opts.commands.shift()) : new Promise(() => {})),
     InputState: { new: ({ value }: any) => { const on: Record<string, any> = {}; const state = { text: value, on: (k: string, f: any) => { on[k] = f; }, fire: (k: string, cx: any) => on[k]?.(null, cx), focus() {}, blur() {}, release() {}, set_selected_range() {}, value: () => state.text }; inputs.push(state); return state; } },
     Input: { new: element },
+    copyId: () => 7, exec: opts.exec ?? (async () => ({ code: 0, stdout: "", stderr: "" })),
     approvalCard: element, div: element, image: element, svg: svgEl, h_flex: element, v_flex: element,
   };
   const Agents = new Function(...Object.keys(globals), `${source}; return Agents;`)(...Object.values(globals));
   const view = new Agents();
-  view.init({}, { timer: { every() {} } });
+  view.init({}, { timer: { every() {} }, ...(opts.commands ? { spawn: (f: any) => f({ notify() {} }) } : {}) });
   const nodes = nodesOf(view.render({}).node);
   const ids = nodes.map((n) => n.id).filter((id: string) => /^(proj|grp|ag|sub)-/.test(id) && id !== "ag-list");
   const row = (id: string) => textOf(nodes.find((n) => n.id === id));
@@ -3438,8 +3833,20 @@ async function treeScene(opts: { theme?: Record<string, string>; width?: number;
     const again = nodesOf(view.render({}).node);
     return { nodes: again, ids: again.map((n) => n.id).filter((id: string) => /^(proj|grp|ag|sub)-/.test(id) && id !== "ag-list") };
   };
-  return { nodes, ids, row, orders, written, runs, redraw, view, overlays, store, inputs, list };
+  return { nodes, ids, row, orders, written, runs, redraw, view, overlays, store, inputs, list, sp, notes, stuck, reads };
 }
+
+// A host read copies its whole answer into the VM, so a render asks once for what several rows read.
+test("astrolabe-agents: a render reads panes() and Reduce motion once, however many rows ask", async () => {
+  const workers = ["w1", "w2", "w3"].map((address) => ({ address, space: "s1", tab: `t-${address}`, parent: "", status: "blocked", reason: "permission" }));
+  const sessions = [{ id: "sess_1", live: true, state: "working", topic: "Plan", harness: "claude", mode: "chat", space: "s1", createdAtMs: 1 }];
+  const scene = await treeScene({ folded: [], workers, sessions, projects: { projects: [{ name: "spare", openable: true, folder: "/elsewhere" }] }, trouble: { crashed: {} } });
+  expect(scene.ids).toEqual(expect.arrayContaining(["ag-w1", "ag-w2", "ag-w3", "ag-o1"])); // four blocked rows ask
+  expect(scene.nodes.some((n: any) => n.id === "relay-chats")).toBe(true); // the Chats list read the panes too
+  expect([scene.reads.panes, scene.reads["shared:a11y.reduceMotion"]]).toEqual([1, 1]);
+  scene.redraw();
+  expect([scene.reads.panes, scene.reads["shared:a11y.reduceMotion"]]).toEqual([2, 2]);
+});
 
 // Cameron, 2026-12-08: each project opens and folds on its own; showing one never folds another.
 test("astrolabe-agents: projects fold on their own, a click on a folded one opens and shows it, and folds are kept", async () => {
@@ -3526,45 +3933,65 @@ test("astrolabe-agents: tabs of one state sort by the agent's own status time wh
 
 // FORK(astrolabe-parts): a theme that names the look's colors draws the same rows, in the same order,
 // with the same clicks: project names lose their squares, and needs you is a star.
-test("astrolabe-agents: a theme with the look's colors changes how rows draw, not which rows or clicks", async () => {
+test("astrolabe-agents: a theme with the look's colors changes how rows draw, not which rows, and keeps details for the pointer", async () => {
   const theme = JSON.parse(await readFile(new URL("../defaults/themes/astrolabe-dark.json", import.meta.url), "utf8")).colors;
-  // Check boxes aside: the fixture's programs have no icon to stand in for one, so only the look's rows have them.
-  const clicks = (scene: { nodes: any[] }) => scene.nodes.filter((n) => n.handlers.on_click && !n.id.startsWith("box-")).map((n) => n.id).sort();
-  const boxes = (scene: { nodes: any[] }) => scene.nodes.filter((n) => n.id.startsWith("box-") && n.handlers.on_click).map((n) => n.id).sort();
+  const clicks = (scene: { nodes: any[] }) => scene.nodes.filter((n) => n.handlers.on_click).map((n) => n.id).sort();
   for (const view of ["projects", "state"]) {
     const plain = await treeScene({ folded: [], stored: { view } });
     const look = await treeScene({ folded: [], stored: { view }, theme });
     expect(look.ids).toEqual(plain.ids);
-    expect(clicks(look)).toEqual(clicks(plain));
-    // Every tab still has one check box to start picking with, whatever its level: o1 and o2 share theirs.
-    expect(boxes(look)).toEqual(view === "projects" ? ["box-ag-d1", "box-ag-p1", "box-tab-tA", "box-tab-tE", "box-tab-tO"] : ["box-ag-d1", "box-ag-p1", "box-grp-tA", "box-grp-tO"]);
+    // The look has no header (the footer switches the view), and a helper count waits for the pointer.
+    const later = (id: string) => /^(view-|fold-d1$)/.test(id);
+    expect(clicks(look)).toEqual(clicks(plain).filter((id) => !later(id)));
+    expect(look.nodes.some((n: any) => n.id === "agents-head")).toBe(false);
     const star = (scene: { nodes: any[] }) => nodesOf(scene.nodes.find((n) => n.id === "needs-o1")).some((n) => n.svg?.endsWith("star.svg"));
     expect([star(plain), star(look)]).toEqual([false, true]);
   }
-  // One project, By state: its rows have no project label above them, and keep their boxes.
-  const lone = await treeScene({ only: "s1", stored: { view: "state" }, theme });
-  expect(boxes(lone)).toEqual(["box-ag-d1", "box-grp-tA"]);
-  // Its opened tab's agents sit a level under the tab; while picking, a click in their margin means the tab's box.
+  // One project, By state: an opened tab's agents sit a level under the tab.
   const opened = await treeScene({ only: "s1", stored: { view: "state", tabsOpen: '["tA"]' }, theme });
   opened.written["astrolabe.picked"] = ["tB"];
   const picking = opened.redraw().nodes;
   const at = (id: string) => picking.find((n: any) => n.id === id);
-  expect([at("line-grp-tA").css.ml, at("line-ag-c1").css.ml]).toEqual([-4, 8]);
-  expect(at("box-ag-c1").handlers.on_click).toBeDefined();
+  expect([at("line-grp-tA").css.ml, at("line-ag-c1").css.ml]).toEqual([12, 24]);
   // Rows with no program icon name the programs in their tooltips: a tab's, and a helper's.
   expect(at("grp-tA").tooltip).toBe("Fix login · Claude Code · Codex");
   expect(picking.filter((n: any) => n.id.startsWith("sub-")).map((n: any) => [n.id, n.tooltip])).toEqual([["sub-h1", "Claude Code"]]);
   // FORK(astrolabe-steps): a planned agent's row has its step line; without the look it never does,
   // and a row that says why it waits keeps the room for its name unless the sidebar is wide.
   const plan = [{ name: "Find", state: "done" }, { name: "Fix it", state: "now" }, { name: "Test", state: "todo" }];
-  const lineOf = async (opts: object, id: string) => {
+  const lineOf = async (opts: object, id: string, over = true) => {
     const scene = await treeScene({ folded: [], ...opts });
     scene.written["astrolabe.steps"] = { c1: plan, o1: plan };
+    scene.nodes.find((n: any) => n.id === `line-${id}`)?.handlers.on_hover?.(over, { notify() {} });
     return nodesOf(scene.redraw().nodes.find((n: any) => n.id === id)).map((n) => n.tooltip).find((tip) => /steps done/.test(tip ?? ""));
   };
   expect(await lineOf({ theme }, "ag-c1")).toBe("1 of 3 steps done · On: Fix it");
+  expect(await lineOf({ theme }, "ag-c1", false)).toBeUndefined();
   expect(await lineOf({}, "ag-c1")).toBeUndefined();
   expect([await lineOf({ theme }, "ag-o1"), await lineOf({ theme, width: 340 }, "ag-o1")]).toEqual([undefined, "1 of 3 steps done · On: Fix it"]);
+  // At rest a row is its mark, then its name. Under the pointer it says why it waits, and a project
+  // its count and chevron; the tooltip says why at any time.
+  const cx = { notify() {}, stop_propagation() {} };
+  const calm = await treeScene({ folded: [], theme });
+  const find = (scene: { nodes: any[] }, id: string) => scene.nodes.find((n) => n.id === id);
+  const said = (scene: { nodes: any[] }, id: string) => textOf(find(scene, id)).replace(/\s+/g, " ").trim();
+  const unseen = (scene: { nodes: any[] }) => find(scene, "fold-proj-s1").css.opacity === 0;
+  expect([said(calm, "ag-o1"), said(calm, "proj-s1"), unseen(calm)]).toEqual(["Task o1", "Work", true]);
+  expect(find(calm, "ag-o1").tooltip).toBe("Task o1 · Approval · Claude Code");
+  find(calm, "proj-s1").handlers.on_hover(true, cx);
+  const over = calm.redraw();
+  expect([said(over, "proj-s1"), unseen(over)]).toEqual(["Work 3", false]);
+  find(over, "line-ag-d1").handlers.on_hover(true, cx);
+  expect([find(calm, "fold-d1"), find(calm.redraw(), "fold-d1")].map(Boolean)).toEqual([false, true]);
+  // The footer's view button is a command: each one switches to the other view.
+  const switched = await treeScene({ theme, commands: ["view"] });
+  await new Promise((done) => setTimeout(done, 0));
+  expect(switched.store.get("view")).toBe("state");
+  // A task line starts under the name, past the mark's column.
+  const tasked = await treeScene({ folded: [], theme, labels: { d1: { task: "fix the login test" } } });
+  expect(find(tasked, "task-d1").css.pl).toBe(33);
+  // Parked is on Home, so the sidebar's foot has one row, astrolabe-asks' (Cameron 2026-12-26).
+  expect(find(calm, "parked-row")).toBeUndefined();
   const folded = await treeScene({ theme });
   expect(nodesOf(folded.nodes.find((n) => n.id === "folded-needs-s2")).some((n) => n.svg?.endsWith("star.svg"))).toBe(true);
   // The rail draws too, with its star.
@@ -3659,7 +4086,7 @@ test("astrolabe-agents: the header switches to the state view, headed groups who
   const old = await treeScene({ workers: [{ address: "w7", space: "s1", tab: "tW7", parent: "", status: "idle" }], since: { w7: 1 } });
   old.nodes.find((n) => n.id === "view-state").handlers.on_click({}, cx);
   let stale = old.redraw();
-  expect(textOf(at(stale.nodes, "run-stale")).replace(/\s+/g, " ").trim()).toBe("Idle over 8 h 1");
+  expect(textOf(at(stale.nodes, "run-stale")).replace(/\s+/g, " ").trim()).toBe("Idle over 8h 1");
   expect(stale.ids).not.toContain("ag-w7");
   // Folded, the keys skip it too.
   expect(old.orders.at(-1)).not.toContain("w7");
@@ -3672,7 +4099,7 @@ test("astrolabe-agents: the header switches to the state view, headed groups who
   at(stale.nodes, "run-stale").handlers.on_click({}, cx);
   expect(old.redraw().ids).not.toContain("ag-w7");
   expect(JSON.parse(old.store.get("runsFolded")!)).toEqual(["frozen", "stale"]);
-  // A cold prompt cache (the row's snowflake) freezes a recent idle agent; a warm one stays in Idle,
+  // A cold prompt cache freezes a recent idle agent; a warm one stays in Idle,
   // and so does a finish nobody has looked at, cold or not.
   const sec = Math.floor(Date.now() / 1000);
   const cache = await treeScene({
@@ -3695,7 +4122,8 @@ test("astrolabe-agents: the header switches to the state view, headed groups who
     stored: { view: "state", runsFolded: "[]", changed: JSON.stringify(Object.fromEntries([["w1", 61], ["w2", 5], ["w3", 61]].map(([a, min]) => [a, { s: "idle", at: Date.now() - Number(min) * 60000 }]))) },
   });
   expect(["ag-w1", "ag-w2", "ag-w3"].map((id) => inRun(id, guess.nodes))).toEqual(["run-frozen", "run-idle", "run-idle"]);
-  expect(textOf(at(guess.nodes, "ag-w1"))).toContain("❄");
+  expect(textOf(at(guess.nodes, "ag-w1"))).not.toContain("cached"); // an expired cache says nothing
+  expect(textOf(at(guess.nodes, "ag-w3"))).not.toContain("cached");
   // The old key, which could hold it open, is dropped: it starts folded.
   const before = await treeScene({ workers: [{ address: "w7", space: "s1", tab: "tW7", parent: "", status: "idle" }], since: { w7: 1 }, stored: { sections: JSON.stringify({ stale: false }), staleOpen: "1", view: "state" } });
   expect(before.ids).not.toContain("ag-w7");
@@ -3761,7 +4189,7 @@ test("astrolabe-agents: a row has no pin button; a right-click opens its pane's 
   // CAM-2610: no pin button on any row, hovered or not (the stand-in records no hover).
   expect(scene.nodes.some((n) => /^pin-/.test(n.id))).toBe(false);
   scene.nodes.find((n) => n.id === "ag-c1").handlers.on_mouse_down({}, cx);
-  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-menu", kind: "popup", width: 220, height: 373, props: { tab: "pane", target: { pane: "p-c1", terminal: "c1" } } });
+  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-menu", kind: "popup", width: 220, height: 378, props: { tab: "pane", target: { pane: "p-c1", terminal: "c1" } } });
   // h1 has no pane: its row can't focus one, so it peeks at the terminal.
   scene.nodes.find((n) => n.id === "sub-h1").handlers.on_click({}, cx);
   expect(scene.runs.at(-1)).toEqual(["terminal.peek", { terminal: "h1" }]);
@@ -3975,9 +4403,6 @@ test("astrolabe-agents: the tree draws project, tab group and agents; folded pro
   expect(nodes.some((n) => n.id === "needs-o1")).toBe(true);
   // The working helper folds into d1's count; the blocked one doesn't.
   expect(textOf(node("fold-d1"))).toContain("1");
-  // Parked: two helpers with no pane and one terminal no pane shows.
-  expect(row("parked-row")).toContain("Parked");
-  expect(row("parked-row")).toContain("3");
   // No pin mark, no + button, no section header, no sort button.
   expect(nodes.filter((n) => /^pin-/.test(n.id))).toEqual([]);
   expect(nodes.filter((n) => /plus/.test(n.svg ?? ""))).toEqual([]);
@@ -4242,6 +4667,18 @@ test("astrolabe-agents tree.js: urgencyList puts each tab in its most urgent age
   const kept = urgencyList(shownTree, new Set(), (a: any) => since[a.address] ?? 0, () => [], { now, isCold: (a: any) => a.address === "4" });
   expect(kept.some((x: any) => x.status === "frozen" || x.status === "stale")).toBe(false);
   expect(kept.find((x: any) => x.status === "idle").items.map((i: any) => i.group.tab.id)).toContain("t4");
+  // A click on a row under an open heading leaves it there; folded, its tab shows in Idle.
+  const runOf = (...folded: string[]) => urgencyList(shownTree, new Set(), (a: any) => since[a.address] ?? 0, () => [], { now, folded: new Set(folded) }).find((x: any) => x.items.some((i: any) => i.group.tab.id === "t4")).status;
+  expect([runOf(), runOf("frozen"), runOf("stale")]).toEqual(["stale", "stale", "idle"]);
+});
+
+// Cameron, 2026-12-27: "that 8 seconds is gone.. i can't find the thing to undo it."
+test("astrolabe-agents undo.js: the last thing taken away can be undone for 10 minutes, and only undone", async () => {
+  const src = (await readFile(new URL("../defaults/mods/astrolabe-agents/undo.js", import.meta.url), "utf8")).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
+  const { undoRecord, undoState } = new Function(`${src}; return { undoRecord, undoState };`)();
+  const record = undoRecord("Removed lab", "astrolabe-projects.restore:lab", 1000);
+  expect([undoState(record, 1000 + 599_999), undoState(record, 1000 + 600_000)]).toEqual([record, null]);
+  for (const bad of [null, {}, "x", { ...record, action: "terminal.kill" }, { ...record, action: "astrolabe-projects.remove:lab" }, { ...record, label: "" }]) expect(undoState(bad, 1000)).toBeNull();
 });
 
 test("astrolabe-agents tree.js: withUnder takes a live terminal on the same machine, and else keeps the core's parent", async () => {
@@ -4271,33 +4708,99 @@ test("astrolabe-agents tree.js: looped finds every terminal in a parent loop and
   expect(looped(null).size).toBe(0);
 });
 
-test("astrolabe-agents tree.js: clickFor runs only show, select, focus and the parked list", async () => {
+// A seeded walk over small random parent graphs, odd addresses included. Each terminal is walked once
+// now; the answer must stay what a walk from each terminal says: it comes back to where it started.
+const seeded = (seed: number) => () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+test("astrolabe-agents tree.js: looped answers as a walk from every terminal does", async () => {
+  const { looped } = await treeJs();
+  const walk = (terminals: any[]) => {
+    const parent = new Map(terminals.map((t) => [t?.address, t?.parent]));
+    const out = new Set();
+    for (const start of parent.keys()) {
+      const seen = new Set();
+      let at: any = start;
+      while (at && !seen.has(at)) { seen.add(at); at = parent.get(at); }
+      if (at === start) out.add(start);
+    }
+    return out;
+  };
+  const rnd = seeded(7);
+  const names = ["a", "b", "c", "d", "e", "f", "g", "", null, undefined, NaN, 0, "gone"];
+  const pick = () => names[Math.floor(rnd() * names.length)];
+  for (let i = 0; i < 5000; i++) {
+    const all = Array.from({ length: Math.floor(rnd() * 9) }, () => (rnd() < 0.05 ? null : { address: pick(), parent: pick() }));
+    expect([...looped(all)].map(String).sort()).toEqual([...walk(all)].map(String).sort());
+  }
+});
+
+// buildTree gathers agents by space and tab in one pass and ranks a tab without making lists: the
+// projects, tabs and agents it returns, and their order, are what the filters and sorts gave before.
+test("astrolabe-agents tree.js: buildTree's order matches filtering every space and tab, and sorting by rank", async () => {
+  const { buildTree } = await treeJs();
+  const RANK: Record<string, number> = { blocked: 4, crashed: 4, done: 3, working: 2, idle: 1 };
+  const rnd = seeded(11);
+  const statuses = ["blocked", "done", "working", "idle", "crashed", "error", undefined];
+  for (let i = 0; i < 400; i++) {
+    const spaces = Array.from({ length: 1 + Math.floor(rnd() * 4) }, (_, s) => ({ id: `s${s}`, active: s === 0, tabs: Array.from({ length: Math.floor(rnd() * 4) }, (_, t) => ({ id: `s${s}t${t}`, active: t === 0 })) }));
+    const agents = Array.from({ length: Math.floor(rnd() * 14) }, (_, n) => {
+      const s = Math.floor(rnd() * (spaces.length + 1)); // one more: a space nobody lists yet
+      const t = Math.floor(rnd() * 5); // past the listed tabs: a tab its space doesn't list yet
+      return { address: `a${n}`, space: `s${s}`, tab: `s${s}t${t}`, status: statuses[Math.floor(rnd() * statuses.length)], pinned: rnd() < 0.2, since: Math.floor(rnd() * 4) * 1000 };
+    });
+    const urgent = new Set(agents.filter(() => rnd() < 0.1).map((a) => a.address));
+    const kids = new Map(agents.map((a) => [a.address, rnd() < 0.2 ? [{ address: `${a.address}k`, status: statuses[Math.floor(rnd() * 4)], since: 5000 }] : []]));
+    const kidsOf = (a: any) => kids.get(a.address) ?? [];
+    const sinceOf = (a: any) => a.since;
+    const tree = buildTree(spaces, agents, urgent, new Set(), { folded: new Set(), sinceOf, kidsOf });
+    // The same, the long way.
+    const statusOf = (a: any) => (a.status === "blocked" || a.status === "crashed" || urgent.has(a.address) ? "blocked" : a.status);
+    const rank = (a: any) => RANK[statusOf(a)] ?? 0;
+    const unknown = [...new Set(agents.filter((a) => !spaces.some((s) => s.id === a.space)).map((a) => a.space))].map((id) => ({ id, tabs: [] as any[] }));
+    const expected = [...spaces, ...unknown].map((space) => {
+      const mine = agents.filter((a) => a.space === space.id);
+      const groups = space.tabs.map((tab: any) => mine.filter((a) => a.tab === tab.id)).map((here: any[]) => [...here.filter((a) => a.pinned), ...here.filter((a) => !a.pinned)]);
+      for (const a of mine) if (!space.tabs.some((t: any) => t.id === a.tab)) {
+        const at = groups.findIndex((g: any[], gi: number) => gi >= space.tabs.length && g[0].tab === a.tab);
+        if (at >= 0) groups[at].push(a); else groups.push([a]);
+      }
+      const keyed = groups.map((members: any[], i: number) => {
+        const all = members.flatMap((a) => [a, ...kidsOf(a)]);
+        const top = all.reduce((m, a) => Math.max(m, rank(a)), 0);
+        const at = all.filter((a) => rank(a) === top).reduce((m, a) => Math.max(m, Number(sinceOf(a)) || 0), 0);
+        return { members, pin: members.some((a) => a.pinned === true) ? 1 : 0, top, at, i };
+      });
+      keyed.sort((x, y) => y.pin - x.pin || y.top - x.top || y.at - x.at || x.i - y.i);
+      return keyed.map((g) => g.members.map((a: any) => a.address));
+    });
+    expect(tree.map((p: any) => p.groups.map((g: any) => g.members.map((a: any) => a.address)))).toEqual(expected);
+  }
+});
+
+test("astrolabe-agents tree.js: clickFor runs only show, select and focus", async () => {
   const { clickFor } = await treeJs();
   expect(clickFor({ kind: "project", id: "s1" })).toEqual({ command: "space.select", args: { id: "s1" } });
   expect(clickFor({ kind: "group", id: "t1" })).toEqual({ command: "tab.select", args: { id: "t1" } });
   expect(clickFor({ kind: "agent", pane: "p1" })).toEqual({ command: "pane.focus", args: { pane: "p1" } });
   // The Needs you chip focuses the pane too; it opens no review until CAM-2395.
   expect(clickFor({ kind: "chip", pane: "p1" })).toEqual({ command: "pane.focus", args: { pane: "p1" } });
-  expect(clickFor({ kind: "parked" })).toEqual({ command: "mod.open", args: { name: "parked" } });
   for (const bad of [null, {}, { kind: "agent" }, { kind: "group" }, { kind: "approve", id: "x" }]) expect(clickFor(bad)).toBeNull();
 });
 
-test("astrolabe-agents tree.js: parkedCount counts what the parked list shows", async () => {
-  const { parkedCount } = await treeJs();
+test("astrolabe-asks parked.js: Parked lists what runs on this computer with no pane", async () => {
+  const { parkedRows } = await import("../defaults/mods/astrolabe-asks/parked.js");
   const terminals = [
     { address: "t1", state: "live" }, { address: "t2", state: "live" }, { address: "t3", state: "exited" },
     { address: "vps/t4", state: "live" }, { terminal: "t5" }, { address: "t6", state: "live", parent: "t1" },
   ];
   const panes = [{ pane: "p1", terminal: "t1" }];
-  const env = { terminals: () => terminals, panes: () => panes, home: () => "/h" };
-  const { parked } = await load("parked", ["parked"], env);
-  expect(parkedCount(terminals, panes)).toBe(parked().length);
-  expect(parkedCount(terminals, panes)).toBe(3);
+  const rows = parkedRows(terminals, panes, null, "/h");
   // FORK(parked-end): End warns about sub-agents only on a row that has them.
-  expect(parked().map((r: { id: string; kids: boolean }) => [r.id, r.kids])).toEqual([["t2", false], ["t5", false], ["t6", false]]);
-  const { parked: withKid } = await load("parked", ["parked"], { ...env, panes: () => [] });
-  expect(withKid().find((r: { id: string }) => r.id === "t1").kids).toBe(true);
-  expect(parkedCount([], [])).toBe(0);
+  expect(rows.map((r: any) => [r.id, r.kids])).toEqual([["t2", false], ["t5", false], ["t6", false]]);
+  expect(parkedRows(terminals, [], null, "/h").find((r: any) => r.id === "t1")!.kids).toBe(true);
+  // One End was just pressed on is listed as ended, so neither has it here.
+  const ending = { t2: { session: "s", at: 1 } };
+  expect(parkedRows(terminals, panes, ending, "/h")).toHaveLength(2);
+  expect(parkedRows([], [], null, "/h")).toEqual([]);
 });
 
 // FORK(parked-end): auto-end for parked shells, and End in the parked list.
@@ -4363,6 +4866,7 @@ test("parked-end: a look drops a clock before ending it, so a second window's co
   const calls: unknown[] = [];
   let live = true;
   const env = {
+    ...(await import("../defaults/mods/parked-end/agents.js")),
     terminals: () => (live ? [{ address: "t1", state: "live", pid: 1, status: null, name: "scratch", program: { shell: true, agent: false }, foreground: { pid: 1, argv: ["bash"] } }] : []),
     panes: () => [],
     focused: () => null,
@@ -4376,51 +4880,49 @@ test("parked-end: a look drops a clock before ending it, so a second window's co
   };
   const { ParkedEnd } = await load("parked-end", ["ParkedEnd"], env);
   const a = new ParkedEnd(), b = new ParkedEnd();
-  a.init({}, { timer: { every: () => {} } });
-  b.init({}, { timer: { every: () => {} } });
+  a.init({}, { timer: { every: () => {} }, spawn: () => {} });
+  b.init({}, { timer: { every: () => {} }, spawn: () => {} });
   // A copy's first look never ends anything: the clock may be from before a restart.
   a.tick();
   expect(calls).toEqual([]);
   a.tick();
-  // A notice says who ended it, then the kill, with the clock already gone.
-  expect(calls).toEqual([
-    ["notify", { title: "Parked", body: "Ended scratch (t1): an idle shell parked for 1 h.", level: "info" }],
-    ["terminal.kill", { terminal: "t1" }, {}],
-  ]);
+  // The kill, with the clock already gone, and no notice: nothing was running.
+  expect(calls).toEqual([["terminal.kill", { terminal: "t1" }, {}]]);
   // The other window looks before the kill lands: no clock, so it starts one and ends nothing.
   b.tick();
   b.tick();
-  expect(calls.length).toBe(2);
+  expect(calls.length).toBe(1);
   live = false;
   b.tick();
   expect(store["parked-end.since"]).toEqual({});
 });
 
-test("parked: End arms on the first press and ends on the second; the time left reads parked-end's clock", async () => {
-  const runs: unknown[] = [];
-  const { Parked, limitMs, endsIn } = await load("parked", ["Parked", "limitMs", "endsIn"], { run: (...a: unknown[]) => runs.push(a), checking: () => true });
+test("the tray's Parked tab: what each row says, and what End asks first", async () => {
+  const { limitMs, endsIn, endedAgo, shortAge, endAsk, idleShells, parkedRows } = await import("../defaults/mods/astrolabe-asks/parked.js") as any;
   const { limitMs: theirs } = await load("parked-end", ["limitMs"]);
   for (const v of ["off", "1", "4", "24", undefined, "x", "0"]) expect(limitMs({ parked_auto_end: v })).toBe(theirs({ parked_auto_end: v }));
   const H = 3_600_000;
-  expect(endsIn({ at: 0 }, 4 * H, 20 * 60_000)).toBe("ends in 3h 40m");
+  expect(endsIn({ at: 0 }, 4 * H, 20 * 60_000)).toBe("ends in 4h");
   expect(endsIn({ at: 0 }, 4 * H, 4 * H - 12 * 60_000)).toBe("ends in 12m");
   expect(endsIn({ at: 0 }, 4 * H, 5 * H)).toBe("ends soon");
+  expect(endsIn({ at: 0, why: "it has scheduled work" }, H, H)).toBe("stays: it has scheduled work");
   expect(endsIn(undefined, 4 * H, 0)).toBeNull();
   expect(endsIn({ at: 0 }, null, 0)).toBeNull();
-  const timers: ((cx: unknown) => void)[] = [];
-  const cx = { notify: () => {}, timer: { after: (_ms: number, f: (cx: unknown) => void) => timers.push(f) } };
-  const view = Object.assign(new Parked(), { armed: null, gen: 0 });
-  view.end({ id: "t9", label: "zsh" }, cx);
-  expect(runs).toEqual([]);
-  expect(view.armed?.id).toBe("t9");
-  view.end({ id: "t9", label: "zsh" }, cx);
-  expect(runs).toEqual([["terminal.kill", { terminal: "t9" }]]);
-  // Armed and left alone: after 3 s it disarms.
-  view.end({ id: "t7", label: "bun dev" }, cx);
-  timers[timers.length - 1](cx);
-  expect(view.armed).toBeNull();
-  view.end({ id: "t7", label: "bun dev" }, cx);
-  expect(runs.length).toBe(1);
+  expect([endedAgo(0, 5), endedAgo(0, 5 * 60_000), endedAgo(0, 3 * H), endedAgo(0, 50 * H)]).toEqual(["ended just now", "ended 5m ago", "ended 3h ago", "ended 2d ago"]);
+  expect([shortAge(0), shortAge(59 * 60_000), shortAge(47 * H)]).toEqual(["", "59m", "1d"]);
+  const claude = { name: "Claude Code", agent: true }, zsh = { name: "zsh", shell: true };
+  const rows = parkedRows([
+    { address: "t1", program: claude, status: "idle", cwd: "/h/code/forgectl", name: "docs outline" },
+    { address: "t2", program: zsh, cwd: "/h/code", title: "zsh" }, { address: "t3", program: { name: "bun" }, cwd: "/srv", title: "bun dev" },
+  ], [], null, "/h");
+  expect(rows.map((r: any) => r.sub)).toEqual(["Claude · forgectl", "shell · ~/code", "bun · /srv"]);
+  // An agent ends with Undo, so it asks nothing, unless helpers end with it or parked-end said it can't come back.
+  expect(endAsk(rows[0])).toBeNull();
+  expect(endAsk({ ...rows[0], kids: true }).title).toBe("End docs outline and its helpers?");
+  expect(endAsk(rows[0], "it is not in the folder its session belongs to").says).toContain("can't be brought back: it is not in");
+  expect(endAsk(rows[1])).toEqual({ title: "End zsh?", says: "A shell can't be brought back." });
+  expect(endAsk(rows[2]).says).toContain("It stops");
+  expect(idleShells(rows, { t1: { at: 0 }, t2: { at: 0 } }).map((r: any) => r.id)).toEqual(["t2"]);
 });
 
 test("astrolabe-agents tree.js: its palette and strong colors are sheet-side's, and colors are kept the same way", async () => {
@@ -4566,21 +5068,21 @@ test("astrolabe-agents: only the Needs you chip and the working spinner move in 
 });
 
 // What run() is really called with, whatever spelling builds the name: every click and mouse-down
-// handler in the tree, fired, runs only show, select, focus, pin, peek, resize and the parked list.
+// handler in the tree, fired, runs only show, select, focus, pin, peek and resize.
 test("astrolabe-agents: every click in the tree runs only allowed commands", async () => {
   // astrolabe-projects.main: a row's click lets go of the home view, which only shows the tabs (CAM-2799).
-  const allowed = new Set(["space.select", "tab.select", "pane.focus", "mod.open", "terminal.pin", "terminal.peek", "layout.resize", "session.flip", "tab.new", "astrolabe-projects.main"]);
+  const allowed = new Set(["space.select", "tab.select", "pane.focus", "mod.open", "terminal.pin", "terminal.peek", "layout.resize", "session.flip", "tab.new", "astrolabe-projects.main", "pane.menu", "pane.close"]);
   const seen = new Set<string>();
   for (const scene of [await busyScene(), await busyScene(60)]) {
-    const cx = { stop_propagation() {}, notify() {} };
+    const cx = { stop_propagation() {}, notify() {}, spawn: (f: any) => f({ notify() {}, sleep: async () => {} }) };
     for (const n of scene.nodes) for (const h of Object.values(n.handlers ?? {})) (h as Function)({ button: "left" }, cx);
     for (const [command] of scene.runs) seen.add(command);
   }
   expect([...seen].filter((c) => !allowed.has(c))).toEqual([]);
   // The fired handlers reach every row kind's command, so the check above is not empty.
-  for (const c of ["space.select", "tab.select", "pane.focus", "mod.open", "tab.new"]) expect(seen.has(c)).toBe(true);
+  for (const c of ["space.select", "tab.select", "pane.focus", "tab.new"]) expect(seen.has(c)).toBe(true);
   const { clickFor } = await treeJs();
-  for (const kind of ["project", "group", "agent", "chip", "parked", "sub", "other", ""]) {
+  for (const kind of ["project", "group", "agent", "chip", "sub", "other", ""]) {
     const c = clickFor({ kind, id: "x", pane: "p", space: { id: "s" }, tab: { id: "t" } });
     if (c) expect(allowed.has(c.command)).toBe(true);
   }
@@ -4633,7 +5135,7 @@ async function loadUpdateLine() {
     return proxy;
   };
   const stub = () => () => ({});
-  return new Function("div", "h_flex", "TEXT", "RADIUS", "lift", "sink", "brighten", "dimMore",
+  return new Function("div", "h_flex", "TEXT", "RADIUS", "lift", "sink", "dim", "dimMore",
     `${source}; return { updateWords, updateLine, updateDot };`)(el, el, { meta: 12 }, { card: 9, control: 6, pill: 999 }, stub, {}, stub, {}) as {
       updateWords: (s: unknown) => { text: string; action: string };
       updateLine: (t: unknown, s: unknown, act: () => void) => El;
@@ -4660,6 +5162,7 @@ test("astrolabe-agents update.js: the words, the action's id and click, and the 
     const line = updateLine(t, state, () => clicked++);
     expect(text(line)).toEqual([...words]);
     const action: any = line.kids[2];
+    expect(action.calls).toContainEqual(["text_color", ["#fg"]]); // gold is for what needs you
     expect(id(action)).toBe(actionId);
     (action.calls.find(([k]: [string]) => k === "on_click")[1][0] as () => void)();
     expect(clicked).toBe(1);
@@ -4737,7 +5240,7 @@ test("astrolabe-agents main.js: Quit to update runs app.update, What's new runs 
 test("astrolabe-agents: each file uses only its allowed imports, commands and shared keys", async () => {
   const { readdir } = await import("node:fs/promises");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
-  expect((await readdir(dir)).sort()).toEqual(["fork.js", "logo.svg", "main.js", "mod.json", "parts.js", "star.svg", "steps.js", "tokens.js", "tree.js", "trouble.js", "update.js"]);
+  expect((await readdir(dir)).sort()).toEqual(["chats.js", "drag.js", "fork.js", "held.js", "logo.svg", "main.js", "mod.json", "parts.js", "star-outline.svg", "star.svg", "steps.js", "terminals.js", "tokens.js", "tree.js", "trouble.js", "undo.js", "update.js"]);
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const read = async (f: string) => code(await readFile(new URL(f, dir), "utf8"));
   const [main, tree, fork, trouble, update] = await Promise.all(["main.js", "tree.js", "fork.js", "trouble.js", "update.js"].map(read));
@@ -4756,9 +5259,24 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(imports(trouble)).toEqual([]);
   // update.js draws one line: no herdr access; main.js runs its click.
   expect(imports(update).map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "./tokens.js"]);
+  // FORK(held-close): held.js draws the Held line the same way.
+  expect(imports(await read("held.js")).map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "./tokens.js"]);
+  // FORK(undo-line): undo.js too.
+  expect(imports(await read("undo.js")).map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "./tokens.js"]);
   // main.js: these sources, and from herdr only these names.
   const sources = imports(main).map((i) => i.match(/"([^"]+)";$/)?.[1]);
-  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js", "./tokens.js", "./parts.js", "./update.js", "./steps.js"]);
+  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js", "./tokens.js", "./parts.js", "./update.js", "./drag.js", "./steps.js", "./held.js", "./undo.js", "./chats.js", "./terminals.js"]);
+  // FORK(astrolabe-sessions): chats.js ends one chat and nothing else: its one command is `astrolabe-ctl kill <id>`.
+  const chats = await read("chats.js");
+  expect(herdrNames(chats).sort()).toEqual(["copyId", "exec", "notify", "openOverlay", "panes", "run", "setShared", "shared", "spaces"]);
+  expect([...chats.matchAll(/(?<![.\w])exec\(([^{]*)\{/g)].map((m) => m[1])).toEqual(['"astrolabe-ctl", ["kill", id], ']);
+  expect([...new Set([...chats.matchAll(/(?<![.\w])run\(\s*([^\s,)]+)/g)].map((m) => m[1]))].sort()).toEqual(['"astrolabe-projects.main"', '"pane.close"', '"pane.focus"', '"pane.menu"', '"tab.new"']);
+  // FORK(terminal-rows): terminals.js is pure too.
+  expect(imports(await read("terminals.js"))).toEqual([]);
+  // FORK(tab-batch): drag.js moves tabs between spaces, or joins them (FORK(tab-join)), and says so, nothing more.
+  const drag = await read("drag.js");
+  expect(herdrNames(drag).sort()).toEqual(["notify", "panes", "run", "setShared", "settings", "shared", "spaces"]);
+  expect([...new Set([...drag.matchAll(/\brun\(\s*([^\s,)]+)/g)].map((m) => m[1]))].sort()).toEqual(['"astrolabe-projects.main"', '"pane.rename"', '"tab.arrange"', '"tab.move_to_space"']);
   // FORK(astrolabe-steps): steps.js only reads files: `fs`, and only to list and read.
   const steps = await read("steps.js");
   expect(imports(steps)).toEqual(['import * as fs from "fs/promises";']);
@@ -4772,28 +5290,34 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   // app.whats_new: the update line's "What's new" (update.js).
   // tab.rename and pane.rename: FORK(tab-batch) a name edited in its row; nextCommand hears the menu's Rename.
   // app.update: the update line's "Quit to update" (update.js), the pill's Restart (CAM-2829).
-  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette", "session.flip", "tab.new", "astrolabe-projects.main", "astrolabe-projects.home", "app.whats_new", "tab.rename", "pane.rename", "app.update"];
+  // held.reopen: FORK(held-close) the Held line's Reopen (held.js).
+  // pane.atmosphere: FORK(atmosphere) a shown pane's warm-to-cold Frozen cache cue (CAM-3698).
+  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "astrolabe-asks.parked", "app.palette", "session.flip", "tab.new", "astrolabe-projects.main", "astrolabe-projects.home", "app.whats_new", "tab.rename", "pane.rename", "app.update", "held.reopen", "pane.atmosphere"];
   // astrolabe.projects: read only, for projects with no space yet (CAM-2610).
   // astrolabe.session: read only, to offer Flip/Open in Chat on relay-backed sessions.
   // astrolabe.sessions: read only, the relay's live sessions for the Chats section (no approval state).
   // name-sync.kept: read only, tabs named like their program on purpose (display only, CAM-2593).
   // fork.updated: the version just updated to, cleared once "What's new" is clicked (update.js).
   // astrolabe.picked: FORK(tab-batch) the picked rows' tabs, which astrolabe-tab-batch reads and clears.
+  // parked-end.ended, parked-end.ending: read only, whether the Parked row has anything to lead to and its count.
+  // astrolabe.asks.open: read only, whether the tray is open on Parked.
   // fork.update_ready: read only, the build waiting for the app to quit (update.js, CAM-2829).
-  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "astrolabe.sessions", "name-sync.kept", "fork.updated", "fork.update_ready", "astrolabe.picked"];
+  // fork.held: read only, the held spaces and tabs, which the foot's Held line counts (FORK(held-close)).
+  const KEYS = ["parked-end.ending", "astrolabe.asks.open", "space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "astrolabe.sessions", "name-sync.kept", "fork.updated", "fork.update_ready", "astrolabe.picked", "parked-end.ended", "fork.held"];
   for (const [f, src] of Object.entries({ main, tree })) {
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
   }
-  // run() takes a literal command or clickFor's result; the only `mod.open` is the parked list.
+  // run() takes a literal command or clickFor's result; the parked list opens by its own command.
+  // undo.action: the foot's Undo line, only what undo.js UNDOES names.
   // The one template: a project row's open, by the name the projects mod looks up itself (CAM-2610).
-  for (const [, arg] of main.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(arg.startsWith('"') || arg === "c.command" || arg === "`astrolabe-projects.open:${q.name}`").toBe(true);
-  expect([...tree.matchAll(/command: "mod\.open", args: (\{[^}]*\})/g)].map((m) => m[1])).toEqual(['{ name: "parked" }']);
+  for (const [, arg] of main.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(arg.startsWith('"') || arg === "c.command" || arg === "undo.action" || arg === "`astrolabe-projects.open:${q.name}`").toBe(true);
+  expect(tree).not.toContain("mod.open");
   // Shared keys written: the space colors, the rail flag, this layout's sidebar width, the
-  // cleared update line and the picked rows (PICKS_KEY, FORK(tab-batch)).
-  expect([...main.matchAll(/\bsetShared\(\s*([^,]+),/g)].map((m) => m[1].trim()).sort()).toEqual(['"fork.updated"', '"sidebar.collapsed"', '"space.colors"', "PICKS_KEY", "STEPS_KEY", "key"]);
+  // cleared update line, the picked rows (PICKS_KEY, FORK(tab-batch)) and the used or stale undo (UNDO_KEY, null).
+  expect([...main.matchAll(/\bsetShared\(\s*([^,]+),/g)].map((m) => m[1].trim()).sort()).toEqual(['"fork.updated"', '"sidebar.collapsed"', '"space.colors"', "PICKS_KEY", "PICKS_KEY", "STEPS_KEY", "UNDO_KEY", "UNDO_KEY", "key"]);
   expect(main).toContain('const widthKey = () => JSON.stringify(["sidebar.width", shared("layout")]);');
-  // The overlays: the picked tabs' menu (FORK(tab-batch)), sheet-side's space menu, the layout's pane menu, and astrolabe-projects' remove menu on a spaceless project's right-click (CAM-2610, herdr-app#235).
-  expect([...main.matchAll(/\bopenOverlay\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['{ mod: "astrolabe-tab-batch", kind: "popup", width: 280, height: BATCH_MENU_H, props: { part: "menu", tabs: batch, pane, name } }', '{ kind: "popup", ...paneMenu(a', '{ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }', '{ mod: "astrolabe-projects", kind: "popup", width: 200, height: 84, props: { part: "project-menu", name: q.name } }']);
+  // The overlays: the picked tabs' menu and, last, its dialogs (FORK(tab-batch)), sheet-side's space menu, the layout's pane menu, and astrolabe-projects' remove menu on a spaceless project's right-click (CAM-2610, herdr-app#235).
+  expect([...main.matchAll(/\bopenOverlay\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['{ mod: "astrolabe-tab-batch", kind: "popup", width: 280, height: BATCH_MENU_H, props: { part: "menu", tabs: batch, pane, name } }', '{ kind: "popup", ...paneMenu(a', '{ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }', '{ mod: "astrolabe-projects", kind: "popup", width: 200, height: 84, props: { part: "project-menu", name: q.name } }', '{ mod: "astrolabe-tab-batch", kind: "dialog", ...size, modal: true, props: { part, tabs: inSight, name: inSight.length === 1 ? reads(inSight[0]']);
   // fork.js keeps exactly its imports: one native name, approvalCard, called with an id only.
   // FORK(review-items): agents and layout for the review items' group, which opens a file in the
   // Doc pane and focuses a terminal.
@@ -4896,6 +5420,97 @@ test("astrolabe-agents: the Chats section draws after the projects; a row opens 
   expect((await treeScene()).nodes.some((n) => n.id === "relay-chats")).toBe(false);
 });
 
+test("astrolabe-agents: a chat's ✕ and menu close it, one at work asks first, and Undo opens it again", async () => {
+  const kills: any[] = [];
+  const chatPanes: any[] = [{ pane: "pc", tab: "t-pc", mod: "astrolabe-session", session: "cc-used" }];
+  let answer: any = { code: 0, stdout: "", stderr: "" };
+  const scene = await treeScene({
+    exec: async (...a: any[]) => { kills.push(a.slice(0, 2)); return answer; },
+    sessions: [
+      { id: "acp-new", harness: "acp", space: "s1", mode: "ui", live: true, state: "idle", createdAtMs: 4 },
+      { id: "cc-used", harness: "claude-code", space: "s1", mode: "ui", live: true, topic: "Used", state: "idle", createdAtMs: 3 },
+      { id: "cc-busy", harness: "claude-code", space: "s1", mode: "ui", live: true, topic: "Busy", state: "working", createdAtMs: 2 },
+      { id: "cc-term", harness: "claude-code", space: "s1", mode: "terminal", live: true, topic: "Shell", state: "idle", createdAtMs: 1 },
+    ],
+    chatPanes,
+  });
+  let wake = () => {}; // ends the wait for the relay to stop listing a closed chat
+  const later = { notify() {}, sleep: () => new Promise<void>((done) => { wake = done; }) };
+  const cx = { stop_propagation() {}, notify() {}, spawn: (f: any) => f(later) }; // as the app: only a spawned cx can wait
+  const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+  const node = (id: string) => scene.redraw().nodes.find((n: any) => n.id === id);
+  const press = async (id: string) => { scene.view.overBox = id.replace("chat-close-", "chat-"); node(id).handlers.on_click({ button: "left", click_count: 1 }, cx); await settle(); };
+  // Never written in: gone at once, with nothing to bring back.
+  await press("chat-close-acp-new");
+  expect(kills).toEqual([["astrolabe-ctl", ["kill", "acp-new"]]]);
+  expect(node("chat-row-acp-new")).toBeUndefined();
+  expect(scene.notes).toEqual([]);
+  // Still listed later (it runs again): its row comes back.
+  wake();
+  await settle();
+  expect(node("chat-row-acp-new")).toBeDefined();
+  // Written in: its pane closes too, and Undo opens it again.
+  await press("chat-close-cc-used");
+  expect(scene.runs.at(-1)).toEqual(["pane.close", { pane: "pc" }]);
+  expect(scene.notes.at(-1)).toMatchObject({ title: "Closed Used", verb: "Undo", action: { name: "astrolabe-agents.chat-back:cc-used" } });
+  expect(scene.written["astrolabe.undo"].action).toBe("astrolabe-agents.chat-back:cc-used");
+  expect(scene.view.chatRows.hear("chat-back:cc-used", cx)).toBe(true);
+  expect(scene.runs.at(-1)).toEqual(["pane.focus", { pane: "pc" }]);
+  expect(scene.written["astrolabe.undo"]).toBe(null);
+  expect(node("chat-row-cc-used")).toBeDefined();
+  // At work: it asks, and only the answer ends it.
+  const before = kills.length;
+  await press("chat-close-cc-busy");
+  expect(kills.length).toBe(before);
+  expect(scene.overlays.at(-1)).toMatchObject({ mod: "confirm", props: { no: "Keep it", yes: "Close chat", command: { name: "astrolabe-agents.chat-end:cc-busy" } } });
+  // A failure brings the row back and says so.
+  answer = { code: 1, stdout: "", stderr: "no answer" };
+  scene.view.chatRows.hear("chat-end:cc-busy", cx);
+  await settle();
+  expect(node("chat-row-cc-busy")).toBeDefined();
+  expect(scene.notes.at(-1)).toMatchObject({ level: "error", verb: "Try again", action: { name: "astrolabe-agents.chat-ask:cc-busy" } });
+  // Try again asks again, as the chat is still at work.
+  const asked = scene.overlays.length;
+  scene.view.chatRows.hear("chat-ask:cc-busy", cx);
+  expect(scene.overlays.length).toBe(asked + 1);
+  // Its pane is all its space holds: closing that would ask to close the space, so it stays.
+  answer = { code: 0, stdout: "", stderr: "" };
+  scene.sp.push({ id: "lone", name: "Lone", tabs: [{ id: "t-lone" }] });
+  chatPanes[0] = { pane: "pc", tab: "t-lone", mod: "astrolabe-session", session: "cc-used" };
+  const ran = scene.runs.length;
+  await press("chat-close-cc-used");
+  expect(scene.runs.slice(ran)).toEqual([]);
+  // Open twice there: one goes, one stays.
+  wake();
+  await settle();
+  chatPanes[1] = { ...chatPanes[0], pane: "pd" };
+  await press("chat-close-cc-used");
+  expect(scene.runs.slice(ran)).toEqual([["pane.close", { pane: "pd" }]]);
+  answer = { code: 1, stdout: "", stderr: "no answer" };
+  // One in a terminal ends there: no ✕, no Close. An odd id reaches no command.
+  scene.view.overBox = "chat-cc-term";
+  expect(node("chat-close-cc-term").handlers?.on_click).toBeUndefined();
+  const count = kills.length;
+  scene.view.chatRows.hear("chat-end:--help me", cx);
+  scene.view.chatRows.hear("chat-end:cc-term", cx);
+  scene.view.chatRows.hear("chat-end:not-listed", cx);
+  await settle();
+  expect(kills.length).toBe(count);
+  // The menu: open, a line, close. A pick from an older menu does nothing.
+  const menu = () => { scene.view.chatRows.openMenu({ ...scene.view.chatRows.rows.get("acp-new"), open: () => {} }); return scene.runs.at(-1); };
+  const [command, args]: any = menu();
+  expect(command).toBe("pane.menu");
+  expect(args.items.map((x: any) => x?.label ?? null)).toEqual(["Open chat", null, "Close chat"]);
+  menu();
+  answer = { code: 1, stdout: '{"error":"session acp-new not running"}', stderr: "" }; // it had ended already
+  scene.view.chatRows.hear(`row-pick:${args.token}02`, cx);
+  expect(kills.length).toBe(count);
+  scene.view.chatRows.hear(`row-pick:${args.token + 1}02`, cx);
+  await settle();
+  expect(kills.at(-1)).toEqual(["astrolabe-ctl", ["kill", "acp-new"]]);
+  expect(node("chat-row-acp-new")).toBeUndefined();
+});
+
 test("astrolabe-menu: a terminal pane's menu has Move to…, which opens move-pane", async () => {
   const { items } = await load("astrolabe-menu", ["items"], {
     terminals: () => [{ address: "t1", labels: {} }],
@@ -4950,6 +5565,24 @@ test("astrolabe-menu: a dismissable agent's pane menu starts with Dismiss; other
   expect((await menuOf({ dismissable: "yes" })).map((i: unknown[]) => i[1])).not.toContain("agent.dismiss");
 });
 
+// FORK(text-menu)
+test("astrolabe-menu: a press on a terminal starts with Copy, Paste, Select all and Find, for that terminal", async () => {
+  const menuOf = async (selection: object | null, target: object) => (await load("astrolabe-menu", ["items"], {
+    terminals: () => [{ address: "t1", labels: {}, selection }], panes: () => [{ pane: "p1" }],
+  })).items({ tab: "pane", target: { pane: "p1", terminal: "t1", ...target } }, null);
+  const list = await menuOf(null, { text: true });
+  expect(list.slice(0, 4)).toEqual([
+    ["Copy", "terminal.copy", { terminal: "t1" }, true],
+    ["Paste", "terminal.paste", { terminal: "t1" }],
+    ["Select all", "terminal.select_all", { terminal: "t1" }],
+    ["Find…", "terminal.search", { terminal: "t1" }],
+  ]);
+  expect(list.at(-1)[1]).toBe("pane.close");
+  expect((await menuOf({ start: {}, end: {} }, { text: true }))[0][3]).toBe(false);
+  // The sidebar's row menu has none: its terminal may not be on screen.
+  expect((await menuOf(null, {})).map((i: unknown[]) => i[1])).not.toContain("terminal.paste");
+});
+
 test("astrolabe-menu: a relay-backed terminal pane offers Flip to Chat", async () => {
   const { items } = await load("astrolabe-menu", ["items"], {
     terminals: () => [{ address: "t1", labels: { "astrolabe.session": "sess_abc" } }],
@@ -4968,9 +5601,10 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
     terminals: () => [{ address: "t1", labels: { "astrolabe.session": "sess_1" }, parent: "t0", program: { agent: true } }, { address: "t0", labels: {}, name: "lead" }],
     panes: () => [{ pane: "p1" }],
     props: () => current, theme: () => ({}), keys: () => [], window: () => ({ platform: "linux" }),
-    closeOverlay() {}, openOverlay() {}, run() {},
+    closeOverlay() {}, openOverlay() {}, run: (...args: unknown[]) => { ran.push(args); },
     svg: element, h_flex: element, v_flex: element,
   };
+  const ran: unknown[] = [];
   let current: unknown = null;
   // load() passes a bare `div` stand-in; render needs the element chain.
   const source = inlineTokens((await readFile(new URL("../defaults/mods/astrolabe-menu/main.js", import.meta.url), "utf8")).replace(/\r\n/g, "\n"))
@@ -4983,6 +5617,7 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
     return own + 2 * (n.css.my ?? 0);
   };
   const cases = [
+    { tab: "pane", target: { pane: "p1", terminal: "t1", text: true } },
     { tab: "pane", target: { pane: "p1", terminal: "t1", dismissable: true } },
     { tab: "tab", target: { id: "tab1" } },
     { tab: "space", target: { id: "w1" } },
@@ -4995,13 +5630,29 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
     const root = menu.render({}).node;
     return { tab: c.tab, items: root.children.length, px: tall(root) };
   });
-  // The pane menu: Dismiss (a rule after it), Rename, two splits, Zoom, Flip to Chat, right-click,
-  // Move to, Pin, Send back, Close (a rule before it).
-  expect(drawn[0].items).toBe(11);
-  expect(drawn[0].px).toBe(11 * 31 + 2 * 9 + 8);
+  // A terminal's menu: Copy, Paste, Select all, Find | two splits, Zoom, Flip to Chat | Rename, Move to,
+  // Pin, right-clicks, Send back | Close.
+  expect(drawn[0].items).toBe(14);
+  expect(drawn[0].px).toBe(14 * 31 + 3 * 9 + 8);
+  // A sidebar row's has Dismiss, and no Copy or Paste. astrolabe-agents opens it at 378.
+  expect(drawn[1].px).toBe(11 * 31 + 3 * 9 + 8);
+  // Keys pass over Copy, which is off with nothing selected, and a click on it runs nothing.
+  current = cases[0];
+  const keyed = new Menu();
+  keyed.init({}, { focus_handle: () => ({ focus() {} }) });
+  const press = (key: string) => keyed.render({}).node.handlers.on_key_down({ key }, { notify() {} });
+  expect(keyed.at).toBe(1);
+  press("up");
+  expect(keyed.at).toBe(13);
+  press("down");
+  expect(keyed.at).toBe(1);
+  keyed.choose(0, {});
+  expect(ran).toEqual([]);
+  press("enter");
+  expect(ran).toEqual([["terminal.paste", { terminal: "t1" }]]);
   // It is the tallest; the global menu has eight items and two rules.
   expect(Math.max(...drawn.map((d) => d.px))).toBe(drawn[0].px);
-  expect(drawn[3].px).toBe(8 * 31 + 2 * 9 + 8);
+  expect(drawn[4].px).toBe(8 * 31 + 2 * 9 + 8);
   // The popup draws a 1 px border (`border_1()` in src/window.rs render_overlays), so
   // its content gets height - 2.
   for (const d of drawn) expect({ tab: d.tab, fits: d.px <= height - 2 }).toEqual({ tab: d.tab, fits: true });
@@ -5032,7 +5683,8 @@ test("no shipped mod execs astrolabe-ctl to approve or deny, or talks to operato
   expect(files.length).toBeGreaterThan(30);
   const bad: string[] = [];
   for (const f of files) {
-    const source = await readFile(new URL(String(f), root), "utf8");
+    // Folio's Connect page tells the person this, beside the command it runs.
+    const source = (await readFile(new URL(String(f), root), "utf8")).replace("It can’t run commands or approve anything through it.", "");
     if (source.includes("operator.sock")) bad.push(`${f}: names operator.sock`);
     if (/exec\w*\(\s*["'`]astrolabe-ctl["'`][\s\S]{0,200}?["'`](approve|deny)["'`]/.test(source)) bad.push(`${f}: execs astrolabe-ctl approve/deny`);
     if (/astrolabe-ctl/.test(source) && /\b(approve|deny)\b/.test(source)) bad.push(`${f}: names astrolabe-ctl and the word approve/deny`);
@@ -5046,9 +5698,8 @@ test("astrolabe-status formats Space network posture pills accurately", async ()
   expect(formatNetworkPosture("pkg_mgrs")).toEqual({ label: "Net: Pkg Mgrs", tone: "accent" });
   expect(formatNetworkPosture("allowlist", 3)).toEqual({ label: "Net: Allowlist (3)", tone: "accent" });
   expect(formatNetworkPosture("all")).toEqual({ label: "Net: All", tone: "blocked" });
-  // No posture, or a value the mod doesn't know, is unknown, never Off (CAM-2397).
-  expect(formatNetworkPosture(undefined)).toEqual({ label: "Net: unknown", tone: "unknown" });
-  expect(formatNetworkPosture("unknown")).toEqual({ label: "Net: unknown", tone: "unknown" });
+  // No posture, or a value the mod doesn't know, has no words and draws no pill, never Off (CAM-2397).
+  expect([formatNetworkPosture(undefined), formatNetworkPosture("unknown")]).toEqual([null, null]);
   // The relay writes no per-space posture, so the bar reads none from shared state.
   const source = await readFile(new URL("../defaults/mods/astrolabe-status/main.js", import.meta.url), "utf8");
   expect(source).toContain("formatNetworkPosture(undefined)");
@@ -5070,19 +5721,19 @@ async function loadSheetPaneFork(shown: unknown, host: { terminals?: () => unkno
     });
     return proxy;
   };
-  return new Function("div", "svg", "h_flex", "props", "run", "openOverlay", "layout", "terminals", "spaces", "browsers", "BrowserBar", "shared", "settings",
-    `${source}; return { netLabel, showsNet, netPill, stillMarks, workingMark, sessionName, hoverButtons, takeOver, lookDraws, headMark, headSteps, headSized, flipButton };`)(el, el, el, () => null, host.run ?? (() => {}), () => {}, () => shown,
-    host.terminals ?? (() => []), host.spaces ?? (() => []), host.browsers ?? (() => []), class {}, host.shared ?? (() => null), () => ({ zoom: host.zoom?.() ?? 1 }));
+  return new Function("div", "svg", "h_flex", "props", "run", "openOverlay", "layout", "terminals", "spaces", "browsers", "BrowserBar", "shared", "settings", "panes",
+    `${source}; return { endRoom, netLabel, showsNet, netPill, stillMarks, workingMark, sessionName, hoverButtons, takeOver, lookDraws, headMark, headSteps, headSized, flipButton };`)(el, el, el, () => null, host.run ?? (() => {}), () => {}, () => shown,
+    host.terminals ?? (() => []), host.spaces ?? (() => []), host.browsers ?? (() => []), class {}, host.shared ?? (() => null), () => ({ zoom: host.zoom?.() ?? 1 }), host.panes ?? (() => []));
 }
 
-test("sheet-pane: an agent pane on the astrolabe layout gets a network pill that never reads unknown as Off", async () => {
+test("sheet-pane: an agent pane on the astrolabe layout gets a network pill once its posture is known", async () => {
   const astro = { terminal_menu: "astrolabe-menu" };
   const { netLabel, showsNet, netPill } = await loadSheetPaneFork(astro);
   expect(netLabel("off")).toEqual({ label: "Net: Off", tone: "muted" });
   expect(netLabel("pkg_mgrs")).toEqual({ label: "Net: Pkg Mgrs", tone: "accent" });
   expect(netLabel("allowlist", 4)).toEqual({ label: "Net: Allowlist (4)", tone: "accent" });
   expect(netLabel("all")).toEqual({ label: "Net: All", tone: "blocked" });
-  for (const v of [undefined, null, "unknown", "anything"]) expect(netLabel(v)).toEqual({ label: "Net: unknown", tone: "unknown" });
+  for (const v of [undefined, null, "unknown", "anything"]) expect(netLabel(v)).toBeNull();
 
   const agent = { pane: "p1", terminal: "t1", program: { agent: true, shell: false } };
   expect(showsNet(agent, astro)).toBe(true);
@@ -5092,18 +5743,18 @@ test("sheet-pane: an agent pane on the astrolabe layout gets a network pill that
   expect(showsNet(agent, null)).toBe(false);
 
   const t = { blocked: "#b", accent: "#a", muted: "#m", dim: "#d", border: "#line", surface: "#s" };
-  const [pill] = netPill(t, agent);
+  for (const v of [undefined, null, "unknown", "anything"]) expect(netPill(t, agent, v)).toEqual([]);
+  const [pill] = netPill(t, agent, "all");
   const calls = pill.calls.map((c: unknown[]) => c.map((a) => (typeof a === "string" || typeof a === "number" ? String(a) : "<el>")).join(" "));
   // The whole pill, in order: 20 px tall, 7 px sides, 4 px corners, an 11 px globe then the words.
-  // Unknown is dim and outlined, never Off's muted fill.
   expect(calls).toEqual([
     "id ph-net-p1", "flex_none", "h 20", "px 7", "gap 5", "items_center", "rounded 4",
-    "border_1", "border_color #line", "text_size 11", "font_medium", "text_color #d",
-    "child <el>", "child Net: unknown",
+    "bg #s", "text_size 11", "font_medium", "text_color #b",
+    "child <el>", "child Net: All",
   ]);
-  expect(netPill(t, { ...agent, program: { agent: false } })).toEqual([]);
+  expect(netPill(t, { ...agent, program: { agent: false } }, "all")).toEqual([]);
   const other = await loadSheetPaneFork({ terminal_menu: "menu" });
-  expect(other.netPill(t, agent)).toEqual([]);
+  expect(other.netPill(t, agent, "all")).toEqual([]);
   // The pill sits after the folder and before the status marks (Needs you, spinner, done dot).
   const main = await readFile(new URL("../defaults/mods/sheet-pane/main.js", import.meta.url), "utf8");
   const at = (needle: string) => { const i = main.indexOf(needle); expect(i).toBeGreaterThan(-1); return i; };
@@ -5256,8 +5907,8 @@ test("no Astrolabe mod has worktree code", async () => {
   // Control: the same read and pattern find upstream's worktree mod.
   expect(await code("worktree/main.js")).toMatch(worktree);
   const bad: string[] = [];
-  // A worktree is also a part someone can draw on a Studio board: a name, not code.
-  for (const f of files) if (worktree.test((await code(f)).replace("worktree:Worktree,", ""))) bad.push(f);
+  // A worktree is also a part someone can draw on a Studio board, and in the names of three Cadence guards (astrolabe-range): a name, not code.
+  for (const f of files) if (worktree.test((await code(f)).replace("worktree:Worktree,", "").replace(/(?:enforce|warn-subagent)-worktree|warn-worktree-location/g, ""))) bad.push(f);
   expect(bad).toEqual([]);
 });
 
@@ -5628,36 +6279,30 @@ test("move-pane's close() shows the terminal's own machine before keeping a remo
   expect(w.calls.slice(-2)).toEqual(["space.select", "terminal.keep"]);
 });
 
-test("parked lists this computer's terminals by address, and shows a local space before keeping", async () => {
-  const calls: [string, any][] = [];
-  const notes: any[] = [];
-  let all = [{ id: "s1", machine: null }, { id: "vps/s2", machine: "vps" }];
-  let focus = "vps/s2";
-  const { parked, Parked } = await load("parked", ["parked", "Parked"], {
-    run: (n: string, a: any) => calls.push([n, a]), notify: (x: any) => notes.push(x), props: () => ({}), closeOverlay: () => {},
-    home: () => "/home/me", focused: () => ({ space: focus }), spaces: () => all,
-    panes: () => [{ terminal: "t1" }],
-    // Core records may carry no machine: the address says where a terminal runs.
-    terminals: () => [{ address: "t1" }, { address: "t2", cwd: "/home/me/x" }, { address: "vps/t3" }, { address: "t4", state: "exited" }],
-  });
-  expect(parked().map((r: any) => r.id)).toEqual(["t2"]);
-  expect(parked()[0].detail).toBe("~/x");
-  const p = new Parked();
-  p.keep({ id: "t2" });
+test("the tray brings a parked terminal back in a space on this computer", async () => {
+  const calls: [string, any][] = [], notes: any[] = [];
+  let all: any[] = [{ id: "s1", machine: null }, { id: "vps/s2", machine: "vps" }], focus = "vps/s2", closed = 0;
+  const source = inlineTokens(await readFile(new URL("../defaults/mods/astrolabe-asks/tray.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
+  const Tray = new Function("run", "notify", "focused", "spaces", `${source}; return Tray;`)(
+    (n: string, a: any) => calls.push([n, a]), (x: any) => notes.push(x), () => ({ space: focus }), () => all);
+  const tray = Object.assign(Object.create(Tray.prototype), { view: { closePanel: () => { closed++; } } });
+  tray.back({ id: "t2" });
   expect(calls).toEqual([["space.select", { id: "s1" }], ["terminal.keep", { terminal: "t2", place: "tab" }]]);
-  // With no space on this computer it says so and sends nothing.
+  expect(closed).toBe(1);
+  // With no space on this computer it says so, sends nothing and stays open.
   calls.length = 0;
   all = [{ id: "vps/s2", machine: "vps" }];
-  p.keep({ id: "t2" });
-  expect(calls).toEqual([]);
-  expect(notes[0].level).toBe("warning");
+  tray.back({ id: "t2" });
+  expect([calls.length, closed, notes[0].level]).toEqual([0, 1, "warning"]);
   // The focused space gone counts as not local: still no keep into a remote space.
   focus = "gone";
-  p.keep({ id: "t2" });
-  expect(calls).toEqual([]);
   all = [{ id: "vps/s2", machine: "vps" }, { id: "s3", machine: null }];
-  p.keep({ id: "t2" });
+  tray.back({ id: "t2" });
   expect(calls).toEqual([["space.select", { id: "s3" }], ["terminal.keep", { terminal: "t2", place: "tab" }]]);
+  calls.length = 0;
+  tray.back({ id: "a-session", ended: 5 });
+  expect(calls).toEqual([["parked-end.restore:a-session", undefined]] as any);
 });
 
 test("park-pane says Parked only once the park applies, and reports one that doesn't", async () => {
@@ -5667,12 +6312,13 @@ test("park-pane says Parked only once the park applies, and reports one that doe
     const { act, settle } = await load("park-pane", ["act", "settle"], {
       run: (n: string) => { if (n === "terminal.park" && lands) ps = []; },
       notify: (x: any) => notes.push(x), focused: () => ({ pane: "p1" }), panes: () => ps,
-      spaces: () => [{ id: "s1", machine: null, tabs: [{ id: "tb1" }] }],
+      spaces: () => [{ id: "s1", machine: null, tabs: [{ id: "tb1" }] }], terminals: () => [],
     });
     const parking = act();
     expect(notes).toEqual([]);
     expect(await settle({ sleep: async () => {} }, parking)).toBe(lands);
-    expect(notes.map((x) => x.title)).toEqual([lands ? "Parked" : "Park pane"]);
+    expect(notes.map((x) => x.title)).toEqual([lands ? "Parked build" : "Park pane"]);
+    if (lands) expect(notes[0].verb).toBe("Undo");
     if (lands) expect(notes[0].action).toEqual({ name: "terminal.keep", args: { terminal: "t1", place: "tab" } });
     else expect(notes[0].body).toContain("hasn't parked yet");
   }
@@ -5686,7 +6332,7 @@ test("park-pane's init parks the focused terminal, toasts once it applies, then 
   const env = {
     run: (n: string) => calls.push(n), notify: (x: any) => notes.push(x), focused: () => ({ pane: "p1" }), panes: () => ps,
     spaces: () => [{ id: "s1", machine: null, tabs: [{ id: "tb1" }] }], props: () => ({ overlay: "o1" }),
-    closeOverlay: (id: string) => closed.push(id), checking: () => false,
+    closeOverlay: (id: string) => closed.push(id), checking: () => false, terminals: () => [],
   };
   const { ParkPane } = await load("park-pane", ["ParkPane"], env);
   const tasks: Promise<unknown>[] = [];
@@ -5701,7 +6347,7 @@ test("park-pane's init parks the focused terminal, toasts once it applies, then 
   pp.init({}, cx);
   expect(calls).toEqual(["terminal.park"]);
   await Promise.all(tasks);
-  expect(notes.map((x) => x.title)).toEqual(["Parked"]);
+  expect(notes.map((x) => x.title)).toEqual(["Parked build"]);
   expect(closed).toEqual(["o1"]);
 
   // Under herdr-app check, init parks nothing and closes at once.
@@ -5717,14 +6363,14 @@ test("park-pane's popup closed before the park settles still toasts its Undo, on
   let ps = [{ pane: "p1", tab: "tb1", terminal: "t1", name: "build" }];
   const notes: any[] = [];
   const { act, settle, ParkPane } = await load("park-pane", ["act", "settle", "ParkPane"], {
-    run: () => {}, notify: (x: any) => notes.push(x), focused: () => ({ pane: "p1" }), panes: () => ps,
+    run: () => {}, notify: (x: any) => notes.push(x), focused: () => ({ pane: "p1" }), panes: () => ps, terminals: () => [],
     spaces: () => [{ id: "s1", machine: null, tabs: [{ id: "tb1" }] }],
   });
   const pp = new ParkPane();
   pp.parking = act();
   // A second Cmd+W toggles the popup closed mid-wait.
   await pp.close();
-  expect(notes.map((x) => x.title)).toEqual(["Parking…"]);
+  expect(notes.map((x) => x.title)).toEqual(["Parking build…"]);
   // Undo pressed before the park lands does nothing; the toast says so.
   expect(notes[0].body).toContain("Once its pane goes, Undo brings it back");
   expect(notes[0].action).toEqual({ name: "terminal.keep", args: { terminal: "t1", place: "tab" } });
@@ -5732,6 +6378,50 @@ test("park-pane's popup closed before the park settles still toasts its Undo, on
   await settle({ sleep: async () => {} }, pp.parking);
   await pp.close();
   expect(notes.length).toBe(1);
+});
+
+// Cameron, 2026-12-25: closing empty tabs filled the list and sent a notice each.
+test("park-pane closes a shell nobody used, parks a used one without a notice, and tells about the rest", async () => {
+  const zsh = { address: "t1", pid: 7, name: "", status: null, program: { shell: true }, foreground: { pid: 7, argv: ["-zsh"] } };
+  const go = async (over: any = {}) => {
+    const { term = zsh, text = "\n~/code \n❯ \n\n", ps = " 1\n 1\n 42\n", tabs = [{ id: "tb1" }, { id: "tb2" }], panes: more = [], pane = "zsh", during = () => {}, code = 0 } = over;
+    const world: any = { panes: [{ pane: "p1", tab: "tb1", terminal: "t1", name: pane, title: "t1" }, ...more], focus: "p1", terms: [term, ...(over.more ?? [])] };
+    const calls: any[] = [], notes: any[] = [], tasks: Promise<unknown>[] = [];
+    let closed = 0;
+    const { ParkPane } = await load("park-pane", ["ParkPane"], {
+      run: (...a: any[]) => { calls.push(a); if (a[0] === "terminal.park") world.panes = []; }, notify: (x: any) => notes.push(x.title), focused: () => ({ pane: world.focus }),
+      panes: () => world.panes, terminals: () => world.terms, spaces: () => [{ id: "s1", machine: null, tabs }],
+      props: () => ({ overlay: "o1" }), closeOverlay: () => { closed++; }, checking: () => false,
+      hc: async (args: string[]) => { expect(args.slice(0, 2)).toEqual(["read", "t1"]); during(world); return { code, stdout: text }; },
+      exec: async () => ({ code: 0, stdout: ps }),
+    });
+    new ParkPane().init({}, { spawn: (f: any) => tasks.push(f({ sleep: async () => {} })), timer: { after: (_ms: number, f: () => void) => f() } });
+    await Promise.all(tasks);
+    expect(closed).toBe(1);
+    return { calls, notes };
+  };
+  const closes = { calls: [["tab.close", { id: "tb1", quiet: true }]], notes: [] }, quiet = { calls: [["terminal.park", { terminal: "t1" }]], notes: [] };
+  const told = { ...quiet, notes: ["Parked zsh"] };
+  expect(await go()).toEqual(closes);
+  // Beside another pane only the pane goes.
+  expect((await go({ panes: [{ pane: "p2", tab: "tb1", mod: "files" }] })).calls).toEqual([["pane.close", { pane: "p1" }]]);
+  expect(await go({ text: "Last login: Fri Dec 25 on ttys001\n❯\n" })).toEqual(closes);
+  expect(await go({ text: "me@mac repo % \n" })).toEqual(closes);
+  expect(await go({ text: "~/code\n❯❯❯\n" })).toEqual(closes);
+  // Used, unreadable, blank or with a job in the background: never ended.
+  expect(await go({ text: "❯ make\nok\n❯\n" })).toEqual(quiet);
+  // One command whose folder or variables would be lost, and one typed but not sent.
+  for (const text of ["~ $ cd work\n~/work $ \n", "me@mac ~ % export A=1\nme@mac ~ % \n", "~/code\n❯ git sta\n", "❯cd work\n❯\n", "~ $export A=1\n~ $\n"]) expect(await go({ text })).toEqual(quiet);
+  for (const over of [{ code: 1 }, { text: "\n\n" }, { ps: " 1\n 7\n" }]) expect(await go(over)).toEqual(quiet);
+  // Named, running something, an agent, pinned or a parent of one: parked, and said.
+  for (const term of [{ ...zsh, name: "deploys" }, { ...zsh, foreground: { pid: 9, argv: ["bun", "dev"] } }, { ...zsh, foreground: { pid: 7, argv: ["bash", "x.sh"] } },
+    { ...zsh, foreground: { pid: 7, argv: ["sh", "-c", "x"] } }, { ...zsh, status: "idle" }, { ...zsh, labels: { "herdr.pinned": "1" } }]) expect(await go({ term })).toEqual(told);
+  expect(await go({ more: [{ address: "t2", parent: "t1" }] })).toEqual(told);
+  // A pane with no title says the program, never the terminal's id.
+  expect((await go({ pane: "", term: { ...zsh, program: { name: "sleep" }, foreground: { pid: 9, argv: ["sleep", "9"] } } })).notes).toEqual(["Parked sleep"]);
+  // Something started, or another pane took the focus, while it was read.
+  expect(await go({ during: (w: any) => { w.terms = [{ ...zsh, foreground: { pid: 9, argv: ["vim"] } }]; } })).toEqual(told);
+  expect(await go({ during: (w: any) => { w.focus = "p2"; } })).toEqual({ calls: [], notes: [] });
 });
 
 test("move-pane's close() gives the recovery command when the terminal's machine has no space", async () => {
@@ -6221,7 +6911,7 @@ test("sheet-pane: the look's header fills Needs you, words the Chat link and col
     expect([lookDraws(t, p), headMark(t, p)]).toEqual([false, []]);
   }
   const words = (t: object, p: object) => flipButton(t, p)[0].calls.filter((c: unknown[]) => c[0] === "child").map((c: unknown[]) => c[1]);
-  expect([words(theme, { pane: "p1", mod: "astrolabe-session" }), words(plain, { pane: "p1", mod: "astrolabe-session" })]).toEqual([["Terminal view"], ["⇄"]]);
+  expect([words(theme, { pane: "p1", mod: "astrolabe-session" }), words(plain, { pane: "p1", mod: "astrolabe-session" })]).toEqual([["Terminal view"], ["Terminal view"]]);
 });
 
 // FORK(astrolabe-parts): the same tabs, toggles and clicks whatever the theme.
@@ -6232,9 +6922,11 @@ test("astrolabe-tabs: a theme with the look's colors draws the same tabs, toggle
   const kept = (ids: (string | null)[]) => ids.filter((id) => id && !/^(tab-marks-|tab-sq-|cost-pace)/.test(id));
   expect(kept(look.ids)).toEqual(kept(plain.ids));
   // Under the look a tab's slot takes the clicks, so the edges around the chip work.
-  expect(look.calls.some((c: any) => /^tab-(?!slot-)/.test(c.from ?? ""))).toBe(false);
+  expect(look.calls.some((c: any) => /^tab-(?!slot-|close-)/.test(c.from ?? ""))).toBe(false);
   const onTab = look.calls.map((c: any) => ({ ...c, from: c.from?.replace(/^tab-slot-/, "tab-") }));
-  expect(onTab).toEqual(plain.calls);
+  // Element by element: the stand-in presses them in the order they were made, and the slot comes after its ✕.
+  const byElement = (calls: any[]) => calls.slice().sort((a, b) => String(a.from).localeCompare(String(b.from)));
+  expect(byElement(onTab)).toEqual(byElement(plain.calls));
   expect(look.ids.some((id) => id?.startsWith("tab-sq-"))).toBe(false); // one dash, not a square per agent
 });
 
@@ -6282,6 +6974,21 @@ test("sheet-pane: no hover buttons on the astrolabe layout; other layouts keep a
   const fork = await readFile(new URL("../defaults/mods/sheet-pane/fork.js", import.meta.url), "utf8");
   expect(main).toContain(".when(this.hovered && hoverButtons(), el => el");
   expect(fork).toContain(".when(view.hovered && hoverButtons(), el => el");
+});
+
+// FORK(fill-tab): the window draws the button over the header (src/window/fork_fill.rs).
+test("sheet-pane: a header keeps its end free for the fill button only where the window draws one", async () => {
+  const p = { pane: "p1", tab: "a", movable: true, zoomed: false };
+  let all: any[] = [p, { pane: "p2", tab: "a" }, { pane: "p3", tab: "b" }];
+  const astro = await loadSheetPaneFork({ terminal_menu: "astrolabe-menu" }, { panes: () => all });
+  expect([astro.endRoom(p, 14), astro.endRoom(p, 8, true), astro.endRoom({ ...p, movable: false }, 8, true)]).toEqual([42, 76, 42]);
+  expect(astro.endRoom({ ...p, zoomed: true, movable: false }, 14)).toBe(92);
+  const other = await loadSheetPaneFork({ terminal_menu: "menu" }, { panes: () => all });
+  expect(other.endRoom(p, 14)).toBe(14);
+  all = [p, { pane: "p3", tab: "b" }];
+  expect(astro.endRoom(p, 14)).toBe(14); // alone in its tab
+  const mod = (file: string) => readFile(new URL(`../defaults/mods/sheet-pane/${file}`, import.meta.url), "utf8");
+  for (const [file, call] of [["main.js", ".pr(endRoom(p, 14))"], ["trouble.js", ".pr(endRoom(p, 14))"], ["fork.js", ".pr(endRoom(p, 8, true))"]]) expect(await mod(file)).toContain(call);
 });
 
 test("sheet-pane: Take over shows on an agent-driven browser pane on the astrolabe layout and only turns access off", async () => {
@@ -6518,32 +7225,7 @@ test("astrolabe-doc: a comment quotes the highlight; Approve plan is a plain mes
 
 test("astrolabe-doc: a bare pane lists markdown files newest first", async () => {
   const { recentDocs } = await docModule();
-  expect(recentDocs("10.5 /r/a.md\n2000 /r/b c.markdown\n3 /r/x.txt\njunk\n")).toEqual(["/r/b c.markdown", "/r/a.md"]);
-});
-
-test("astrolabe-doc: the layout follows the pane's width, with a buffer at each cut (CAM-3211)", async () => {
-  const { widthLayout, splitFits, WIDTH_CUTS } = await docModule();
-  expect(WIDTH_CUTS).toEqual({ medium: 560, wide: 900, split: 720 });
-  // No width yet keeps the last layout; wide at first, as the pane drew before.
-  expect(widthLayout(undefined, undefined)).toBe("wide");
-  expect(widthLayout(0, "narrow")).toBe("narrow");
-  expect(widthLayout(350, undefined)).toBe("narrow");
-  expect(widthLayout(640, undefined)).toBe("medium");
-  expect(widthLayout(1100, undefined)).toBe("wide");
-  // Near a cut, the layout holds until the width is 8 px past it either way.
-  expect(widthLayout(565, "narrow")).toBe("narrow");
-  expect(widthLayout(568, "narrow")).toBe("medium");
-  expect(widthLayout(553, "medium")).toBe("medium");
-  expect(widthLayout(551, "medium")).toBe("narrow");
-  expect(widthLayout(905, "medium")).toBe("medium");
-  expect(widthLayout(908, "medium")).toBe("wide");
-  expect(widthLayout(893, "wide")).toBe("wide");
-  expect(widthLayout(891, "wide")).toBe("medium");
-  // A jump across both cuts lands where the width says.
-  expect(widthLayout(300, "wide")).toBe("narrow");
-  expect(widthLayout(1200, "narrow")).toBe("wide");
-  expect(splitFits(undefined)).toBe(true);
-  expect([splitFits(713, true), splitFits(711, true), splitFits(727, false), splitFits(728, false)]).toEqual([true, false, false, true]);
+  expect(recentDocs("10.5 /r/a.md\n2000 /r/b c.markdown\n3 /r/x.txt\njunk\n")).toEqual([{ time: 2000, file: "/r/b c.markdown" }, { time: 10.5, file: "/r/a.md" }]);
 });
 
 // The Doc pane may type into an agent's terminal, so its reach is an allowlist: `hc send` only
@@ -6622,11 +7304,11 @@ test("astrolabe-doc plan: an answer keeps notes with text, cut to the bridge's l
 
 test("astrolabe-doc plan: the strip names each state, and only an open plan takes an answer", async () => {
   const { reviewStrip, canAnswer, noteFate } = await planModule();
-  expect(reviewStrip("open", { minutes: 4 })).toEqual({ level: "wait", title: "Waiting for your answer", detail: "4 min" });
-  expect([90, 60 * 50].map((minutes) => reviewStrip("open", { minutes }).detail)).toEqual(["1 h", "2 d"]);
+  expect(reviewStrip("open", { minutes: 4 })).toEqual({ level: "wait", title: "Waiting for your answer", detail: "4m" });
+  expect([90, 60 * 50].map((minutes) => reviewStrip("open", { minutes }).detail)).toEqual(["1h", "2d"]);
   expect(reviewStrip("open", { minutes: 0.2 }).detail).toBe("just now");
   expect(reviewStrip("open", { changes: 3 })).toEqual({ level: "wait", title: "Revised plan", detail: "3 changes since you read it · just now" });
-  expect(reviewStrip("open", { changes: 1, minutes: 3 }).detail).toBe("1 change since you read it · 3 min");
+  expect(reviewStrip("open", { changes: 1, minutes: 3 }).detail).toBe("1 change since you read it · 3m");
   expect(reviewStrip("open", { changes: 0 }).detail).toBe("nothing changed since you read it · just now");
   expect(reviewStrip("answered", { notes: 2, choice: "approve" }).title).toBe("Approved · 2 notes");
   expect(reviewStrip("answered", { choice: "feedback" }).title).toBe("Feedback sent");
@@ -6646,15 +7328,16 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-doc/" + p, import.meta.url), "utf8");
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
-  for (const f of ["main.js", "doc.js", "fold.js", "link.js", "html.js", "look.js", "phrases.js", "picks.js", "plan.js", "review.js", "versions.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "doc.js", "fold.js", "link.js", "html.js", "look.js", "phrases.js", "picks.js", "plan.js", "review.js", "times.js", "versions.js"]) files[f] = code(await read(f));
   const imports = (src: string) => [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"([^"]+)"/g)].map((m) => [m[2], m[1].split(",").map((x) => x.trim()).filter(Boolean)]);
   expect(imports(files["doc.js"])).toEqual([]);
   expect(imports(files["fold.js"])).toEqual([]);
-  expect(imports(files["picks.js"])).toEqual([["./fold.js", ["paragraphs"]]]);
+  expect(imports(files["picks.js"])).toEqual([["./fold.js", ["paragraphs", "sentenceEnds"]]]);
   expect(imports(files["html.js"])).toEqual([]);
   expect(imports(files["look.js"])).toEqual([["./doc.js", ["isDark"]]]);
   expect(imports(files["phrases.js"])).toEqual([]);
-  expect(imports(files["plan.js"])).toEqual([]);
+  expect(imports(files["plan.js"])).toEqual([["./times.js", ["age"]]]);
+  expect(imports(files["times.js"])).toEqual([]);
   expect(Object.fromEntries(imports(files["link.js"]))).toEqual({ herdr: ["run"] });
   // The app's script engine has no TextEncoder: a call throws, and the click does nothing.
   for (const [f, s] of Object.entries(files)) expect(`${f}: ${s.includes("TextEncoder")}`).toBe(`${f}: false`);
@@ -6664,7 +7347,7 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   expect(Object.fromEntries(imports(files["review.js"])).herdr.sort()).toEqual(["appHome", "readTextFile", "reviewAnswer", "reviewFile", "reviewItems", "terminals", "writeTextFile"]);
   expect(imports(files["versions.js"])).toEqual([["./plan.js", ["lineChanges"]]]);
   const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
-  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "mermaidSvg", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "writeTextFile"]);
+  expect(herdr.sort()).toEqual(["agents", "appHome", "checking", "exec", "hc", "home", "mermaidSvg", "props", "readTextFile", "run", "setShared", "settings", "shared", "spaces", "terminals", "theme", "watchFolder", "writeTextFile"]);
   const runs = Object.entries(files).flatMap(([f, s]) => [...s.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => `${f}:${m[1]}`));
   expect(runs.sort()).toEqual(["link.js:pane.split", "main.js:browser.open", "main.js:pane.split"]);
   expect(files["main.js"].match(/\bhc\(/g)?.length).toBe(1);
@@ -6711,7 +7394,7 @@ test("astrolabe-doc: Read lifts front matter into chips, titles callouts and mar
     "> [!tip]", "", "a ==hot== b `==code==` c ==", "```", "==fence==", "> [!note] in code", "```"].join("\n");
   const r = forReading(doc);
   expect(r.props).toEqual([{ key: "status", value: "in progress" }, { key: "date", value: "2026-12-11" }]);
-  expect(r.text.split("\n")).toEqual(["# T", "", "> **⚠ Mind the gap**", ">", "> body", "", "> **✦ Tip**", ">", "",
+  expect(r.text.split("\n")).toEqual(["# T", "", "> **Warning: Mind the gap**", ">", "> body", "", "> **Tip**", ">", "",
     "a <mark>hot</mark> b `==code==` c ==", "```", "==fence==", "> [!note] in code", "```"]);
   // No front matter, or an unclosed one, is left alone; the chips stop at the cap.
   expect(forReading("---\nx: 1").props).toEqual([]);
@@ -6736,7 +7419,7 @@ test("astrolabe-doc: Read swaps mermaid blocks for their drawings, and says why 
   const out = withDiagrams(doc, drawn).split("\n");
   expect(out.slice(0, 2)).toEqual(["# T", `![${DIAGRAM_ALT}](${url})`]);
   expect(out.slice(3, 9)).toEqual(["````md", "```mermaid", "inside", "```", "````", ""]);
-  expect(out.slice(9)).toEqual(["~~~ Mermaid", "bad", "~~~", "", "*⚠ Diagram didn't draw: unknown \\*header\\*. Showing the text.*", "```mermaid", "```"]);
+  expect(out.slice(9)).toEqual(["~~~ Mermaid", "bad", "~~~", "", "*Diagram didn't draw: unknown \\*header\\*. Showing the text.*", "```mermaid", "```"]);
   // Not drawn yet: the text stays.
   expect(withDiagrams(doc, () => null)).toBe(doc);
   // A copied part gets its diagram text back; an image the pane didn't draw is left as is.
@@ -6941,7 +7624,7 @@ test("astrolabe-doc: show() opens the next doc in Read, in a tab, and drops the 
   const ui = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, EditorState: {}, TextView: {}, InputState: { new: () => ({ on() {} }) }, Input: {}, Popover: {}, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
   const store = new Map<string, string>();
   const localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) };
-  const env = { OtherTabs: class { look() {} }, ...ui, ...herdr, ...doc, localStorage };
+  const env = { OtherTabs: class { look() {} }, Find: class { hear() { return false; } changed() {} area(el: any) { return el; } mark(view: any) { return view; } }, Picker: class { start() {} focus() {} }, ...ui, ...herdr, ...doc, localStorage };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
   const view = new Doc();
   let released = 0;
@@ -6998,7 +7681,7 @@ test("astrolabe-doc: a new session in the terminal swaps the journal tab", async
   const ui = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, EditorState: {}, TextView: {}, InputState: { new: () => ({ on() {} }) }, Input: {}, Popover: {}, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
   const store = new Map<string, string>();
   const localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) };
-  const env = { OtherTabs: class { look() {} }, ...ui, ...herdr, ...doc, localStorage };
+  const env = { OtherTabs: class { look() {} }, Find: class { hear() { return false; } changed() {} area(el: any) { return el; } mark(view: any) { return view; } }, Picker: class { start() {} focus() {} }, ...ui, ...herdr, ...doc, localStorage };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
   const view = new Doc();
   const pending: Promise<unknown>[] = [];
@@ -7065,14 +7748,14 @@ async function journalPane(opts: { home: string; label: string; on?: string; rem
       return { on: (k: string, f: (e: unknown, cx: unknown) => void) => { on[k] = f; }, value: () => v, set_value: (n: string) => { v = n; }, release() {}, type(n: string, cx: unknown) { v = n; on.change?.({}, cx); } }; } },
     InputState: { new: () => ({ on() {} }) } };
   const localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
-  const env = { OtherTabs: class { look() {} }, ...ui, ...herdr, ...doc, localStorage };
+  const env = { OtherTabs: class { look() {} }, Find: class { hear() { return false; } changed() {} area(el: any) { return el; } mark(view: any) { return view; } }, Picker: class { start() {} focus() {} }, ...ui, ...herdr, ...doc, localStorage };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
   const view = new Doc();
   const pending: Promise<unknown>[] = [];
   const cx = { spawn: (f: any) => { pending.push(f(cx)); }, notify: () => {}, timer: { every: () => {} } };
   const settle = async () => { while (pending.length) await pending.shift(); };
   view.init({}, cx); await settle();
-  view.agent = "t1";
+  view.agent = "t1"; view.userPicked = true; // so a journal that is found gets its tab but doesn't come forward
   return { view, cx, settle, reads, writes, execs, files: opts.files, opts };
 }
 
@@ -7344,11 +8027,16 @@ test("astrolabe-queue: the pane reaches the app only through its allowed imports
   const queue = code(await read("queue.js"));
   expect(queue).not.toMatch(/\bimport\b/);
   const sources = [...main.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]).sort();
-  expect(sources).toEqual(["./actions.js", "./parts.js", "./queue.js", "./queuelook.js", "./tokens.js", "gpui-base", "gpui-kit", "herdr"]);
+  expect(sources).toEqual(["./actions.js", "./parts.js", "./queue.js", "./queuelook.js", "./queuerows.js", "./tokens.js", "./toolbar.js", "gpui-base", "gpui-kit", "herdr"]);
   // The look's drawing reaches the app only through the callbacks it is given.
   const look = code(await read("queuelook.js"));
   expect([...look.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]).sort()).toEqual(["./parts.js", "./queue.js", "./tokens.js", "gpui-base", "gpui-kit"]);
   expect(look).not.toMatch(/\bimport\(|\b(run|exec|shared|fetch)\(/);
+  // A row's menu and keys open a page beside; starting an agent goes through the pane's own hand().
+  const rows = code(await read("queuerows.js"));
+  expect([...rows.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]).sort()).toEqual(["./queue.js", "./rowfilter.js", "./rowkeys.js", "gpui-base", "herdr"]);
+  expect([...new Set([...rows.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1]))]).toEqual(["browser.open"]);
+  expect(rows).not.toMatch(/\bimport\(|\b(exec|fetch)\(/);
   const herdr = main.match(/import\s*\{([^}]*)\}\s*from\s*"herdr"/)![1].split(",").map((s) => s.trim()).filter(Boolean).sort();
   expect(herdr).toEqual(["agents", "appHome", "checking", "focused", "props", "readTextFile", "run", "settings", "shared", "theme"]);
   const commands = [...new Set([...main.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1]))].sort();
@@ -7377,19 +8065,19 @@ test("astrolabe-trouble: an agent gone for two looks while working or blocked, i
   const agent = (pane: string, address: string, status: string) => ({ pane, address, status, app: "claude", program: { name: "Claude Code" }, space: "s1", tab: "tab1", pane_name: null });
   const pane = (p: string, terminal: string) => ({ pane: p, terminal, cwd: "/w", tab: "tab1" });
   const panes = [pane("p1", "t1"), pane("p2", "t2"), pane("p3", "t3")];
-  let r = track({}, {}, [agent("p1", "t1", "working"), agent("p2", "t2", "idle"), agent("p3", "t3", "blocked")], panes, 1);
+  let r = track({}, {}, [agent("p1", "t1", "working"), agent("p2", "t2", "idle"), agent("p3", "t3", "blocked")], panes, [], 1);
   expect(r.changed).toBe(false);
   // One look with no agents (right after a start, a reconnect): nothing yet.
-  r = track(r.memory, r.crashed, [], panes, 2);
+  r = track(r.memory, r.crashed, [], panes, [], 2);
   expect(r.changed).toBe(false);
   expect(r.crashed).toEqual({});
   // Still gone at the next look. The idle one exited on purpose: not a crash.
-  r = track(r.memory, r.crashed, [], panes, 3);
+  r = track(r.memory, r.crashed, [], panes, [], 3);
   expect(r.changed).toBe(true);
   expect(Object.keys(r.crashed).sort()).toEqual(["p1", "p3"]);
   expect(r.crashed.p1).toEqual({ pane: "p1", terminal: "t1", name: null, app: "claude", program: "Claude Code", space: "s1", tab: "tab1", cwd: "/w", status: "working", at: 3 });
   // An agent reports in p1 again: its crash clears. p3's pane closes: its crash clears too.
-  r = track(r.memory, r.crashed, [agent("p1", "t1", "working")], [pane("p1", "t1")], 4);
+  r = track(r.memory, r.crashed, [agent("p1", "t1", "working")], [pane("p1", "t1")], [], 4);
   expect(Object.keys(r.crashed)).toEqual([]);
 });
 
@@ -7397,18 +8085,60 @@ test("astrolabe-trouble: an agent back after one empty look is no crash", async 
   const { track } = await troubleMod();
   const a = [{ pane: "p1", address: "t1", status: "working" }];
   const panes = [{ pane: "p1", terminal: "t1" }];
-  let r = track({}, {}, a, panes, 1);
-  r = track(r.memory, r.crashed, [], panes, 2);
-  r = track(r.memory, r.crashed, a, panes, 3);
-  r = track(r.memory, r.crashed, [], panes, 4);
+  let r = track({}, {}, a, panes, [], 1);
+  r = track(r.memory, r.crashed, [], panes, [], 2);
+  r = track(r.memory, r.crashed, a, panes, [], 3);
+  r = track(r.memory, r.crashed, [], panes, [], 4);
   expect(r.crashed).toEqual({});
+});
+
+// Desk (forgectl) reports only while something waits on the person, and takes the report back when
+// nothing does. It read as crashed while it was up and drawing.
+test("astrolabe-trouble: Desk taking its report back is no crash, running or quit", async () => {
+  const { track } = await troubleMod();
+  const panes = [{ pane: "p1", terminal: "t1", cwd: "/w" }];
+  const desk = (status: string) => [{ pane: "p1", address: "t1", status, app: "forgectl", program: { key: "agent", name: "forgectl" } }];
+  const front = (pid: number, ...argv: string[]) => [{ address: "t1", foreground: { pid, argv } }];
+  const up = front(7, "forgectl", "desk");
+  const item = front(8, "script", "x"); // a script Desk runs has the terminal for a while
+  const after = (looks: [object[], object[]][]) => {
+    let r: any = { memory: {}, crashed: {} };
+    looks.forEach(([agents, terminals], i) => { r = track(r.memory, r.crashed, agents, panes, terminals, i); });
+    return r.crashed;
+  };
+  // One script waiting, then none (an ask may still be open): Desk is up all along.
+  expect(after([[desk("blocked"), up], [[], up], [[], up], [[], up]])).toEqual({});
+  // A script failed: Desk says so, runs the next one, and has nothing left to say.
+  expect(after([[desk("blocked"), up], [desk("working"), item], [[], up], [[], up]])).toEqual({});
+  // Quit with a script still waiting.
+  expect(after([[desk("blocked"), up], [[], front(3, "-zsh")], [[], front(3, "-zsh")]])).toEqual({});
+});
+
+test("astrolabe-trouble: an agent that stops reporting crashed only if its process is gone", async () => {
+  const { track } = await troubleMod();
+  const panes = [{ pane: "p1", terminal: "t1" }];
+  const claude = [{ pane: "p1", address: "t1", status: "working", program: { key: "claude", name: "Claude Code" } }];
+  const front = (pid: number, ...argv: string[]) => [{ address: "t1", foreground: { pid, argv } }];
+  const crashed = (before: object[], first: object[], second: object[]) => {
+    let r = track({}, {}, claude, panes, before, 1);
+    r = track(r.memory, r.crashed, [], panes, first, 2);
+    return track(r.memory, r.crashed, [], panes, second, 3).crashed;
+  };
+  const up = front(7, "claude");
+  expect(crashed(up, up, up)).toEqual({});
+  // The report can go a moment before the process does.
+  expect(crashed(up, up, front(3, "-zsh")).p1).toEqual({ pane: "p1", terminal: "t1", name: null, app: null, program: "Claude Code", space: null, tab: null, cwd: null, status: "working", at: 3 });
+  // The app's wrapper becomes a shell under the pid it had.
+  expect(Object.keys(crashed(front(3, "zsh", "-ic", "x", "zsh", "claude"), front(3, "zsh", "-i"), front(3, "zsh", "-i")))).toEqual(["p1"]);
+  // The core doesn't say what runs there: gone is gone.
+  expect(Object.keys(crashed([], [], []))).toEqual(["p1"]);
 });
 
 test("astrolabe-trouble: a remote agent, a closed pane or a new terminal in the pane is not a crash", async () => {
   const { track } = await troubleMod();
   const agent = (pane: string, address: string) => ({ pane, address, status: "working" });
-  let r = track({}, {}, [agent("vps/p1", "vps/t1"), agent("p2", "t2"), agent("p3", "t3")], [{ pane: "vps/p1", terminal: "vps/t1" }, { pane: "p2", terminal: "t2" }, { pane: "p3", terminal: "t3" }], 1);
-  for (const now of [2, 3]) r = track(r.memory, r.crashed, [], [{ pane: "vps/p1", terminal: "vps/t1" }, { pane: "p3", terminal: "t9" }], now);
+  let r = track({}, {}, [agent("vps/p1", "vps/t1"), agent("p2", "t2"), agent("p3", "t3")], [{ pane: "vps/p1", terminal: "vps/t1" }, { pane: "p2", terminal: "t2" }, { pane: "p3", terminal: "t3" }], [], 1);
+  for (const now of [2, 3]) r = track(r.memory, r.crashed, [], [{ pane: "vps/p1", terminal: "vps/t1" }, { pane: "p3", terminal: "t9" }], [], now);
   expect(r.crashed).toEqual({});
   expect(r.changed).toBe(false);
 });
@@ -7512,7 +8242,7 @@ test("astrolabe motion: spinners only as the sidebar's working mark, no frames; 
       const src = await readFile(new URL(`${mod}/${file}`, root), "utf8");
       expect(src, `${mod}/${file}`).not.toMatch(/\.frames\(/);
       // The home view's rows are sidebar rows, so a working one spins the same (CAM-2799).
-      for (const m of src.matchAll(/\.spin\(([^)]*)\)/g)) expect(["astrolabe-agents/parts.js: 900", "astrolabe-projects/main.js: 900", "astrolabe-studio/boardlook.js: 900", "astrolabe-guide/actions.js: 900"]).toContain(`${mod}/${file}: ${m[1]}`);
+      for (const m of src.matchAll(/\.spin\(([^)]*)\)/g)) expect(["astrolabe-agents/parts.js: 900", "astrolabe-asks/homeview.js: 900", "astrolabe-studio/boardlook.js: 900", "astrolabe-guide/actions.js: 900"]).toContain(`${mod}/${file}: ${m[1]}`);
       for (const m of src.matchAll(/\.(loop|transition|spring)\("(\w+)"/g)) {
         expect(["opacity", "width", "height", "left", "top"], `${mod}/${file}: ${m[0]}`).toContain(m[2]);
       }
@@ -8155,8 +8885,8 @@ test("astrolabe-agents tree.js: ⌘-click toggles a tab, ⇧-click adds the run 
   expect(livePicks("t1", sps)).toEqual([]);
 });
 
-test("astrolabe-agents: ⌘/⇧-click picks rows without opening them, a picked row's right-click opens the picks' menu, a plain click clears", async () => {
-  const scene = await treeScene({ folded: [] });
+test("astrolabe-agents: ⌘/⇧-click picks rows without opening them, a picked row's right-click opens the picks' menu, a plain click picks too", async () => {
+  const scene = await treeScene({ folded: [], theme: { ansi13: "#cdbaf0" } });
   const cx = { stop_propagation() {}, notify() {} };
   const at = (nodes: any[], id: string) => nodes.find((n) => n.id === id);
   const runsBefore = scene.runs.length;
@@ -8168,9 +8898,10 @@ test("astrolabe-agents: ⌘/⇧-click picks rows without opening them, a picked 
   expect(scene.written["astrolabe.picked"]).toEqual(["tA", "tE", "tP", "tO"]);
   expect(scene.runs.length).toBe(runsBefore);
   again = scene.redraw();
-  // A picked tab's first row carries the check; its agents under it take the edge and fill alone.
-  const checks = (id: string) => JSON.stringify(at(again.nodes, id)).split("check.svg").length - 1;
-  expect([checks("line-tab-tA"), checks("ag-c1"), checks("ag-d1")]).toEqual([1, 0, 0]);
+  // A picked tab's rows fill with violet, its agents' too, and no row has a check box.
+  const fill = (id: string) => at(again.nodes, id).fill;
+  expect([fill("grp-tA"), fill("ag-c1"), fill("ag-d1")]).toEqual(["#cdbaf040", "#cdbaf040", undefined]);
+  expect(again.nodes.some((n) => n.id?.startsWith("box-") || n.svg?.endsWith("check.svg"))).toBe(false);
   // A picked agent row opens the picks' menu; an unpicked one that shares its tab keeps its pane menu.
   at(again.nodes, "ag-o1").handlers.on_mouse_down({}, cx);
   expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-tab-batch", kind: "popup", width: 280, height: 460, props: { part: "menu", tabs: ["tA", "tE", "tP", "tO"], pane: null, name: null } });
@@ -8189,65 +8920,235 @@ test("astrolabe-agents: ⌘/⇧-click picks rows without opening them, a picked 
   expect((scene.overlays.at(-1) as any).props).toEqual({ part: "menu", tabs: ["tO"], pane: null, name: "Queue" });
   at(again.nodes, "ag-o1").handlers.on_mouse_down({}, cx);
   expect((scene.overlays.at(-1) as any).mod).toBe("astrolabe-menu");
-  // A plain click clears the picks and opens the row, as before.
+  // While picking, a plain click picks a row or lets it go, and opens nothing; with none left it opens rows again.
   at(again.nodes, "ag-d1").handlers.on_click({}, cx);
-  expect(scene.written["astrolabe.picked"]).toEqual([]);
+  expect(scene.written["astrolabe.picked"]).toEqual(["tA", "tB"]);
+  at(scene.redraw().nodes, "ag-d1").handlers.on_click({}, cx);
+  at(scene.redraw().nodes, "grp-tA").handlers.on_click({}, cx);
+  expect([scene.written["astrolabe.picked"], scene.runs.length]).toEqual([[], runsBefore]);
+  at(scene.redraw().nodes, "ag-d1").handlers.on_click({}, cx);
   expect(scene.runs.length).toBeGreaterThan(runsBefore);
 });
 
-test("astrolabe-agents: a row's icon is its check box, a strip counts the picks, and Pick all takes a heading's tabs", async () => {
+test("astrolabe-agents: the foot counts the picks and moves or ends them, and Pick all takes a heading's tabs", async () => {
   const cx = { stop_propagation() {}, notify() {} };
   const at = (nodes: any[], id: string) => nodes.find((n) => n.id === id);
   const scene = await treeScene({ folded: [], stored: { view: "state", runsFolded: "[]" } });
   const picked = () => scene.written["astrolabe.picked"];
   const draw = () => scene.redraw().nodes;
-  for (const a of scene.list) (a as any).program = { ...(a as any).program, icon: "claude.svg", tint: true };
-  // Nothing picked: no strip and no Pick all. The box waits under the pointer.
   let nodes = draw();
   expect([at(nodes, "picks-strip"), nodes.some((n) => /^pick-all-/.test(n.id))]).toEqual([undefined, false]);
-  const box = () => at(draw(), "box-ag-d1");
-  const icon = JSON.stringify(box());
-  box().handlers.on_hover(true, cx);
-  expect(JSON.stringify(box())).not.toBe(icon);
-  box().handlers.on_hover(false, cx);
-  expect(JSON.stringify(box())).toBe(icon);
-  // A plain click on the box picks and opens nothing; the others then show empty boxes.
-  const runs = scene.runs.length;
-  box().handlers.on_click({}, cx);
-  expect([picked(), scene.runs.length]).toEqual([["tB"], runs]);
+  at(nodes, "ag-d1").handlers.on_click({ modifiers: { platform: true } }, cx);
   nodes = draw();
-  expect(textOf(at(nodes, "picks-strip"))).toContain("1 picked");
-  expect(JSON.stringify(box())).toContain("check.svg");
-  at(nodes, "picks-actions").handlers.on_click({}, cx);
-  expect((scene.overlays.at(-1) as any).props.tabs).toEqual(["tB"]);
+  expect(textOf(at(nodes, "picks-strip")).trim()).toBe("1 picked Move… End…");
+  at(nodes, "picks-move").handlers.on_click({}, cx);
+  expect(scene.overlays.at(-1)).toMatchObject({ mod: "astrolabe-tab-batch", kind: "dialog", modal: true, props: { part: "move", tabs: ["tB"], name: "Docs" } });
   // Pick all adds a heading's tabs, then takes just those out again.
-  const all = nodes.find((n) => n.id === "pick-all-working");
-  all.handlers.on_click({}, cx);
+  at(nodes, "pick-all-working").handlers.on_click({}, cx);
   expect(picked()).toEqual(["tB", "tA"]);
+  at(draw(), "picks-end").handlers.on_click({}, cx);
+  expect(scene.overlays.at(-1)).toMatchObject({ kind: "dialog", modal: true, props: { part: "end", tabs: ["tB", "tA"], name: null, names: ["Docs", "Fix login"] } });
   at(draw(), "pick-all-working").handlers.on_click({}, cx);
   expect(picked()).toEqual(["tB"]);
   // A folded heading's rows are out of sight: no Pick all.
   at(draw(), "run-working").handlers.on_click({}, cx);
   expect(at(draw(), "pick-all-working")).toBeUndefined();
-  // A picked tab with no row in sight is said to be hidden, and the menu never acts on it.
+  // A picked tab with no row in sight is said to be hidden, and nothing acts on it.
   scene.written["astrolabe.picked"] = ["tB", "tE"]; // tE has no agent: no row in the State view
   nodes = draw();
   expect(textOf(at(nodes, "picks-strip"))).toContain("1 picked · 1 hidden");
-  at(nodes, "picks-actions").handlers.on_click({}, cx);
+  at(nodes, "picks-end").handlers.on_click({}, cx);
   expect((scene.overlays.at(-1) as any).props.tabs).toEqual(["tB"]);
   at(draw(), "picks-clear").handlers.on_click({}, cx);
   expect(picked()).toEqual([]);
-  // In the Projects view a shared tab's name row has its box in the margin, shown from anywhere on it.
-  scene.view.setView("projects");
-  const line = () => JSON.stringify(at(draw(), "box-tab-tA"));
-  const bare = line();
-  at(draw(), "line-tab-tA").handlers.on_hover(true, cx);
-  expect(line()).not.toBe(bare);
-  at(draw(), "box-tab-tA").handlers.on_click({}, cx);
-  expect(picked()).toEqual(["tA"]);
-  // An agent under it: its icon stands for the same box.
-  at(draw(), "box-ag-c1").handlers.on_click({}, cx);
-  expect(picked()).toEqual([]);
+});
+
+// FORK(tab-batch): dragging rows onto a project (drag.js).
+test("astrolabe-agents: a row dragged onto a project moves its tab there, picked ones together, and Undo puts them back", async () => {
+  const jobs: Promise<void>[] = [];
+  const cx: any = { stop_propagation() {}, notify() {}, sleep: async () => {}, spawn: (f: any) => jobs.push(f(cx)) };
+  const at = (nodes: any[], id: string) => nodes.find((n) => n.id === id);
+  const scene = await treeScene({ folded: [], theme: { ansi13: "#cdbaf0" } });
+  const root = () => scene.redraw().nodes[0];
+  const to = (x: number, y: number, held = true) => root().handlers.on_window_mouse_move({ position: { x, y }, local_position: { x, y }, bounds: { width: 268, height: 800 }, pressed_button: held ? "left" : undefined }, cx);
+  const press = (id: string) => at(scene.redraw().nodes, id).handlers["on_mouse_down:left"]({ position: { x: 40, y: 40 } }, cx);
+  const over = (id: string) => { at(scene.redraw().nodes, id).handlers.on_mouse_move({}, cx); root().handlers.on_mouse_move({}, cx); };
+  const homes = () => scene.sp.map((s: any) => s.tabs.map((x: any) => x.id).join(" "));
+  const start = homes();
+  // A press that hardly moves is still a click.
+  press("ag-d1");
+  to(42, 41);
+  expect(at(scene.redraw().nodes, "drag-ghost")).toBeUndefined();
+  // Farther, it carries the row's name; the row dims, and the project under the pointer says what letting go does.
+  to(60, 200);
+  let nodes = scene.redraw().nodes;
+  expect([textOf(at(nodes, "drag-ghost")), at(nodes, "ag-d1").css.opacity]).toEqual(["Docs", 0.45]);
+  // Its own project is no place to go.
+  expect(at(nodes, "proj-s1").handlers.on_mouse_move).toBeUndefined();
+  over("proj-s2");
+  expect(textOf(at(scene.redraw().nodes, "proj-s2")).trim()).toBe("Other Drop to move here");
+  // Off it again, nothing is offered, and letting go there moves nothing.
+  root().handlers.on_mouse_move({}, cx);
+  expect(textOf(at(scene.redraw().nodes, "proj-s2"))).not.toContain("Drop to move here");
+  root().handlers["on_mouse_up:left"]({}, cx);
+  // The release can still send the row a click: it opens nothing.
+  const runs = scene.runs.length;
+  at(scene.redraw().nodes, "ag-d1").handlers.on_click({}, cx);
+  expect([homes(), scene.runs.length, at(scene.redraw().nodes, "drag-ghost")]).toEqual([start, runs, undefined]);
+  // Let go outside the window: the next move, with no button held, ends it.
+  press("ag-d1"); to(60, 200); to(61, 200, false);
+  expect(at(scene.redraw().nodes, "drag-ghost")).toBeUndefined();
+  // Let go over a pane: it ends at once. Over the sidebar this leaves the drop to the row.
+  press("ag-d1"); to(60, 200);
+  const up = (x: number) => root().handlers["on_window_mouse_up:left"]({ local_position: { x, y: 200 }, bounds: { width: 268, height: 800 } }, cx);
+  up(60);
+  expect(scene.view.drag.live).toBe(true);
+  up(400);
+  expect(scene.view.drag.live).toBe(false);
+  // Two picked rows go together, whichever is dragged.
+  scene.written["astrolabe.picked"] = ["tB", "tA"];
+  press("grp-tA"); to(60, 200);
+  expect(textOf(at(scene.redraw().nodes, "drag-ghost"))).toBe("Fix login +1");
+  over("proj-s2");
+  at(scene.redraw().nodes, "proj-s2").handlers["on_mouse_up:left"]({}, cx);
+  await Promise.all(jobs);
+  expect(homes()).toEqual(["tE", "tO tP tA tB"]);
+  expect(scene.written["astrolabe.picked"]).toEqual([]);
+  expect(scene.notes.at(-1)).toMatchObject({ title: "Moved 2 tabs to Other", verb: "Undo", action: { name: "astrolabe-agents.unmove:1" } });
+  // Each notice undoes its own move, also after a newer one, and a used one does nothing.
+  const send = async (tabs: string[], id: string) => { scene.view.drag.at = { tabs, live: true, over: id }; scene.view.drag.drop(id, cx); await Promise.all(jobs); return scene.notes.at(-1).action?.name.split(":")[1]; };
+  const newer = await send(["tP"], "s1");
+  scene.view.drag.undo("1");
+  expect(homes()).toEqual(["tA tB tE tP", "tO"]);
+  scene.view.drag.undo("1");
+  scene.view.drag.undo(newer);
+  expect(homes()).toEqual(start);
+  // A pick that was there already is let go too. One moved on since stays where it went.
+  scene.written["astrolabe.picked"] = ["tO", "tA"];
+  const mixed = await send(["tO", "tA"], "s2");
+  expect(scene.written["astrolabe.picked"]).toEqual([]);
+  await send(["tA"], "s1");
+  scene.view.drag.undo(mixed);
+  expect([homes(), scene.notes.at(-1).title]).toEqual([["tB tE tA", "tO tP"], "1 tab not moved back"]);
+  // Rows that shift under a still pointer: only the project that said so takes the drop.
+  scene.view.drag.at = { tabs: ["tA"], live: true, over: null };
+  scene.view.drag.drop("s2", cx);
+  expect(homes()).toEqual(["tB tE tA", "tO tP"]);
+  // A project's last tab leaves nothing to go back to, so there is no Undo; a move that doesn't land says so.
+  await send(["tA", "tB", "tE"], "s2");
+  expect([scene.notes.at(-1).verb, scene.notes.at(-1).body]).toEqual([undefined, "Work had no tab left and closed, so this can't be undone."]);
+  scene.stuck.add("tO");
+  scene.sp.unshift({ id: "s1", name: "Work", machine: null, tabs: [] } as any);
+  await send(["tO", "tP"], "s1");
+  expect(scene.notes.at(-1)).toMatchObject({ title: "Moved 1 of 2 tabs to Work", level: "warning", verb: "Undo" });
+  // Tabs don't cross machines.
+  const far = await treeScene({ folded: [], otherMachine: "vps" });
+  far.view.drag.at = { tabs: ["tB"], live: true };
+  expect([far.view.drag.can("s2"), far.view.drag.can("s1")]).toEqual([false, false]);
+});
+
+// FORK(tab-join): dropping a row on an agent's row (drag.js).
+test("astrolabe-agents: a row dropped on an agent's row joins its tab, picked ones together, and Undo takes them apart", async () => {
+  const jobs: Promise<void>[] = [];
+  const cx: any = { stop_propagation() {}, notify() {}, sleep: async () => {}, spawn: (f: any) => jobs.push(f(cx)) };
+  const at = (nodes: any[], id: string) => nodes.find((n) => n.id === id);
+  const scene = await treeScene({ folded: [], theme: { ansi13: "#cdbaf0" } });
+  const root = () => scene.redraw().nodes[0];
+  const drag = (id: string) => {
+    at(scene.redraw().nodes, id).handlers["on_mouse_down:left"]({ position: { x: 40, y: 40 } }, cx);
+    root().handlers.on_window_mouse_move({ position: { x: 60, y: 200 }, local_position: { x: 60, y: 200 }, bounds: { width: 268, height: 800 }, pressed_button: "left" }, cx);
+  };
+  const over = (id: string) => { at(scene.redraw().nodes, id).handlers.on_mouse_move({}, cx); root().handlers.on_mouse_move({}, cx); };
+  const drop = async (id: string) => { at(scene.redraw().nodes, id).handlers["on_mouse_up:left"]({}, cx); await Promise.all(jobs); };
+  const homes = () => scene.sp.map((s: any) => s.tabs.map((x: any) => x.id).join(" "));
+  const start = homes();
+  drag("ag-d1");
+  // Its own row takes nothing; another agent's says what letting go does, and its project doesn't light.
+  expect(at(scene.redraw().nodes, "ag-d1").handlers.on_mouse_move).toBeUndefined();
+  over("ag-o1");
+  let nodes = scene.redraw().nodes;
+  expect(textOf(at(nodes, "ag-o1"))).toContain("Join this tab");
+  expect(textOf(at(nodes, "proj-s2"))).not.toContain("Drop to move here");
+  // From there onto the project's name: a move again, and the row says nothing.
+  over("proj-s2");
+  nodes = scene.redraw().nodes;
+  expect([textOf(at(nodes, "ag-o1")).includes("Join"), textOf(at(nodes, "proj-s2")).includes("Drop to move here")]).toEqual([false, true]);
+  over("ag-o1");
+  await drop("ag-o1");
+  expect(homes()).toEqual(["tA tE", "tO tP"]);
+  expect(scene.runs.filter(([c]: any) => c === "tab.arrange")).toEqual([["tab.arrange", { id: "tO", from: "tB", how: "side-by-side" }]]);
+  const note = scene.notes.at(-1);
+  expect(note).toMatchObject({ verb: "Undo", timeout: 20_000, level: "success", action: { name: "astrolabe-agents.unjoin:1" } });
+  expect(note.title).toMatch(/^Docs joined /);
+  expect(scene.written["astrolabe.undo"]).toMatchObject({ action: "astrolabe-agents.unjoin:1" });
+  expect(textOf(at(scene.redraw().nodes, "undo-line"))).toBe("Joined 1 tab · Undo");
+  // Alone in a tab named Docs, the session read that name; it keeps it beside another one.
+  const renames = () => scene.runs.filter(([c]: any) => c === "pane.rename").map(([, a]: any) => a);
+  expect(renames()).toEqual([{ pane: "p-d1", name: "Docs" }]);
+  await scene.view.drag.unjoin("1", cx);
+  expect(renames().at(-1)).toEqual({ pane: "p-d1", name: "" });
+  expect([homes(), scene.written["astrolabe.undo"]]).toEqual([start, null]);
+  // Two picks join together and come apart together, the last first. A tab that can't leave is named.
+  scene.written["astrolabe.picked"] = ["tB", "tA"];
+  drag("grp-tA");
+  over("ag-o1");
+  await drop("ag-o1");
+  expect([homes(), scene.notes.at(-1).title.startsWith("2 tabs joined "), scene.written["astrolabe.picked"]]).toEqual([["tE", "tO tP"], true, []]);
+  await scene.view.drag.unjoin("2", cx);
+  expect(homes()).toEqual(start);
+  await scene.view.drag.unjoin("2", cx); // once
+  scene.stuck.add("tB");
+  await scene.view.drag.join(cx, ["tA", "tB"], "Fix login", "tO", "Deploy");
+  expect(scene.notes.at(-1)).toMatchObject({ title: "Joined 1 of 2 tabs to Deploy", level: "warning", verb: "Undo" });
+  await scene.view.drag.join(cx, ["tB"], "Docs", "tO", "Deploy");
+  expect([scene.notes.at(-1).title, scene.notes.at(-1).verb]).toEqual(["Nothing joined Deploy", undefined]);
+  // Undo refused (a terminal still settling in): it can be tried again.
+  scene.stuck.clear();
+  await scene.view.drag.unjoin("3", cx);
+  await scene.view.drag.join(cx, ["tB"], "Docs", "tO", "Deploy");
+  scene.stuck.add("tB");
+  await scene.view.drag.unjoin("4", cx);
+  expect([scene.notes.at(-1).title, scene.written["astrolabe.undo"].action]).toEqual(["1 tab not taken apart", "astrolabe-agents.unjoin:4"]);
+  // The notice has its own Undo, since the line may hold something newer, which stays.
+  const newer = { label: "Removed lab", action: "astrolabe-projects.restore:lab", until: Date.now() + 60_000 };
+  scene.written["astrolabe.undo"] = newer;
+  await scene.view.drag.unjoin("4", cx);
+  expect([scene.notes.at(-1).action.name, scene.written["astrolabe.undo"]]).toEqual(["astrolabe-agents.unjoin:4", newer]);
+  scene.stuck.clear();
+  await scene.view.drag.unjoin("4", cx);
+  expect(homes()).toEqual(start);
+  // A project's last tab closes it: the notice says where Undo puts the tab.
+  await scene.view.drag.join(cx, ["tA", "tB", "tE"], "Docs", "tO", "Deploy");
+  expect(scene.notes.at(-1).body).toBe("Work had no tab left and closed, so Undo puts its tab in Other.");
+  // Two agents in one tab never read its name, so neither takes it. One renamed since keeps the new name.
+  expect(renames().filter((r: any) => r.pane !== "p-d1")).toEqual([]);
+  const own = await treeScene({ folded: [] });
+  await own.view.drag.join(cx, ["tB"], "Docs", "tO", "Deploy");
+  const docs: any = own.list.find((a: any) => a.pane === "p-d1");
+  docs.pane_name = "mine";
+  await own.view.drag.unjoin("1", cx);
+  expect([docs.pane_name, own.runs.at(-1)![0]]).toEqual(["mine", "tab.arrange"]);
+  // A title that says what the tab does is what the row reads next: no name to hold it still.
+  const same = await treeScene({ folded: [] });
+  (same.list.find((a: any) => a.pane === "p-d1") as any).title = "✳ docs";
+  await same.view.drag.join(cx, ["tB"], "Docs", "tO", "Deploy");
+  await same.view.drag.unjoin("1", cx);
+  same.sp[0].tabs.find((x: any) => x.id === "tB").name = "Refactor the sidebar…";
+  (same.list.find((a: any) => a.pane === "p-d1") as any).title = "✳ Refactor the sidebar drag code";
+  await same.view.drag.join(cx, ["tB"], "Docs", "tO", "Deploy");
+  expect(same.runs.filter(([c]: any) => c === "pane.rename")).toEqual([]);
+  await same.view.drag.unjoin("2", cx);
+  same.sp[0].tabs.find((x: any) => x.id === "tB").name = "🚀"; // no letters to compare: a name all the same
+  await same.view.drag.join(cx, ["tB"], "🚀", "tO", "Deploy");
+  expect(same.runs.at(-1)).toEqual(["pane.rename", { pane: "p-d1", name: "🚀" }]);
+  // Tabs don't cross machines.
+  const far = await treeScene({ folded: [], otherMachine: "vps" });
+  // A tab with no agent takes none in.
+  far.view.drag.at = { tabs: ["tB"], live: true, over: null, row: null, from: { x: 0, y: 0 }, x: 0, y: 0, wide: 268 };
+  const drawn = far.redraw().nodes;
+  expect([typeof at(drawn, "grp-tE").handlers.on_mouse_move, typeof at(drawn, "grp-tA").handlers.on_mouse_move]).toEqual(["undefined", "function"]);
+  far.view.drag.at = { tabs: ["tB"], live: true };
+  expect([far.view.drag.canJoin("tO"), far.view.drag.canJoin("tA"), far.view.drag.canJoin("tB")]).toEqual([false, true, false]);
 });
 
 test("astrolabe-agents: Rename turns a tab's row into a field: ↵ and a click away save, Esc and an unchanged name don't", async () => {
@@ -8332,8 +9233,8 @@ test("astrolabe-agents: with rows picked, ↵ or Esc in a name gives the sidebar
 async function tabBatch(env: Record<string, unknown> = {}) {
   const src = inlineTokens(await readFile(new URL("../defaults/mods/astrolabe-tab-batch/main.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace("export default class TabBatch", "class TabBatch").replace(/^export /gm, "");
-  const names = ["batchOf", "countText", "targetsOf", "menuItems", "moveTabs", "TabBatch", "dismissable", "actCommands"];
-  const stubs = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), InputState: {}, Input: {}, ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, window: () => ({ platform: "macos" }), run: () => null, props: () => ({}), closeOverlay: () => {}, openOverlay: () => {}, notify: () => {}, theme: () => ({}), spaces: () => [], agents: () => [], shared: () => undefined, setShared: () => {}, checking: () => false, ...env };
+  const names = ["batchOf", "countText", "targetsOf", "menuItems", "moveTabs", "TabBatch", "dismissable", "actCommands", "endWords"];
+  const stubs = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), InputState: {}, Input: {}, ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, window: () => ({ platform: "macos" }), run: () => null, props: () => ({}), closeOverlay: () => {}, openOverlay: () => {}, notify: () => {}, theme: () => ({}), spaces: () => [], agents: () => [], panes: () => [], shared: () => undefined, setShared: () => {}, checking: () => false, ...env };
   return new Function(...Object.keys(stubs), `${src}; return { ${names.join(", ")} };`)(...Object.values(stubs));
 }
 
@@ -8363,7 +9264,7 @@ test("astrolabe-tab-batch: the batch, its count, the spaces it can go to and the
   ]);
   // One tab: Rename first, and a lone agent's pane menu. The only space on its machine: no Move to space.
   expect(menuItems(batchOf(["t4"], sps, ags), sps, ags, { pane: true, mac: true }).map((i: any) => [i.label, i.note ?? null])).toEqual([
-    ["Rename…", null], ["Pick", "⌘-click"], ["Move to new space…", null], ["Put away", null], ["Pane actions…", null], ["Close tab…", "ends 1 space"],
+    ["Rename…", null], ["Pick", "⌘-click"], ["Copy name", "⌘C"], ["Move to new space…", null], ["Put away", null], ["Pane actions…", null], ["Close tab…", "ends 1 space"],
   ]);
   expect(menuItems([], sps, ags)).toEqual([]);
 });
@@ -8454,7 +9355,7 @@ test("astrolabe-agents: ⇧-click after the picks were cleared starts a new run 
 });
 
 test("astrolabe-tab-batch: Put away settles each tab, Dismiss errors puts away only errors and notes, Close closes each tab", async () => {
-  const { batchOf, menuItems, actCommands } = await tabBatch();
+  const { batchOf, menuItems, actCommands, endWords } = await tabBatch();
   const sps = [{ id: "a", name: "Work", machine: null, folder: "/w", tabs: [{ id: "t1" }, { id: "t2" }, { id: "t3" }] }];
   const ags = [
     { address: "e1", tab: "t1", status: "blocked", reason: "error" },
@@ -8466,7 +9367,7 @@ test("astrolabe-tab-batch: Put away settles each tab, Dismiss errors puts away o
   const batch = batchOf(["t1", "t2"], sps, ags);
   expect(actCommands("settle", batch, ags)).toEqual([["tab.settle", { id: "t1" }], ["tab.settle", { id: "t2" }]]);
   expect(actCommands("dismiss", batch, ags)).toEqual([["agent.dismiss", { terminal: "e1" }], ["agent.dismiss", { terminal: "n1" }]]);
-  expect(actCommands("close", batch, ags)).toEqual([["tab.close", { id: "t1", confirmed: true }], ["tab.close", { id: "t2", confirmed: true }]]);
+  expect(actCommands("close", batch, ags)).toEqual([["tab.end", { ids: ["t1", "t2"] }]]);
   expect(actCommands("move-new", batch, ags)).toEqual([]);
   // Pin pins the agents not pinned yet; once all are, the item unpins them.
   const pins = [{ address: "a1", tab: "t1", pinned: true }, { address: "a2", tab: "t2", pinned: false }, { address: "a3", tab: "t3" }];
@@ -8476,8 +9377,34 @@ test("astrolabe-tab-batch: Put away settles each tab, Dismiss errors puts away o
   const items = menuItems(batch, sps, ags);
   expect(items.find((i: any) => i.act === "dismiss")).toMatchObject({ label: "Dismiss errors", note: "2" });
   expect(items.find((i: any) => i.act === "close")).toMatchObject({ label: "Close 2 tabs…", note: "ends 4 agents", danger: true });
+  // The End dialog says the same in words, with the verb on both buttons.
+  expect(endWords(batch, sps, [{ tab: "t1", status: "working" }, { tab: "t2", status: "idle" }])).toEqual({ title: "End 2 tabs?", body: "2 agents stop. 1 is still working.", keep: "Keep them", end: "End them" });
+  expect(endWords(batchOf(["t1"], sps, []), sps, [], "Docs pass")).toEqual({ title: "End Docs pass?", body: "Nothing is running in it.", keep: "Keep it", end: "End it" });
+  expect(endWords(batchOf(["t1", "t2", "t3"], sps, []), sps, [{ tab: "t1", status: "working" }]).body).toBe("1 agent stops. It is still working. Work has nothing left and closes too.");
+  // How long it can be undone, as the app says; nothing with no hold set, or for another machine's tabs.
+  const undo = (hold: number, machine: string | null = null) => endWords(batchOf(["t1"], [{ ...sps[0], machine }], []), sps, [], null, [], hold).body;
+  expect([undo(600), undo(90), undo(30), undo(0), undo(600, "m5")]).toEqual(["Nothing is running in it. You can undo this for 10 min.", "Nothing is running in it. You can undo this for 1 min.", "Nothing is running in it. You can undo this for 30 s.", "Nothing is running in it.", "Nothing is running in it."]);
+  expect(endWords(batchOf(["t1"], sps, []), sps, [{ address: "a", tab: "t1", status: "idle" }], null, [{ tab: "t1", terminal: "a" }, { tab: "t1", terminal: "b" }, { tab: "t2", terminal: "c" }]).body).toBe("1 agent stops. 1 other terminal closes.");
   // Every tab of a space: closing them closes the space too, and the note says so.
   expect(menuItems(batchOf(["t1", "t2", "t3"], sps, ags), sps, ags).find((i: any) => i.act === "close").note).toBe("ends 5 agents, 1 space");
+});
+
+test("astrolabe-tab-batch: End waits out the opening click, then closes the tabs and drops them from the picks", async () => {
+  const w = batchWorld();
+  const store: Record<string, unknown> = { "astrolabe.picked": ["t1", "t2", "t3"] };
+  let closed = 0;
+  const { TabBatch } = await tabBatch({
+    run: w.run, spaces: w.spaces, shared: (k: string) => store[k], setShared: (k: string, v: unknown) => { store[k] = v; },
+    closeOverlay: () => { closed++; }, props: () => ({ part: "end", tabs: ["t1", "t2"], overlay: "o1" }),
+  });
+  const view = new TabBatch();
+  view.init({}, { focus_handle: () => ({ focus() {} }), timer: { every() {} } });
+  view.end();
+  expect([w.ran, closed]).toEqual([[], 0]);
+  view.opened -= 400;
+  view.end();
+  expect(w.ran.filter((r: any) => r[0] === "tab.end").map((r: any) => r[1])).toEqual([{ ids: ["t1", "t2"] }]);
+  expect([store["astrolabe.picked"], closed]).toEqual([["t3"], 1]);
 });
 
 test("astrolabe-tab-batch: a partial move keeps the picks that didn't move", async () => {
@@ -8507,7 +9434,7 @@ test("astrolabe-tab-batch: Rename, Pick, Pane actions and Move to space from the
   const store: Record<string, unknown> = { "astrolabe.picked": ["t2", "t3"] };
   const opened: any[] = [];
   let closed = 0;
-  const pane = { mod: "astrolabe-menu", width: 220, height: 373, props: { tab: "pane" } };
+  const pane = { mod: "astrolabe-menu", width: 220, height: 378, props: { tab: "pane" } };
   const { TabBatch } = await tabBatch({
     run: w.run, spaces: w.spaces, shared: (k: string) => store[k], setShared: (k: string, v: unknown) => { store[k] = v; },
     openOverlay: (o: unknown) => opened.push(o), closeOverlay: () => { closed++; },
@@ -8520,15 +9447,19 @@ test("astrolabe-tab-batch: Rename, Pick, Pane actions and Move to space from the
   expect(w.ran).toEqual([["astrolabe-agents.rename:t1", {}]]);
   press(menu(), "pane");
   expect(opened).toEqual([{ ...pane, kind: "popup" }]);
+  const copied: string[] = [];
+  cx.write_to_clipboard = (text: string) => copied.push(text);
+  Object.assign(menu(), { name: "Fix\nlog\u202ein" }).pickMenu({ act: "copy-name" }, cx);
+  expect([copied, store["astrolabe.picked"]]).toEqual([["Fixlogin"], ["t2", "t3"]]); // the picks stay
   press(menu(), "pick");
   expect(store["astrolabe.picked"]).toEqual(["t2", "t3", "t1"]);
   expect(w.ran.at(-1)).toEqual(["astrolabe-agents.picked", {}]);
-  expect(closed).toBe(3);
+  expect(closed).toBe(4);
   // The list of spaces opens in the same popup; its first row goes back.
   store["astrolabe.picked"] = ["t2"];
   const v = menu();
   press(v, "move-space");
-  expect([closed, v.items().map((i: any) => i.label)]).toEqual([3, ["Move to space", "Ideas"]]);
+  expect([closed, v.items().map((i: any) => i.label)]).toEqual([4, ["Move to space", "Ideas"]]);
   press(v, "back");
   expect(v.items()[v.at].act).toBe("move-space");
   press(v, "move-space");
@@ -8538,7 +9469,7 @@ test("astrolabe-tab-batch: Rename, Pick, Pane actions and Move to space from the
   await job;
   // t2 is still picked, so the sidebar takes the keyboard (Esc clears it).
   expect(w.ran.slice(-2)).toEqual([["tab.move_to_space", { space: "b", id: "t1" }], ["astrolabe-agents.picked", {}]]);
-  expect([store["astrolabe.picked"], closed]).toEqual([["t2"], 4]);
+  expect([store["astrolabe.picked"], closed]).toEqual([["t2"], 5]);
   // No picks left: the keyboard goes back to the pane.
   store["astrolabe.picked"] = [];
   press(menu(), "settle");
@@ -8609,6 +9540,41 @@ test("astrolabe-tab-batch: Close asks for a second press before it ends anything
   expect(ran).toEqual([]);
   view.armed -= 500;
   view.pickMenu(close, cx);
-  expect(ran).toEqual([["tab.close", { id: "t1", confirmed: true }]]);
+  expect(ran).toEqual([["tab.end", { ids: ["t1"] }]]);
   expect(shared["astrolabe.picked"]).toEqual([]);
+});
+
+test("astrolabe-agents: a shown pane's warm-to-cold cache expiry triggers frost once, ignoring startup-cold and off-tab agents", async () => {
+  const warmSec = String(Math.floor(Date.now() / 1000) + 600);
+  const coldSec = "1";
+  const labels: Record<string, Record<string, string>> = {
+    x1: { cache_until: warmSec }, // shown tab tA in active space s1 (idle)
+    c1: { cache_until: coldSec }, // shown tab tA, will test startup-cold when idle
+    d1: { cache_until: warmSec }, // inactive tab tB in active space s1 (done)
+    p1: { cache_until: warmSec }, // inactive space s2 (idle)
+  };
+  // Startup with an already-cold idle agent (`x1` cold at boot) never fires frost.
+  const bootCold = await treeScene({ folded: [], labels: { x1: { cache_until: coldSec } } });
+  expect(bootCold.runs.filter(([cmd]) => cmd === "pane.atmosphere")).toEqual([]);
+
+  // Start warm, then expire x1 (shown tab), d1 (hidden tab), and p1 (hidden space).
+  const scene = await treeScene({ folded: [], labels });
+  expect(scene.runs.filter(([cmd]) => cmd === "pane.atmosphere")).toEqual([]);
+
+  labels.x1.cache_until = coldSec;
+  labels.d1.cache_until = coldSec;
+  labels.p1.cache_until = coldSec;
+  scene.redraw();
+  expect(scene.runs.filter(([cmd]) => cmd === "pane.atmosphere")).toEqual([
+    ["pane.atmosphere", { preset: "frost", pane: "p-x1" }],
+  ]);
+
+  // Staying cold does not re-trigger; warming up and freezing again triggers once more.
+  scene.redraw();
+  expect(scene.runs.filter(([cmd]) => cmd === "pane.atmosphere").length).toBe(1);
+  labels.x1.cache_until = warmSec;
+  scene.redraw();
+  labels.x1.cache_until = coldSec;
+  scene.redraw();
+  expect(scene.runs.filter(([cmd]) => cmd === "pane.atmosphere").length).toBe(2);
 });

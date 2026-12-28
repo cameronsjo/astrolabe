@@ -33,7 +33,7 @@ Make a space: its name (default: none, so it's called after where its first term
 
 ## `space.close`
 
-Close a space and end its terminals (asks first unless confirmed).
+Close a space and end its terminals (asks first unless confirmed). When the person answers that question, the space is held instead: its terminals keep running for `hold_close_s` (default 10 minutes) and `held.reopen` brings it back; then they end. A close passing confirmed: true ends them now.
 
 | Argument | Required |
 |---|---|
@@ -75,12 +75,13 @@ Make a tab in a space (default: the caller's space when run via `herdr-app do` f
 
 ## `tab.close`
 
-Close a tab and end its terminals.
+Close a tab; end its terminals. Closed by the person (a key, a click, a menu) without confirmed: true, the tab is held instead: its terminals keep running for `hold_close_s` (default 10 minutes) and `held.reopen` brings it back; then they end. `quiet: true` holds it with no notice. Agents and scripts, and any close passing confirmed: true, end them now.
 
 | Argument | Required |
 |---|---|
 | `id` | no |
 | `confirmed` | no |
+| `quiet` | no |
 
 ## `tab.rename`
 
@@ -103,7 +104,7 @@ Move a tab (the active one if no id) to a position in its space (1 = first), or 
 
 ## `tab.move_to_space`
 
-Move a tab (the active one if no id) with its panes and terminals to another space on the same machine, at a position (1 = first; default: last). Moving a space's last tab takes the space away; its terminals keep running. A shown tab stays shown.
+Move a tab to another space. Moves a tab (the active one if no id) with its panes and terminals to another space on the same machine, at a position (1 = first; default: last). Moving a space's last tab takes the space away; its terminals keep running. A shown tab stays shown.
 
 | Argument | Required |
 |---|---|
@@ -122,16 +123,17 @@ Move every tab of a space (default: the shown one) to the end of another space o
 
 ## `tab.arrange`
 
-Put every pane of a tab (the shown one if no id) in one row of equal widths, in their current order. `how` is "side-by-side". Refused for a tab with a stacked group; the zoom is cleared; focus and pane ids stay.
+Arrange a tab's panes. Puts every pane of a tab (the shown one if no id) in one row of equal widths, in their current order. `how` is "side-by-side". Refused for a tab with a stacked group; the zoom is cleared; focus and pane ids stay. With `from`, another tab's id, that tab joins this one instead: its panes go to the right of this tab's, both keep their shape, and its terminals keep running. `how` "apart" with the same `from` undoes that, for the last 40 joins, until the app restarts.
 
 | Argument | Required |
 |---|---|
 | `id` | no |
 | `how` | yes |
+| `from` | no |
 
 ## `session.flip`
 
-Flip a pane (default: the focused one) in place between its terminal and its native Astrolabe session view (`astrolabe-session`).
+Flip to Chat or back. Its terminal and its native Astrolabe session view (`astrolabe-session`) take each other's place (default: the focused pane).
 
 | Argument | Required |
 |---|---|
@@ -140,7 +142,7 @@ Flip a pane (default: the focused one) in place between its terminal and its nat
 
 ## `session.start`
 
-Start a new local Astrolabe relay session (`claude-code` or `pi`) in `folder` and open it in a new Chat (`astrolabe-session`) tab. Palette-only: refused on the control socket and from other mods.
+Start a Chat in a folder. Starts a new local Astrolabe relay session (`claude-code`, `pi`, `codex` or `acp`) in a new Chat (`astrolabe-session`) tab. `allow_folder` is the key of the app's own "Allow chats in ...?" question, sent when the person allows it. Palette-only: refused on the control socket and from other mods.
 
 | Argument | Required |
 |---|---|
@@ -148,7 +150,9 @@ Start a new local Astrolabe relay session (`claude-code` or `pi`) in `folder` an
 | `folder` | yes |
 | `model` | no |
 | `permission_mode` | no |
+| `preset` | no |
 | `space_id` | no |
+| `allow_folder` | no |
 
 ## `pane.split`
 
@@ -248,7 +252,7 @@ Add a browser profile to settings.json's browser.profiles (a name of at most 24 
 
 ## `browser.switch_profile`
 
-Open a browser's page (default: the focused browser) at the same address in another of the person's browser profiles, each with its own logins: a name or id from settings.json's browser.profiles, or "person" for Personal. The old page stays open for 8 seconds, so browser.undo_profile brings it back as it was. beside true keeps this page and opens the other in a pane to its right instead. WebKit engine on macOS 14 or later; refused on agent-profile pages. Says the new browser id. Refused on the control socket.
+Open a browser's page (default: the focused browser) at the same address in another of the person's browser profiles, each with its own logins: a name or id from settings.json's browser.profiles, or "person" for Personal. The old page stays open for 8 seconds, so browser.undo_profile brings it back as it was. beside true keeps this page and opens the other as a page beside it instead. WebKit engine on macOS 14 or later; refused on agent-profile pages. Says the new browser id. Refused on the control socket.
 
 | Argument | Required |
 |---|---|
@@ -635,6 +639,27 @@ Stop what the focused pane is doing: a run with a Stop button, or a Chat's agent
 
 No arguments.
 
+## `pane.menu`
+
+Open the app's right-click menu for a row of a mod's pane. A mod calls it through `rowkeys.js`: `copy` is its copyId(), `items` a list of {label, key?, off?, ends?} with null for a line, and the choice comes back as the command `row-pick`. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `copy` | yes |
+| `items` | yes |
+| `token` | no |
+| `row` | no |
+
+## `pane.atmosphere`
+
+Glass atmosphere over a pane. Draws a pass-through particle overlay ("embers", "shimmer", "frost", "snow" or "off") over `pane` (default: the caller's or focused one, or "all" with "off") for `seconds` (0.5 to 120). Sweeps clear when you type or leave the window, and skips animation with Reduce motion on.
+
+| Argument | Required |
+|---|---|
+| `preset` | yes |
+| `pane` | no |
+| `seconds` | no |
+
 ## `terminal.peek`
 
 Peek at a running terminal over the tab, with keep-as-tab and close controls.
@@ -690,9 +715,11 @@ Clear a terminal's selection (default: the focused one).
 
 ## `terminal.copy`
 
-Copy the focused terminal's selection. With nothing selected, that key goes to the program.
+Copy the focused terminal's selection. `terminal`: that one's instead. With nothing selected, that key goes to the program.
 
-No arguments.
+| Argument | Required |
+|---|---|
+| `terminal` | no |
 
 ## `terminal.scroll`
 
@@ -716,9 +743,21 @@ Send one key in keys.json syntax, such as ctrl-b, to a terminal (default: the fo
 
 ## `terminal.paste`
 
-Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it).
+Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it). `terminal`: into that one instead.
 
-No arguments.
+| Argument | Required |
+|---|---|
+| `terminal` | no |
+
+## `terminal.put_path`
+
+Type a file's path, or a list of them, at the prompt of the terminal a pane shows, quoted for its shell, without Enter, and focus it; in a Chat pane, as mentions in its message. `on` is the path's machine, null for this one, and must be the terminal's. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `path` | yes |
+| `pane` | yes |
+| `on` | no |
 
 ## `terminal.paste_image`
 
@@ -728,17 +767,37 @@ No arguments.
 
 ## `terminal.search`
 
-Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal.
+Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal. `terminal`: search that one instead.
 
-No arguments.
+| Argument | Required |
+|---|---|
+| `terminal` | no |
+
+## `held.reopen`
+
+Reopen a closed space or tab that is still held (its tab tree and terminals, same addresses), or every hold in `ids`. No id: the newest; the person gets a list when several are held. `herdr-app ls` lists them under `held`.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `ids` | no |
+
+## `tab.end`
+
+Close the person's tabs together, after a dialog of a mod's own asked them: `ids` is a list of tab ids. They are held as `tab.close` holds one, a space losing every tab goes whole, and one toast undoes it all. Tabs on another machine, or with `hold_close_s` 0, end their terminals now. Agents and scripts use `tab.close`. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `ids` | yes |
 
 ## `agent.dismiss`
 
-Put away an agent's error, or the note that it stopped waiting on you, so it leaves Needs you for Idle; an error in a later turn needs you again. Approvals and questions are answered in the agent.
+Put away an agent's error, or the note that it stopped waiting on you, so it leaves Needs you for Idle; an error in a later turn needs you again. `terminal` may name several, with commas between. `undo` brings back what was put away last, while the agent is still in that turn. Approvals and questions are answered in the agent.
 
 | Argument | Required |
 |---|---|
 | `terminal` | yes |
+| `undo` | no |
 
 ## `agent.focus`
 
@@ -942,7 +1001,7 @@ Post a system notification as Herdr. A later one with the same tag (1 to 64 lett
 
 ## `app.withdraw_notification`
 
-Take down the system notification app.notify posted with this tag.
+Withdraw a notification. Takes down the system notification app.notify posted with this tag.
 
 | Argument | Required |
 |---|---|

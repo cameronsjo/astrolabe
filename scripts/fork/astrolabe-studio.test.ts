@@ -6,7 +6,10 @@ import { inlineForkImports } from "./inline-fork-imports.ts";
 
 const dir = new URL("../../defaults/mods/astrolabe-studio/", import.meta.url);
 const load = (file: string) => import(new URL(file, dir).href);
-const B = await load("board.js"), P = await load("plan.js"), F = await load("files.js"), G = await load("plugin.js"), S = await load("suggest.js"), L = await load("live.js");
+const core = await load("core-board.js");
+// The core's answers as the board they leave: the same one when an edit is refused.
+const left = (edit: any) => (board: any, ...args: any[]) => edit(board, ...args).board ?? board;
+const B = { ...core, ...await load("board.js"), moveAll: left(core.moveAll), arrange: left(core.arrange), move: left((b: any, id: string, dx: number, dy: number) => core.moveAll(b, [id], dx * 4, dy * 4)) }, P = await load("plan.js"), F = await load("files.js"), G = await load("plugin.js"), S = await load("suggest.js"), L = await load("live.js");
 const part = (id: string) => B.partOf(id);
 const seeded = () => { let n = 7; return () => (n = (n * 16807) % 2147483647) / 2147483647; };
 
@@ -98,13 +101,64 @@ test("board: removing a part takes its wires; removing a box leaves what it held
   expect(B.remove(sample(), "l1").links.map((l: any) => l.id)).toEqual(["l2", "l3"]);
 });
 
-test("plan: wires run straight ahead, over the top going back, and over a part in the way", () => {
-  const b = sample(), way = (id: string, board = b) => P.wires(board).find((w: any) => w.link.id === id);
-  expect(way("l1").steps).toEqual([["M", 111, 218], ["L", 189, 218]]);
-  const top = Math.min(...way("l3").steps.map((s: any) => s.at(-1)));
-  expect(top).toBe(218 - 36 - 36);
-  const over = B.addLink(b, "idea", "merge", seeded()).board;
-  expect(P.wires(over).at(-1).steps.length).toBe(6);
+test("plan: wires run ahead, side by side when they go both ways, and around a part in the way", () => {
+  const b = sample(), way = (id: string, board = b) => P.wires(board).find((w: any) => w.link.id === id), ys = (w: any) => w.steps.flatMap((s: any) => s.slice(1).filter((_v: any, i: number) => i % 2));
+  expect([way("l1").steps[0][1], way("l1").steps.at(-1).at(-2)].map(Math.round)).toEqual([111, 189]); // from edge to edge
+  expect(way("l1").mid[1]).not.toBe(way("l3").mid[1]);
+  expect(way("l3").steps[0][1]).toBeGreaterThan(way("l3").steps.at(-1).at(-2)); // back, not over the top
+  const over = way("over", { ...b, links: [{ id: "over", from: "idea", to: "merge" }] });
+  expect(Math.min(...ys(over))).toBeLessThan(218 - P.PART.half); // clear of the part between
+  // Once worked out they are kept, and a drag moves only what it holds.
+  expect(P.wires(b)[0]).toBe(P.wires(b)[0]);
+  const held = P.wires(b, { ids: new Set(["idea"]), dx: 0, dy: -40 }).find((w: any) => w.link.id === "l1");
+  expect(held.steps[0][2]).toBeLessThan(way("l1").steps[0][2]);
+});
+
+test("plan: tidying lays the board out once, keeps every part in its box, and clears the box's name", () => {
+  const node = (id: string, x: number, y: number, more = {}) => ({ id, kind: "step", label: id, state: "idle", x, y, ...more });
+  const board = { ...sample(), nodes: [node("box", 1, 0, { w: 4, h: 3 }), node("a", 3, 2), node("b", 1, 0), node("out", 0, 4)], links: [{ id: "1", from: "a", to: "b" }, { id: "2", from: "b", to: "out" }] };
+  const made = P.tidied(board, null, 900, 600), at = (id: string) => P.placeOf(made.board.nodes.find((n: any) => n.id === id));
+  expect(core.within(made.board, "box").sort()).toEqual(["a", "b"]);
+  expect(at("a").x).toBeLessThan(at("b").x);
+  expect(at("b").x).toBeLessThan(at("out").x);
+  expect(at("a").y - P.PART.half).toBeGreaterThan(at("box").y + P.BOX_HEAD);
+  expect(P.tidied(made.board, null, 900, 600).board).toBe(made.board);
+  expect(board.nodes[1]).toEqual(node("a", 3, 2)); // the board it was given stays as it was
+  // Picked parts move about their own middle, and nothing else does.
+  const some = P.tidied(board, ["box"], 900, 600).board;
+  expect(some.nodes.find((n: any) => n.id === "out")).toEqual(board.nodes[3]);
+  expect(P.tidied(board, ["a"], 900, 600).board).toBe(board);
+});
+
+test("plan: parts picked in two boxes are tidied each in their own", () => {
+  const node = (id: string, x: number, y: number, more = {}) => ({ id, kind: "step", label: id, state: "idle", x, y, ...more });
+  const board = { ...sample(), nodes: [node("A", 0, 0, { w: 8, h: 8 }), node("a1", 3, 3), node("a2", 1, 6), node("B", 20, 0, { w: 8, h: 8 }), node("b1", 23, 4)], links: [{ id: "1", from: "a1", to: "b1" }, { id: "2", from: "a1", to: "a2" }] };
+  const made = P.tidied(board, ["a1", "a2", "b1"], 900, 600).board;
+  expect([core.within(made, "A").sort(), core.within(made, "B")]).toEqual([["a1", "a2"], ["b1"]]);
+  expect(made).not.toBe(board);
+  expect(made.nodes[4]).toEqual(board.nodes[4]); // alone in its box
+  expect(P.tidied(board, ["a1", "b1"], 900, 600)).toEqual({ error: "apart" });
+  // A box that has to give way a little doesn't stop the other, nor move it.
+  const tight = { ...board, nodes: [node("A", 0, 0, { w: 4, h: 5 }), node("a0", 0, 0), node("a1", 2, 0), node("B", 6, 0, { w: 4, h: 3 }), node("b0", 9, 1), node("b1", 7, 2), node("b2", 9, 0)], links: [["a0", "a1"], ["b0", "b1"], ["b1", "b2"]].map(([from, to]) => ({ id: from, from, to })) };
+  const only = (ids: string[]) => P.tidied(tight, ids, 900, 600).board.nodes.filter((n: any) => ids.includes(n.id));
+  expect(only(["a0", "a1", "b0", "b1", "b2"])).toEqual([...only(["a0", "a1"]), ...only(["b0", "b1", "b2"])]);
+});
+
+test("plan: bending one wire on a busy board leaves the others as they were drawn", () => {
+  const nodes = Array.from({ length: 60 }, (_v, i) => ({ id: `n${i}`, kind: "step", label: "x", state: "idle", x: i % 10, y: Math.floor(i / 10) })), links = Array.from({ length: 59 }, (_v, i) => ({ id: `l${i}`, from: `n${i}`, to: `n${i + 1}` }));
+  const board = { ...sample(), nodes, links }, before = P.wires(board), after = P.wires({ ...board, links: links.map((l, i) => (i === 3 ? { ...l, bend: 4 } : l)) }, null, board);
+  expect(after).toHaveLength(59);
+  expect(after.filter((w: any, i: number) => w !== before[i]).map((w: any) => w.link.id)).toEqual(["l3"]);
+  const held = P.wires(board, { ids: new Set(["n5"]), dx: 9, dy: 0 });
+  expect(held.filter((w: any, i: number) => w !== before[i]).map((w: any) => w.link.id)).toEqual(["l4", "l5"]);
+});
+
+test("plan: a pulled wire's middle goes the way of the hand", () => {
+  for (const [from, to] of [[[0, 3], [5, 0]], [[0, 0], [1, 4]], [[0, 0], [4, 1]]]) for (const route of ["curved", "straight", "elbow"]) for (const bend of [0, 2]) {
+    const nodes = [from, to].map(([x, y], i) => ({ id: `n${i}`, kind: "step", label: "x", state: "idle", x, y })), way = (b: number) => P.wires({ ...sample(), nodes, links: [{ id: "l", from: "n0", to: "n1", route, bend: b || undefined }] })[0];
+    const w = way(bend), next = way(P.bendBy(w, 80, 80, 8)), moved = [0, 1].map((i) => Math.round(next.mid[i] - w.mid[i]));
+    expect(moved).toEqual(w.axis === "x" ? [75, 0] : w.axis === "y" ? [0, 78] : [0, 0]);
+  }
 });
 
 test("plan: a press finds the port, the part, the wire and the box's heading, in that order", () => {
@@ -112,7 +166,7 @@ test("plan: a press finds the port, the part, the wire and the box's heading, in
   expect(at(75, 218)).toBe("part idea");
   expect(at(114, 218)).toBe("part idea");
   expect(at(114, 218, { showPort: new Set(["idea"]) })).toBe("port idea");
-  expect(at(150, 222)).toBe("wire l1");
+  expect(at(150, 208)).toBe("wire l1");
   expect(at(60, 50)).toBe("box loop");
   expect(at(150, 100)).toBeNull(); // inside the box: the board pans
   expect(at(296, 312, { showPort: new Set(["loop"]) })).toBe("grip loop");
@@ -231,7 +285,7 @@ async function pane(files: Record<string, string> = { "/h/astrolabe/studio/board
     return self;
   };
   const jobs: Promise<unknown>[] = [];
-  const cx: any = { clip: undefined as string | undefined, read_from_clipboard: () => cx.clip, write_to_clipboard: (text: string) => { cx.clip = text; }, notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (f: any) => { jobs.push(Promise.resolve(f(cx))); }, timer: { after: async () => {}, every() {} } };
+  const cx: any = { clip: undefined as string | undefined, read_from_clipboard: () => cx.clip, write_to_clipboard: (text: string) => { cx.clip = text; }, notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (f: any) => { jobs.push(Promise.resolve(f(cx))); }, sleep: async () => {}, timer: { after: (_ms: number, done: unknown) => { if (typeof done !== "function") throw new Error("Error converting from js 'undefined' into type 'function'"); }, every() {} } };
   const input = { new: ({ value = "" }: any) => { const s: any = { text: value, on() {}, focus() {}, value: () => s.text, set_value: (v: string) => { s.text = v; } }; return s; } };
   const path: any = new Proxy({}, { get: () => () => path });
   const env: Record<string, unknown> = {
@@ -310,6 +364,17 @@ test("pane: the keys walk the parts, move one and let go", async () => {
   expect((await p.file()).nodes.find((n: any) => n.id === "idea").y).toBe(3);
   p.key("escape"); expect(p.view.sel).toBeNull();
   p.key("shift-tab"); expect(p.view.sel).toBe("idea");
+});
+
+test("pane: T tidies the whole board as one edit, and says so when there is nothing to do", async () => {
+  const p = await pane();
+  const before = p.view.board;
+  p.key("t"); expect(p.view.board).not.toBe(before);
+  const tidy = p.view.board;
+  p.key("t"); expect(p.view.board).toBe(tidy); expect(p.view.said.text).toBe("Already tidy.");
+  p.key("cmd-z"); expect(p.view.board).toEqual(before); expect(p.view.said).toBeNull();
+  const back = p.view.board;
+  p.view.gesture = { type: "pan" }; p.key("t"); expect(p.view.board).toBe(back); // not under a held part
 });
 
 test("pane: a double-click on an empty spot asks for a part there; a press let go outside does nothing", async () => {
@@ -519,7 +584,9 @@ test("suggest: a message goes only to an agent that waits for one, and names the
   expect([why({}), why({ status: "done" })]).toEqual([null, null]);
   for (const more of [{ status: "working" }, { status: "blocked" }, { reason: "permission" }, { status: "unknown" }, { address: "mini/t9" }]) expect(why(more), JSON.stringify(more)).toBeTruthy();
   expect(S.sendRefusal(null)).toContain("no agent");
-  expect(S.sendText("/h/boards/b.json", "b")).toContain("/h/boards/b.suggest.json");
+  const asked = S.sendText("/h/boards/b.json", "b");
+  for (const says of ["/h/boards/b.suggest.json", "herdr-app shot", "ask me about it", "read it again"]) expect(asked).toContain(says);
+  expect(L.startText("/h/boards/b.json", "b", "spec")).toContain("herdr-app shot");
   expect(S.besideAgent([claude({ address: "a" }), claude({ address: "b", focused: true }), claude({ address: "c", tab: "t2" })], "gone", "t1").terminal).toBe("b");
 });
 
@@ -538,7 +605,7 @@ test("pane: Send saves the board, then asks the agent beside it", async () => {
   expect(p.draw()).not.toContain("Send to Claude");
 });
 
-test("pane: a suggestion waits on the board; Keep it is one step to undo, No thanks takes it away", async () => {
+test("pane: a suggestion waits on the board; Add it is one step to undo, Skip it takes it away", async () => {
   const at = "/h/astrolabe/studio/boards/", p = await pane({ [`${at}b.json`]: B.boardText(sample()), [`${at}b.suggest.json`]: JSON.stringify(HINTS) });
   expect(p.draw()).toEqual(expect.arrayContaining(["Add your sign-off?", "Nothing stops it.", "Suggested", "1 more"]));
   p.press("studio-keep"); await new Promise((done) => setTimeout(done, 0));
@@ -551,7 +618,7 @@ test("pane: a suggestion waits on the board; Keep it is one step to undo, No tha
   for (const id of ["s1", "s2"]) { p.view.answeredAt = 0; const h = p.view.hints.find((v: any) => v.id === id); if (h) p.view.answer(h, false, p.cx); }
   await new Promise((done) => setTimeout(done, 0));
   expect(p.view.hints).toEqual([]);
-  expect(p.draw()).not.toContain("Keep it");
+  expect(p.draw()).not.toContain("Add it");
 });
 
 test("suggest: one that can't stand on this board is left out, and no two share a cell", () => {
@@ -562,7 +629,7 @@ test("suggest: one that can't stand on this board is left out, and no two share 
   expect(read([{ id: "a", part: { kind: "k".repeat(41) } }])).toEqual([]);
   const odd = B.setNode(b, "spec", { w: 1.5 });
   expect(read([gate("a")], odd)[0].at).toEqual({ x: 2, y: 1 });
-  expect(read([gate("a")], B.setNode(b, "spec", { x: 10000 }))).toEqual([]);
+  expect(read([gate("a")], B.setNode(b, "spec", { x: 10000 }))).toMatchObject([{ at: { x: 9999, y: 1 } }]);
   const full = { ...b, links: [...b.links, ...Array.from({ length: 596 }, (_v, i) => ({ id: `x${i}`, from: "loop", to: "idea" }))] };
   expect(S.takeHint(full, two[0])).toBeNull();
 });
@@ -649,6 +716,17 @@ test("live: the work goes on along a wire, or back, and lights the wires it went
   expect(L.startText("/h/b.json", "b", "spec")).toContain("studio=b/<node id>");
 });
 
+test("live: with nothing picked, Claude starts on the first part, left to right, that has work and nobody on it", () => {
+  const b = sample(), on = (sel: string | null, crew: string[] = [], board = b) => L.startsOn(board, sel, new Map(crew.map((id) => [id, [1]])))?.id ?? null;
+  expect([on(null), on(null, ["idea"]), on(null, [], B.setNode(b, "idea", { state: "done" }))]).toEqual(["idea", "spec", "spec"]);
+  expect(on(null, [], { ...b, nodes: [...b.nodes].reverse() })).toBe("idea"); // by place, not by the file's order
+  // A picked part wins, unless someone is on it.
+  expect([on("merge"), on("merge", ["merge"]), on("gone")]).toEqual(["merge", "idea", "idea"]);
+  // A box, a note and what waits for you are only started on when picked.
+  const quiet = { ...b, nodes: b.nodes.map((n: any) => (n.id === "loop" ? n : { ...n, kind: { idea: "note", spec: "gate", merge: "start" }[n.id as string] })) };
+  expect([on(null, [], quiet), on("spec", [], quiet), on(null, ["idea", "spec", "merge"])]).toEqual([null, "spec", null]);
+});
+
 test("pane: live shows who is where, what waits, and moves them; nothing can be dragged or deleted", async () => {
   const tick = () => new Promise((done) => setTimeout(done, 0));
   crew.agents = [claude({ status: "blocked", reason: "question", space: "s1", labels: { studio: "b/spec" } }), claude({ address: "t8", title: "Other", labels: {} })]; crew.sent = []; crew.ran = [];
@@ -659,7 +737,7 @@ test("pane: live shows who is where, what waits, and moves them; nothing can be 
   p.drag([75, 218], [75, 530]); p.drag([75, 218]);
   expect([p.view.open.past.length, p.view.sel]).toEqual([0, "idea"]);
   p.key("delete"); p.key("cmd-z"); expect(p.view.board.nodes).toHaveLength(4);
-  expect(p.draw()).toEqual(expect.arrayContaining(["Nobody here yet.", "Start Claude here"]));
+  expect(p.draw()).toEqual(expect.arrayContaining(["Nobody here yet.", "Start Claude on “idea”"]));
   p.press("studio-bring-t8"); await tick();
   expect(crew.sent).toEqual([["label", "t8", "studio=b/idea"]]);
   crew.agents = [claude({ labels: { studio: "b/idea" } })]; crew.sent = [];
@@ -673,7 +751,10 @@ test("pane: an agent started on a part is found by its new tab and put there; on
   const tick = () => new Promise((done) => setTimeout(done, 5));
   crew.agents = []; crew.sent = []; crew.ran = [];
   const p = await pane();
-  p.press("studio-mode-live"); p.drag([225, 218]);
+  expect(p.draw().some((x: string) => x.startsWith("Start Claude"))).toBe(false);
+  p.press("studio-mode-live");
+  expect(p.draw()).toContain("Start Claude on “idea”"); // before any part is picked
+  p.drag([225, 218]);
   crew.onRun = () => { crew.agents = [claude({ address: "new", space: "s1", tab_name: "spec", labels: {} })]; };
   p.press("studio-start"); await tick();
   expect(crew.ran[0][0]).toBe("tab.new");
@@ -719,6 +800,34 @@ test("pane: Live offers only agents on this computer, and a late start says so o
   expect([crew.ran, p.view.said.text]).toEqual([[], "Not started: the board isn't saved yet."]);
   const was = p.view.open; p.view.open = { ...was, file: "other", board: was.board }; p.view.tell(was, "late");
   expect(p.view.trouble).toContain(": late");
+  crew.agents = [];
+});
+
+test("pane: Live's head names the part Claude starts on, picks it, and is busy only on that board", async () => {
+  const tick = () => new Promise((done) => setTimeout(done, 5));
+  crew.agents = [claude({ address: "t8", title: "Other", labels: { studio: "b/idea" } })]; crew.sent = []; crew.ran = [];
+  const p = await pane();
+  expect(p.draw()).toContain("Undo");
+  p.press("studio-mode-live");
+  expect(p.draw()).toContain("Start Claude on “spec”"); // someone is on idea already
+  crew.agents = [claude({ address: "t8", title: "Other", labels: {} })];
+  expect(p.draw()).not.toContain("Undo");
+  p.view.size = { width: 420, height: 700 };
+  expect(p.draw()).toContain("Start on “idea”"); // short, but still says where
+  p.view.size = { width: 900, height: 700 };
+  p.press("studio-start");
+  expect(p.view.sel).toBe("idea"); // nothing was picked before the press
+  const said = p.draw();
+  expect(said).toEqual(expect.arrayContaining(["Starting on “idea”…", "Claude is starting here."]));
+  expect(said).not.toContain("Bring one over");
+  p.press("studio-start");
+  await tick();
+  expect(crew.ran).toHaveLength(1);
+  // Another board isn't busy, and a press there says what is.
+  p.view.starting = { file: "other", id: "x", name: "Elsewhere" };
+  expect(p.draw()).toContain("Start Claude on “idea”");
+  p.press("studio-start");
+  expect([crew.ran.length, p.view.said.text]).toEqual([1, "Claude is still starting on Elsewhere. Try again in a moment."]);
   crew.agents = [];
 });
 
@@ -913,3 +1022,33 @@ test("board: a copy that paste would not take back whole is refused", () => {
   expect(B.pasteParts(b, B.copyParts({ ...b, nodes: [bare] }, ["idea"]).text).ids).toHaveLength(1);
 });
 
+test("pane: a box that would cut across another says so, and Make box takes the room there is", async () => {
+  const node = (id: string, x: number, y: number, more = {}) => ({ id, kind: "step", label: id, state: "idle", x, y, ...more });
+  const b = { ...B.newBoard("b", "Two"), nodes: [node("out", 0, 0, { w: 3, h: 2 }), node("a", 1, 1), node("two", 3, 0, { w: 2, h: 2 })] };
+  expect(core.moveAll(b, ["two"], -4, 0)).toEqual({ error: "partial-overlap" });
+  expect(B.refusal({ error: "partial-overlap" })).toContain("cut across");
+  const p = await pane({ "/h/astrolabe/studio/boards/b.json": B.boardText(b) });
+  // The arrows go past a box's edge; a drop that would cut across it says so until the next edit.
+  p.view.pick("two"); p.key("left");
+  expect([p.view.node("two").x, p.view.said]).toEqual([1, null]); // into the larger box, past its edge
+  p.key("right");
+  expect([p.view.node("two").x, p.view.said]).toEqual([3, null]); // and out again
+  p.view.place(core.moveAll(p.view.board, ["two"], -4, 0), p.cx, true);
+  expect(p.view.note().text).toContain("cut across");
+  p.key("right");
+  expect([p.view.node("two").x, p.view.said]).toEqual([4, null]);
+  expect(B.refusal({ error: "occupied-cell" }, true)).toContain("exactly that place");
+  expect(B.boxed(b, "a").board.nodes[1]).toMatchObject({ w: 2, h: 1 });
+  // Two boxes of one size side by side, the widest too: past the place where they would be the same.
+  for (const w of [3, 12]) {
+    const pair = await pane({ "/h/astrolabe/studio/boards/b.json": B.boardText({ ...b, nodes: [node("one", 0, 0, { w, h: 2 }), node("two", w, 0, { w, h: 2 })] }) });
+    pair.view.pick("two"); pair.key("left");
+    expect(pair.view.node("two").x).toBe(-w);
+  }
+  // Two boxes on the same cells already don't stop what holds them.
+  const twins = { ...b, nodes: [node("out", 0, 0, { w: 4, h: 4 }), node("one", 1, 1, { w: 2, h: 2 }), node("same", 1, 1, { w: 2, h: 2 })] };
+  expect(B.moveAll(twins, ["out"], 4, 0).nodes.map((n: any) => n.x)).toEqual([1, 2, 2]);
+  // Wired parts that share a cell are joined straight down, not over the top.
+  const shared = { ...b, nodes: [node("up", 0, 0, { dy: -2 }), node("low", 0, 0, { dy: 1 })], links: [{ id: "l", from: "up", to: "low" }] };
+  expect(P.wires(shared)[0].steps).toHaveLength(2);
+});

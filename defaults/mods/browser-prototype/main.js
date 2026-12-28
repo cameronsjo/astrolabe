@@ -10,7 +10,7 @@
 
 import { View, div } from "gpui-kit";
 import { nativeView } from "herdr-native";
-import { browsers, panes, props, run, theme } from "herdr";
+import { browsers, layout, panes, props, run, theme } from "herdr";
 import Strip from "./strip.js";
 import { quiet } from "./tokens.js";
 
@@ -96,7 +96,8 @@ export default class BrowserPage extends View {
         .child(card)
         .when(Boolean(browser), (d) => d.child(nativeView("browser", browser).absolute().inset_0()));
     const pages = pane?.pages ?? [];
-    if (pages.length < 2) {
+    // On the astrolabe layout the pane's header has the tabs (sheet-pane/fork.js).
+    if (pages.length < 2 || layout()?.terminal_menu === "astrolabe-menu") {
       this.strip.list = false;
       this.strip.menu = null;
       return page;

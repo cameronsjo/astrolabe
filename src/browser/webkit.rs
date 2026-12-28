@@ -50,7 +50,7 @@ use objc2_foundation::{
     NSURLSessionAuthChallengeDisposition, NSUUID,
 };
 use objc2_web_kit::{
-    WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKDownload, WKDownloadDelegate, WKDownloadRedirectPolicy, WKFindConfiguration,
+    WKBackForwardListItem, WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKDownload, WKDownloadDelegate, WKDownloadRedirectPolicy, WKFindConfiguration,
     WKFindResult, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
     WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKPermissionDecision, WKScriptMessage,
     WKScriptMessageHandler, WKSecurityOrigin, WKSnapshotConfiguration, WKUIDelegate, WKUserContentController, WKUserScript,
@@ -67,6 +67,7 @@ use super::proxy;
 use super::registry::{BLANK, Page};
 use super::translate::{self, Button, Key, Mods, Mouse, MouseKind, Shot, Step};
 use super::webkit_helpers::{self, MediaCaptureKind};
+use super::webkit_ext_helpers;
 
 /// The isolated world's CDP helper.
 const RUNTIME: &str = include_str!("webkit.js");
@@ -107,8 +108,11 @@ enum Blank {
     No,
     /// The data is going: `decide_action` lets nothing but a blank page load.
     Held,
-    /// The address is loading again; a load that fails still leaves it blank.
+    /// The address is loading again, or failed to load; a load that fails still leaves it blank.
     Returning,
+    /// A load failed over a page: it goes, and `decide_action` lets nothing but
+    /// the blank page load in its place, until the person asks for something.
+    Clearing,
 }
 
 /// One open page.
@@ -126,6 +130,11 @@ struct Wk {
     loader: u64,
     /// FORK(browser-tabs): some page has shown here, whatever is here now.
     came_up: bool,
+    /// FORK(browser-tabs): a load failed over a page here (`clear_failed`), so the
+    /// history holds blank pages nobody asked for.
+    cleared: bool,
+    /// FORK(browser-tabs): the history entry being loaded, or that failed to.
+    heading: Option<Retained<WKBackForwardListItem>>,
     /// FORK(browser-tabs): WebKit made it for another page's link and it is in
     /// no pane yet: `open` puts it in one instead of loading its address again.
     child: bool,
@@ -157,6 +166,8 @@ struct Wk {
     /// FORK(browser): single verified local PDF file allowed on a person-profile pane.
     /// Cleared on any `http(s)` / `about:blank` navigation; never set on agent profile.
     allowed_local_pdf: Option<PathBuf>,
+    /// Loads that didn't go through `load`, so one still waiting there is old.
+    overtaken: u64,
 }
 
 impl Wk {
@@ -171,6 +182,8 @@ impl Wk {
             page,
             loader: 0,
             came_up: false,
+            cleared: false,
+            heading: None,
             child: false,
             opener: None,
             asked: None,
@@ -185,6 +198,7 @@ impl Wk {
             js_dialogs_suppressed: false,
             last_fit_room: None,
             allowed_local_pdf,
+            overtaken: 0,
         }
     }
 }
@@ -306,7 +320,15 @@ pub(super) fn focus_from_extension(id: &str) {
     if is_person {
         send(Event::Focused(id.to_owned()));
         super::webkit_extensions::did_activate_tab(id);
+    } else if let Some(window) = popup_window(id) {
+        window.makeKeyAndOrderFront(None); // `popup_key_window` activates it
     }
+}
+
+/// The sign-in window with this extension tab id.
+fn popup_window(tab: &str) -> Option<Retained<NSWindow>> {
+    let id = webkit_ext_helpers::popup_of_tab(tab)?;
+    STATE.with_borrow(|s| s.popups.iter().find(|p| p.id == id).map(|p| p.window.clone()))
 }
 
 /// FORK(browser-tabs): called by `webkit_extensions` before a WebExtension loads an address in
@@ -315,6 +337,11 @@ pub(super) fn loading_from_extension(id: &str) {
     let page = STATE.with_borrow_mut(|s| {
         let p = s.pages.get_mut(id).filter(|p| !p.agent_profile)?;
         p.opener = None; // it is the extension's now, not its link's
+        p.overtaken += 1;
+        p.heading = None;
+        if p.blank == Blank::Clearing {
+            p.blank = Blank::Returning;
+        }
         Some(Page { loading: true, ..p.page.clone() })
     });
     if let Some(page) = page {
@@ -327,6 +354,9 @@ pub(super) fn close_from_extension(id: &str) {
     let is_person = STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| !p.agent_profile));
     if is_person {
         send(Event::CloseAsked(id.to_owned()));
+    } else if let Some(popup) = webkit_ext_helpers::popup_of_tab(id) {
+        // After this callback from the extension returns, not inside it.
+        after(Duration::ZERO, move || remove_popup(popup, true));
     }
 }
 
@@ -339,6 +369,15 @@ pub(super) fn open_tab_from_extension(url: String) {
 /// person-profile browser panes refresh their extension toolbar button.
 pub(super) fn notify_extensions_changed() {
     send(Event::ExtensionsChanged);
+}
+
+/// The person's pages on screen in the window with this content view, for
+/// `page_a11y`. Not an agent's page, one waiting for Undo, or one in a hidden tab.
+pub fn pages_in(content: &NSView) -> Vec<Retained<NSView>> {
+    let mut pages: Vec<(String, Retained<WKWebView>)> =
+        STATE.with_borrow(|s| s.pages.iter().filter(|(_, p)| !p.agent_profile && !p.held && !p.child).map(|(id, p)| (id.clone(), p.web.clone())).collect());
+    pages.sort_by(|a, b| a.0.cmp(&b.0)); // one order for every read
+    pages.into_iter().filter(|(id, web)| web.isDescendantOf(content) && super::view::is_visible(id)).map(|(_, web)| web.into_super()).collect()
 }
 
 /// Whether at least one person-profile WebExtension is currently loaded.
@@ -617,6 +656,7 @@ pub(super) fn refill_pages(store: &WKWebsiteDataStore) {
         }) else {
             continue;
         };
+        overtake(&id);
         // Not reported again until a page is there: a failed load must not leave a spinner.
         changed(&id, |p| p.loading = false);
         if let Some(pdf) = pdf {
@@ -803,16 +843,33 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
 }
 
 /// Loads `r` in the page once its store's saved sign-ins are back
-/// (webkit_cookies.rs). Loads that wait run in the order they were asked for.
+/// (webkit_cookies.rs) and, in a person's page, the extensions have started
+/// (`webkit_extensions::when_started`). Loads that wait run in the order they
+/// were asked for, unless the page went somewhere else meanwhile (`overtake`).
 fn load(id: &str, generation: u64, web: &WKWebView, r: Retained<NSURLRequest>) {
     let id = id.to_owned();
     // SAFETY: a main-thread read of a live view.
     let store = unsafe { web.configuration().websiteDataStore() };
+    let overtaken = |id: &str| STATE.with_borrow(|s| s.pages.get(id).map(|p| p.overtaken));
+    let asked = overtaken(&id);
     super::webkit_cookies::when_ready(web.mtm(), &store, move || {
-        // None: closed or reopened while it waited.
-        if let Some(web) = current(&id, generation) {
-            // SAFETY: a main-thread call on a live view.
-            unsafe { web.loadRequest(&r) };
+        let agent_profile = STATE.with_borrow(|s| s.pages.get(&id).is_none_or(|p| p.agent_profile));
+        let go = move || {
+            // None: closed or reopened while it waited.
+            if let Some(web) = current(&id, generation).filter(|_| overtaken(&id) == asked) {
+                // SAFETY: a main-thread call on a live view.
+                unsafe { web.loadRequest(&r) };
+            }
+        };
+        if agent_profile { go() } else { super::webkit_extensions::when_started(go) }
+    });
+}
+
+/// Page `id` goes somewhere without `load`: one still waiting there won't run.
+fn overtake(id: &str) {
+    STATE.with_borrow_mut(|s| {
+        if let Some(p) = s.pages.get_mut(id) {
+            p.overtaken += 1;
         }
     });
 }
@@ -1012,10 +1069,21 @@ pub fn navigate(id: &str, url: &str) -> Result<(), String> {
         .with_borrow(|s| s.pages.get(id).map(|p| (p.web.clone(), p.agent_profile, p.generation)))
         .ok_or_else(|| format!("browser {id} is still opening"))?;
     if agent::allowed_url(url) {
+        // FORK(browser-tabs): another try of a Back or Forward that failed is that step
+        // again, so the history stays as it was.
+        if let Some(item) = failed_step(id, &web).filter(|_| STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.page.url == url))) {
+            go_to(id, &web, &item);
+            return Ok(());
+        }
         STATE.with_borrow_mut(|s| {
             if let Some(p) = s.pages.get_mut(id) {
                 if url.trim() == "about:blank" {
                     p.blank = Blank::No; // FORK(browser-profiles): asked for, so it is the address
+                } else if p.blank == Blank::Clearing {
+                    p.blank = Blank::Returning;
+                }
+                if p.page.url != url {
+                    p.heading = None; // not another try of the entry that failed
                 }
                 p.allowed_local_pdf = None;
                 p.opener = None; // FORK(browser-tabs): it is the person's now, not its link's
@@ -1024,6 +1092,7 @@ pub fn navigate(id: &str, url: &str) -> Result<(), String> {
             }
         });
         let r = request(url).ok_or("not a url WebKit can load")?;
+        bound_for(id, url);
         load(id, generation, &web, r);
         return Ok(());
     }
@@ -1032,33 +1101,159 @@ pub fn navigate(id: &str, url: &str) -> Result<(), String> {
         STATE.with_borrow_mut(|s| {
             if let Some(p) = s.pages.get_mut(id) {
                 p.allowed_local_pdf = Some(pdf_path.clone());
+                p.heading = None;
+                if p.blank == Blank::Clearing {
+                    p.blank = Blank::Returning;
+                }
             }
         });
+        bound_for(id, url);
+        overtake(id);
         return load_local_pdf_url(&web, &pdf_path);
     }
     tracing::warn!("browser: {id} not sent to {}: only http, https and about:blank pages open", agent::loggable(url), id = super::log_safe(id));
     Err(format!("only http, https and about:blank pages open, not {}", agent::loggable(url)))
 }
 
+/// A load of `url` failed over a page. The page goes, for a blank one, and the
+/// pane stands at `url`, out of sight as a link's page is until something comes
+/// (`Page::unseen`): so nothing of the old page can show under that address,
+/// now or while a new try loads.
+fn clear_failed(id: &str, generation: u64, url: &str) {
+    let Some(web) = current(id, generation) else { return };
+    // SAFETY: a main-thread read of a live view.
+    let here = unsafe { web.backForwardList().currentItem() };
+    let clear = STATE.with_borrow_mut(|s| {
+        let p = s.pages.get_mut(id)?;
+        let there = !matches!(p.committed.as_str(), "" | BLANK);
+        // The step under way may have given way to another load. A page that was
+        // loading itself again: its own entry is the one that failed.
+        p.heading = p.heading.take().filter(|h| item_url(h) == url).or_else(|| here.filter(|_| there && p.committed == url));
+        p.blank = if there { Blank::Clearing } else { Blank::Returning };
+        p.cleared = true;
+        p.asked = None;
+        p.provisional = false;
+        Some(there)
+    });
+    let (back, forward) = (past(id, &web, -1).flatten().is_some(), past(id, &web, 1).flatten().is_some());
+    changed(id, |p| *p = Page { url: url.to_owned(), title: String::new(), loading: false, unseen: true, can_go_back: back, can_go_forward: forward, ..p.clone() });
+    if clear == Some(true)
+        && let Some(blank) = request(BLANK)
+    {
+        overtake(id);
+        // SAFETY: a main-thread call on a live view.
+        unsafe { web.loadRequest(&blank) };
+    }
+}
+
+/// The pane of a blank page names the address it now loads, not the one that failed,
+/// and the view stays out of sight until that comes.
+fn bound_for(id: &str, url: &str) {
+    if STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.blank == Blank::Returning)) {
+        changed(id, |p| *p = Page { url: url.to_owned(), title: String::new(), loading: true, unseen: true, ..p.clone() });
+    }
+}
+
+fn item_url(item: &WKBackForwardListItem) -> String {
+    // SAFETY: a main-thread read of a live object.
+    unsafe { item.URL() }.absoluteString().map(|u| u.to_string()).unwrap_or_default()
+}
+
+/// Where in the history the entry is that failed to load, while the pane says so:
+/// 0 is WebKit's current entry.
+fn failed_at(id: &str, web: &WKWebView) -> Option<isize> {
+    let heading = STATE.with_borrow(|s| s.pages.get(id).filter(|p| p.blank != Blank::No)?.heading.clone())?;
+    // SAFETY: main-thread reads of a live view.
+    let item = |i: isize| unsafe { web.backForwardList().itemAtIndex(i) };
+    let same = |i: &isize| item(*i).is_some_and(|it| it == heading);
+    let there = |i: &isize| item(*i).is_some();
+    (0..).take_while(there).find(same).or_else(|| (1..).map(|i: isize| -i).take_while(there).find(same))
+}
+
+/// Whether the page a load failed over is still there: the blank one that takes
+/// its place hasn't come, so WebKit's current entry is still that page.
+fn clearing(id: &str) -> bool {
+    STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.blank == Blank::Clearing))
+}
+
+/// The entry a Back or Forward failed to load, while the pane says so. None for a
+/// page that failed to load itself again: its entry is the last one, and going to
+/// it could bring the old page back from WebKit's cache.
+fn failed_step(id: &str, web: &WKWebView) -> Option<Retained<WKBackForwardListItem>> {
+    let last = if clearing(id) { 0 } else { -1 };
+    let at = failed_at(id, web).filter(|at| *at != last)?;
+    // SAFETY: a main-thread read of a live view.
+    unsafe { web.backForwardList().itemAtIndex(at) }
+}
+
+/// Where Back (`step` -1) or Forward (1) goes from a load that failed, or over the
+/// blank page it left (`registry::past_failed`); Some(None): nowhere. None: neither
+/// is in the way, and WebKit's own step is right (it also passes the entries a page
+/// added by script to keep people from leaving).
+fn past(id: &str, web: &WKWebView, step: isize) -> Option<Option<Retained<WKBackForwardListItem>>> {
+    let (blank, here) = STATE.with_borrow(|s| {
+        let p = s.pages.get(id).filter(|p| p.cleared)?;
+        Some((p.blank, if p.blank == Blank::No { p.committed.clone() } else { String::new() }))
+    })?;
+    // SAFETY: main-thread reads of a live view.
+    let item = |i: isize| unsafe { web.backForwardList().itemAtIndex(i) };
+    let url = |i| item(i).map(|it| item_url(&it));
+    if blank == Blank::No && url(step).is_none_or(|u| u != BLANK) {
+        return None;
+    }
+    let clearing = blank == Blank::Clearing;
+    // The entry that failed is where the pane stands. A page about to go is the one before it,
+    // and what was after that goes with it.
+    let from = failed_at(id, web).unwrap_or(if clearing { 1 } else { 0 });
+    Some(super::registry::past_failed(url, from, step, &here).filter(|i| !clearing || *i <= 0).and_then(item))
+}
+
+fn go_to(id: &str, web: &WKWebView, item: &Retained<WKBackForwardListItem>) {
+    STATE.with_borrow_mut(|s| {
+        if let Some(p) = s.pages.get_mut(id) {
+            p.heading = Some(item.clone());
+            if p.blank == Blank::Clearing {
+                p.blank = Blank::Returning;
+            }
+        }
+    });
+    bound_for(id, &item_url(item));
+    overtake(id);
+    // SAFETY: a main-thread call on a live view.
+    drop(unsafe { web.goToBackForwardListItem(item) });
+}
+
 /// -1 back, 1 forward.
 pub fn history(id: &str, step: i32) -> Result<(), String> {
     may_move(id)?;
     let web = need(id)?;
+    // FORK(browser-tabs): past the blank page a failed load left.
+    if let Some(to) = past(id, &web, step as isize) {
+        let item = to.ok_or_else(|| format!("browser {id} has nothing to go {} to", if step < 0 { "back" } else { "forward" }))?;
+        go_to(id, &web, &item);
+        return Ok(());
+    }
     // SAFETY: main-thread calls on a live view.
     unsafe {
+        let item = if step < 0 { web.backForwardList().backItem() } else { web.backForwardList().forwardItem() };
         match step {
             -1 if web.canGoBack() => drop(web.goBack()),
             1 if web.canGoForward() => drop(web.goForward()),
             -1 => return Err(format!("browser {id} has nothing to go back to")),
             _ => return Err(format!("browser {id} has nothing to go forward to")),
         }
+        STATE.with_borrow_mut(|s| {
+            if let Some(p) = s.pages.get_mut(id) {
+                p.heading = item;
+            }
+        });
     }
     Ok(())
 }
 
 pub fn reload(id: &str) -> Result<(), String> {
     // FORK(browser-profiles): after a sign-out whose load failed, the address and not the blank page.
-    if let Some(url) = STATE.with_borrow(|s| s.pages.get(id).filter(|p| p.blank == Blank::Returning).map(|p| p.page.url.clone())) {
+    if let Some(url) = STATE.with_borrow(|s| s.pages.get(id).filter(|p| matches!(p.blank, Blank::Returning | Blank::Clearing)).map(|p| p.page.url.clone())) {
         return navigate(id, &url);
     }
     may_move(id)?;
@@ -1344,6 +1539,8 @@ fn refresh(id: &str, generation: u64) {
             web.pageZoom() * 100.0,
         )
     };
+    // FORK(browser-tabs): not to the blank page a failed load left.
+    let (back, forward) = (past(id, &web, -1).map_or(back, |to| to.is_some()), past(id, &web, 1).map_or(forward, |to| to.is_some()));
     // The view gives the address it is loading. Over a page still there, that could name
     // a site that never answers, with the page's words under that name: until a page
     // comes, only the site the person asked for shows early.
@@ -2018,6 +2215,7 @@ unsafe extern "C" {
 /// Detaches delegates from a popup window and optionally closes the `NSWindow`.
 /// Always called after dropping any `STATE` borrow.
 fn detach_and_close_popup(popup: PopupWindow, close_window: bool) {
+    super::webkit_extensions::did_close_tab(&webkit_ext_helpers::popup_tab_id(popup.id));
     // SAFETY: main-thread teardown of a live popup NSWindow and WKWebView.
     unsafe {
         popup.window.setDelegate(None);
@@ -2303,6 +2501,17 @@ define_class!(
 
     unsafe impl NSObjectProtocol for PopupDelegate {}
 
+    impl PopupDelegate {
+        #[unsafe(method(herdrKeyWindow:))]
+        fn popup_key_window(&self, notification: &NSNotification) {
+            guard::quiet("popup_key_window", || {
+                if let Some(window) = notification.object().and_then(|w| w.downcast::<NSWindow>().ok()) {
+                    self.key_window_is(&window);
+                }
+            });
+        }
+    }
+
     unsafe impl WKNavigationDelegate for PopupDelegate {
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn popup_decide_action(&self, web: &WKWebView, action: &WKNavigationAction, handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
@@ -2347,6 +2556,20 @@ define_class!(
                 if let Some(window) = web.window() {
                     window.setTitle(&ns(&display));
                 }
+                super::webkit_extensions::did_change_tab_properties(
+                    &webkit_ext_helpers::popup_tab_id(self.ivars().popup_id),
+                    WKWebExtensionTabChangedProperties::Loading | WKWebExtensionTabChangedProperties::Title,
+                );
+            });
+        }
+
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn popup_did_commit(&self, _web: &WKWebView, _navigation: Option<&WKNavigation>) {
+            guard::quiet("popup_did_commit", || {
+                super::webkit_extensions::did_change_tab_properties(
+                    &webkit_ext_helpers::popup_tab_id(self.ivars().popup_id),
+                    WKWebExtensionTabChangedProperties::URL | WKWebExtensionTabChangedProperties::Loading,
+                );
             });
         }
 
@@ -2385,6 +2608,30 @@ define_class!(
 );
 
 impl PopupDelegate {
+    /// Any window of the app took the keyboard (`watch_key_windows`). Extensions
+    /// fill the active tab: that is this sign-in window from when the person comes
+    /// to it until they go to a main window. An extension's own popover, or another
+    /// app such as 1Password asking for a fingerprint, doesn't end it.
+    fn key_window_is(&self, window: &NSWindow) {
+        let popup = self.ivars().popup_id;
+        let tab = webkit_ext_helpers::popup_tab_id(popup);
+        if popup_window(&tab).is_some_and(|own| std::ptr::eq(&*own, window)) {
+            super::webkit_extensions::did_activate_tab(&tab);
+        } else if window.canBecomeMainWindow() {
+            super::webkit_extensions::did_leave_popup(&tab);
+        }
+    }
+
+    /// The notification center doesn't keep the delegate, and lets go of it by
+    /// itself when it is released.
+    fn watch_key_windows(&self) {
+        // SAFETY: main-thread registration of a selector this class defines.
+        unsafe {
+            let center: Retained<AnyObject> = msg_send![objc2::class!(NSNotificationCenter), defaultCenter];
+            let _: () = msg_send![&*center, addObserver: self, selector: sel!(herdrKeyWindow:), name: &*ns("NSWindowDidBecomeKeyNotification"), object: std::ptr::null::<AnyObject>()];
+        }
+    }
+
     fn new(mtm: MainThreadMarker, popup_id: u64, parent_id: &str) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(PopupIvars {
             popup_id,
@@ -2569,7 +2816,7 @@ define_class!(
                 let Ivars { id: raw_id, generation, agent_profile } = self.ivars();
                 let id = super::log_safe(raw_id);
                 // FORK(browser-profiles): `empty_pages`.
-                if url != "about:blank" && STATE.with_borrow(|s| s.pages.get(raw_id).is_some_and(|p| p.blank == Blank::Held)) {
+                if url != "about:blank" && STATE.with_borrow(|s| s.pages.get(raw_id).is_some_and(|p| p.blank == Blank::Held || p.blank == Blank::Clearing)) {
                     handler.call((WKNavigationActionPolicy::Cancel,));
                     return;
                 }
@@ -2594,6 +2841,18 @@ define_class!(
                     } else {
                         tracing::warn!("browser: {id} not sent to {}: only http, https and about:blank pages open", agent::loggable(&url));
                     }
+                    return;
+                }
+                // FORK(browser-tabs): ⌘-click opens the link in a page behind this one, a link that
+                // asks for a new page itself (no target frame) too.
+                // SAFETY: main-thread reads of the same action.
+                let cmd_click = !download
+                    && agent::allowed_url(&url)
+                    && unsafe { action.navigationType() == WKNavigationType::LinkActivated && action.modifierFlags().contains(NSEventModifierFlags::Command) }
+                    && is_person_page(raw_id, *generation, *agent_profile);
+                if cmd_click && webkit_helpers::opens_as_page(&url, None, None) {
+                    handler.call((WKNavigationActionPolicy::Cancel,));
+                    send(Event::OpenBehind { browser: raw_id.clone(), url });
                     return;
                 }
                 let policy = if download {
@@ -2706,6 +2965,12 @@ define_class!(
                     p.came_up |= !url.is_empty() && url != BLANK;
                     p.js_dialogs_shown = 0;
                     p.js_dialogs_suppressed = false;
+                    if url != BLANK || p.blank == Blank::No {
+                        p.heading = None;
+                    }
+                    if p.blank == Blank::Clearing {
+                        p.blank = Blank::Returning;
+                    }
                     if p.blank == Blank::Returning && !matches!(url.as_str(), "" | "about:blank") {
                         p.blank = Blank::No; // FORK(browser-profiles)
                     }
@@ -2715,12 +2980,18 @@ define_class!(
                     Some(p.loader)
                 });
                 let Some(loader) = loader else { return };
+                // An empty page the person asked for, after a load that failed.
+                let empty = url == BLANK && STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.came_up && p.blank == Blank::No));
                 changed(id, |p| {
+                    p.unseen &= !empty;
                     if !url.is_empty() && url != BLANK {
+                        // A page that takes a failed one's place says so, however fast it came.
+                        p.loading |= p.unseen;
                         p.unseen = false;
                         p.url.clone_from(&url);
                     }
                 });
+                schedule_refresh(id, *generation); // nothing was read while the page was blank
                 proxy::set_url(id, &url);
                 if !*agent_profile {
                     super::webkit_extensions::did_change_tab_properties(
@@ -2760,14 +3031,14 @@ define_class!(
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn did_fail(&self, _web: &WKWebView, _navigation: Option<&WKNavigation>, error: &NSError) {
             guard::quiet("did_fail", || {
-                self.failed(error);
+                self.failed(error, true);
             });
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
         fn did_fail_provisional(&self, _web: &WKWebView, _navigation: Option<&WKNavigation>, error: &NSError) {
             guard::quiet("did_fail_provisional", || {
-                self.failed(error);
+                self.failed(error, false);
             });
         }
 
@@ -3366,10 +3637,13 @@ impl Delegate {
                 parent_id: id.clone(),
                 window: popup_window.clone(),
                 web: popup_web.clone(),
-                _delegate: popup_delegate,
+                _delegate: popup_delegate.clone(),
             });
         });
 
+        // An extension gets no messages from a page that isn't one of its tabs.
+        super::webkit_extensions::did_open_tab(mtm, &webkit_ext_helpers::popup_tab_id(popup_id), &popup_web);
+        popup_delegate.watch_key_windows();
         popup_window.makeKeyAndOrderFront(None);
         tracing::info!(
             "browser: {} opened popup window #{popup_id} ({}x{}) for {}",
@@ -3381,7 +3655,8 @@ impl Delegate {
         Some(popup_web)
     }
 
-    fn failed(&self, error: &NSError) {
+    /// A load failed. `partly`: after some of its page had come.
+    fn failed(&self, error: &NSError, partly: bool) {
         let Ivars { id, generation, agent_profile } = self.ivars();
         if current(id, *generation).is_none() {
             return;
@@ -3390,7 +3665,8 @@ impl Delegate {
         let domain = error.domain().to_string();
         let code = error.code();
         // FORK(browser-profiles): `decide_action` stopped it for a sign-out; the page loads again after.
-        let held = STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.blank == Blank::Held));
+        // FORK(browser-tabs): or it came from a page that is going (`clear_failed`).
+        let held = STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| matches!(p.blank, Blank::Held | Blank::Clearing)));
         // NSURLErrorCancelled: a newer navigation replaced this load, which is normal.
         if held || (code == -999 && domain == "NSURLErrorDomain") {
             tracing::debug!("browser: {} load cancelled by a newer one", super::log_safe(id));
@@ -3400,8 +3676,9 @@ impl Delegate {
             after(Duration::ZERO, move || {
                 // SAFETY: a main-thread read of a live view.
                 if current(&id, generation).is_some_and(|web| unsafe { !web.isLoading() })
-                    && let Some(url) = STATE.with_borrow(|s| s.pages.get(&id).filter(|p| p.page.unseen && p.blank == Blank::No).map(|p| p.page.url.clone()))
+                    && let Some(url) = STATE.with_borrow(|s| s.pages.get(&id).filter(|p| p.page.unseen && matches!(p.blank, Blank::No | Blank::Returning)).map(|p| p.page.url.clone()))
                 {
+                    changed(&id, |p| p.loading = false);
                     send(Event::Failed { browser: id, url, why: "The page was stopped before it loaded." });
                 }
             });
@@ -3414,27 +3691,37 @@ impl Delegate {
                 format!("{domain} error {code}")
             };
             proxy::set_load_error(id, &reason);
-            // FORK(browser-tabs): when no page ever came up here, the person's page
-            // itself says why (`Entry::failed`); else a toast, over the page still
-            // there. A page left blank by another one keeps the toast: it may hold what
-            // that one wrote.
+            // FORK(browser-tabs): the person's page itself says why (`Entry::failed`),
+            // in place of the page that was there, as browsers do (`clear_failed`). A
+            // toast only where part of the new page is on screen, or in an agent's.
             // Also for one that waits for a profile's Undo: it says so when it is back.
-            let blank = !*agent_profile && STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.generation == *generation && !p.came_up));
+            let came_up = STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.came_up));
+            let in_pane = !*agent_profile && (!partly || !came_up);
             let failing = error.userInfo().objectForKey(&*ns("NSErrorFailingURLStringKey")).and_then(|u| u.downcast::<NSString>().ok()).map(|u| u.to_string());
             // 102: the load became a download or went to another app.
             let left = domain == "WebKitErrorDomain" && code == 102;
             let unseen = STATE.with_borrow(|s| s.pages.get(id).filter(|p| p.page.unseen).map(|p| p.page.url.clone()));
-            match failing.filter(|u| blank && agent::allowed_url(u) && !left) {
+            if unseen.is_some() {
+                changed(id, |p| p.loading = false);
+            }
+            match failing.filter(|u| agent::allowed_url(u) && !left) {
                 None if unseen.is_some() => send(Event::Failed {
                     browser: id.to_owned(),
                     url: unseen.unwrap_or_default(),
                     why: if left { "This link has no page: it is a download or opens another app." } else { super::registry::why_failed(&domain, code) },
                 }),
-                Some(url) => send(Event::Failed { browser: id.to_owned(), url, why: super::registry::why_failed(&domain, code) }),
-                None => send(Event::Notice {
+                Some(url) if in_pane => {
+                    if came_up {
+                        clear_failed(id, *generation, &url);
+                    }
+                    send(Event::Failed { browser: id.to_owned(), why: super::registry::why_failed_at(&url, &domain, code), url });
+                }
+                // The page there stays, and what the load became says so itself.
+                None if left && !*agent_profile => {}
+                failing => send(Event::Notice {
                     browser: id.to_owned(),
                     title: "Page failed to load".into(),
-                    body: reason,
+                    body: super::registry::failed_notice(failing.as_deref(), &domain, code),
                     error: true,
                 }),
             }

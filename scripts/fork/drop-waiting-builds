@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# FORK(mac-queue): cancels master runs that still wait for a macOS machine once
+# a newer commit has made them pointless, so the newest commit's build doesn't
+# stand in line behind every commit before it.
+#
+#   scripts/fork/drop-waiting-builds [--dry-run]
+#
+# app-latest ships a commit only when ci.yml, fork-browser.yml and
+# fork-mac-build.yml all passed on it, so this decides per commit, for the three
+# together. A concurrency group can't: each workflow would pick its own commits,
+# and none might get all three (docs/fork/CHANGES.md § Master CI runs per commit).
+#
+# It keeps:
+#   - master's newest commit;
+#   - every run with a macOS job that has started or finished;
+#   - every commit where such a run exists and nothing has failed;
+#   - when there is no such commit, the oldest one waiting. So one commit is
+#     always on its way to a build, however often master moves;
+#   - a commit a person re-ran a workflow on.
+# It cancels the other runs whose macOS jobs all still wait. That also ends the
+# Linux and Windows jobs of the same run; those passed on the PR before it merged.
+#
+# fork-astrolabe.yml is left alone on purpose: later commits that don't touch the
+# relay ship on the newest relay run before them, so a cancelled one would hold
+# every one of them back.
+#
+# Run by .github/workflows/fork-mac-queue.yml on each push to master. Needs
+# GH_TOKEN (contents: read, actions: write) and REPO (owner/name).
+# Exit: 0 done (a run that ended meanwhile is only a warning); 1 a read failed,
+# and nothing was cancelled; 2 bad usage.
+set -euo pipefail
+
+: "${REPO:?drop-waiting-builds: REPO (owner/name) is not set}"
+dry=''
+case ${1:-} in
+  '') ;;
+  --dry-run) dry=1 ;;
+  *) echo "usage: drop-waiting-builds [--dry-run]" >&2; exit 2 ;;
+esac
+workflows=(ci.yml fork-browser.yml fork-mac-build.yml)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+down() { echo "drop-waiting-builds: the GitHub API did not answer ($1); nothing cancelled" >&2; exit 1; }
+
+for wf in "${workflows[@]}"; do
+  gh api "repos/$REPO/actions/workflows/$wf/runs?event=push&branch=master&per_page=100" \
+    --jq ".workflow_runs[] | {id, sha: .head_sha, wf: \"$wf\", status, conclusion, attempt: .run_attempt}" >> "$work/runs" ||
+    down "$wf's runs"
+done
+
+# For each unfinished run: whether a macOS job of it has a machine yet (or had
+# one), and whether any job of it already failed.
+: > "$work/jobs"
+unfinished=$(jq -r 'select(.status != "completed") | .id' "$work/runs")
+for id in $unfinished; do
+  gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" --jq "{id: $id,
+      started: any(.jobs[]; any(.labels[]; startswith(\"macos\")) and (.status == \"in_progress\" or (.status == \"completed\" and .conclusion != \"skipped\"))),
+      failed: any(.jobs[]; .status == \"completed\" and .conclusion != \"success\" and .conclusion != \"skipped\")}" \
+    >> "$work/jobs" || down "run $id's jobs"
+done
+
+# One line per commit, newest first: what to do, the commit, why, the runs to cancel.
+# The newest commit is the one with the highest run id, read from the same lists:
+# a separate read of master could miss a push that landed in between, and that
+# push's runs would then look replaced.
+jq -rn --slurpfile runs "$work/runs" --slurpfile jobs "$work/jobs" '
+  ($jobs | map({key: (.id | tostring), value: .}) | from_entries) as $on
+  | [$runs | group_by(.sha)[]
+      | { sha: .[0].sha, id: (map(.id) | max),
+          rerun: any(.[]; .attempt > 1),
+          over: any(.[]; if .status == "completed" then .conclusion != "success" else $on[.id | tostring].failed end),
+          going: any(.[]; if .status == "completed" then .conclusion == "success" else $on[.id | tostring].started end),
+          open: any(.[]; .status != "completed"),
+          waiting: [.[] | select(.status != "completed" and ($on[.id | tostring].started | not))] }]
+  | sort_by(-.id)
+  | .[1:] | map(select(.open))
+  | any(.[]; .going and (.over | not)) as $moving
+  | ([.[] | select((.over or .going or .rerun) | not)] | last | .sha) as $oldest
+  | .[]
+  | (if .rerun then "keep re-run by hand"
+     elif .over and .waiting == [] then "keep it can no longer ship, but what is left of it already started"
+     elif .over then "drop a run of it failed or was cancelled"
+     elif .going then "keep already on a macOS machine"
+     elif (.sha == $oldest and ($moving | not)) then "keep the oldest one waiting, and nothing older is under way"
+     else "drop a newer commit replaces it" end) as $what
+  | "\($what[0:4])\t\(.sha)\t\($what[5:])\t\(if $what[0:4] == "drop" then .waiting | map("\(.id):\(.wf)") | join(" ") else "" end)"
+' > "$work/plan"
+
+echo "drop-waiting-builds:${dry:+ dry run,} $(wc -l < "$work/plan" | tr -d ' ') older commits with unfinished runs"
+while IFS=$'\t' read -r what sha why ids; do
+  echo "$what ${sha:0:8}: $why"
+  for run in $ids; do
+    echo "  cancel ${run#*:} (run ${run%%:*})"
+    [[ -z $dry ]] || continue
+    gh api -X POST "repos/$REPO/actions/runs/${run%%:*}/cancel" >/dev/null ||
+      echo "::warning::could not cancel run ${run%%:*}; it may have just ended"
+  done
+done < "$work/plan"

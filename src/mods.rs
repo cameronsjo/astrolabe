@@ -116,6 +116,7 @@ pub fn write_workspace() -> std::io::Result<()> {
         let _ = std::fs::remove_file(dir.join("CLAUDE.md"));
     }
     write_if_changed(&dir.join("herdr.d.ts"), DECLARATIONS)?;
+    write_if_changed(&dir.join(crate::fork::kit::TYPES.0), crate::fork::kit::TYPES.1)?; // FORK(mod-kit)
     let types = herdr_shell::type_declarations(&crate::browser::element::components()); // FORK(browser): declares herdr-native's nativeView
     write_if_changed(&dir.join("gpui-kit.d.ts"), &types)?;
     let _ = std::fs::remove_dir_all(frame_dir());
@@ -1472,6 +1473,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let click_mod = inst.name.clone();
     let (notify_as, withdraw_as) = (inst.name.clone(), inst.name.clone());
     let (ready_mod, answer_mod) = (inst.name.clone(), inst.name.clone()); // FORK(ask-answer): ask_host.rs answers for one mod only
+    let bar_mod = inst.name.clone(); // FORK(browser): address.rs answers for the address bar's mod only
     let (scan_mod, history_mod) = (inst.name.clone(), inst.name.clone()); // FORK(spend): spend.rs answers one mod only
     let module = HostModule::new("herdr")
         .async_function("spendScan", move |a| Ok(crate::fork::spend::scan_future(scan_mod.clone(), strings(a.get(0))))) // FORK(spend): src/fork/spend.rs
@@ -1652,6 +1654,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
         .function("panes", reader(reads.clone(), "panes", |s| &s.panes))
         .function("browsers", reader(reads.clone(), "browsers", |s| &s.browsers)) // FORK(browser)
+        .function("browserAddress", move |a| Ok(crate::browser::address::for_bar(&bar_mod, a.string(0)?).map_or(HostValue::Null, |t| HostValue::Str(t.into())))) // FORK(browser): src/browser/address.rs
         .function("setAgentOrder", |a| {
             AGENT_ORDER.with(|s| *s.borrow_mut() = strings(a.get(0)));
             Ok(HostValue::Null)
@@ -1805,6 +1808,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
 /// The runtime's base layer, themed from settings.json.
 pub fn init(cx: &mut App) {
     herdr_shell::init(cx);
+    crate::fork::text_menu::init(cx); // FORK(text-menu)
     apply_theme(cx);
 }
 
@@ -1828,6 +1832,7 @@ pub fn apply_theme(cx: &mut App) {
             let theme = gpui_base::Theme::global_mut(cx);
             theme.appearance = if crate::settings::get().dark { gpui_base::ThemeAppearance::Dark } else { gpui_base::ThemeAppearance::Light };
             theme.tokens.colors = colors;
+            crate::fork::scrollbar::style(theme); // FORK(scrollbar)
         }
         Err(e) => tracing::error!("theme did not map onto mod tokens: {e}"),
     }
@@ -1881,6 +1886,7 @@ pub fn install_check_policy() {
 
 /// What mods may touch, and the `herdr` module they import.
 pub fn install_policy() -> async_channel::Receiver<Request> {
+    crate::fork::kit::install(&mods_dir()); // FORK(mod-kit): the package every mod may import
     herdr_shell::policy::update_default(|p| {
         with_mod_fs_hints(p).with_capabilities(capabilities())
             .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))

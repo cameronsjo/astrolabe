@@ -197,7 +197,7 @@
     "parked_auto_end": {
       "kind": "choice",
       "label": "End parked shells after",
-      "description": "A parked shell with nothing running in front ends after this long, with any job left in its background. Agents, scripts and programs in front are never ended.",
+      "description": "A parked shell with nothing running in front ends after this long, with any job left in its background. Scripts and programs in front are never ended.",
       "default": "4",
       "choices": [
         { "value": "off", "label": "Off" },
@@ -206,18 +206,17 @@
         { "value": "24", "label": "1 day" }
       ]
     },
-    "asks_panel": {
-      "kind": "switch",
-      "label": "Asks panel",
-      "description": "Keep the Asks list open on the right of the sheet.",
-      "default": false,
-      "set": {
-        "on": {
-          "asks-dock": {
-            "hidden": false
-          }
-        }
-      }
+    "parked_agent_end": {
+      "kind": "choice",
+      "label": "End idle parked agents after",
+      "description": "A parked Claude Code agent that has been idle this long ends. It stays in the Parked list, and opening it there picks up the same conversation.",
+      "default": "1",
+      "choices": [
+        { "value": "off", "label": "Off" },
+        { "value": "1", "label": "1 h" },
+        { "value": "4", "label": "4 h" },
+        { "value": "24", "label": "1 day" }
+      ]
     },
     "chip_web": {
       "kind": "switch",
@@ -259,6 +258,12 @@
       "kind": "switch",
       "label": "Studio chip",
       "description": "Show the Studio chip at the right of the tab row.",
+      "default": true
+    },
+    "chip_folio": {
+      "kind": "switch",
+      "label": "Folio chip",
+      "description": "Show the Folio chip at the right of the tab row.",
       "default": true
     },
     "chip_cost": {
@@ -446,9 +451,9 @@
                       "type": "block",
                       "background": "background",
                       "content": {
-                        "mod": "astrolabe-projects",
+                        "mod": "astrolabe-asks",
                         "props": {
-                          "part": "first-open"
+                          "part": "home"
                         }
                       }
                     }
@@ -467,20 +472,6 @@
                 "px": 8
               },
               "children": []
-            },
-            {
-              "id": "asks-dock",
-              "type": "block",
-              "size": {
-                "px": 360
-              },
-              "hidden": true,
-              "content": {
-                "mod": "astrolabe-asks",
-                "props": {
-                  "part": "dock"
-                }
-              }
             }
           ]
         },

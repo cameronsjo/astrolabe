@@ -79,13 +79,13 @@ export const ui = {
     return div().text_size(12.5).text_color(t.danger).child(message);
   },
 
-  confirmStrip(t, id, message, cancel, confirm) {
+  confirmStrip(t, id, message, cancel, confirm, verb = "Confirm") { // FORK(confirm-words): verb
     return h_flex().id(id).w_full().gap(12).justify_between().items_center().flex_wrap()
       .child(message ? div().flex_grow(1).flex_basis(185).min_w(0)
         .text_size(12).line_height("17px").text_color(t.muted).child(message) : div().flex_grow(1))
       .child(h_flex().flex_none().gap(8).items_center()
         .child(this.button(t, id + "-cancel", "Cancel", cancel))
-        .child(this.button(t, id + "-confirm", "Confirm", confirm, "confirm")));
+        .child(this.button(t, id + "-confirm", verb, confirm, "confirm")));
   },
 
   heading(t, title, hint) {

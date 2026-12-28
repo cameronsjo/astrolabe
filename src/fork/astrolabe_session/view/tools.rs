@@ -26,10 +26,10 @@ impl SessionView {
         let key_owned = row_key.to_owned();
 
         let state = StepState::of_tool(node);
-        let (icon, title) = tool_title(&node.name, &node.target_summary().unwrap_or_default());
+        let (known, title) = tool_title(&node.name, &node.target_summary().unwrap_or_default());
 
         let mut card = div().w_full().flex().flex_col().child(
-            step_row(ElementId::Name(format!("as-tool-{row_key}").into()), open, icon, title.into(), state)
+            step_row(ElementId::Name(format!("as-tool-{row_key}").into()), open, known, title.into(), state)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_step(ix, &key_owned, default_open, has_active_nested);
                     cx.notify();
@@ -98,8 +98,8 @@ impl SessionView {
                     .child(div().text_size(tokens::text::META).font_weight(FontWeight::SEMIBOLD).text_color(dim).child("Subagent"));
                 for child in &node.child_blocks {
                     match &child.kind {
-                        BlockKind::AssistantText { text, .. } => {
-                            sub = sub.child(div().text_size(tokens::text::META).text_color(fg).child(SharedString::from(text.clone())));
+                        BlockKind::AssistantText { text, .. } if !text.trim().is_empty() => {
+                            sub = sub.child(div().text_size(tokens::text::META).text_color(fg).child(SharedString::from(strip_invisible(text))));
                         }
                         BlockKind::ToolCall(ct) => {
                             let ctarget = ct.target_summary().unwrap_or_default();
@@ -128,6 +128,15 @@ impl SessionView {
         card.into_any_element()
     }
 
+}
+
+/// A line of code with each hidden character as an escape, so it can't read as another line.
+fn plain_code(text: &str) -> String {
+    let escaped = |c: char| c != '\t' && crate::fork::astrolabe_card::hidden(c);
+    if !text.contains(escaped) {
+        return text.to_owned();
+    }
+    text.chars().map(|c| if escaped(c) { c.escape_unicode().to_string() } else { c.to_string() }).collect()
 }
 
 /// The box code and output sit in: under the look, the chrome's ground and the terminal's font.
@@ -169,7 +178,7 @@ pub(super) fn render_diff_preview(diff: &DiffSummary, inline_cap: bool) -> gpui:
             DiffLineKind::Removed => ("- ", blocked),
             DiffLineKind::Context => ("  ", fg),
         };
-        box_el = box_el.child(div().text_color(color).child(SharedString::from(format!("{prefix}{}", line.text))));
+        box_el = box_el.child(div().text_color(color).child(SharedString::from(format!("{prefix}{}", plain_code(&line.text)))));
     }
     if inline_cap && diff.truncated_inline > 0 {
         box_el = box_el.child(
@@ -193,12 +202,13 @@ pub(super) fn render_output_box(text: &str, is_error: bool) -> gpui::Div {
     let dim = crate::settings::color("dim");
     let blocked = crate::settings::color("blocked");
     // Cap inline preview length so 50KB bash output never creates a giant layout box.
+    let text = strip_invisible(text);
     let preview: String = if text.len() > 4096 {
         let mut s: String = text.chars().take(2048).collect();
         s.push_str("\n… (truncated)");
         s
     } else {
-        text.to_owned()
+        text
     };
     code_box()
         .text_size(tokens::text::META)

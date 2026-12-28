@@ -130,6 +130,24 @@ pub fn resolve_preset_on_path(name: Option<&str>) -> Result<(PathBuf, Vec<String
     Ok((bin, args))
 }
 
+/// Returns ordered [`ACP_PRESETS`] names whose binary is executable in `path_var`.
+pub fn installed_presets_in_path(path_var: Option<&std::ffi::OsStr>) -> Vec<String> {
+    let Some(path_var) = path_var else {
+        return Vec::new();
+    };
+    ACP_PRESETS
+        .iter()
+        .filter(|spec| find_in_path_env(spec.bin, path_var).is_some())
+        .map(|spec| spec.name.to_owned())
+        .collect()
+}
+
+/// Returns ordered [`ACP_PRESETS`] names whose binary is executable on the current `PATH`.
+pub fn installed_presets() -> Vec<String> {
+    let path_var = std::env::var_os("PATH");
+    installed_presets_in_path(path_var.as_deref())
+}
+
 /// Builds the ACP v1 `initialize` JSON-RPC request.
 pub fn initialize_request(id: u64) -> String {
     json!({
@@ -144,22 +162,39 @@ pub fn initialize_request(id: u64) -> String {
     .to_string()
 }
 
-/// Builds the ACP v1 `session/new` JSON-RPC request.
+/// Builds the ACP v1 `session/new` JSON-RPC request with an empty `mcpServers` list.
 pub fn session_new_request(id: u64, cwd: &Path) -> String {
+    session_new_request_with_mcp(id, cwd, &[])
+}
+
+/// Builds the ACP v1 `session/new` JSON-RPC request carrying host-injected `mcpServers`.
+pub fn session_new_request_with_mcp(id: u64, cwd: &Path, mcp_servers: &[Value]) -> String {
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": "session/new",
         "params": {
             "cwd": cwd.to_string_lossy(),
-            "mcpServers": [],
+            "mcpServers": mcp_servers,
         }
     })
     .to_string()
 }
 
-/// Builds the ACP v1 `session/load` JSON-RPC request for resuming a persisted session.
+/// Builds the ACP v1 `session/load` JSON-RPC request for resuming a persisted session
+/// with an empty `mcpServers` list.
 pub fn session_load_request(id: u64, acp_session_id: &str, cwd: &Path) -> String {
+    session_load_request_with_mcp(id, acp_session_id, cwd, &[])
+}
+
+/// Builds the ACP v1 `session/load` JSON-RPC request for resuming a persisted session
+/// carrying host-injected `mcpServers`.
+pub fn session_load_request_with_mcp(
+    id: u64,
+    acp_session_id: &str,
+    cwd: &Path,
+    mcp_servers: &[Value],
+) -> String {
     json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -167,7 +202,7 @@ pub fn session_load_request(id: u64, acp_session_id: &str, cwd: &Path) -> String
         "params": {
             "sessionId": acp_session_id,
             "cwd": cwd.to_string_lossy(),
-            "mcpServers": [],
+            "mcpServers": mcp_servers,
         }
     })
     .to_string()
@@ -525,6 +560,7 @@ pub fn normalize_acp_frame(
                             permission_mode: None,
                             slash_commands,
                             models: Vec::new(),
+                            model_info: Vec::new(),
                         });
                     }
                     _ => {}
@@ -670,6 +706,35 @@ mod tests {
         assert!(resolve_preset(Some("/bin/sh")).is_err());
         assert!(resolve_preset(Some("unknown")).is_err());
         assert!(find_in_path_env("../sh", std::ffi::OsStr::new("/bin")).is_none());
+    }
+
+    #[test]
+    fn installed_presets_in_path_filters_to_executables_in_order() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "am-acp-presets-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let write_bin = |name: &str, mode: u32| {
+            let path = dir.join(name);
+            std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        write_bin("claude-agent-acp", 0o755);
+        write_bin("agy", 0o755);
+        write_bin("gemini", 0o644);
+        assert_eq!(
+            installed_presets_in_path(Some(dir.as_os_str())),
+            vec!["agy", "claude-acp"]
+        );
+        assert!(installed_presets_in_path(None).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -978,6 +1043,26 @@ for line in sys.stdin:
         let sess_resp: Value = serde_json::from_str(&reader.next_line().await.unwrap().unwrap()).unwrap();
         let acp_sid = extract_session_id(&sess_resp).unwrap();
         assert_eq!(acp_sid, "acp-sess-1");
+
+        // Verify wire serialization of host-injected mcpServers on session/new and session/load.
+        let injected = vec![json!({
+            "name": "study-desk",
+            "command": "study-desk",
+            "args": ["--stdio"],
+            "env": [{"name": "STUDY_ROLE", "value": "desk"}],
+        })];
+        let new_with_mcp: Value =
+            serde_json::from_str(&session_new_request_with_mcp(2, Path::new("/w"), &injected))
+                .unwrap();
+        assert_eq!(new_with_mcp["params"]["mcpServers"], json!(injected));
+        let load_with_mcp: Value = serde_json::from_str(&session_load_request_with_mcp(
+            2,
+            "acp-sess-1",
+            Path::new("/w"),
+            &injected,
+        ))
+        .unwrap();
+        assert_eq!(load_with_mcp["params"]["mcpServers"], json!(injected));
 
         stdin.write_all(format!("{}\n", session_prompt_request(3, &acp_sid, "hello")).as_bytes()).await.unwrap();
         let delta: Value = serde_json::from_str(&reader.next_line().await.unwrap().unwrap()).unwrap();

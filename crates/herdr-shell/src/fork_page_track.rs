@@ -363,7 +363,7 @@ export default class Doc extends View {{
         DRAWN.take()
     }
 
-    const CALL: &str = r##".page_track("#d79aa3", "#ffffff", "#000000", "Bodoni Moda")"##;
+    const CALL: &str = r##".page_track("#d79aa3", "#ffffff", "#000000", "Marcellus")"##;
 
     #[gpui::test]
     fn a_drawn_document_has_its_stops_beside_its_headings(cx: &mut gpui::TestAppContext) {
@@ -377,7 +377,7 @@ export default class Doc extends View {{
     #[gpui::test]
     fn larger_text_moves_the_stops_with_its_headings(cx: &mut gpui::TestAppContext) {
         let at = |size: &str, cx: &mut gpui::TestAppContext| {
-            let call = format!(r##".page_track("#d79aa3", "#ffffff", "#000000", "Bodoni Moda", "#b8cad4", {size}).text_part("code", "size", 20)"##);
+            let call = format!(r##".page_track("#d79aa3", "#ffffff", "#000000", "Marcellus", "#b8cad4", {size}).text_part("code", "size", 20)"##);
             let marks = drawn(cx, "# Title\n\n## One\n\nEnd.", &call).expect("drawn");
             marks.rings[0] - marks.view.top()
         };

@@ -11,6 +11,7 @@ import { div, svg } from "gpui-kit";
 import { TEXT, RADIUS } from "./tokens.js";
 
 const STAR = "mods/astrolabe-agents/star.svg";
+const STAR_OUTLINE = "mods/astrolabe-agents/star-outline.svg";
 // The width of a mark, and of its column.
 const MARK = 14;
 // The most steps a step line draws a dot for; a longer list is a plain line.
@@ -20,7 +21,7 @@ const STEP_DOTS = 7;
 const PROJECT_TOKENS = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 
 // The look's display face, for a screen's one headline (and a number that stands alone).
-export const HEADLINE = { face: "Bodoni Moda", size: 42, line: 50 };
+export const HEADLINE = { face: "Marcellus", size: 42, line: 50 };
 
 // The look's own colors, or null when the theme doesn't name them all.
 //   needs: the mark for "needs you". fill, ink: a row filled with it, and the text on that row.
@@ -68,6 +69,8 @@ export function statusMark(t, a, { compact = false, rail = false, hue = null, br
   const chip = (words) => div().flex_none().h(18).rounded(RADIUS.control).text_size(TEXT.meta).font_semibold().flex().items_center().child(words);
   const small = (words) => div().size(14).flex_none().rounded(RADIUS.control).text_size(TEXT.meta).font_bold().flex().items_center().justify_center().child(words);
   const breathing = (el) => el.when(Boolean(breathe), (x) => x.loop("opacity", breathe));
+  // Stopped unexpectedly: the needs-you star as an outline; the row's tooltip says "Crashed".
+  if (own && a.status === "crashed") return box(svg(STAR_OUTLINE).size(MARK).flex_none().text_color(t.blocked)); // FORK(astrolabe-trouble)
   if (a.status === "crashed") return chip(compact ? "!" : "Crashed").px(compact ? 4 : 8).bg(t.blocked).text_color(t.chrome); // FORK(astrolabe-trouble)
   // FORK(attention): no sign of life for a while; "…" in the rail's 14 px.
   if (a.status === "working" && a.stalled) return (rail ? small("…") : chip("Stalled").px(8)).bg(t.dim + "26").text_color(quiet);

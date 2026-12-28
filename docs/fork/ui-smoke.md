@@ -24,7 +24,22 @@ the app to see a change.
 through `herdr-app do`, and saves `herdr-app shot` after it. A step fails when
 its command fails or `herdr-app status` lists an error (a mod, layout,
 settings or keys error). The run's summary has the step table; the artifact
-also holds `app.log`, `weston.log`, `ls.json` and `status.json`.
+also holds `app.log`, `weston.log`, `ls.json` and `status.json` for each part,
+in `part-1/` to `part-3/`.
+
+The steps run as three parts side by side, each with its own app, core and
+display, so the run takes as long as its longest part, about 3.5 minutes, in
+place of 8 for all steps in a row:
+
+| Part | Steps |
+|---|---|
+| 1 | The opening, the sidebar, the Doc pane |
+| 2 | The Diff, Files, Queue and Cost panes, asks, review items |
+| 3 | The palette, tab overflow, settings, sessions, decisions, the Astrolabe theme, each pane at about 320 px |
+
+Every part runs the opening first (the same two projects and four agents);
+part 1 shoots it, and in the others a problem in it still fails the run. The
+shots and `steps.tsv` are numbered through all parts, in this order.
 
 ## Fixtures
 
@@ -37,6 +52,8 @@ also holds `app.log`, `weston.log`, `ls.json` and `status.json`.
 | Work queue | `<app home>/astrolabe/queue.json` lists with `scripts/fork/ui-smoke-fixtures/tracker`, a stand-in that prints fixed tasks |
 | Timeline pane | `scripts/fork/ui-smoke-fixtures/transcript.py` writes a small Claude Code transcript under the sandbox user's `.claude/projects/`. The stand-in's `--transcript=<path>` sets its terminal's `transcript_path` label with `hc label`, as a status line does |
 | Studio pane | `scripts/fork/ui-smoke-fixtures/studio-board.json`, copied to `<app home>/astrolabe/studio/boards/build-loop.json`, and `studio-suggest.json`, what an agent suggested for it |
+| Guard Range pane | `scripts/fork/ui-smoke-fixtures/range.py` writes three old sessions and a plugin whose hooks name the guards; `cadence-hooks` beside it is a stand-in for the real program, on the window's PATH |
+| Skill X-ray pane | `scripts/fork/ui-smoke-fixtures/xray.py` writes a small project of made-up skills whose rules repeat |
 | Diff and Doc panes | The `beta` project is a git repo on branch `retry-backoff`, two commits past `main` (the Diff pane lists `README.md` and `retry.js`), with one uncommitted change and a `plan.md`. The Doc pane reads `alpha/docs`: five notes, one with a very long name |
 | Theme | The first-open screen is shot in the default theme. The script then sets settings.json `appearance` to `dark` (the app reloads it) and every later step runs in `artificer-dark`: `app.theme` alone only sets the dark half, and CI's system is light. Near the end, `astrolabe-dark` and `astrolabe-light` shoot the same window in the second theme pair |
 
@@ -50,6 +67,11 @@ step my-view layout.switch '{"name":"astrolabe"}'
 setup tab.new '{"name":"x"}'       # a command with no shot of its own
 close_overlays                     # dismiss what the step opened
 ```
+
+Put it in the part it belongs to, inside that part's `if`. A step can only
+count on the opening and on what its own part did before it. When one part is
+much longer than the others, move steps to a shorter one. To run one part:
+`UI_SMOKE_PART=2 scripts/fork/ui-smoke target/ui-smoke-2`.
 
 Step names are 1-40 characters of `[a-z0-9-]` and at most 150 steps. The post
 job drops other names and posts at most 150 shots. Keep fixture data

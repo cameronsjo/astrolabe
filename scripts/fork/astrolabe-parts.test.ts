@@ -31,7 +31,7 @@ test("look: the app's mark opens Home beside upstream's search field, only on a 
   const src = inlineTokens(await readFile(new URL("sheet-side/look-fork.js", mods), "utf8")).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
   const ran: string[] = [];
   let shown: any = { terminal_menu: "astrolabe-menu" };
-  const homeMark = new Function("div", "svg", "image", "run", "layout", `${src}\nreturn homeMark;`)(() => el("div"), (p: string) => el(p), (p: string) => el(p), (c: string) => { ran.push(c); }, () => shown);
+  const { homeMark, withView } = new Function("div", "svg", "image", "run", "layout", `${src}\nreturn { homeMark, withView };`)(() => el("div"), (p: string) => el(p), (p: string) => el(p), (c: string) => { ran.push(c); }, () => shown);
   expect(homeMark({ foreground: "#fff" })).toBeNull();
   const skin = { foreground: "#fff", needs: "#1", needs_fill: "#2", needs_ink: "#3", hue1: "#4", hue2: "#5", hue3: "#6" };
   for (shown of [null, {}]) expect(homeMark(skin)).toBeNull(); // the Default layout
@@ -40,6 +40,25 @@ test("look: the app's mark opens Home beside upstream's search field, only on a 
   const node = mark.node ?? mark;
   node.calls.find((c: any[]) => c[0] === "on_click")![1]();
   expect(ran).toEqual(["astrolabe-projects.home"]);
+  // The footer's Settings button gets the view button beside it on the look only.
+  const settings = el("settings");
+  expect(withView(skin, settings)).not.toBe(settings);
+  flat((withView(skin, settings) as any).node).flatMap((n: any) => n.calls ?? []).find((c: any[]) => c[0] === "on_click")![1]();
+  expect(ran.at(-1)).toBe("astrolabe-agents.view");
+  shown = null;
+  expect(withView(skin, settings)).toBe(settings);
+});
+
+test("toolbar: every pane with the two rows holds the same bytes, and the app gives it no header", async () => {
+  const canonical = await readFile(new URL("astrolabe-doc/toolbar.js", mods), "utf8"), own: string[] = [];
+  for (const m of await readdir(mods)) {
+    const copy = await readFile(new URL(`${m}/toolbar.js`, mods), "utf8").catch(() => null);
+    if (copy === null) continue;
+    if (m !== "astrolabe-kit") own.push(m); // a mod that imports the kit is found by that (src/fork/kit.rs)
+    expect(copy, `${m}/toolbar.js`).toBe(canonical);
+  }
+  const rust = await readFile(new URL("../../src/window/fork_browser.rs", mods), "utf8");
+  expect([...rust.match(/const OWN_HEAD[^=]*= \[([^\]]*)\]/)![1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort()).toEqual(own.sort());
 });
 
 test("parts: every copy is the same bytes", async () => {
@@ -97,10 +116,24 @@ test("parts: needs you is a gold star that takes the click; working takes its pr
   expect(drawn(statusMark(t, { status: "done" })).some((n) => n.kind?.endsWith("check.svg"))).toBe(true);
 });
 
+test("parts: an agent that stopped unexpectedly is the needs-you star as an outline, in the blocked color", async () => {
+  for (const name of ["astrolabe-dark", "astrolabe-light"]) {
+    const t = await theme(name);
+    for (const compact of [true, false]) {
+      const nodes = drawn(statusMark(t, { status: "crashed" }, { compact }));
+      expect(colorOf(nodes.find((n) => n.kind?.endsWith("star-outline.svg")))).toBe(t.blocked);
+      expect(nodes).not.toContain("!");
+    }
+  }
+  const svg = await readFile(new URL("astrolabe-agents/star-outline.svg", mods), "utf8");
+  expect(svg).toContain('stroke="currentColor"');
+});
+
 test("parts: with any other theme the marks are the words, ring and dot they were", async () => {
   const t = await theme("artificer-dark");
   expect(drawn(statusMark(t, { status: "blocked", address: "a" }))).toContain("Needs you");
   expect(drawn(statusMark(t, { status: "blocked" }, { compact: true }))).toContain("!");
+  expect(drawn(statusMark(t, { status: "crashed" }, { compact: true }))).toContain("!");
   expect(colorOf(statusMark(t, { status: "working" }, { hue: "#ffffff" }).node)).toBe(t.working);
   expect(statusMark(t, { status: "done" }).node.calls).toContainEqual(["bg", t.done]);
   expect(statusMark(t, { status: "idle" }).node.calls).toContainEqual(["border", 1.5]);

@@ -7,6 +7,8 @@ pub mod client;
 pub mod diff;
 pub mod markdown;
 pub mod mentions;
+pub mod models;
+pub mod notices;
 pub mod protocol;
 pub mod store;
 pub mod view;
@@ -73,6 +75,27 @@ pub fn press_stop(window_id: WindowId, session_id: &str, window: &mut gpui::Wind
     if let Some(view) = view {
         view.update(cx, |view, cx| view.press_stop(window, cx));
     }
+}
+
+/// FORK(find): opens Find in the shown Chat of `session_id`.
+pub fn open_find(window_id: WindowId, session_id: &str, window: &mut gpui::Window, cx: &mut gpui::App) {
+    let view = VIEWS.with_borrow(|map| map.get(&(window_id, session_id.to_owned())).cloned());
+    if let Some(view) = view {
+        view.update(cx, |view, cx| view.open_find(window, cx));
+    }
+}
+
+/// FORK(row-picks): types a mention of each file in the shown Chat of `session_id`; false when it can't.
+pub fn mention(window_id: WindowId, session_id: &str, files: &herdr_shell::DraggedPaths, window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
+    let view = VIEWS.with_borrow(|map| map.get(&(window_id, session_id.to_owned())).cloned());
+    view.is_some_and(|view| view.update(cx, |view, cx| view.mention_dropped(files, window, cx)))
+}
+
+/// What is written in the message box of `session_id`'s Chat.
+#[cfg(test)]
+pub fn draft(window_id: WindowId, session_id: &str, cx: &gpui::App) -> String {
+    let view = VIEWS.with_borrow(|map| map.get(&(window_id, session_id.to_owned())).cloned());
+    view.map(|view| view.read(cx).draft().to_owned()).unwrap_or_default()
 }
 
 /// Evicts all retained `SessionView` entries belonging to `window_id`.

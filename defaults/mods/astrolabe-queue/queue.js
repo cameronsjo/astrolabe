@@ -65,7 +65,10 @@ export function fill(argv, values) {
   return argv.map((w) => w.replace(PLACEHOLDER, (_, k) => values[k]));
 }
 
-// The list command's output: {"tasks": [{id, title, state, needs_spec?, pr?: {number, url}}]}.
+// An issue's page as a link the pane may open or copy: https, a plain host, nothing hidden in it.
+const webPage = (url) => (typeof url === "string" && url.length <= 500 && /^https:\/\/[A-Za-z0-9.-]+\/[\x21-\x7e]*$/.test(url) ? url : null);
+
+// The list command's output: {"tasks": [{id, title, state, needs_spec?, url?, pr?: {number, url}}]}. `url` is the issue's own page.
 // Rows with a bad id or state are dropped and counted.
 export function parseTasks(stdout) {
   let raw;
@@ -78,7 +81,7 @@ export function parseTasks(stdout) {
     if (!t || typeof t !== "object" || typeof t.id !== "string" || !ID.test(t.id) || !STATES.includes(t.state)) { dropped++; continue; }
     const pr = t.pr && typeof t.pr.url === "string" && /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+$/.test(t.pr.url)
       ? { number: Number.isInteger(t.pr.number) ? t.pr.number : Number(t.pr.url.split("/").pop()), url: t.pr.url } : null;
-    tasks.push({ id: t.id, title: tidy(t.title) || t.id, state: t.state, needsSpec: t.needs_spec === true, pr });
+    tasks.push({ id: t.id, title: tidy(t.title) || t.id, state: t.state, needsSpec: t.needs_spec === true, url: webPage(t.url), pr });
   }
   return { tasks, dropped };
 }

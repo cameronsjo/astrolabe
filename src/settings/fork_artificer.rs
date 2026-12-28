@@ -30,6 +30,11 @@ const PREVIOUS: &[(&str, &str)] = &[
     // FORK(astrolabe-home): the pair gained the home view's sky and dial colors.
     ("astrolabe-dark", include_str!("astrolabe_previous/astrolabe-dark.v1.json")),
     ("astrolabe-light", include_str!("astrolabe_previous/astrolabe-light.v1.json")),
+    // FORK(astrolabe-cost): the Usage pane's dial went, and its three colors with it.
+    ("astrolabe-dark", include_str!("astrolabe_previous/astrolabe-dark.v2.json")),
+    ("astrolabe-light", include_str!("astrolabe_previous/astrolabe-light.v2.json")),
+    // FORK(astrolabe-home): the light sky became one plain color, with no fade.
+    ("astrolabe-light", include_str!("astrolabe_previous/astrolabe-light.v3.json")),
 ];
 
 /// Whether `installed` is an unedited earlier shipped copy of theme `name`.

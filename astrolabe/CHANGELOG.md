@@ -4,8 +4,17 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- `system.notice` carries `hook` (`event`, `failed`, `exitCode`) for a Claude Code hook, and the message of an `api_retry` notice says which attempt it is.
+- `session.capabilities` carries `modelInfo` (`value`, `resolved`, `description`, `autoMode`) for the models Claude Code lists.
+- A model, effort or permission mode changed in a Claude Code session is kept, so the session's next child starts with it. With no child running, the change is recorded and announced at once.
+
 ### Fixed
 
+- Changing the effort of a Claude Code session did nothing: the relay sent a `set_effort` request Claude Code does not have. It now sends `apply_flag_settings`.
+- A changed permission mode was never confirmed to the app. The relay now reads Claude Code's own `status` line, and a change Claude Code refuses gives a `setting_refused` notice. A refused change to a stricter mode still holds for the next child.
+- The relay wrote `events.jsonl` once per streamed delta, tens of times a second per session, and the app pays about 0.76 ms of its main thread for each write in the state folder. Text, thinking and tool-input deltas now reach the file in batches at most 100 ms apart (about 10 writes a second however many sessions stream, from about 45 a second for one session and 90 to 190 for five); every other event is still written at once, and subscribers still get every event as it happens. A relay killed before writing its waiting deltas no longer lets the next relay reuse their seqs, which made a reconnecting app skip new events: without the clean-stop marker `events.jsonl.clean`, the next relay starts its seqs past any the old one could have handed out, and a client that saw a lost delta reseeds.
 - The relay installer and `astrolabe-ctl stack` (cameronsjo/herdr-app#466):
   - An install or rollback killed between its three renames no longer leaves a mixed trio that reads as a dev build forever. A `started` line goes into `~/.local/state/astrolabe/installed` before any file changes (when it can't be written, nothing is changed), and the next install repairs a mix of the two releases. A mix that holds a dev build is still never replaced without `--force-dev`. `stack status` shows `mixed`.
   - A rename that fails puts every file back, `.prev` included, in an install and in a rollback. A rollback that could not put them back keeps the hold.
@@ -20,9 +29,16 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 - A Codex turn posted a `turn_diff` notice with the whole diff on every change. It now posts one, with the last diff, just before the turn ends or when Codex exits (cameronsjo/herdr-app#554).
 - `scripts/install.sh` restarted the relay while an approval was waiting, which dropped the request. `install` and `rollback` now refuse while one waits, or when the count can't be read, unless `--force` is given (cameronsjo/herdr-app#592).
 - A successful `astrolabe-ctl stack rollback` printed `installed: installed the bundled relay`. It now says it rolled back to the previous relay and that installs are held until `astrolabe-ctl stack release-hold`. Exit codes are unchanged.
+- A session whose turn ended just as its prompt was written could stay `working` in `state.json` and `sessions.json` after it finished: the prompt was recorded after the relay let go of its state lock (and after the topic save), so a fast turn's end landing in between was overwritten. The prompt is now recorded in the same lock hold as its write, so the turn's end always comes after it. Under load (3,000 sessions, 20 instant turns) this hit 1 run in 4; now none in 20.
 
 ### Added
 
+- `astrolabe_protocol::study_store` (`StudyProfile`, `StudyStore` with `CompositeKey`, lease-backed `NodeHealth`, `is_all_clear`, incremental inverted-token `search`, and persistent monotonic `0600` `O_NOFOLLOW` `Outbox`), `Work`-profile enforcement and env forwarding in `study_acp.rs` and `astrolabe-ctl`, plus Linux `SO_PEERPIDFD` peer/egress attestation, `PeerRole`, `0600` `EnrolledDeviceRegistry`, and `target_node_id`-bound `canonical_shown_v3_signing_bytes` in `peer_auth.rs` (`CAM-3673`).
+- `astrolabe-ctl mcp --role desk` (`study-desk`), canonical SHA-256 `inputDigest`/`ruleDigest`, and four-stage Standing-Rules evaluator (`astrolabe_protocol::desk`) with un-waivable human floors; `study-desk` is strictly read/propose-only and default-enabled in `acp-study.json` alongside `folio` and `panes` (`CAM-3630`).
+- `session_new` for a folder nobody has allowed is refused with the new code `folder_not_allowed` and the folder's resolved path, and `allow_folder` with that path allows it from then on (`<state dir>/allowed-folders.json`, one exact folder each, no restart needed). It was a plain `start_refused` before, and the only way on was to edit `allowed-roots.json` and restart the relay. The `hello` features list has `allow_folder`.
+- `astrolabe-relay` reports installed ACP presets as `acpPresets` in `state.json` and `operator.sock` `status`, and `session_new` now fails fast with `start_refused` before registering a row when an ACP preset binary is missing on `PATH` (`CAM-3691`).
+- `astrolabe-ctl mcp --role <folio|panes>` stdio JSON-RPC 2.0 MCP servers, `builtin_connectors` injection in `acp-study.json`, and optional `SessionEntry.node_id` / `is_valid_node_id` protocol seam (`CAM-3631`, `CAM-3673`).
+- `<state dir>/acp-study.json` policy-filtered ACP `mcpServers` injection on `session/new` and `session/load` (`standard` vs space-gated `privileged` tiers) plus a deterministic, single-shot four-block `<study-context>` preamble prepended only on turn 1 of fresh ACP sessions (`CAM-3628`).
 - The relay accepts approvals from, and `astrolabe-ctl` reads the version of, an Astrolabe.app whose executable is `Contents/MacOS/Astrolabe`, as well as today's `Contents/MacOS/Herdr`. No build has it yet.
 - `astrolabe-relay --version` prints `astrolabe-relay <version> (<rev12>, <commit time>)` and exits 0; `--help` or `-h` prints usage and exits 2, as does any other argument (usage on stderr). All of this happens before any socket, lock or runtime exists, so a probe never starts a relay (cameronsjo/herdr-app#463).
 - `state.json` `sessions` entries carry `topic` (once there is one), `state` (`starting`, `idle`, `working`, `blocked`, `done` or `exited`) and `createdAtMs`, so herdr-app can list relay sessions by name and state.
@@ -47,6 +63,9 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Changed
 
+- `astrolabe-ctl mcp --role panes`: `panes_open_folio` (`view: "folio"`) now writes a private monotonic `<state dir>/folio/open.json` (`{id, seq}`) and focuses an already-open `astrolabe-folio` pane in the active tab instead of splitting a duplicate pane (`CAM-3692`).
+- New Study ACP sessions now enable the built-in `study-folio` and `study-panes` connectors by default when `acp-study.json` is missing or omits `builtin_connectors`; set `"builtin_connectors": []` to opt out. Invalid or untrusted policy files fail closed with all connectors disabled (`CAM-3690`).
+- `astrolabe-ctl mcp --role folio`: `folio_list` with no `limit` returns the newest 20 deliverables instead of up to 200, so a call puts less into an agent's context. Its answer adds `total` (every match for the filters) and `truncated`, and the tool's description names `limit` (still up to 200).
 - An operator answer whose frame the writer took but never finished writing no longer holds the operator connection open indefinitely: after 30 s more it is recorded `resolvedBy: delivery_unknown` with the operator's decision. Its reply carries the new error code `delivery_unknown`, whose hint says to check the agent before asking again, because a retry could repeat the tool call.
 - `scripts/install.sh` installs and rolls back all three programs (`astrolabe-hook` too), writes its record line in the installer's format (`actor=install.sh`), and sets `~/.local/state/astrolabe/install-hold` so the app does not replace a dev build. To replace it, run `astrolabe-ctl stack release-hold`, then `astrolabe-ctl stack install-relay --force-dev --stop-idle`.
 - An operator answer to a Pi dialog is never written after Pi's own `timeout` has passed: the write window is cut to what is left, and an Approve that misses it is recorded `write_failed` (deny) instead of `allow`. An answer that arrives after the timeout queues nothing. A Deny, and an Approve whose write has already started, still run to the usual ack window.
@@ -59,6 +78,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 - `state.json` is no longer rewritten when only an item's countdown would change.
 - A session-scope egress grant for the session's current child is recorded before the allow is written to the requester, and the relay waits up to 1 s for `state.json` to list it. An allow that could not be written takes its grant back, unless another delivered answer allowed the same host (CAM-2594).
 - `sessions.json` rows whose `sessionId` fails the client session-id check are dropped on load like other unreadable rows: logged, the original file set aside, the other rows kept (CAM-2594).
+- Each `state.json` and `sessions.json` write cloned, sorted and serialized every session the relay ever made, under its state lock, so a turn's relay CPU grew with the account: 4.4 ms at 300 sessions, 34 ms at 3,000, 138 ms at 10,000. The relay now keeps each session's serialized `state.json` entry and registry row and rebuilds only those that changed (and those of live children), and the writer thread joins the kept pieces, so the lock holds no whole-file copy: 1.5, 3.1 and 7.6 ms. A prompt that restarts a session holds its `starting` write up to 40 ms, so the prompt's `working` write a few milliseconds later carries both (the app draws `starting` as working): 2 `state.json` and 3 `sessions.json` writes per such turn instead of 3 and 4. The files' bytes are unchanged.
 
 ### Removed
 

@@ -191,7 +191,7 @@ fn the_sheet_sidebar_shows_pairs_one_space_rows_and_the_cache_timer(cx: &mut Tes
     // The pair lands whole in Done (c1's section), not split into Idle.
     assert!(at(&tree, "agent-section-status-done") < head, "{tree}");
     assert!(!tree.contains("agent-section-status-idle"), "{tree}");
-    assert!(tree.contains("\u{23f1} 42m") && tree.contains("\"\u{2744}\""), "{tree}");
+    assert!(tree.contains("cached 42m") && !tree.contains("Prompt cache expired"), "{tree}");
     let two = sheet_scene(cx, ["done", "idle", "done"], true, &seed);
     assert!(two.contains("\"Other\""), "{two}");
 }
@@ -309,26 +309,26 @@ fn a_finished_claude_row_shows_its_cache_time_left(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let seed = seeded(&[("c1", "idle", 18), ("g1", "idle", 18), ("c2", "idle", 75)]);
     let tree = pair_scene(cx, "priority", ["done", "idle", "done"], false, &seed);
-    assert!(tree.contains("\u{23f1} 42m"), "{tree}");
-    assert!(tree.contains("\"\u{2744}\""), "{tree}");
+    assert!(tree.contains("cached 42m"), "{tree}");
+    assert_eq!(tree.matches("Prompt cache warm").count(), 1, "{tree}");
     // Antigravity keeps its plain age.
     assert!(tree.contains("\"18m\""), "{tree}");
     // The lifetime is a setting.
     let short = format!("setShared('agents.cacheTtlMin', 30); {seed}");
     let tree = pair_scene(cx, "priority", ["done", "idle", "done"], false, &short);
-    assert!(tree.contains("\u{23f1} 12m"), "{tree}");
+    assert!(tree.contains("cached 12m"), "{tree}");
     // A lifetime that isn't a positive number falls back to 60.
     for bad in ["'x'", "0", "-5"] {
         let tree = pair_scene(cx, "priority", ["done", "idle", "done"], false, &format!("setShared('agents.cacheTtlMin', {bad}); {seed}"));
-        assert!(tree.contains("\u{23f1} 42m"), "{bad}: {tree}");
+        assert!(tree.contains("cached 42m"), "{bad}: {tree}");
     }
     // A working Claude row keeps its plain age.
     let working = seeded(&[("c1", "working", 18), ("g1", "idle", 18), ("c2", "idle", 5)]);
     let tree = pair_scene(cx, "priority", ["working", "idle", "done"], false, &working);
-    assert!(tree.contains("\"18m\"") && tree.contains("\u{23f1} 55m"), "{tree}");
-    // Warm is green (the theme's done); under ten minutes left, yellow (ansi3).
+    assert!(tree.contains("\"18m\"") && tree.contains("cached 55m"), "{tree}");
+    // Warm is green (the theme's done); under ten minutes left, the text color.
     let theme = serde_json::to_value(&*crate::settings::theme()).unwrap();
-    let (yellow, green) = (theme["ansi3"].as_str().unwrap(), theme["done"].as_str().unwrap());
+    let (plain, green) = (theme["foreground"].as_str().unwrap(), theme["done"].as_str().unwrap());
     let color_before = |tree: &str, text: &str| {
         let i = at(tree, text);
         let open = ".text_color[Str(\"";
@@ -337,10 +337,10 @@ fn a_finished_claude_row_shows_its_cache_time_left(cx: &mut TestAppContext) {
     };
     let late = seeded(&[("c1", "idle", 55), ("g1", "idle", 1), ("c2", "idle", 20)]);
     let tree = pair_scene(cx, "priority", ["done", "idle", "done"], false, &late);
-    assert_eq!(color_before(&tree, "\u{23f1} 5m"), yellow, "{tree}");
-    assert_eq!(color_before(&tree, "\u{23f1} 40m"), green, "{tree}");
+    assert_eq!(color_before(&tree, "cached 5m"), plain, "{tree}");
+    assert_eq!(color_before(&tree, "cached 40m"), green, "{tree}");
     // A tooltip says what the number is.
-    assert!(tree.contains("Prompt cache warm: 5 min left"), "{tree}");
+    assert!(tree.contains("Prompt cache warm: 5m left"), "{tree}");
 }
 
 /// Unix seconds `mins` minutes and `secs` seconds from now, as a `cache_until` label.
@@ -360,24 +360,25 @@ fn a_published_cache_expiry_wins_for_every_harness(cx: &mut TestAppContext) {
     };
     // Antigravity with a label: its own countdown. c2's label beats its cold estimate.
     let tree = scene(cx, &seed, json!({"g1": until(24, 30), "c2": until(10, 30)}));
-    assert!(tree.contains("\u{23f1} 25m"), "{tree}");
-    assert!(tree.contains("\u{23f1} 11m") && !tree.contains("\"\u{2744}\""), "{tree}");
+    assert!(tree.contains("cached 25m"), "{tree}");
+    assert!(tree.contains("cached 11m"), "{tree}");
     assert!(tree.contains("from its status line"), "{tree}");
     // A lifetime by harness gives Antigravity an estimate; a label that is not a time is ignored.
     let set = format!("setShared('agents.cacheTtlMin', {{ claude: 60, antigravity: 30 }}); {seed}");
     let tree = scene(cx, &set, json!({"c2": {"cache_until": "soon"}}));
-    assert!(tree.contains("\u{23f1} 12m") && tree.contains("estimated: 30 min"), "{tree}");
-    assert!(tree.contains("\"\u{2744}\""), "{tree}");
-    // A past expiry reads cold.
+    assert!(tree.contains("cached 12m") && tree.contains("estimated: 30m"), "{tree}");
+    assert_eq!(tree.matches("Prompt cache warm").count(), 2, "{tree}");
+    // A past expiry says nothing, not even the row's age.
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let tree = scene(cx, &seed, json!({"g1": {"cache_until": (now - 60).to_string()}}));
-    assert!(tree.contains("Prompt cache expired (from its status line)"), "{tree}");
+    assert!(!tree.contains("Prompt cache expired") && !tree.contains("\"18m\""), "{tree}");
+    assert_eq!(tree.matches("Prompt cache warm").count(), 1, "{tree}");
     // Cold is cold however long ago, and 0 says cold with no time: neither falls
     // back to the (warm-looking) estimate.
     for cold in [(now - 3 * 86400).to_string(), "0".to_string()] {
         let tree = scene(cx, &seed, json!({"c1": {"cache_until": cold}}));
-        assert!(!tree.contains("\u{23f1} 42m"), "{cold}: {tree}");
-        assert!(tree.matches("Prompt cache expired (from its status line)").count() == 1, "{cold}: {tree}");
+        assert!(!tree.contains("cached 42m"), "{cold}: {tree}");
+        assert!(!tree.contains("Prompt cache warm"), "{cold}: {tree}");
     }
 }
 

@@ -43,7 +43,7 @@ async function open({ state = "open", kind = "plan", terminals = LIVE, store = n
   const world: any = { rows: [{ folder: id, id, state, kind, raisedMs: Date.now() - 4 * 60000 }], more: false, sent: [], refuse: null, reads: 0, scans: [] };
   const box = { text: "" };
   const env = {
-    div: el, v_flex: el, h_flex: el, Input: { new: el },
+    div: el, icon: (_t: any, name: string) => name, spot: (e: any) => e, v_flex: el, h_flex: el, Input: { new: el },
     InputState: { new: () => ({ on() {}, value: () => box.text, set_value: (v: string) => { box.text = v; } }) },
     terminals: () => terminals,
     reviewItems: async (dir: string, waiting: boolean) => { world.scans.push([dir, waiting]); return { rows: world.rows, more: world.more }; },
@@ -86,7 +86,7 @@ test("doc review: props name an item only as the contract writes them", () => {
 
 test("doc review: Approve with no notes sends approve, bound to the text drawn", async () => {
   const p = await open();
-  expect(p.strip()).toBe("Waiting for your answer | 4 min");
+  expect(p.strip()).toBe("Waiting for your answer | 4m");
   expect(words(find(p.foot(), "doc-review-go"))).toBe("Approve");
   expect(words(find(p.foot(), "doc-review-back"))).toBe("Keep planning");
   await p.press("doc-review-go");
@@ -338,7 +338,7 @@ test("doc versions: a revised plan says what changed, shows it, and checks the n
   first.type("Keep the log.", "Log each failure");
   await first.press("doc-review-back");
   const p = await open({ id: "plan-2", text: V2, disk });
-  expect(p.strip()).toBe("Revised plan | 2 changes since you read it · 4 min | Show changes");
+  expect(p.strip()).toBe("Revised plan | 2 changes since you read it · 4m | Show changes");
   expect(p.review.changes({})).toBeNull();
   find(p.review.strip({}), "doc-review-changes").click(null, p.cx);
   const text = words(p.review.changes({ ansi1: "#1", ansi2: "#2" }));
@@ -456,7 +456,7 @@ test("doc versions: the Changes view is bounded, and front matter counts as a ch
   await open({ text: "---\nsteps:\n  - add a flag\n---\n# Go\n", disk });
   const p = await open({ id: "plan-2", text: "---\nsteps:\n  - drop the table\n---\n# Go\n", disk });
   expect(p.strip()).toContain("1 change since you read it");
-  expect(plan.reviewStrip("open", { changes: "many", minutes: 4 })).toEqual({ level: "wait", title: "Revised plan", detail: "too long to compare · 4 min" });
+  expect(plan.reviewStrip("open", { changes: "many", minutes: 4 })).toEqual({ level: "wait", title: "Revised plan", detail: "too long to compare · 4m" });
   // A note's quote goes back to the plan from the Changes view.
   p.review.showing = true;
   const jumps: any[] = [];

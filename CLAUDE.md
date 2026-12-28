@@ -71,6 +71,10 @@ The steps: [build-and-try-the-app.md](docs/fork/runbooks/build-and-try-the-app.m
 
 `scripts/browser-daily` switches the everyday app to a local build and back. Never stop or restart the running app or `herdr-core` from a session.
 
+## Buttons and loading
+
+A pane that runs a command, calls an agent or reads over the network follows `docs/fork/interactions.md` and uses the shared `actions.js`. Read it before adding a button that takes time.
+
 ## Seeing the app
 
 Every same-repo PR gets a `fork-ui-smoke` comment with screenshots of the real app driven through scripted steps (`docs/fork/ui-smoke.md`). Read it before calling a UI change done. A new screen or flow adds a `step` to `scripts/fork/ui-smoke`.

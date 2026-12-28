@@ -519,6 +519,7 @@ pub fn normalize_codex_frame(
                     subtype: "turn_diff".into(),
                     message: "Aggregated diff updated".into(),
                     detail: Some(diff.to_string()),
+                    hook: None,
                 });
             }
         }
