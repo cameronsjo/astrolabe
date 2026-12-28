@@ -25,15 +25,16 @@ export const shownToggles = (platform, options) => TOGGLES.filter((t) => (t.kind
 // A browser the person opened: never an agent-profile page or a chromeless relay session page.
 const personBrowser = (browsers, id) => browsers.some((b) => b.browser === id && b.profile === "person" && b.chrome === "full");
 
-// The panes a toggle stands for in one tab.
-export function openPanes(toggle, panes, browsers, tab) {
-  return panes.filter((p) => p.tab === tab && (toggle.kind === "mod" ? p.mod === toggle.mod : Boolean(p.browser) && personBrowser(browsers, p.browser)));
+// The panes a toggle stands for in one tab. FORK(scenes): `off`: the ones a scene put off screen
+// instead, which the button brings back.
+export function openPanes(toggle, panes, browsers, tab, off = false) {
+  return panes.filter((p) => p.tab === tab && (p.hidden === true) === off && (toggle.kind === "mod" ? p.mod === toggle.mod : Boolean(p.browser) && personBrowser(browsers, p.browser)));
 }
 
 export const litToggles = (toggles, panes, browsers, tab) => tab ? toggles.filter((t) => openPanes(t, panes, browsers, tab).length > 0).map((t) => t.key) : [];
 
 // The tab's only pane: closing it would close the tab, and a space's last tab takes the space.
-export const lonePane = (panes, tab) => panes.filter((p) => p.tab === tab).length <= 1;
+export const lonePane = (panes, tab) => panes.filter((p) => p.tab === tab && p.hidden !== true).length <= 1;
 
 // One command for one click, or null. Open splits beside the tab's focused pane (else its first
 // terminal pane, else its first pane); close takes the focused one of that kind, else the last.
@@ -50,6 +51,8 @@ export function toggleAction(key, panes, browsers, space, tab, lastTerminal = nu
     // browser.close takes one page: a browser pane with several closes as a pane.
     return toggle.kind === "mod" || pane.pages?.length > 1 ? { command: "pane.close", args: { pane: pane.pane } } : { command: "browser.close", args: { browser: pane.browser } };
   }
+  const away = openPanes(toggle, panes, browsers, tab, true);
+  if (away.length) return { command: "pane.focus", args: { pane: away[away.length - 1].pane } };
   const target = inTab.find((p) => p.focused) ?? inTab.find((p) => p.terminal) ?? inTab[0];
   if (!target) return null;
   if (toggle.kind === "browser") return { command: "browser.open", args: { url: "about:blank", place: "right", pane: target.pane } };

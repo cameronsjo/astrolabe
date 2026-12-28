@@ -18,27 +18,28 @@ fn weight(n: &Node) -> Option<f32> {
 /// `root` as one row of its panes, in `panes()` order, each pane with weight 1
 /// and every other field kept; the row keeps the root's id.
 ///
-/// `Err` when the tree holds a stack or a hidden node, so a flatten never
-/// shows a pane that was hidden. `Ok(None)` when there is nothing to change:
+/// `Err` when the tree holds a stack or a hidden group, so a flatten never
+/// shows a pane that was hidden. A single pane a scene put off screen
+/// (FORK(scenes)) stays off screen, at the end. `Ok(None)` when there is nothing to change:
 /// fewer than two panes, or the root is already one row of them with equal weights.
 pub fn side_by_side(root: &Node) -> Result<Option<Node>, &'static str> {
     if root
         .walk()
         .iter()
-        .any(|n| n.hidden || matches!(n.kind, Kind::Stack { .. }))
+        .any(|n| (n.hidden && !n.is_pane()) || matches!(n.kind, Kind::Stack { .. }))
     {
         return Err("a stacked or hidden pane group can't be arranged");
     }
-    let panes = root.panes();
+    let (off, panes): (Vec<&Node>, Vec<&Node>) = root.panes().into_iter().partition(|n| n.hidden);
     if panes.len() < 2 {
         return Ok(None);
     }
     if let Kind::Row { children } = &root.kind
-        && children.len() == panes.len()
+        && children.len() == panes.len() + off.len()
         && children.iter().all(Node::is_pane)
     {
-        let first = weight(&children[0]);
-        if first.is_some() && children.iter().all(|c| weight(c) == first) {
+        let first = weight(panes[0]);
+        if first.is_some() && panes.iter().all(|c| weight(c) == first) {
             return Ok(None);
         }
     }
@@ -49,6 +50,7 @@ pub fn side_by_side(root: &Node) -> Result<Option<Node>, &'static str> {
             p.size = Some(Size::Weight { weight: 1.0 });
             p
         })
+        .chain(off.into_iter().cloned())
         .collect();
     Ok(Some(Node::container(root.id.clone(), Axis::Row, row)))
 }
@@ -69,8 +71,8 @@ pub struct Joined {
 /// How many panes wide a tree is, so a joined tab of one pane beside a row of two gets a third.
 fn columns(n: &Node) -> f32 {
     match &n.kind {
-        Kind::Row { children } => children.iter().map(columns).sum::<f32>().max(1.0),
-        Kind::Column { children } => children.iter().map(columns).fold(1.0, f32::max),
+        Kind::Row { children } => children.iter().filter(|c| !c.hidden).map(columns).sum::<f32>().max(1.0),
+        Kind::Column { children } => children.iter().filter(|c| !c.hidden).map(columns).fold(1.0, f32::max),
         _ => 1.0,
     }
 }
@@ -380,7 +382,10 @@ mod tests {
         assert!(side_by_side(&root).is_err());
         let mut root = nested();
         root.find_mut("c").unwrap().hidden = true;
-        assert!(side_by_side(&root).is_err());
+        // One pane a scene put away stays away (FORK(scenes)).
+        let flat = side_by_side(&root).unwrap().unwrap();
+        assert_eq!(ids(&flat), ["a", "b", "d", "c"]);
+        assert!(flat.find("c").unwrap().hidden && side_by_side(&flat).unwrap().is_none());
         let mut root = nested();
         root.find_mut("k").unwrap().hidden = true;
         assert!(side_by_side(&root).is_err());

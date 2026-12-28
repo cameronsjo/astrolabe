@@ -20,7 +20,7 @@ pub(super) struct TabFrame<'a> {
 
 impl<'a> TabFrame<'a> {
     pub(super) fn for_tab(style: &'a PaneFrame, tab: &Tab) -> Option<Self> {
-        Self::new(style, tab.root.panes().len(), tab.shown())
+        Self::new(style, crate::fork::scenes::on_screen(&tab.root).len(), tab.shown()) // FORK(scenes): a pane off screen is no split
     }
 
     pub(super) fn new(style: &'a PaneFrame, panes: usize, shown: &Node) -> Option<Self> {
@@ -243,7 +243,7 @@ impl AppWindow {
     /// The grid `pane` gets when `tab` is the one shown.
     pub(super) fn shown_size(&self, tab: &Tab, pane: &str, window: &Window) -> Option<(u16, u16)> {
         let focused = tab.focused_pane().and_then(|f| tab.root.path_to(&f)).unwrap_or_default().into_iter().collect();
-        self.displayed_size(tab.shown(), tab.root.panes().len(), pane, &focused, window)
+        self.displayed_size(tab.shown(), crate::fork::scenes::on_screen(&tab.root).len(), pane, &focused, window) // FORK(scenes)
     }
 
     /// `shown`: the tree on screen; `panes`: how many the tab has (its frame needs more than one, or `lone`).
