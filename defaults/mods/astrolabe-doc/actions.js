@@ -121,9 +121,10 @@ function mine() {
 // A button the keyboard can reach. Tab goes through a pane's buttons in the order they were drawn,
 // and Return presses the one with the ring. Only that one can take the keyboard: a click on any other
 // is a click on the pane, as before. Build a button only where it is shown: Tab counts it either way.
+// Exported for a clickable piece of a pane that isn't a pill, like a tab: `label` is its one child.
 //   small: as for button(). The ring takes its width from the side padding, so nothing moves.
 //   primary: filled in the ring's own color, so a gap parts the two.
-function reach(el, t, id, label, small = false, primary = false) {
+export function reach(el, t, id, label, small = false, primary = false) {
   const copy = mine();
   // A draw is one piece of work, so the first button after it starts a new list.
   if (!copy.drawing) {
@@ -135,7 +136,8 @@ function reach(el, t, id, label, small = false, primary = false) {
   if (!copy.handle || copy.at !== id) return el.child(label);
   copy.held = true;
   const inset = small ? 8 : 12;
-  const ringed = el.track_focus(copy.handle).border(2).border_color("#00000000");
+  // "Ring" tells the app that Return is this button's, not the pane's rows' (src/window/fork_rows.rs).
+  const ringed = el.key_context("Ring").track_focus(copy.handle).border(2).border_color("#00000000");
   if (!primary) return ringed.px(inset - 2).focus((s) => s.border_color(t.foreground)).child(label);
   return ringed.px(2).focus((s) => s.border_color(t.foreground).bg(t.background))
     .child(div().flex().items_center().h(small ? 16 : 20).px(inset - 4).rounded(RADIUS.control - 4).bg(t.solid).child(label));
@@ -169,7 +171,7 @@ function step(cx, copy, by, pressed) {
 const shown = (run) => run.canStop() && Date.now() - (run.now.drawn ?? 0) < 1_500;
 
 // Reads what the app sends this copy. `pane.stop` (⌘.) arrives as "stop:<when it was pressed>" and
-// presses each Stop on screen; Tab arrives as "tab:<when>" or "back:<when>". `other(text)` gets everything else. A copy has one reader, and the
+// presses each Stop on screen; Tab arrives as "tab:<when>" or "back:<when>". `other(text, cx)` gets everything else. A copy has one reader, and the
 // first run starts it, so a pane with commands of its own calls this in init() before any run.
 export function commands(cx, other = null) {
   const copy = here();
@@ -183,7 +185,7 @@ export function commands(cx, other = null) {
       // One failed command must not end the reader. A press can wait here until something runs: it was
       // never meant for that run.
       try {
-        if (!key) await other?.(text);
+        if (!key) await other?.(text, cx);
         else if (key === "stop") { for (const run of [...copy.runs]) if (shown(run) && run.now.at <= Number(when)) run.stop(cx); }
         else if (Date.now() - Number(when) < SOON) step(cx, copy, key === "tab" ? 1 : -1, Number(when));
       } catch (e) { console.log(`${text}: ${e?.message ?? e}`); }
@@ -492,7 +494,7 @@ class Action {
     }
     if (!this.error && this.state !== "stopped" && !(this.busy() && this.now.again)) return null;
     const ago = Date.now() - this.at;
-    const from = `From ${ago < 60_000 ? "a moment" : ago < 3_600_000 ? `${Math.floor(ago / 60_000)} min` : `${Math.floor(ago / 3_600_000)} h`} ago.`;
+    const from = `From ${ago < 60_000 ? "a moment" : ago < 3_600_000 ? `${Math.floor(ago / 60_000)}m` : `${Math.floor(ago / 3_600_000)}h`} ago.`;
     if (this.busy() && !this.error) return row.child(note(t, from));
     const why = this.state === "stopped" ? "Stopped refreshing." : this.error.says === failed ? "Couldn't refresh." : this.error.says;
     return div().flex().flex_col().gap(8).child(row.child(note(t, `${from} ${why}`)).children(this.ways(t)))

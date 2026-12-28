@@ -29,6 +29,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView } from "gpui-base";
 import { props, readTextFile, writeTextFile, reviewFile, reviewAnswer, nextCommand, theme, settings, mermaidSvg, run } from "herdr";
+import { TEXT, RADIUS, STATE, reaches, lift, liftText, sink, dim, dimMore } from "./tokens.js";
 import { Slate, parseSlate, parseDir, reviewItemOf, clean, OTHER_ID, OTHER_LABEL, TIE_ID } from "./slate.js";
 import { cardParts, quotePreview, mermaidBlocks, forView, linkRefs, openableLink, svgDataUrl, diagramColors, outline, headingsAsBold, MAX_DIAGRAMS } from "./card-text.js";
 
@@ -56,7 +57,7 @@ export default class Decisions extends View {
     this.openQuotes = new Set();
     // Compare cards: the body's width (side by side when wide), and per card: "tabs" when the
     // person picked one at a time, the tab shown, and whether the raw source shows.
-    this.wide = false;
+    this.wide = null; // not measured yet: one at a time
     this.oneAtATime = new Set();
     this.tab = new Map();
     this.source = new Set();
@@ -409,33 +410,32 @@ export default class Decisions extends View {
       .on_link_click((url) => { const href = openableLink(url); if (href) run("browser.open", { url: href, place: "right" }); });
   }
 
-  /** Card text: a lead with an accent edge, Markdown, and quotes folded to one row. */
+  /** Card text: a brighter lead, Markdown, and quotes folded to one row. */
   cardText(t, id, text, lead) {
     // Each part is its own Markdown: give every part the text's link definitions.
     const refs = linkRefs(text);
     const md = (pid, body) => this.markdown(pid, refs ? `${body}\n\n${refs}` : body);
-    return v_flex().gap(10).children(cardParts(text, { lead }).map((part, i) => {
+    return v_flex().gap(8).children(cardParts(text, { lead }).map((part, i) => {
       const pid = `${id}-${i}`;
       if (part.kind === "lead")
-        return div().id(pid).border_l(3).border_color(t.accent).pl(10).text_size(13).text_color(t.foreground).line_height("19px").child(md(`${pid}-md`, part.text));
+        return div().id(pid).text_size(TEXT.body).text_color(t.foreground).line_height("19px").child(md(`${pid}-md`, part.text));
       if (part.kind === "quote") {
         const open = this.openQuotes.has(pid);
-        const row = h_flex().id(`${pid}-fold`).gap(8).px(10).py(6).rounded(7).bg(t.raised).items_center().cursor_pointer()
-          .hover((st) => st.bg(t.hover)).on_click((_e, cx) => { open ? this.openQuotes.delete(pid) : this.openQuotes.add(pid); cx.notify(); })
-          .child(div().text_color(t.dim).child("❝"))
-          .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(open ? "Quoted text" : quotePreview(part.text)))
-          .child(div().text_size(12).font_medium().text_color(t.accent).child(open ? "Hide" : "Show"));
-        return v_flex().gap(6).child(row)
-          .when(open, (el) => el.child(div().pl(12).border_l(2).border_color(t.border).text_size(12.5).text_color(t.muted).line_height("19px").child(md(`${pid}-md`, part.text))));
+        const row = h_flex().id(`${pid}-fold`).gap(8).px(8).py(8).rounded(RADIUS.control).bg(t.raised).items_center().cursor_pointer()
+          .hover(lift(t)).active(sink).on_click((_e, cx) => { open ? this.openQuotes.delete(pid) : this.openQuotes.add(pid); cx.notify(); })
+          .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(open ? "Quoted text" : quotePreview(part.text)))
+          .child(div().text_size(TEXT.meta).font_medium().text_color(t.foreground).child(open ? "Hide" : "Show"));
+        return v_flex().gap(8).child(row)
+          .when(open, (el) => el.child(div().pl(8).text_size(TEXT.body).text_color(t.muted).line_height("19px").child(md(`${pid}-md`, part.text))));
       }
-      return div().id(pid).text_size(12.5).text_color(t.muted).line_height("19px").child(md(`${pid}-md`, part.text));
+      return div().id(pid).text_size(TEXT.body).text_color(t.muted).line_height("19px").child(md(`${pid}-md`, part.text));
     }));
   }
 
   render() {
     const t = theme();
     const root = v_flex().id("decisions").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
-      .size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13);
+      .size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(TEXT.body);
     if (this.phase === "empty") return root.child(this.notice(t, "No slate here", "Claude opens this pane when it has several decisions for you at once (cadence:ask-questions). Each card is one choice; you answer them all and send them together."));
     if (this.phase === "loading") return root.child(this.notice(t, "Opening the slate…", ""));
     if (this.phase === "error") return root.child(this.notice(t, "Can't show this slate", this.error ?? ""));
@@ -443,88 +443,93 @@ export default class Decisions extends View {
     if (this.phase === "sent") return root.child(this.notice(t, "Sent", `Your answers to ${s.spec.title} are saved for Claude. It picks them up when its wait for this slate ends.`));
     if (this.phase === "closed") return root.child(this.notice(t, "Closed without sending", "Claude was told you set this slate aside. Nothing was answered."));
     return root.child(this.header(t, s)).child(this.rail(t, s))
-      .child(v_flex().id("decisions-body").flex_1().min_h(0).overflow_y_scrollbar().px(18).py(14).gap(12)
-        .on_size_change(({ width }, cx) => { const wide = width >= WIDE; if (wide !== this.wide) { this.wide = wide; cx.notify(); } })
+      .child(v_flex().id("decisions-body").flex_1().min_h(0).overflow_y_scrollbar().px(16).py(12).gap(12)
+        .on_size_change(({ width }, cx) => { const wide = reaches(width / (settings().zoom || 1), WIDE, this.wide); if (wide !== this.wide) { this.wide = wide; cx.notify(); } })
         .child(s.onReview ? this.review(t, s) : this.page(t, s, s.card())))
-      .when(Boolean(this.error), (el) => el.child(div().px(18).pb(8).text_size(12).text_color(t.blocked).child(this.error)))
+      .when(Boolean(this.error), (el) => el.child(div().px(16).pb(8).text_size(TEXT.meta).text_color(t.blocked).child(this.error)))
       .child(this.footer(t, s));
   }
 
   notice(t, title, body) {
     return v_flex().flex_1().p(24).gap(8).justify_center()
-      .child(div().text_size(15).font_semibold().child(title))
-      .when(Boolean(body), (el) => el.child(div().text_size(12.5).text_color(t.muted).line_height("19px").child(body)));
+      .child(div().text_size(TEXT.title).font_semibold().child(title))
+      .when(Boolean(body), (el) => el.child(div().text_size(TEXT.body).text_color(t.muted).line_height("19px").child(body)));
   }
 
   header(t, s) {
     const where = s.onReview ? "Review" : `${s.at + 1} of ${s.total}`;
     const mode = s.spec.mode === "continue" ? "Claude keeps working meanwhile" : "Claude waits for these";
-    return v_flex().px(18).pt(14).pb(10).gap(3)
-      .child(h_flex().items_center().gap(10)
-        .child(div().flex_1().text_size(15).font_semibold().truncate().child(s.spec.title))
-        .child(div().text_size(11.5).text_color(t.dim).child(where)))
-      .child(div().text_size(11.5).text_color(t.dim).child(mode));
+    return v_flex().px(16).pt(12).pb(8).gap(4)
+      .child(h_flex().items_center().gap(8)
+        .child(div().flex_1().min_w(0).text_size(TEXT.body).font_semibold().truncate().child(s.spec.title))
+        .child(div().text_size(TEXT.meta).text_color(t.dim).child(where)))
+      .child(div().text_size(TEXT.meta).text_color(t.dim).child(mode));
   }
 
   /** One segment per card, then the review page: filled when answered, outlined when skipped. */
   rail(t, s) {
     const segs = s.spec.decisions.map((d, i) => {
       const here = i === s.at;
-      const fill = s.isDecided(d) ? t.accent : s.isSkipped(d) ? CLEAR : t.raised;
-      return div().id(`rail-${i}`).flex_1().h(6).rounded(3).cursor_pointer()
+      const fill = s.isDecided(d) ? t.done : s.isSkipped(d) ? CLEAR : t.raised;
+      return div().id(`rail-${i}`).flex_1().h(6).rounded(RADIUS.mark).cursor_pointer()
         .bg(fill).border_1().border_color(here ? t.foreground : s.isSkipped(d) ? t.dim : fill)
-        .hover((st) => st.opacity(0.8)).on_click((_e, cx) => this.move((s) => s.goTo(i), cx));
+        .hover(dim).active(dimMore).on_click((_e, cx) => this.move((s) => s.goTo(i), cx));
     });
-    const review = div().id("rail-review").w(18).h(6).rounded(3).cursor_pointer()
-      .bg(s.onReview ? t.foreground : t.raised).hover((st) => st.opacity(0.8))
+    const review = div().id("rail-review").w(18).h(6).rounded(RADIUS.mark).cursor_pointer()
+      .bg(s.onReview ? t.foreground : t.raised).hover(dim).active(dimMore)
       .on_click((_e, cx) => this.move((s) => s.goTo(s.total), cx));
-    return h_flex().px(18).pb(10).gap(4).items_center().children([...segs, review]);
+    return h_flex().px(16).pb(8).gap(4).items_center().children([...segs, review]);
   }
 
   block(t, text) {
-    return div().w_full().p(10).rounded(7).bg(t.raised).font_family(settings().font ?? "JetBrains Mono").text_size(11.5)
+    return div().w_full().p(8).rounded(RADIUS.control).bg(t.raised).font_family(settings().font ?? "JetBrains Mono").text_size(TEXT.mono)
       .line_height("16px").overflow_hidden().child(text);
   }
 
   page(t, s, d) {
     const p = s.pick(d.id);
     const kids = [];
-    if (d.issues.length) kids.push(h_flex().gap(6).flex_wrap().children(d.issues.map((i) => div().px(6).py(1).rounded(5).bg(t.raised).text_size(11).text_color(t.muted).child(i))));
-    kids.push(div().text_size(14).font_semibold().line_height("20px").child(d.title));
+    if (d.issues.length) kids.push(h_flex().gap(8).flex_wrap().children(d.issues.map((i) => div().px(8).py(1).rounded(RADIUS.control).bg(t.raised).text_size(TEXT.meta).text_color(t.muted).child(i))));
+    kids.push(div().text_size(TEXT.title).font_semibold().line_height("24px").child(d.title));
     if (s.at === 0 && s.spec.intro) kids.push(this.cardText(t, "intro", s.spec.intro, false));
     kids.push(this.cardText(t, `ctx-${d.id}`, d.context, true));
-    for (const f of d.walkthrough) kids.push(v_flex().gap(4).child(div().text_size(11.5).font_medium().text_color(t.dim).child(f.label)).child(this.block(t, f.content)));
+    for (const f of d.walkthrough) kids.push(v_flex().gap(4).child(div().text_size(TEXT.meta).font_medium().text_color(t.dim).child(f.label)).child(this.block(t, f.content)));
     if (d.type === "text") {
       kids.push(this.label(t, "Your answer"),
-        Textarea.new(this.answer).w_full().px(10).py(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8));
+        Textarea.new(this.answer).w_full().px(8).py(8).rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).text_size(TEXT.body));
       return v_flex().gap(12).children(kids);
     }
     const chosen = (id) => (d.multi ? p.choices.includes(id) : p.choice === id);
     if (d.type === "compare") return v_flex().gap(12).children([...kids, ...this.compare(t, d, p)]);
-    kids.push(div().text_size(11.5).text_color(t.dim).child(d.multi ? "Pick any that apply" : d.type === "compare" ? "Pick one candidate" : "Pick one"));
+    if (d.multi) kids.push(div().text_size(TEXT.meta).text_color(t.dim).child("Pick any that apply"));
     const rows = [...d.options, { id: OTHER_ID, label: OTHER_LABEL, recommended: false, pros: [], cons: [], content: "" }].map((o, i) => {
       const on = chosen(o.id);
-      const mark = d.multi ? (on ? "☑" : "☐") : on ? "◉" : "○";
       const lines = [
         h_flex().items_center().gap(8)
-          .child(div().w(16).text_color(on ? t.accent : t.dim).child(mark))
-          .child(div().flex_1().font_medium().child(o.label))
-          .when(o.recommended, (el) => el.child(div().px(6).py(1).rounded(5).bg(t.accent).text_color(t.accent_foreground).text_size(10.5).font_medium().child("Recommended")))
-          .child(div().text_size(11).text_color(t.dim).child(LETTERS[i]?.toUpperCase() ?? "")),
+          .child(this.picked(t, on, d.multi))
+          .child(div().flex_1().min_w(0).font_medium().child(o.label))
+          .child(div().text_size(TEXT.meta).text_color(t.dim).child(LETTERS[i]?.toUpperCase() ?? "")),
+        ...(o.recommended ? [div().pl(24).text_size(TEXT.meta).text_color(t.dim).child("Recommended")] : []),
         ...(o.content ? [this.block(t, o.content)] : []),
-        ...o.pros.map((pro) => div().pl(24).text_size(12).text_color(t.ansi2).child(`+ ${pro}`)),
-        ...o.cons.map((con) => div().pl(24).text_size(12).text_color(t.ansi3).child(`− ${con}`)),
+        ...o.pros.map((pro) => div().pl(24).text_size(TEXT.meta).text_color(t.foreground).child(`+ ${pro}`)),
+        ...o.cons.map((con) => div().pl(24).text_size(TEXT.meta).text_color(t.dim).child(`− ${con}`)),
       ];
-      return v_flex().id(`${d.id}:opt:${o.id}`).w_full().px(12).py(9).gap(5).rounded(8).border_1()
-        .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.raised).cursor_pointer()
-        .hover((st) => st.border_color(on ? t.accent : t.ring))
+      return v_flex().id(`${d.id}:opt:${o.id}`).w_full().px(12).py(8).gap(4).rounded(RADIUS.card).border_1()
+        .border_color(on ? t.foreground : t.border).bg(on ? t.selected : t.raised).cursor_pointer()
+        .hover(lift(t)).active(sink)
         .on_click((_e, cx) => this.act((s) => s.choose(d, o.id), cx))
         .children(lines);
     });
-    kids.push(v_flex().gap(6).children(rows),
+    kids.push(v_flex().gap(8).children(rows),
       this.label(t, p.choice === OTHER_ID || p.choices.includes(OTHER_ID) ? "Notes (say what else you mean)" : "Notes (optional)"),
-      Input.new(this.notes).h(34).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8));
+      Input.new(this.notes).h(34).px(8).rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).text_size(TEXT.body));
     return v_flex().gap(12).children(kids);
+  }
+
+  /** Whether an option is picked: a circle for one of them, a square where any may be. */
+  picked(t, on, square = false) {
+    return div().size(14).flex_none().flex().items_center().justify_center().rounded(square ? RADIUS.mark : RADIUS.pill).border_1().border_color(on ? t.foreground : t.dim)
+      .when(on, (el) => el.child(div().size(6).rounded(square ? RADIUS.mark : RADIUS.pill).bg(t.foreground)));
   }
 
   // Take recommended: a compare card it answers shows the answer's tab, even after the person
@@ -546,10 +551,10 @@ export default class Decisions extends View {
 
   /** A small two-way switch: `items` are [id, text, on]; a click runs `pick(id)`. */
   segmented(t, id, items, pick) {
-    return h_flex().id(id).p(2).gap(2).rounded(7).bg(t.raised).children(items.map(([key, text, on]) =>
-      div().id(`${id}-${key}`).px(9).py(2).rounded(5).text_size(11.5).cursor_pointer()
+    return h_flex().id(id).p(2).gap(2).rounded(RADIUS.control).bg(t.raised).children(items.map(([key, text, on]) =>
+      div().id(`${id}-${key}`).px(8).py(2).rounded(RADIUS.control).text_size(TEXT.meta).cursor_pointer()
         .bg(on ? t.selected : CLEAR).text_color(on ? t.foreground : t.dim)
-        .hover((st) => st.text_color(t.foreground)).on_click((_e, cx) => { pick(key); cx.notify(); })
+        .hover(liftText(t)).active(sink).on_click((_e, cx) => { pick(key); cx.notify(); })
         .child(text)));
   }
 
@@ -564,48 +569,43 @@ export default class Decisions extends View {
       if (short) return `${words} w`;
       return headings.length ? `${words} words · ${headings.length} ${headings.length === 1 ? "section" : "sections"}` : `${words} words`;
     };
-    const badge = () => div().px(6).py(1).rounded(5).bg(t.accent).text_color(t.accent_foreground).text_size(10.5).font_medium().child("Recommended");
     const toggle = (set) => (on) => { on ? set.add(d.id) : set.delete(d.id); };
-    // Narrow, the switches go under the prompt, so neither is cut off at the pane's edge.
-    const bar = (this.wide ? h_flex().items_center() : v_flex().items_start()).gap(8)
-      .child(div().flex_1().text_size(11.5).text_color(t.dim).child("Which would you rather have?"))
+    const bar = h_flex().items_center().gap(8)
       .when(this.wide, (el) => el.child(this.segmented(t, `${d.id}:layout`,
         [["side", "Side by side", side], ["tabs", "One at a time", !side]], (k) => toggle(this.oneAtATime)(k === "tabs"))))
       .child(this.segmented(t, `${d.id}:as`, [["md", "Formatted", !raw], ["src", "Source", raw]], (k) => toggle(this.source)(k === "src")));
     // One candidate's box: its label (pinned over its own scroll), chips, text, then pros and cons.
     const box = (o, i, head) => {
       const on = p.choice === o.id;
-      const body = raw ? this.block(t, o.content) : div().text_size(12.3).text_color(t.muted).line_height("18.5px").child(this.markdown(`${d.id}:md:${o.id}`, headingsAsBold(o.content)));
-      return v_flex().id(`${d.id}:cand:${o.id}`).flex_1().min_w(0).rounded(8).border_1()
-        .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.raised)
+      const body = raw ? this.block(t, o.content) : div().text_size(TEXT.body).text_color(t.muted).line_height("19px").child(this.markdown(`${d.id}:md:${o.id}`, headingsAsBold(o.content)));
+      return v_flex().id(`${d.id}:cand:${o.id}`).flex_1().min_w(0).rounded(RADIUS.card).border_1()
+        .border_color(on ? t.foreground : t.border).bg(on ? t.selected : t.raised)
         .when(head, (el) => el.child(h_flex().px(12).py(8).gap(8).items_center().border_b_1().border_color(t.border)
-          .child(div().w(14).text_color(on ? t.accent : t.dim).child(on ? "◉" : "○"))
+          .child(this.picked(t, on))
           .child(div().flex_1().min_w(0).truncate().font_medium().child(o.label))
-          .when(o.recommended, (el) => el.child(badge()))
-          .child(div().text_size(11).text_color(t.dim).child(`${stat(i, false)} · ${letter(i)}`))))
-        .when(shape[i].headings.length > 0, (el) => el.child(h_flex().px(12).py(7).gap(4).flex_wrap().border_b_1().border_color(t.border)
-          .children(shape[i].headings.map((h) => div().px(6).py(1).rounded(5).bg(t.background).text_size(10.5).text_color(t.muted).child(h)))))
-        .child(v_flex().id(`${d.id}:scroll:${o.id}`).h(CANDIDATE_H).overflow_y_scrollbar().px(12).py(10).gap(6)
+          .child(div().text_size(TEXT.meta).text_color(t.dim).child(`${o.recommended ? "Recommended · " : ""}${stat(i, false)} · ${letter(i)}`))))
+        .when(shape[i].headings.length > 0, (el) => el.child(h_flex().px(12).py(8).gap(4).flex_wrap().border_b_1().border_color(t.border)
+          .children(shape[i].headings.map((h) => div().px(8).py(1).rounded(RADIUS.control).bg(t.background).text_size(TEXT.meta).text_color(t.muted).child(h)))))
+        .child(v_flex().id(`${d.id}:scroll:${o.id}`).h(CANDIDATE_H).overflow_y_scrollbar().px(12).py(8).gap(8)
           .child(body)
-          .children(o.pros.map((pro) => div().text_size(12).text_color(t.ansi2).child(`+ ${pro}`)))
-          .children(o.cons.map((con) => div().text_size(12).text_color(t.ansi3).child(`− ${con}`))));
+          .children(o.pros.map((pro) => div().text_size(TEXT.meta).text_color(t.foreground).child(`+ ${pro}`)))
+          .children(o.cons.map((con) => div().text_size(TEXT.meta).text_color(t.dim).child(`− ${con}`))));
     };
     let shown;
-    if (side) shown = h_flex().gap(10).items_start().children(d.options.map((o, i) => box(o, i, true)));
+    if (side) shown = h_flex().gap(8).items_start().children(d.options.map((o, i) => box(o, i, true)));
     else {
       // Until the person opens a tab, the picked candidate's shows (a restored draft, Take recommended).
       const picked = d.options.findIndex((o) => o.id === p.choice);
       const at = Math.min(this.tab.get(d.id) ?? Math.max(picked, 0), d.options.length - 1);
-      const tabs = h_flex().gap(6).children(d.options.map((o, i) => {
+      const tabs = h_flex().gap(8).children(d.options.map((o, i) => {
         const on = p.choice === o.id;
-        return h_flex().id(`${d.id}:tab:${o.id}`).flex_1().min_w(0).px(10).py(6).gap(8).items_center().rounded(8).border_1()
-          .border_color(i === at ? t.foreground : on ? t.accent : t.border).bg(on ? t.selected : t.raised).cursor_pointer()
-          .hover((st) => st.border_color(t.ring)).on_click((_e, cx) => { this.tab.set(d.id, i); cx.notify(); })
-          .child(div().w(14).text_color(on ? t.accent : t.dim).child(on ? "◉" : "○"))
+        return h_flex().id(`${d.id}:tab:${o.id}`).flex_1().min_w(0).px(8).py(8).gap(8).items_center().rounded(RADIUS.card).border_1()
+          .border_color(i === at ? t.foreground : t.border).bg(on ? t.selected : t.raised).cursor_pointer()
+          .hover(lift(t)).active(sink).on_click((_e, cx) => { this.tab.set(d.id, i); cx.notify(); })
+          .when(on, (el) => el.child(this.picked(t, true))) // a tab only shows its answer: an empty circle would say it picks
           .child(div().flex_1().min_w(0).truncate().font_medium().child(o.label))
-          .when(o.recommended, (el) => el.child(badge()))
           // Narrow, the tab keeps its label and letter; the word count shows only when there's room.
-          .child(div().flex_none().text_size(11).text_color(t.dim).child(this.wide ? `${stat(i, true)} · ${letter(i)}` : letter(i)));
+          .child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(`${o.recommended ? "Recommended · " : ""}${this.wide ? `${stat(i, true)} · ` : ""}${letter(i)}`));
       }));
       shown = v_flex().gap(8).child(tabs).child(box(d.options[at], at, false));
     }
@@ -613,25 +613,25 @@ export default class Decisions extends View {
     const verdicts = d.options.map((o, i) => [o.id, letter(i), LETTERS[i].toUpperCase()]);
     const tie = [TIE_ID, "Tie", "T"];
     const order = verdicts.length === 2 ? [verdicts[0], tie, verdicts[1]] : [...verdicts, tie];
-    const verdict = h_flex().gap(6).children(order.map(([id, text, key]) => {
+    const verdict = h_flex().gap(8).children(order.map(([id, text, key]) => {
       const on = p.choice === id;
-      return h_flex().id(`${d.id}:pick:${id}`).flex_1().py(7).gap(6).justify_center().items_center().rounded(8).border_1()
-        .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.raised).cursor_pointer()
-        .hover((st) => st.border_color(on ? t.accent : t.ring))
+      return h_flex().id(`${d.id}:pick:${id}`).flex_1().py(8).gap(8).justify_center().items_center().rounded(RADIUS.card).border_1()
+        .border_color(on ? t.foreground : t.border).bg(on ? t.selected : t.raised).cursor_pointer()
+        .hover(lift(t)).active(sink)
         .on_click((_e, cx) => this.pickCandidate(d, id, cx))
-        .child(div().text_size(12.5).font_medium().text_color(on ? t.accent : t.foreground).child(text))
-        .when(key !== text, (el) => el.child(div().text_size(10.5).text_color(t.dim).child(key)));
+        .child(div().text_size(TEXT.body).font_medium().child(text))
+        .when(key !== text, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(key)));
     }));
     const other = p.choice === OTHER_ID;
     const otherKey = LETTERS[d.options.length].toUpperCase();
     const notesRow = h_flex().items_center().gap(8)
       .child(div().flex_1().child(this.label(t, other ? "Notes (say what else you mean)" : "What tipped it? (optional)")))
-      .child(h_flex().id(`${d.id}:pick:${OTHER_ID}`).pt(4).gap(5).items_center().cursor_pointer()
-        .text_size(11.5).text_color(other ? t.accent : t.dim).hover((st) => st.text_color(t.foreground))
+      .child(h_flex().id(`${d.id}:pick:${OTHER_ID}`).pt(4).gap(4).items_center().cursor_pointer()
+        .text_size(TEXT.meta).text_color(other ? t.foreground : t.dim).hover(liftText(t)).active(sink)
         .on_click((_e, cx) => this.act((s) => s.choose(d, OTHER_ID), cx))
-        .child(other ? "◉" : "○").child(`Something else (${otherKey})`));
+        .child(this.picked(t, other)).child(`Something else (${otherKey})`));
     return [bar, shown, verdict, notesRow,
-      Input.new(this.notes).h(34).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8)];
+      Input.new(this.notes).h(34).px(8).rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).text_size(TEXT.body)];
   }
 
   review(t, s) {
@@ -639,37 +639,38 @@ export default class Decisions extends View {
     const parts = [`${decided} answered`, skipped ? `${skipped} skipped` : "", open ? `${open} still open` : ""].filter(Boolean).join(" · ");
     const rows = s.spec.decisions.map((d, i) => {
       const state = s.isDecided(d) ? "done" : s.isSkipped(d) ? "skipped" : "open";
-      return h_flex().id(`review:${d.id}`).w_full().px(12).py(8).gap(10).rounded(8).bg(t.raised).cursor_pointer()
-        .hover((st) => st.bg(t.hover)).on_click((_e, cx) => this.move((s) => s.goTo(i), cx))
-        .child(div().w(14).text_color(state === "done" ? t.accent : t.dim).child(state === "done" ? "●" : state === "skipped" ? "◌" : "○"))
+      return h_flex().id(`review:${d.id}`).w_full().px(12).py(8).gap(8).rounded(RADIUS.card).bg(t.raised).cursor_pointer()
+        .hover(lift(t)).active(sink).on_click((_e, cx) => this.move((s) => s.goTo(i), cx))
+        .child(this.picked(t, state === "done"))
         .child(v_flex().flex_1().min_w(0).gap(2)
           .child(div().truncate().child(d.title))
-          .child(div().text_size(11.5).truncate().text_color(state === "open" ? t.blocked : t.muted)
-            .child(state === "done" ? s.summary(d) : state === "skipped" ? "Skipped for now" : "Not answered yet")));
+          .child(div().text_size(TEXT.meta).truncate().text_color(state === "open" ? t.blocked : t.muted)
+            .child(state === "done" ? s.summary(d) : state === "skipped" ? "Skipped" : "Not answered yet")));
     });
     return v_flex().gap(12)
-      .child(div().text_size(14).font_semibold().child("Review and send"))
-      .child(div().text_size(12.5).text_color(t.muted).child(`${parts}. Open cards go to Claude as skipped.`))
-      .child(v_flex().gap(6).children(rows))
+      .child(div().text_size(TEXT.title).font_semibold().child("Review and send"))
+      .child(div().text_size(TEXT.body).text_color(t.muted).child(`${parts}. Open cards go to Claude as skipped.`))
+      .child(v_flex().gap(8).children(rows))
       .child(this.label(t, "Anything else"))
-      .child(Textarea.new(this.extra).w_full().px(10).py(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8));
+      .child(Textarea.new(this.extra).w_full().px(8).py(8).rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).text_size(TEXT.body));
   }
 
   label(t, text) {
-    return div().pt(4).text_size(11.5).text_color(t.dim).child(text);
+    return div().pt(4).text_size(TEXT.meta).text_color(t.dim).child(text);
   }
 
   button(t, id, text, kind, action) {
     const primary = kind === "primary", quiet = kind === "quiet";
-    return h_flex().id(id).h(30).px(12).items_center().rounded(8).border_1()
-      .border_color(primary ? t.solid : quiet ? CLEAR : t.input).bg(primary ? t.solid : quiet ? CLEAR : t.raised)
-      .text_color(primary ? t.solid_foreground : quiet ? t.muted : t.foreground).text_size(12.5).font_medium()
-      .when(this.saving, (el) => el.opacity(0.5))
-      .cursor_pointer().hover((st) => st.opacity(0.88)).on_click(action).child(text);
+    return h_flex().id(id).h(28).px(12).flex_none().items_center().rounded(RADIUS.control).text_size(TEXT.meta).font_medium()
+      .when(primary, (el) => el.bg(t.solid).text_color(t.solid_foreground).hover(dim).active(dimMore))
+      .when(quiet, (el) => el.text_color(t.dim).hover(liftText(t)).active(sink))
+      .when(!primary && !quiet, (el) => el.bg(t.raised).text_color(t.foreground).hover(lift(t)).active(sink))
+      .when(this.saving, (el) => el.opacity(STATE.disabled))
+      .cursor_pointer().on_click(action).child(text);
   }
 
   footer(t, s) {
-    const bar = h_flex().px(18).py(12).gap(8).items_center().border_t_1().border_color(t.border);
+    const bar = h_flex().px(16).py(12).gap(8).items_center().border_t_1().border_color(t.border);
     if (s.onReview) {
       const { decided } = s.counts();
       const hasRecommended = s.spec.decisions.some((d) => d.type !== "text" && !s.isDecided(d) && !s.isSkipped(d) && d.options.some((o) => o.recommended));
@@ -685,7 +686,7 @@ export default class Decisions extends View {
     return bar
       .when(s.at > 0, (el) => el.child(this.button(t, "back", "Back", "plain", (_e, cx) => this.move((s) => s.go(-1), cx))))
       .child(div().flex_1())
-      .when(s.canSkip(d) || s.isSkipped(d), (el) => el.child(this.button(t, "skip", s.isSkipped(d) ? "Skipped: undo" : "Skip for now", "quiet", (_e, cx) => this.act((s) => s.skip(d), cx))))
-      .child(this.button(t, "next", last ? "Review" : "Next", "primary", (_e, cx) => this.move((s) => s.go(1), cx)));
+      .when(s.canSkip(d) || s.isSkipped(d), (el) => el.child(this.button(t, "skip", s.isSkipped(d) ? "Skipped: undo" : "Skip", "quiet", (_e, cx) => this.act((s) => s.skip(d), cx))))
+      .child(this.button(t, "next", last ? "Review answers" : "Next question", "primary", (_e, cx) => this.move((s) => s.go(1), cx)));
   }
 }

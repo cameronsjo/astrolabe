@@ -89,9 +89,26 @@ fn a_browser_pane_gets_the_browser_bar(cx: &mut TestAppContext) {
     assert!(tree.contains("pb-p1"), "{tree}");
     assert!(tree.contains("mods/pane/back.svg"), "{tree}");
     assert!(!tree.contains("~/project"), "the bar takes the folder's place: {tree}");
-    assert!(!tree.contains("mods/pane/viewport.svg"), "the viewport button shows only on hover: {tree}");
+    assert!(tree.contains("pb-zoom-p1") && !tree.contains("mods/pane/zoom-out.svg"), "one magnifier for zoom and page size: {tree}");
     assert!(tree.contains("mods/pane/markdown.svg"), "copy as markdown always shows (CAM-2836): {tree}");
     assert!(!tree.contains("ph-r-p1"), "{tree}");
+}
+
+/// FORK(browser-tabs): on the astrolabe layout the header is two rows: the pages (one page's tab
+/// too) with the + after them, then the bar. Elsewhere it stays the bar alone.
+#[gpui::test]
+fn the_astrolabe_header_has_the_page_tabs_over_the_bar(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let mut values = browser_values();
+    values.get_mut("panes").unwrap()[0]["extensions"] = json!(true);
+    values.get_mut("panes").unwrap()[0]["pages"] =
+        json!([{"browser":"b1","title":"Docs","url":"https://example.test","profile_id":null,"loading":false,"failed":null,"asleep":false,"shown":true}]);
+    let one = head(cx, values.clone(), None);
+    assert!(!one.contains("page-strip") && !one.contains("pb-exts-p1") && one.contains("pb-new-p1"), "{one}");
+    fork_needs_you::astrolabe_layout(&mut values);
+    let two = head(cx, values, None);
+    let at = |id: &str| two.find(id).unwrap_or_else(|| panic!("no {id}: {two}"));
+    assert!(at("page-open-b1") < at("pb-new-p1") && at("pb-new-p1") < at("pb-back-p1") && at("pb-back-p1") < at("pb-exts-p1"), "{two}");
 }
 
 /// CAM-2531, #224/#228: while nobody edits the field, the bar draws only the
@@ -272,41 +289,24 @@ fn a_mod_pane_shows_its_title_unless_renamed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_hovered_browser_pane_passes_the_hover_to_its_bar_and_has_no_move_button(cx: &mut TestAppContext) {
+fn a_hovered_browser_pane_gets_the_hover_buttons_but_no_move_button(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let tree = head(cx, browser_values(), Some(HOVERED));
-    assert!(tree.contains("mods/pane/viewport.svg"), "the bar sees the header's hover: {tree}");
     for id in ["ph-r-p1", "ph-d-p1", "ph-z-p1", "ph-x-p1"] {
         assert!(tree.contains(id), "missing {id}: {tree}");
     }
     assert!(!tree.contains("ph-m-p1"), "a browser pane has no terminal to move: {tree}");
 }
 
-/// FORK(astrolabe-net): on the astrolabe layout an agent pane's header carries its network
-/// pill after the folder; it reads "Net: unknown" while the relay gives no posture
-/// (CAM-2607, CAM-2397). Other layouts and non-agent panes get none.
+/// FORK(astrolabe-net): the relay gives no posture yet, so an agent pane's header on the
+/// astrolabe layout has no network pill, and never one that says "unknown" (CAM-2607).
 #[gpui::test]
-fn an_agent_pane_on_the_astrolabe_layout_gets_the_network_pill(cx: &mut TestAppContext) {
+fn an_agent_pane_draws_no_network_pill_while_its_posture_is_unknown(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
-    let astrolabe = |mut values: BTreeMap<String, Value>| {
-        values.insert("layout".into(), serde_json::from_str(include_str!("../../../defaults/layouts/astrolabe.json")).unwrap());
-        values
-    };
-    let tree = head(cx, astrolabe(with_p1(|_| {})), None);
-    assert!(tree.contains("ph-net-p1"), "{tree}");
-    assert!(tree.contains("Net: unknown"), "{tree}");
-    assert!(tree.contains("mods/pane/globe.svg"), "{tree}");
-    assert!(tree.find("~/project · main").unwrap() < tree.find("ph-net-p1").unwrap(), "the pill follows the folder: {tree}");
-
-    // The default layout: no pill.
-    let tree = head(cx, with_p1(|_| {}), None);
-    assert!(!tree.contains("ph-net-p1"), "{tree}");
-    // A shell pane on the astrolabe layout: no pill.
-    let tree = head(cx, astrolabe(with_p1(|p| {
-        p["program"]["agent"] = json!(false);
-        p["program"]["shell"] = json!(true);
-    })), None);
-    assert!(!tree.contains("ph-net-p1"), "{tree}");
+    let mut values = with_p1(|_| {});
+    values.insert("layout".into(), serde_json::from_str(include_str!("../../../defaults/layouts/astrolabe.json")).unwrap());
+    let tree = head(cx, values, None);
+    assert!(tree.contains("~/project · main") && !tree.contains("ph-net-p1") && !tree.contains("Net:"), "{tree}");
 }
 
 /// FORK(astrolabe-cost): a terminal pane shows its context only past 80% (CAM-2386), from the

@@ -2,7 +2,7 @@
 
 use super::*;
 use super::tools::render_diff_preview;
-use crate::fork::look::StepAt;
+use crate::fork::look::{icon, Icon, StepAt};
 
 impl SessionView {
     // --- Plan & Files tabs ---
@@ -81,10 +81,11 @@ impl SessionView {
             todo_box = todo_box.child(div().text_size(tokens::text::META).text_color(dim).child("No active plan items yet."));
         } else {
             for item in &plan.todos {
-                let (mark, color) = match super::track::step_at(&item.status) {
-                    StepAt::Done => ("✓", done),
-                    StepAt::Now => ("●", accent),
-                    StepAt::Todo => ("○", dim),
+                let dot = || div().size(px(7.)).rounded_full();
+                let mark = match super::plan_line::step_at(&item.status) {
+                    StepAt::Done => icon(Icon::Check, px(12.), done).into_any_element(),
+                    StepAt::Now => dot().bg(accent).into_any_element(),
+                    StepAt::Todo => dot().border_1().border_color(dim).into_any_element(),
                 };
                 todo_box = todo_box.child(
                     div()
@@ -93,8 +94,8 @@ impl SessionView {
                         .items_center()
                         .gap(px(8.))
                         .text_size(tokens::text::META)
-                        .child(div().text_color(color).child(mark))
-                        .child(div().flex_1().text_color(fg).child(SharedString::from(item.content.clone()))),
+                        .child(div().flex_none().w(px(12.)).flex().justify_center().child(mark))
+                        .child(div().flex_1().text_color(fg).child(SharedString::from(strip_invisible(&item.content)))),
                 );
             }
         }
@@ -160,7 +161,7 @@ impl SessionView {
                             }
                             cx.notify();
                         }))
-                        .child(div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::META).text_color(fg).child(SharedString::from(entry.path.clone())))
+                        .child(div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::META).text_color(fg).child(SharedString::from(vis(&entry.path))))
                         .child(div().flex_none().text_size(tokens::text::META).text_color(dim).child(SharedString::from(stats))),
                 );
 

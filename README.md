@@ -5,7 +5,7 @@ Astrolabe is a Mac app for running many coding agents at once. It shows what eac
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/fork/images/home-light.webp">
-  <img alt="Home: the agents that need you, every agent by project with its step line, and a dial of the day" src="docs/fork/images/home.webp">
+  <img alt="Home: the agents that need you, every agent by project with its step line, and each project as a constellation" src="docs/fork/images/home.webp">
 </picture>
 
 It is a personal fork of [Herdr](https://github.com/herdrdev/herdr-app), the desktop app for terminals and coding agents. It works with Claude Code, Codex and Pi, and ships as `Astrolabe.app`, signed and notarized, on [Releases](https://github.com/cameronsjo/astrolabe/releases). Some features came from an earlier fork of the Herdr terminal app, [cameronsjo/herdr](https://github.com/cameronsjo/herdr). A weekly job merges upstream's changes in; nothing here goes back upstream.
@@ -18,13 +18,13 @@ The screenshots are the real app with made-up projects. They show the Astrolabe 
 
 ![A Claude Code terminal with the Timeline pane beside it](docs/fork/images/timeline.webp)
 
-**Timeline** lists what the session was asked, live, with the PRs and issues it made. **Recap** sends a short digest of the session to a tool-less Claude for a summary. In the Astrolabe theme, an agent's planned steps show as a line in its row and its pane header.
+**Timeline** lists what the session was asked, live, with the PRs and issues it made. **Recap** sends a short digest of the session to a tool-less Claude for a summary. In the Astrolabe theme, an agent's planned steps show as a line on Home and in its pane header, and in its sidebar row when you point at it.
 
 ### Answer the ones that need you
 
-![The Needs you panel over the window, listing what waits on you](docs/fork/images/needs-you.webp)
+![Home with its lists: what is stopped on you, what can wait and what is parked](docs/fork/images/needs-you.webp)
 
-**Needs you** is one inbox for approvals, questions, plans to review and stuck agents. `cmd-shift-j` opens it when an approval or a plan is waiting, and otherwise jumps to the agent that has waited longest.
+**Home** lists what is stopped on you first: approvals, questions, plans to review and stuck agents. What can wait and what is parked sit below. The Needs you row in the sidebar goes there and back. `cmd-shift-j` opens it when an approval or a plan is waiting, and otherwise jumps to the agent that has waited longest.
 
 ### Approve a plan, or send it back with notes
 
@@ -46,7 +46,7 @@ The screenshots are the real app with made-up projects. They show the Astrolabe 
 
 ### Watch the limits
 
-![The usage dial with each agent's context and spend](docs/fork/images/usage.webp)
+![The limit window as a night sky, with each agent's context and spend](docs/fork/images/usage.webp)
 
 **Usage** (called Cost in other themes) shows today's spend, each agent's context, and whether your pace fits the limit window. It warns past 80% and 95%, and keeps a history by project, PR, session, day and model.
 
@@ -290,7 +290,7 @@ On macOS, Finder and Dock launches don’t inherit shell environment variables. 
 What's New opens after select updates and is available from the command palette.
 Builds from source do not update themselves.
 
-Usage telemetry is on by default in releases. Turn it off in Settings → Privacy.
+Astrolabe never sends usage data. <!-- FORK(no-telemetry) -->
 Mods are trusted code, not sandboxed extensions. Read [security and privacy](docs/security.md) before installing someone else's mod.
 
 ## For agents

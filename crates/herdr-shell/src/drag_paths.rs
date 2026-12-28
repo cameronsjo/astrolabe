@@ -20,7 +20,7 @@ impl Render for DraggedPathsPreview {
         let colors = gpui_base::Theme::global(cx).tokens.colors;
         let first = self.paths.paths.first().map(String::as_str).unwrap_or("");
         let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
-        let label = if self.paths.paths.len() <= 1 { name.to_owned() } else { format!("{name} (+{})", self.paths.paths.len() - 1) };
+        let label = if self.paths.paths.len() <= 1 { name.to_owned() } else { format!("{} files", self.paths.paths.len()) /* FORK(drag-files) */ };
         // GPUI subtracts the source-relative grab offset. Undo it for this compact
         // badge, which is not a copy of the (potentially much wider) source row.
         div().child(div().relative().left(self.cursor_offset.x + px(12.)).top(self.cursor_offset.y + px(12.))

@@ -9,7 +9,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { TEXT, RADIUS, lift, sink, brighten, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink, dim, dimMore } from "./tokens.js";
 
 // A fork build by the name What's new gives it (frame/whatsnew/fork.js versionLabel):
 // 0.1.22-fork-000124 is "Astrolabe build 124"; an upstream version stays as it is. Mods can't
@@ -37,13 +37,13 @@ export function updateLine(t, state, act) {
     .text_size(TEXT.meta).text_color(t.dim)
     .child(div().min_w(0).truncate().child(text))
     .child(div().flex_none().child("·"))
-    .child(div().id(state.kind === "ready" ? "update-line-quit" : "update-line-notes").flex_none().text_color(t.accent).cursor_pointer()
-      .hover(brighten(t)).active(dimMore)
+    .child(div().id(state.kind === "ready" ? "update-line-quit" : "update-line-notes").flex_none().font_medium().text_color(t.foreground).cursor_pointer()
+      .hover(dim).active(dimMore)
       .on_click(act)
       .child(action));
 }
 
-// The rail's form: a small accent dot whose tooltip says the line, so a collapsed sidebar still
+// The rail's form: a small dot in the text color (gold is for what needs you) whose tooltip says the line, so a collapsed sidebar still
 // shows the state (the frame's pill stays off either way).
 export function updateDot(t, state, act) {
   const { text, action } = updateWords(state);
@@ -51,5 +51,5 @@ export function updateDot(t, state, act) {
     .tooltip(`${text} · ${action}`)
     .hover(lift(t)).active(sink)
     .on_click(act)
-    .child(div().size(6).rounded(RADIUS.pill).bg(t.accent));
+    .child(div().size(6).rounded(RADIUS.pill).bg(t.foreground));
 }

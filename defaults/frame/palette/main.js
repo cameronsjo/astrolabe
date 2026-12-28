@@ -11,6 +11,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
 import { appHome, commands, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
 import * as fork from "./fork.js"; // FORK(palette): mod commands and the direction chooser
+import * as allow from "./allow.js"; // FORK(palette-chats): the question before the first chat in a folder
 import * as tidy from "./tidy.js"; // FORK(palette-tidy): the astrolabe layout's own arrangement and look
 
 // The list keeps one height while you move: rows and group titles have fixed
@@ -278,6 +279,7 @@ function fuzzy(q, text) {
 
 export default class Palette extends View {
   init(_props, cx) {
+    if (allow.asked()) return allow.init(this, cx); // FORK(palette-chats)
     this.query = "";
     this.input = InputState.new({ placeholder: fork.liveSearchWords() ?? "Type a command…" }); // FORK(astrolabe-palette): "Search or run"
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); this.at = 0; cx.notify(); });
@@ -297,6 +299,7 @@ export default class Palette extends View {
       cx.notify();
     });
     this.recent = fork.withPicked(this.recent); cx.spawn(async (cx) => fork.load(() => cx.notify())); // FORK(palette): a picked direction joins Recent; read mods' commands
+    tidy.bindTab(cx); tidy.openFor(this); // FORK(palette-chats)
   }
 
   close() {
@@ -360,6 +363,7 @@ export default class Palette extends View {
   }
 
   render() {
+    if (this.asking) return allow.render(this); // FORK(palette-chats)
     const t = theme();
     const rows = this.rows();
     const bound = keys();

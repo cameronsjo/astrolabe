@@ -1,0 +1,39 @@
+# FORK(mac-queue): on each push to master, cancels the master runs that still
+# wait for a macOS machine and that the push made pointless. What it keeps, and
+# why this is not a concurrency group: scripts/fork/drop-waiting-builds.
+# Fork-only file: upstream syncs never conflict on it.
+name: fork-mac-queue
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drop:
+    if: github.ref == 'refs/heads/master'
+    # One at a time. GitHub drops a queued one for a newer one, which is fine:
+    # the script reads the live queue, not the push.
+    concurrency:
+      group: fork-mac-queue
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            scripts/fork/drop-waiting-builds
+      - name: Drop builds a newer commit replaces
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: scripts/fork/drop-waiting-builds

@@ -41,7 +41,7 @@ const REASON_LABELS = {
 };
 
 // True when a watchFolder batch touches state.json or reports the watched directory itself
-// (overflow/rescan). Skips sibling writes like events.jsonl (written per streamed token).
+// (overflow/rescan). Skips sibling writes like events.jsonl (streamed deltas batched up to 100 ms).
 function stateFileChanged(changed, stateDir, statePath) {
   if (!changed.length) return true;
   const plain = (p) => String(p ?? "").replace(/^\\\\\?\\/, "").replace(/[\\/]+/g, "/").replace(/(.)\/+$/, "$1");
@@ -274,12 +274,9 @@ function dedupeNeedsYou(relayItems, forms, herdrAgents) {
   return out;
 }
 
-// FORK(astrolabe-inbox): whether this layout draws the Asks list (its row or its dock): there
-// the Asks panel is the one list (Linear CAM-2797).
-function asksShown(tree) {
-  const onLayout = (id) => find(tree, id)?.content?.mod === "astrolabe-asks";
-  return onLayout("asks") || onLayout("asks-dock");
-}
+// FORK(astrolabe-inbox): whether this layout has the sidebar's Needs you row: there Home is
+// the one list (Linear CAM-2797).
+const asksShown = (tree) => find(tree, "asks")?.content?.mod === "astrolabe-asks";
 
 // FORK(astrolabe-inbox): the forgectl rows something is stopped on, as the Asks background copy
 // counted them in shared "astrolabe.asks" `count`. Counted only where Asks is drawn; elsewhere
@@ -411,8 +408,9 @@ export default class NeedsYou extends View {
         }
         if (!Array.isArray(changed)) break;
         retry = WATCH_RETRY_MS[0];
-        // The folder also holds the relay's event log, written per streamed token: skip disk reads
-        // when the watch batch only touched sibling files (events.jsonl, sockets, etc.).
+        // The folder also holds the relay's event log, written as a model streams (deltas batched up
+        // to 100 ms): skip disk reads when the watch batch only touched sibling files (events.jsonl,
+        // sockets, etc.).
         if (!stateFileChanged(changed, this.stateDir, this.statePath)) continue;
         if (await this.reload()) cx.notify();
       }

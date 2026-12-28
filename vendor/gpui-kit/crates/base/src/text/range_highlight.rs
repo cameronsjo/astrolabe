@@ -238,7 +238,7 @@ pub(super) struct RenderedIndex {
     /// Where the pieces of `text` came from in the source, with `rendered` in
     /// offsets of `text`, in the order of `text`. Text the parser recorded no
     /// source position for is in none.
-    source_map: Vec<SourceSegment>,
+    pub(super) source_map: Vec<SourceSegment>, // FORK(find): pub(super)
 }
 
 #[derive(Debug)]

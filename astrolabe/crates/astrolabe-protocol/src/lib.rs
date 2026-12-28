@@ -1,3 +1,17 @@
+pub mod desk;
+pub mod study_store;
+
+pub use desk::{
+    DIGEST_VERSION_V1, DeskActionAttributes, DeskEvaluation, DeskItemKind, DeskItemStatus,
+    HumanFloorReason, StandingRule, StandingRuleState, canonical_json_bytes, classify_human_floor,
+    compute_input_digest, evaluate_desk_action, is_valid_sha256_digest, normalize_action_kind,
+};
+pub use study_store::{
+    CompositeKey, FolioSummary, NodeHealth, OUTBOX_MAX_ENTRIES, OUTBOX_MAX_FILE_BYTES,
+    OUTBOX_MAX_TEXT_BYTES, Outbox, OutboxEntry, OutboxStatus, SearchDocKind, SearchHit,
+    StudyProfile, StudyStore,
+};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -159,6 +173,32 @@ pub enum NetworkPosture {
     /// The relay has no trustworthy source for the posture. The app shows it as unknown,
     /// never as `Off`.
     Unknown,
+}
+
+/// One model a session can switch to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    /// The name a switch is asked for by: an alias such as `opus`, or a full model id.
+    pub value: String,
+    /// The full id the alias stands for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether the `auto` permission mode works with it; absent when the harness doesn't say.
+    #[serde(rename = "autoMode", default, skip_serializing_if = "Option::is_none")]
+    pub auto_mode: Option<bool>,
+}
+
+/// How one Claude Code hook ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookRun {
+    /// The hook event, such as `SessionStart`.
+    pub event: String,
+    /// Whether it ended in an error, as Claude Code reports it.
+    pub failed: bool,
+    #[serde(rename = "exitCode", default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
 }
 
 /// Server -> Client normalized WebSocket events.
@@ -340,6 +380,9 @@ pub enum RelayEvent {
         message: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        /// How the hook ran, on a `hook_response` notice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hook: Option<HookRun>,
     },
     #[serde(rename = "session.capabilities")]
     SessionCapabilities {
@@ -359,6 +402,9 @@ pub enum RelayEvent {
         slash_commands: Vec<SlashCommandInfo>,
         #[serde(default)]
         models: Vec<String>,
+        /// What the harness says about each of `models`, when it says more than its name.
+        #[serde(rename = "modelInfo", default, skip_serializing_if = "Vec::is_empty")]
+        model_info: Vec<ModelInfo>,
     },
     #[serde(rename = "prompt.suggestion")]
     PromptSuggestion {
@@ -698,6 +744,7 @@ pub const FEATURES: &[&str] = &[
     "deny_reason",
     "session_new",
     "stop_if_idle",
+    "allow_folder",
 ];
 
 /// Whether an app speaking `protocol` is too old for this relay.
@@ -800,6 +847,10 @@ pub enum OperatorRequest {
         /// creates it and passes its folder.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         worktree: bool,
+        /// Allows chats in this folder from now on: `data.folder` of the `folder_not_allowed`
+        /// refusal the person was asked about. Ignored for a folder already allowed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allow_folder: Option<String>,
     },
 }
 
@@ -894,6 +945,8 @@ pub enum ErrorCode {
     Stopping,
     /// A new session refused (folder, model or mode).
     StartRefused,
+    /// Nobody has allowed chats in this folder yet; `data.folder` is the resolved path.
+    FolderNotAllowed,
     /// The session is unknown or not running.
     NoSession,
     /// The request did not come from the Herdr app.
@@ -907,7 +960,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 13] = [
+    pub const ALL: [ErrorCode; 14] = [
         ErrorCode::StaleCard,
         ErrorCode::Gone,
         ErrorCode::InTerminal,
@@ -916,6 +969,7 @@ impl ErrorCode {
         ErrorCode::BadReason,
         ErrorCode::Stopping,
         ErrorCode::StartRefused,
+        ErrorCode::FolderNotAllowed,
         ErrorCode::NoSession,
         ErrorCode::NotAllowed,
         ErrorCode::VersionMismatch,
@@ -934,6 +988,7 @@ impl ErrorCode {
             ErrorCode::BadReason => "bad_reason",
             ErrorCode::Stopping => "stopping",
             ErrorCode::StartRefused => "start_refused",
+            ErrorCode::FolderNotAllowed => "folder_not_allowed",
             ErrorCode::NoSession => "no_session",
             ErrorCode::NotAllowed => "not_allowed",
             ErrorCode::VersionMismatch => "version_mismatch",
@@ -961,6 +1016,7 @@ impl ErrorCode {
             ErrorCode::StartRefused => {
                 "Pick a folder under an allowed root, or check the model and mode."
             }
+            ErrorCode::FolderNotAllowed => "Allow chats in this folder, or pick another one.",
             ErrorCode::NoSession => "Start a new chat from the palette.",
             ErrorCode::NotAllowed => "Use the button in the Herdr app.",
             ErrorCode::VersionMismatch => "Update Herdr and the relay to the same release.",
@@ -1372,6 +1428,20 @@ pub struct PaneHandle {
     pub path: String,
 }
 
+/// Default node identifier for sessions running on the local machine.
+pub const LOCAL_NODE_ID: &str = "local";
+
+/// Validates a location-transparent node identifier (`1..=64` ASCII letters, digits, `.`, `_`,
+/// or `-`, starting with an ASCII letter or digit).
+pub fn is_valid_node_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+}
+
 /// One registry session as `state.json` shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1393,6 +1463,20 @@ pub struct SessionEntry {
     /// When the relay registered the session, in Unix milliseconds (0 when unknown).
     #[serde(default)]
     pub created_at_ms: u64,
+    /// Location-transparent node identifier owning this session. Absent values represent
+    /// [`LOCAL_NODE_ID`] (`"local"`), preserving backward compatibility with existing snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+}
+
+impl SessionEntry {
+    /// Returns the explicit `node_id` if present and non-empty, otherwise [`LOCAL_NODE_ID`].
+    pub fn effective_node_id(&self) -> &str {
+        self.node_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(LOCAL_NODE_ID)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1419,6 +1503,10 @@ pub struct StateSnapshot {
     /// lists no flags, so a client falls back to its own rule only when this is false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub option_allow: bool,
+    /// ACP preset names from the fixed allowlist whose binaries are currently executable on
+    /// the relay's `PATH`. Omitted by older relays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_presets: Option<Vec<String>>,
 }
 
 #[cfg(test)]
@@ -1945,6 +2033,7 @@ mod tests {
                 subtype: "compact_boundary".into(),
                 message: "Conversation compacted".into(),
                 detail: None,
+                hook: None,
             },
             RelayEvent::SessionCapabilities {
                 session_id: "cc-1".into(),
@@ -1957,6 +2046,7 @@ mod tests {
                     argument_hint: None,
                 }],
                 models: vec!["claude-opus-4-6".into()],
+                model_info: Vec::new(),
             },
             RelayEvent::PromptSuggestion {
                 session_id: "cc-1".into(),
@@ -1992,5 +2082,41 @@ mod tests {
         assert!(raw.contains(r#""frame":"seed""#), "{raw}");
         let back: SessionSocketFrame = serde_json::from_str(&raw).expect("deserialize frame");
         assert_eq!(frame, back);
+    }
+
+    #[test]
+    fn node_id_validation_and_backward_compatible_session_entry() {
+        assert_eq!(LOCAL_NODE_ID, "local");
+        for ok in ["local", "node-1", "compute_east.0", "A9"] {
+            assert!(is_valid_node_id(ok), "{ok:?}");
+        }
+        for bad in ["", "-lead", ".hidden", "../evil", "a/b", "a b", &"x".repeat(65)] {
+            assert!(!is_valid_node_id(bad), "{bad:?}");
+        }
+
+        let legacy = serde_json::json!({
+            "harness": "acp",
+            "space": "desk",
+            "mode": "ui",
+            "live": true,
+            "pane": null,
+            "network": {
+                "posture": "unknown",
+                "sessionGrants": [],
+                "grantsKnown": false,
+                "unknownReason": "not_sandboxed"
+            },
+            "createdAtMs": 1
+        });
+        let entry: SessionEntry = serde_json::from_value(legacy).unwrap();
+        assert_eq!(entry.node_id, None);
+        assert_eq!(entry.effective_node_id(), LOCAL_NODE_ID);
+        let serialized = serde_json::to_value(&entry).unwrap();
+        assert!(serialized.get("nodeId").is_none());
+
+        let mut remote = entry;
+        remote.node_id = Some("compute-east".into());
+        assert_eq!(remote.effective_node_id(), "compute-east");
+        assert_eq!(serde_json::to_value(&remote).unwrap()["nodeId"], "compute-east");
     }
 }

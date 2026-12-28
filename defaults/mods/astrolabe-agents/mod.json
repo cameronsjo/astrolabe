@@ -1,1 +1,7 @@
-{ "place": "none", "title": "Agents" }
+{
+  "place": "none",
+  "title": "Agents",
+  "commands": [
+    { "command": "astrolabe-agents.view", "title": "Astrolabe: Group agents by project or by state", "words": "sidebar view projects state switch grouping" }
+  ]
+}

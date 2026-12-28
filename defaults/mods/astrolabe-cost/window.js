@@ -1,4 +1,4 @@
-// FORK(astrolabe-cost): the rate-limit window as the Usage dial shows it: how much of it has gone,
+// FORK(astrolabe-cost): the rate-limit window as the Usage pane shows it: how much of it has gone,
 // where its hours sit, and where the pace leads. Pure, so scripts/fork/astrolabe-cost.test.ts runs it
 // on plain values.
 
@@ -17,13 +17,13 @@ export function windowOf(limit, now) {
   return now < start - 60000 ? null : { start, gone: Math.max(0, Math.min(1, (now - start) / WINDOW_MS)) };
 }
 
-// The hours inside a window from `start`: [{ deg, label }], degrees clockwise from the top, where
-// the window starts and ends. The end's own hour is left out: the start's sits there.
+// The hours inside a window from `start`: [{ at, label }], `at` 0 at its start to 1 at its end.
+// The end's own hour is left out: its time is written there.
 export function hourMarks(start) {
   const first = new Date(start);
   if (first.getMinutes() || first.getSeconds() || first.getMilliseconds()) first.setHours(first.getHours() + 1, 0, 0, 0);
   const out = [];
-  for (let at = first.getTime(); at < start + WINDOW_MS; at += 3600000) out.push({ deg: ((at - start) / WINDOW_MS) * 360, label: String(new Date(at).getHours() % 12 || 12) });
+  for (let at = first.getTime(); at < start + WINDOW_MS; at += 3600000) out.push({ at: (at - start) / WINDOW_MS, label: String(new Date(at).getHours() % 12 || 12) });
   return out;
 }
 

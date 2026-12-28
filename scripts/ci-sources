@@ -8,11 +8,11 @@
 #                                (git blob ids, submodules too) in target/
 #   scripts/ci-sources restore   after checking out and restoring target/:
 #                                files whose content matches the note get an
-#                                old time (fresh to Cargo), the rest stay new,
+#                                old time (fresh to Cargo), the rest a new one,
 #                                and folders that lost a file are made new
 #
 # Only content decides: a file with any change, or one the note doesn't know,
-# keeps its checkout time and rebuilds.
+# gets a new time and rebuilds.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -46,6 +46,10 @@ case "${1:-}" in
     # (macOS awk can't print NUL: one name per line, tr makes them NUL-separated.)
     awk -F'\t' 'NR == FNR { seen[$2] = $1; next } seen[$2] == $1 { print $2 }' "$note" "$now" \
       | tr '\n' '\0' | xargs -0 -r touch -h -t "$old"
+    # FORK(browser): and the rest are made new. The Mac job restores a second build into the same
+    # checkout, where the first restore gave a file the old time that this build doesn't know.
+    awk -F'\t' 'NR == FNR { seen[$2] = $1; next } seen[$2] != $1 { print $2 }' "$note" "$now" \
+      | tr '\n' '\0' | xargs -0 -r touch -h
     # Folders: old too, except those that lost a file (Cargo scans watched
     # folders, so a deletion has to show).
     git ls-files --recurse-submodules | awk -F/ '{ p = ""; for (i = 1; i < NF; i++) { p = p (i > 1 ? "/" : "") $i; print p } }' \

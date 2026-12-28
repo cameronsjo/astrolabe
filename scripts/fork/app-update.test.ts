@@ -110,8 +110,9 @@ const manifest = (version: string, sha = SHA, over: Record<string, string> = {})
 });
 const WFS = [".github/workflows/ci.yml", ".github/workflows/fork-browser.yml", ".github/workflows/fork-mac-build.yml"];
 const green = (n: number) => WFS.map((path) => ({ path, status: "completed", conclusion: "success", run_number: n }));
-// master's newest commits, newest first.
-const master = (...shas: string[]) => api(`repos/${REPO}/commits`, shas.map((sha) => ({ sha })));
+// The pushes to master whose build passed, newest first.
+const BUILDS = `repos/${REPO}/actions/workflows/fork-mac-build.yml/runs`;
+const master = (...shas: string[]) => api(BUILDS, { workflow_runs: shas.map((head_sha) => ({ head_sha })) });
 function ready(sha = SHA, n = 412, over: { runs?: unknown[]; prs?: unknown[]; draft?: boolean; version?: string } = {}) {
   api(`repos/${REPO}/commits/${sha}/pulls`, over.prs ?? [{ number: 5, merged_at: "x", base: { ref: "master" }, merge_commit_sha: sha }]);
   api(`repos/${REPO}/actions/runs_${sha}`, { workflow_runs: over.runs ?? green(n) });
@@ -292,12 +293,13 @@ test.skipIf(skip)("a newest build that fails a check is skipped, an older one mo
   expect(r.latest.version).toBe("0.1.21-fork-000412");
 });
 
-test.skipIf(skip)("it looks at HERDR_APP_LATEST_SCAN commits, 1 to 99", () => {
+test.skipIf(skip)("it looks at HERDR_APP_LATEST_SCAN builds, 1 to 99, not at the commits a merge brings", () => {
   master(SHA);
   ready();
   expect(run({ HERDR_APP_LATEST_SCAN: "0" }).code).toBe(1);
   expect(run({ HERDR_APP_LATEST_SCAN: "3" }).code).toBe(0);
-  expect(calls()).toContain("per_page=3");
+  expect(calls()).toContain("/fork-mac-build.yml/runs?event=push&branch=master&status=success&per_page=3 ");
+  expect(calls()).not.toContain("/commits?");
 });
 
 // ---- FORK(astrolabe): fork-astrolabe.yml joins the gate ----

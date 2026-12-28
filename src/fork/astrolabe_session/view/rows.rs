@@ -1,7 +1,8 @@
 //! FORK(astrolabe-session): Step rows shared by thinking, activity groups, and tool calls.
-//! They copy the sidebar's agent rows (`astrolabe-agents`): chevron, icon, name, and a
-//! status mark at the end (green dot done, the sidebar's spinner working, red dot failed).
+//! Quiet lines between the bubbles: a chevron, the name, and a mark only while a step runs (the
+//! sidebar's spinner) or once it failed (a red dot).
 
+use crate::fork::look::{icon, Icon};
 use super::*;
 
 /// Where a step stands, for its end-of-row mark.
@@ -31,68 +32,32 @@ impl StepState {
     }
 }
 
-/// The icon of a tool this view has no verb for.
-const UNKNOWN_TOOL: &str = "◆";
-
-/// The clickable head of a step: chevron, icon, label, any trailing children, then the mark.
-pub(super) fn step_row(id: ElementId, open: bool, icon: &'static str, label: SharedString, state: StepState) -> gpui::Stateful<gpui::Div> {
-    let fg = crate::settings::color("foreground");
+/// The clickable head of a step: chevron, label, any trailing children, then the mark.
+pub(super) fn step_row(id: ElementId, open: bool, known: bool, label: SharedString, state: StepState) -> gpui::Stateful<gpui::Div> {
     let dim = crate::settings::color("dim");
     let hover = crate::settings::color("hover");
-    let label_color = if state == StepState::Failed { crate::settings::color("blocked") } else { fg };
-    if crate::fork::look::on() {
-        // The track's tick is the row's mark: words only, and a chevron under the pointer.
-        let group: SharedString = format!("step-{id}").into();
-        return div()
-            .id(id)
-            .group(group.clone())
-            .relative()
-            .h(px(26.))
-            .mx(px(-8.))
-            .pl(px(8.))
-            .pr(px(24.))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.))
-            .rounded(tokens::radius::CONTROL)
-            .cursor_pointer()
-            .hover(|h| h.bg(hover))
-            .active(|s| s.bg(tokens::press()))
-            .child(
-                div()
-                    .absolute()
-                    .right(px(8.))
-                    .opacity(if open { 1. } else { 0. })
-                    .group_hover(group, |s| s.opacity(1.))
-                    .text_size(tokens::text::META)
-                    .text_color(dim)
-                    .child(if open { "⌄" } else { "›" }),
-            )
-            // Only an unknown tool keeps its mark, so its name never reads as one of the verbs.
-            .when(icon == UNKNOWN_TOOL, |d| d.child(div().flex_none().text_size(tokens::text::META).text_color(dim).child(icon)))
-            .child(div().min_w(px(0.)).truncate().text_size(tokens::text::BODY).font_weight(FontWeight::MEDIUM).text_color(label_color).child(label));
-    }
-
+    let label_color = if state == StepState::Failed { crate::settings::color("blocked") } else { dim };
     div()
         .id(id)
-        .w_full()
-        .h(px(26.))
+        .min_h(px(28.))
+        .mx(px(-8.))
         .px(px(8.))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(9.))
+        .gap(px(8.))
         .rounded(tokens::radius::CONTROL)
         .cursor_pointer()
+        .text_size(tokens::text::BODY)
         .hover(|h| h.bg(hover))
         .active(|s| s.bg(tokens::press()))
-        .child(div().flex_none().w(px(12.)).text_size(tokens::text::META).text_color(dim).child(if open { "⌄" } else { "›" }))
-        .child(div().flex_none().w(px(14.)).text_size(tokens::text::META).text_color(dim).child(icon))
-        .child(div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::META).text_color(label_color).child(label))
+        .child(icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, px(12.), dim))
+        // Only an unknown tool shows a mark, so its name never reads as one of the verbs.
+        .when(!known, |d| d.child(icon(Icon::Puzzle, px(12.), dim)))
+        .child(div().min_w(px(0.)).truncate().text_color(label_color).child(label))
 }
 
-/// What a step touched, in quieter words beside its name (the look only).
+/// What a step touched, beside its name.
 pub(super) fn step_detail(text: String) -> gpui::Div {
     div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::BODY).text_color(crate::settings::color("dim")).child(SharedString::from(text))
 }
@@ -101,20 +66,17 @@ pub(super) fn step_detail(text: String) -> gpui::Div {
 pub(super) fn step_mark(state: StepState) -> gpui::Div {
     let size = px(7.);
     match state {
-        // On the track a step that went well needs no mark of its own.
-        StepState::Done if crate::fork::look::on() => div().flex_none(),
-        StepState::Done => div().flex_none().size(size).rounded_full().bg(crate::settings::color("done")),
         StepState::Failed => div().flex_none().size(size).rounded_full().bg(crate::settings::color("blocked")),
         // The sidebar's spinner, so "working" looks the same in both places.
         StepState::Working => div().flex_none().child(tokens::spinner(px(12.), crate::settings::color("working"))),
-        StepState::Quiet => div().flex_none(),
+        // A step that went well needs no mark: only one going on or gone wrong stands out.
+        StepState::Done | StepState::Quiet => div().flex_none(),
     }
 }
 
-/// Body under an open step, indented to line up with the label.
+/// Body under an open step, along a thin line down from its chevron.
 pub(super) fn step_body() -> gpui::Div {
-    let body = div().w_full().flex().flex_col().gap(px(4.)).pb(px(4.));
-    if crate::fork::look::on() { body.pt(px(2.)).pb(px(6.)) } else { body.pl(px(42.)).pr(px(8.)) }
+    div().ml(px(4.)).pl(px(13.)).mt(px(2.)).mb(px(6.)).border_l_1().border_color(crate::settings::color("border")).flex().flex_col().gap(px(4.))
 }
 
 /// "Read 4 files, searched 2 times" for a group of read-only tools.
@@ -173,26 +135,26 @@ pub(super) fn activity_summary<'a>(names: impl IntoIterator<Item = &'a str>) -> 
     if text.is_empty() { "No steps".into() } else { text }
 }
 
-/// Icon and plain-verb title for one tool call: "Edited rows.js", "Ran cargo test".
+/// Whether this view knows the tool, and a plain-verb title for the call: "Edited rows.js", "Ran cargo test".
 /// Unknown tools keep their own name, drawn through `vis`.
-pub(super) fn tool_title(name: &str, target: &str) -> (&'static str, String) {
+pub(super) fn tool_title(name: &str, target: &str) -> (bool, String) {
     let target = vis(target);
     let short = short_path(&target);
-    let (icon, verb) = match name {
-        "Read" => ("≡", "Read"),
-        "Grep" | "Glob" => ("⌕", "Searched"),
-        "LS" => ("≡", "Listed"),
-        "Edit" | "MultiEdit" | "NotebookEdit" => ("✎", "Edited"),
-        "Write" => ("✎", "Wrote"),
-        "Bash" => ("$", "Ran"),
-        "WebFetch" => ("↗", "Fetched"),
-        "WebSearch" => ("⌕", "Searched the web for"),
-        "Task" | "Agent" => ("◇", "Agent:"),
-        "TodoWrite" => ("☰", "Updated the plan"),
+    let verb = match name {
+        "Read" => "Read",
+        "Grep" | "Glob" => "Searched",
+        "LS" => "Listed",
+        "Edit" | "MultiEdit" | "NotebookEdit" => "Edited",
+        "Write" => "Wrote",
+        "Bash" => "Ran",
+        "WebFetch" => "Fetched",
+        "WebSearch" => "Searched the web for",
+        "Task" | "Agent" => "Agent:",
+        "TodoWrite" => "Updated the plan",
         _ => {
             let name = vis(name);
             // "name · target", so an unknown tool can never read as one of the verbs above.
-            return (UNKNOWN_TOOL, if target.is_empty() { name } else { format!("{name} · {target}") });
+            return (false, if target.is_empty() { name } else { format!("{name} · {target}") });
         }
     };
     let shown = match name {
@@ -200,7 +162,7 @@ pub(super) fn tool_title(name: &str, target: &str) -> (&'static str, String) {
         "TodoWrite" => String::new(),
         _ => target,
     };
-    (icon, if shown.is_empty() { verb.trim_end_matches(':').to_owned() } else { format!("{verb} {shown}") })
+    (true, if shown.is_empty() { verb.trim_end_matches(':').to_owned() } else { format!("{verb} {shown}") })
 }
 
 /// The last two parts of a relative path, so a row names the file, not the folder tree.
@@ -231,13 +193,13 @@ mod tests {
 
     #[test]
     fn tool_titles_use_plain_verbs() {
-        assert_eq!(tool_title("Edit", "src/fork/astrolabe/rows.js"), ("✎", "Edited astrolabe/rows.js".to_owned()));
-        assert_eq!(tool_title("Bash", "cargo test asks_render"), ("$", "Ran cargo test asks_render".to_owned()));
-        assert_eq!(tool_title("Read", "a.rs"), ("≡", "Read a.rs".to_owned()));
-        assert_eq!(tool_title("TodoWrite", ""), ("☰", "Updated the plan".to_owned()));
-        assert_eq!(tool_title("Task", ""), ("◇", "Agent".to_owned()));
-        assert_eq!(tool_title("mcp__x__y", "q"), ("◆", "mcp__x__y · q".to_owned()));
-        assert_eq!(tool_title("Ran", "cargo test"), ("◆", "Ran · cargo test".to_owned()));
+        assert_eq!(tool_title("Edit", "src/fork/astrolabe/rows.js"), (true, "Edited astrolabe/rows.js".to_owned()));
+        assert_eq!(tool_title("Bash", "cargo test asks_render"), (true, "Ran cargo test asks_render".to_owned()));
+        assert_eq!(tool_title("Read", "a.rs"), (true, "Read a.rs".to_owned()));
+        assert_eq!(tool_title("TodoWrite", ""), (true, "Updated the plan".to_owned()));
+        assert_eq!(tool_title("Task", ""), (true, "Agent".to_owned()));
+        assert_eq!(tool_title("mcp__x__y", "q"), (false, "mcp__x__y · q".to_owned()));
+        assert_eq!(tool_title("Ran", "cargo test"), (false, "Ran · cargo test".to_owned()));
     }
 
     #[test]

@@ -7,14 +7,15 @@ use crate::adapters::is_session_file_ready_for_handoff;
 use crate::lease::{LeaseHolder, LeaseTable, SessionKey};
 use crate::phase::{Observed, next_state};
 use crate::error::{ErrorCode, RelayError};
-use crate::writer::FileWriter;
+use crate::writer::{FileWriter, Part};
 use astrolabe_protocol::{HarnessKind, SessionMode};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How far a session got (`astrolabe_protocol::SessionPhase`, which `state.json` shows too).
@@ -44,6 +45,18 @@ pub struct TrackedSession {
     /// Claude Code `--permission-mode` or Codex sandbox mode the session was started with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
+    /// A freer permission mode a person asked for that the child has not confirmed yet.
+    #[serde(skip)]
+    pub asked_mode: Option<String>,
+    /// The mode a session in plan mode had before, which its next child goes back to.
+    #[serde(skip)]
+    pub before_plan: Option<String>,
+    /// The running child said it is in plan mode, so a freer mode from it means the plan was approved.
+    #[serde(skip)]
+    pub planning: bool,
+    /// Claude Code's effort, once it was changed from the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Optional ACP preset name (for `harness: "acp"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
@@ -75,6 +88,10 @@ impl TrackedSession {
             cwd,
             model: None,
             permission_mode: None,
+            asked_mode: None,
+            before_plan: None,
+            planning: false,
+            effort: None,
             preset: None,
             state: SessionState::Starting,
             harness_session_id: None,
@@ -91,6 +108,24 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// How much a Claude Code permission mode lets pass without asking.
+fn freedom(mode: Option<&str>) -> u8 {
+    match mode {
+        None | Some("default" | "manual" | "plan") => 0,
+        Some("acceptEdits") => 1,
+        Some("auto") => 2,
+        Some(_) => 3,
+    }
+}
+
+/// What a person can change in a running session; `None` for what stays.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionSettings {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<String>,
 }
 
 /// What a harness child said about itself: its own session id, session file, or model.
@@ -234,6 +269,44 @@ pub struct SessionManager {
     /// Writes the registry on its own thread. `None` keeps it in memory only: unit tests, and
     /// a relay whose registry file it could not read or set aside.
     writer: Option<FileWriter>,
+    /// Each row as `sessions.json` holds it, so a save serializes only the rows that changed.
+    rows: RegistryRows,
+    /// Rows added, changed or dropped since `state.json` last took them
+    /// ([`Self::take_changed`]).
+    changed_for_state: HashSet<String>,
+}
+
+/// The registry file kept row by row: each row's serialized bytes, indented as they sit in
+/// the file's `sessions` array, in the file's order (oldest first, ties by id). A save
+/// re-serializes the rows marked dirty and hands the writer thread the rest as they are,
+/// shared, which gives the same bytes as serializing every row at once.
+#[derive(Debug, Default)]
+struct RegistryRows {
+    /// Each kept row's bytes, from the newline before it, in the file's order.
+    order: BTreeMap<(u64, String), Arc<[u8]>>,
+    /// Each kept row's key in `order`.
+    keys: HashMap<String, (u64, String)>,
+    dirty: HashSet<String>,
+}
+
+/// Serde's pretty output of `value`, indented `levels` deeper (two spaces each), as it
+/// reads nested that deep in a pretty-printed file. A JSON string holds no raw newline, so
+/// every newline in the output is formatting.
+pub(crate) fn pretty_nested<T: Serialize + ?Sized>(
+    value: &T,
+    levels: usize,
+) -> serde_json::Result<Vec<u8>> {
+    let flat = serde_json::to_vec_pretty(value)?;
+    let pad = "  ".repeat(levels);
+    let mut out = Vec::with_capacity(flat.len() + flat.len() / 8 + pad.len());
+    out.extend_from_slice(pad.as_bytes());
+    for &b in &flat {
+        out.push(b);
+        if b == b'\n' {
+            out.extend_from_slice(pad.as_bytes());
+        }
+    }
+    Ok(out)
 }
 
 impl SessionManager {
@@ -321,6 +394,7 @@ impl SessionManager {
             if !(s.mode == SessionMode::Ui && live_ids.contains(&s.session_id)) {
                 s.state = next_state(s.state, Observed::Restored);
             }
+            mgr.touch(&s.session_id);
             mgr.sessions.insert(s.session_id.clone(), s);
         }
         if persistent {
@@ -337,15 +411,35 @@ impl SessionManager {
     /// Queues the registry for its writer thread (mode 0600, atomic rename), so no fsync runs
     /// under the relay's state lock. A failed write is logged, never fatal, and tried again
     /// every second until it works or a newer save replaces it.
-    pub fn save(&self) {
+    pub fn save(&mut self) {
+        self.save_with(None);
+    }
+
+    /// [`Self::save`], held for `hold` ([`FileWriter::post_parts_held`]) when given.
+    fn save_with(&mut self, hold: Option<std::time::Duration>) {
         let Some(writer) = &self.writer else { return };
-        match registry_bytes(&self.list()) {
-            Ok(bytes) => writer.post(bytes),
+        match self.rows.parts_for(&self.sessions) {
+            Ok(parts) => match hold {
+                Some(hold) => writer.post_parts_held(parts, hold),
+                None => writer.post_parts(parts),
+            },
             Err(e) => crate::relay_log!(
                 "[astrolabe-relay] session registry not saved: could not serialize it. Path: {}, Error: {e}",
                 writer.path().display()
             ),
         }
+    }
+
+    /// Marks a row added, changed or dropped, for the next save and `state.json`.
+    fn touch(&mut self, session_id: &str) {
+        self.rows.dirty.insert(session_id.to_string());
+        self.changed_for_state.insert(session_id.to_string());
+    }
+
+    /// The ids of rows added, changed or dropped since the last call (every row, the first
+    /// time), so `state.json` rebuilds only their entries.
+    pub fn take_changed(&mut self) -> HashSet<String> {
+        std::mem::take(&mut self.changed_for_state)
     }
 
     /// The registry's writer, if it has one (for waiting on it without the state lock).
@@ -357,6 +451,7 @@ impl SessionManager {
     #[cfg(test)]
     pub fn forget_for_test(&mut self, session_id: &str) {
         self.sessions.remove(session_id);
+        self.touch(session_id);
     }
 
     /// Waits up to `timeout` for the last save to reach disk. True once it has, or when the
@@ -374,6 +469,7 @@ impl SessionManager {
     pub fn register(&mut self, session: TrackedSession) -> TrackedSession {
         self.sessions
             .insert(session.session_id.clone(), session.clone());
+        self.touch(&session.session_id);
         self.save();
         session
     }
@@ -408,6 +504,7 @@ impl SessionManager {
             && let Some(topic) = topic_from_prompt(prompt)
         {
             s.topic = Some(topic);
+            self.touch(session_id);
             self.save();
         }
         true
@@ -434,10 +531,22 @@ impl SessionManager {
         let Some(s) = self.sessions.get_mut(session_id) else {
             return false;
         };
+        // What the last child was asked for says nothing about what the next one may do.
+        if matches!(event, Observed::Spawning | Observed::Gone) {
+            s.asked_mode = None;
+            s.planning = false;
+        }
         let next = next_state(s.state, event);
         if s.state != next {
             s.state = next;
-            self.save();
+            self.touch(session_id);
+            // A respawn's `starting` is followed within milliseconds by the prompt's
+            // `working`: held, one write usually carries both.
+            if event == Observed::Spawning {
+                self.save_with(Some(crate::writer::STARTING_HOLD));
+            } else {
+                self.save();
+            }
         }
         true
     }
@@ -478,6 +587,95 @@ impl SessionManager {
             changed = true;
         }
         if changed {
+            self.touch(session_id);
+            self.save();
+        }
+        changed
+    }
+
+    /// Notes a mode a person asked a running child for. A stricter one is kept at once, so it holds
+    /// even if the child ends before it answers; a freer one waits for the child to confirm it.
+    pub fn ask_mode(&mut self, session_id: &str, mode: &str) -> bool {
+        let Some(s) = self.sessions.get_mut(session_id) else {
+            return false;
+        };
+        if freedom(Some(mode)) > freedom(s.permission_mode.as_deref()) {
+            s.asked_mode = Some(mode.into());
+            return false;
+        }
+        s.asked_mode = None;
+        s.planning = false;
+        self.set_settings(session_id, SessionSettings { permission_mode: Some(mode.into()), ..SessionSettings::default() })
+    }
+
+    /// Records settings a person picked while no child runs.
+    pub fn pick_settings(&mut self, session_id: &str, new: SessionSettings) {
+        if new.permission_mode.is_some() {
+            self.forget_ask(session_id);
+        }
+        self.set_settings(session_id, new);
+    }
+
+    /// The child refused the mode it was asked for.
+    pub fn forget_ask(&mut self, session_id: &str) {
+        if let Some(s) = self.sessions.get_mut(session_id) {
+            s.asked_mode = None;
+        }
+    }
+
+    /// Records what a child says it runs with. A mode freer than the one kept is recorded only when
+    /// a person asked for it: a hook or an approved plan frees the child it ran in, not the next.
+    pub fn child_settings(&mut self, session_id: &str, mut new: SessionSettings) -> bool {
+        let Some(s) = self.sessions.get_mut(session_id) else {
+            return false;
+        };
+        let reported = new.permission_mode.clone();
+        if new.permission_mode.is_some() && new.permission_mode == s.asked_mode {
+            s.asked_mode = None;
+        } else if freedom(new.permission_mode.as_deref()) > freedom(s.permission_mode.as_deref()) {
+            // An approved plan ends plan mode for the next child too, in the mode from before it.
+            // Never a freer mode than the child now runs in.
+            let planned = s.planning && s.permission_mode.as_deref() == Some("plan");
+            let before = s.before_plan.clone().unwrap_or_else(|| "manual".into());
+            let stricter = if freedom(Some(&before)) <= freedom(new.permission_mode.as_deref()) { Some(before) } else { new.permission_mode.take() };
+            new.permission_mode = if planned { stricter } else { None };
+        }
+        if let Some(mode) = &reported {
+            s.planning = mode == "plan";
+        }
+        self.set_settings(session_id, new)
+    }
+
+    /// Records changed settings, so the session's next child starts with them. A value the start
+    /// policy would refuse is left out: the row keeps what it had. True when something changed.
+    pub fn set_settings(&mut self, session_id: &str, new: SessionSettings) -> bool {
+        let Some(s) = self.sessions.get_mut(session_id) else {
+            return false;
+        };
+        let harness = s.harness;
+        let kept = [
+            (&mut s.model, new.model.filter(|m| crate::start_policy::check_model(Some(m)).is_ok())),
+            (&mut s.effort, new.effort.filter(|e| crate::start_policy::is_effort(e))),
+            (
+                &mut s.permission_mode,
+                new.permission_mode.filter(|m| crate::start_policy::check_permission_mode(harness, Some(m)).is_ok()),
+            ),
+        ];
+        if let (was, Some(now)) = (&*kept[2].0, &kept[2].1)
+            && now == "plan"
+            && was.as_deref() != Some("plan")
+        {
+            s.before_plan.clone_from(was);
+        }
+        let mut changed = false;
+        for (was, now) in kept {
+            if now.is_some() && *was != now {
+                *was = now;
+                changed = true;
+            }
+        }
+        if changed {
+            self.touch(session_id);
             self.save();
         }
         changed
@@ -495,6 +693,7 @@ impl SessionManager {
         };
         if s.terminal_handoff_offset != offset {
             s.terminal_handoff_offset = offset;
+            self.touch(session_id);
             self.save();
         }
         true
@@ -569,6 +768,7 @@ impl SessionManager {
             .map_err(|h| format!("lease held by {h:?}"))?;
         sess.mode = SessionMode::Terminal;
         let cwd = sess.cwd.to_string_lossy().into_owned();
+        self.touch(session_id);
         self.save();
 
         Ok(TerminalHandoffSpec { argv, cwd })
@@ -583,6 +783,7 @@ impl SessionManager {
         };
         if s.mode != SessionMode::Terminal {
             s.mode = SessionMode::Terminal;
+            self.touch(session_id);
             self.save();
         }
         true
@@ -611,6 +812,7 @@ impl SessionManager {
             .map_err(|h| format!("lease held by {h:?}"))?;
         sess.mode = SessionMode::Ui;
         let out = sess.clone();
+        self.touch(session_id);
         self.save();
         Ok(out)
     }
@@ -626,12 +828,16 @@ pub fn topic_from_prompt(prompt: &str) -> Option<String> {
     Some(line.chars().take(TOPIC_MAX_CHARS).collect())
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 struct RegistryFileRef<'a> {
     version: u32,
     sessions: &'a [TrackedSession],
 }
 
+/// The registry file for `sessions`, serialized whole: what [`RegistryRows::bytes_for`]
+/// must equal byte for byte.
+#[cfg(test)]
 fn registry_bytes(sessions: &[TrackedSession]) -> serde_json::Result<Vec<u8>> {
     serde_json::to_vec_pretty(&RegistryFileRef {
         version: REGISTRY_VERSION,
@@ -639,11 +845,148 @@ fn registry_bytes(sessions: &[TrackedSession]) -> serde_json::Result<Vec<u8>> {
     })
 }
 
+impl RegistryRows {
+    /// Re-serializes the dirty rows, then lists the whole file's pieces. A row that fails to
+    /// serialize stays dirty, and the save fails as a whole save did.
+    fn parts_for(
+        &mut self,
+        sessions: &HashMap<String, TrackedSession>,
+    ) -> serde_json::Result<Vec<Part>> {
+        let mut failed = None;
+        let dirty: Vec<String> = self.dirty.drain().collect();
+        for id in dirty {
+            if let Some(key) = self.keys.remove(&id) {
+                self.order.remove(&key);
+            }
+            let Some(row) = sessions.get(&id) else {
+                continue;
+            };
+            match pretty_nested(row, 2) {
+                Ok(bytes) => {
+                    let mut line = Vec::with_capacity(bytes.len() + 1);
+                    line.push(b'\n');
+                    line.extend_from_slice(&bytes);
+                    let key = (row.created_at_ms, id.clone());
+                    self.order.insert(key.clone(), line.into());
+                    self.keys.insert(id, key);
+                }
+                Err(e) => {
+                    self.dirty.insert(id);
+                    failed = Some(e);
+                }
+            }
+        }
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        let mut parts = Vec::with_capacity(self.order.len() * 2 + 2);
+        parts.push(Part::Owned(
+            format!("{{\n  \"version\": {REGISTRY_VERSION},\n  \"sessions\": [").into_bytes(),
+        ));
+        if self.order.is_empty() {
+            parts.push(Part::Static(b"]\n}"));
+            return Ok(parts);
+        }
+        for (i, row) in self.order.values().enumerate() {
+            if i > 0 {
+                parts.push(Part::Static(b","));
+            }
+            parts.push(Part::Shared(Arc::clone(row)));
+        }
+        parts.push(Part::Static(b"\n  ]\n}"));
+        Ok(parts)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
     use std::time::Duration;
+
+    #[test]
+    fn a_child_frees_the_next_one_only_when_a_person_asked() {
+        let mut m = SessionManager::default();
+        m.register(TrackedSession::new("cc-1", HarnessKind::ClaudeCode, "/tmp".into()));
+        let says = |m: &mut SessionManager, mode: &str| {
+            m.child_settings("cc-1", SessionSettings { permission_mode: Some(mode.into()), ..SessionSettings::default() });
+            m.get("cc-1").unwrap().permission_mode.clone()
+        };
+        assert_eq!(says(&mut m, "auto"), None, "nobody asked");
+        m.ask_mode("cc-1", "auto");
+        assert_eq!(m.get("cc-1").unwrap().permission_mode, None, "not confirmed yet");
+        assert_eq!(says(&mut m, "auto").as_deref(), Some("auto"));
+        m.ask_mode("cc-1", "manual");
+        assert_eq!(m.get("cc-1").unwrap().permission_mode.as_deref(), Some("manual"), "stricter holds at once");
+        assert_eq!(says(&mut m, "auto").as_deref(), Some("manual"), "a late answer to the first ask");
+
+        m.ask_mode("cc-1", "acceptEdits");
+        assert_eq!(says(&mut m, "acceptEdits").as_deref(), Some("acceptEdits"));
+        m.ask_mode("cc-1", "plan");
+        assert_eq!(says(&mut m, "auto").as_deref(), Some("plan"), "a late answer from before the child planned");
+        assert_eq!(says(&mut m, "plan").as_deref(), Some("plan"));
+        assert_eq!(says(&mut m, "auto").as_deref(), Some("acceptEdits"), "an approved plan goes back to the mode before it");
+        m.ask_mode("cc-1", "manual");
+
+        for forget in [
+            |m: &mut SessionManager| m.forget_ask("cc-1"),
+            |m: &mut SessionManager| m.pick_settings("cc-1", SessionSettings { permission_mode: Some("manual".into()), ..SessionSettings::default() }),
+            |m: &mut SessionManager| { m.observe("cc-1", Observed::Gone); },
+            |m: &mut SessionManager| { m.observe("cc-1", Observed::Spawning); },
+        ] {
+            m.ask_mode("cc-1", "auto");
+            forget(&mut m);
+            assert_eq!(says(&mut m, "auto").as_deref(), Some("manual"), "the ask is over");
+        }
+    }
+
+    #[test]
+    fn changed_settings_are_kept_and_refused_ones_are_not() {
+        let mut m = SessionManager::default();
+        m.register(TrackedSession::new("cc-1", HarnessKind::ClaudeCode, "/tmp".into()));
+        let set = |m: &mut SessionManager, effort: &str, mode: &str| {
+            m.set_settings("cc-1", SessionSettings { model: None, effort: Some(effort.into()), permission_mode: Some(mode.into()) })
+        };
+        assert!(set(&mut m, "high", "acceptEdits"));
+        assert!(!set(&mut m, "huge", "bypassPermissions"));
+        let s = m.get("cc-1").unwrap();
+        assert_eq!((s.effort.as_deref(), s.permission_mode.as_deref()), (Some("high"), Some("acceptEdits")));
+        assert!(!m.set_settings("cc-2", SessionSettings::default()));
+    }
+
+    /// The registry kept row by row gives exactly the bytes of every row serialized at
+    /// once, through adds, changes, a replaced row with another start time, and a drop.
+    #[test]
+    fn the_registry_file_is_byte_for_byte_every_row_serialized_at_once() {
+        let mut mgr = SessionManager::default();
+        let check = |mgr: &mut SessionManager| {
+            let got = crate::writer::concat(&mgr.rows.parts_for(&mgr.sessions).unwrap());
+            assert_eq!(
+                String::from_utf8(got).unwrap(),
+                String::from_utf8(registry_bytes(&mgr.list()).unwrap()).unwrap()
+            );
+        };
+        check(&mut mgr);
+        let mut a = TrackedSession::new("cc-a", HarnessKind::ClaudeCode, PathBuf::from("/w"));
+        a.created_at_ms = 5;
+        a.topic = Some("quote \" backslash \\ newline \n tab \t ✓".into());
+        let mut b = TrackedSession::new("pi-b", HarnessKind::Pi, PathBuf::from("/w/ü"));
+        b.created_at_ms = 5;
+        let mut c = TrackedSession::new("cc-c", HarnessKind::ClaudeCode, PathBuf::from("/w"));
+        c.created_at_ms = 1;
+        for s in [a, b, c.clone()] {
+            mgr.register(s);
+        }
+        check(&mut mgr);
+        mgr.observe("pi-b", Observed::Spawning);
+        mgr.set_topic_if_unset("pi-b", "a topic");
+        check(&mut mgr);
+        c.created_at_ms = 9;
+        mgr.register(c);
+        check(&mut mgr);
+        mgr.forget_for_test("cc-a");
+        check(&mut mgr);
+    }
 
     #[test]
     fn a_failed_save_is_retried_until_it_works() {

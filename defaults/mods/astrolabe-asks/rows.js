@@ -9,12 +9,13 @@
 // the tab bar, the Dock badge and the sidebar draw, is the same sum over the same lists.
 // forgectl's own blocked-worker rows are left out: the agents list already names those.
 
+import { age, ago } from "./times.js";
+
 // What a row of each forgectl kind becomes.
 const KINDS = {
   pr: "pr",
   desk: "script",
   ask: "other",
-  drain: "other",
 };
 
 // A row this old folds away with the optional ones: nobody was waiting on it.
@@ -93,7 +94,7 @@ export function sourceNotes(sources, failure, now = Date.now()) {
     if (sources.asks === "remote") notes.push("Desk asks live on another machine and are not listed here.");
     const at = Date.parse(sources.sweepGeneratedAt ?? "");
     if (sources.sweep === "ok" && Number.isFinite(at) && now - at > 24 * 3600 * 1000) {
-      notes.push(`PRs are from a sweep ${Math.floor((now - at) / 3600000)} h ago.`);
+      notes.push(`PRs are from a sweep ${ago(at, now)}.`);
     }
   }
   // The Factory's orders have no source yet (Linear CAM-2364): like everything unbuilt, the
@@ -105,7 +106,7 @@ export function sourceNotes(sources, failure, now = Date.now()) {
 // → { key, kind, group, label, title, detail, at, open }, and a question's { blocking, canWait }
 //   open: { kind: "pr", url, repo, n } | { kind: "script", name } | { kind: "ask", id } | { kind: "pane", pane } | { kind: "desk" }
 export function toAsk(row) {
-  if (!row || typeof row !== "object") return null;
+  if (!row || typeof row !== "object" || !Object.hasOwn(KINDS, row.kind)) return null;
   const group = KINDS[row.kind];
   if (!group || !KEY.test(String(row.key ?? ""))) return null;
   const at = Date.parse(row.at ?? "");
@@ -132,9 +133,7 @@ export function toAsk(row) {
     const detail = [when, id ? "" : "answer in the desk"].filter(Boolean).join(" · ");
     return { ...base, blocking: row.bucket === "now", canWait: CAN_WAIT.has(row.bucket), label: "Question", title: clean(row.text, 120) || "An ask", detail, open: id ? { kind: "ask", id } : { kind: "desk", asks: true } };
   }
-  // drain: forgectl's text is fixed, so nothing a process wrote reaches it. Held launches are
-  // released from the desk too.
-  return { ...base, label: "Workers", title: clean(row.text, 120) || "Worker launches are held", detail: "release them in the desk", open: { kind: "desk" } };
+  return null;
 }
 
 // forgectl's stdout as { raw, sources }, or null when it isn't the JSON forgectl prints.
@@ -182,12 +181,11 @@ export function complete(data) {
 // forgectl's rows in the order they matter: `blocking` (a question its asker needs now), `yours`
 // (the rest), each oldest first, and `later`, which folds into one line and counts nowhere: what
 // its asker called optional or coming up, and a script or question older than OLD_MS. A question
-// needed now never folds, however old: something is stopped on it. Held launches don't either: no
-// worker starts until they are released, though no session waits on them, so they don't count. Nor
-// does a ready PR: its `at` is when forgectl last swept, never how long the PR has waited.
+// needed now never folds, however old: something is stopped on it. Neither does a ready PR: its
+// `at` is when forgectl last swept, never how long the PR has waited.
 // debt: a snoozed question's `at` is when it was asked, so one snoozed past OLD_MS comes back
 // folded; measure from the snooze once forgectl sends it (cameronsjo/forgectl#1765).
-const NEVER_OLD = new Set(["drain", "pr"]);
+const NEVER_OLD = new Set(["pr"]);
 export function arrange(rows, now = Date.now()) {
   const out = { blocking: [], yours: [], later: [] };
   for (const r of Array.isArray(rows) ? rows : []) {
@@ -215,17 +213,17 @@ export function listedRows(raw, now = Date.now()) {
   return blocking.length + yours.length;
 }
 
-// The sidebar row's words for what is listed but not counted: "10 to look at", or "" for none.
+// The sidebar row's words for what is listed but not counted: "10 can wait", or "" for none.
 export function restLine(n) {
-  return n > 0 ? `${n} to look at` : "";
+  return n > 0 ? `${n} can wait` : "";
 }
 
-// The folded line: "9 can wait, 3 are over 2 weeks old".
+// The folded line: "9 optional, 3 over 2 weeks old".
 export function laterLine(later) {
   const list = Array.isArray(later) ? later : [];
   const wait = list.filter((r) => r?.canWait).length;
   const old = list.length - wait;
-  return [wait ? `${wait} can wait` : "", old ? `${old} ${old === 1 ? "is" : "are"} over 2 weeks old` : ""].filter(Boolean).join(", ");
+  return [wait ? `${wait} optional` : "", old ? `${old} over 2 weeks old` : ""].filter(Boolean).join(", ");
 }
 
 // The verb on a row's button: the outcome the click leads to, never a bare "Open". Every row
@@ -236,7 +234,7 @@ export function rowVerb(row) {
   if (o?.kind === "pr") return "Review diff";
   if (o?.kind === "script") return "Read and run";
   if (o?.kind === "ask") return "Answer";
-  if (o?.kind === "desk") return row?.kind === "drain" ? "Open the desk" : "Answer";
+  if (o?.kind === "desk") return "Answer";
   if (o?.kind === "pane" || row?.kind === "agent") return PANE_VERBS[row?.reason] ?? "Answer";
   return "Go to";
 }
@@ -309,7 +307,7 @@ export function recapLines(before, agents, now = Date.now(), crashed = null) {
     let text, wait = "", go;
     if (a.status === "blocked") {
       text = askedFor(a);
-      if (since) wait = `Waiting ${minutes(now - since)} min.`;
+      if (since) wait = `Waiting ${minutes(now - since)}m.`;
       go = "Answer";
     } else if (a.status === "done") {
       text = "Finished.";
@@ -321,7 +319,7 @@ export function recapLines(before, agents, now = Date.now(), crashed = null) {
       text = "Stopped.";
       go = "Go to";
     }
-    lines.push({ address: a.address, pane: a.pane ?? null, name: agentName(a), mark: markOf(a), status: a.status, text, wait, go });
+    lines.push({ address: a.address, pane: a.pane ?? null, name: agentName(a), mark: markOf(a), status: a.status, text, wait, go, at: since });
   }
   // An agent that was here when the person left, is gone now, and astrolabe-trouble counts as
   // crashed (its pane still there, two looks without it; CAM-2391). A closed pane or an
@@ -356,17 +354,24 @@ export function recapLine(l) {
     text: clean(l?.text, 80),
     wait: clean(l?.wait, 40),
     go: clean(l?.go, 12) || "Go to",
+    at: Number.isFinite(l?.at) && l.at > 0 ? l.at : null,
   };
 }
 
 // A recap this old is dropped, read or not.
 export const RECAP_TTL_MS = 12 * 3600 * 1000;
 
-// "Since you left · 47 min" for a stretch away.
+// "Since you left · 47m" for a stretch away.
 export function awayLabel(leftAt, backAt) {
   const span = Number(backAt) - Number(leftAt);
   const m = minutes(Number.isFinite(span) ? Math.max(0, span) : 0);
-  return m < 120 ? `Since you left · ${m} min` : `Since you left · ${Math.floor(m / 60)} h ${m % 60} min`;
+  return m < 120 ? `Since you left · ${m}m` : `Since you left · ${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+// The same stretch for the tray: "47m", "2h 10m".
+export function awaySpan(leftAt, backAt) {
+  const m = minutes(Math.max(0, Number(backAt) - Number(leftAt)) || 0);
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
 // ── Script detail (Linear CAM-2361) ──────────────────────────────────────────
@@ -642,21 +647,16 @@ export function waitingRows(state, spaceList = [], now = Date.now()) {
     const address = !pane && ADDRESS.test(String(o.address ?? "")) ? o.address : null;
     const reason = typeof o.reason === "string" && Object.hasOwn(REASON_LABELS, o.reason) ? o.reason : o.reason === "attention" ? "attention" : "";
     const at = Number.isFinite(o.since) && o.since > 0 && o.since <= now ? o.since : null;
-    const where = [clean(o.name, 40) || "agent", names.get(o.space) || "", at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
+    const who = [clean(o.name, 40) || "agent", names.get(o.space) || ""].filter(Boolean).join(" · ");
+    const where = [who, at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
     const open = pane ? { kind: "pane", pane } : address ? { kind: "pane", terminal: address } : null;
-    rows.push({ key: `agent-${rows.length}-${pane ?? address ?? "x"}`, kind: "agent", group: "agent", reason, label: REASON_LABELS[reason] ?? "Question", title: askedFor({ reason, attention: o.attention }), detail: where, at, open });
+    rows.push({ key: `agent-${rows.length}-${pane ?? address ?? "x"}`, kind: "agent", group: "agent", reason, label: REASON_LABELS[reason] ?? "Question", title: askedFor({ reason, attention: o.attention }), who, detail: where, at, open });
   }
   return rows;
 }
 
-// How long an ask has waited, in a row's detail or the heading: "4 min", "2 h", "3 d".
-export function ageLabel(ms) {
-  const m = Math.max(0, Math.floor((Number(ms) || 0) / 60000));
-  if (m < 1) return "just now";
-  if (m < 60) return `${m} min`;
-  const h = Math.floor(m / 60);
-  return h < 48 ? `${h} h` : `${Math.floor(h / 24)} d`;
-}
+// How long an ask has waited, in a row's detail or the heading: "4m", "2h", "3d".
+export const ageLabel = (ms) => age(ms) || "just now";
 
 // The one count (CAM-2797): every approval, form, waiting agent, blocking review item and forgectl
 // row something is stopped on (`rows`: `arrange`'s blocking ones), plus one for a relay file that won't parse (something may be waiting in it). The
@@ -706,7 +706,7 @@ export function reviewRows(shared, names = new Map(), now = Date.now(), sent = n
     const detail = [who, why || (blocking && state === "open" && !clearing ? "the session waits for this" : ""), at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
     out.push({
       key, kind: "review", label: REVIEW_KINDS[o.kind],
-      title: clean(o.title, 120) || o.id, detail, at, state, blocking: blocking && state === "open",
+      title: clean(o.title, 120) || o.id, who, detail, at, state, blocking: blocking && state === "open",
       clearing,
       review: { dir: o.dir, id: o.id, terminal, waiting: o.waiting === true, kind: o.kind, file: absolute(o.file) ? o.file : null },
     });

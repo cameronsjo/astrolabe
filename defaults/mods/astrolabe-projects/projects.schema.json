@@ -50,8 +50,8 @@
   },
   "$defs": {
     "harness": {
-      "description": "claude: Claude Code. codex: Codex. pi: Pi, which has no permission control (it runs at its own config and extensions) and takes no mode.",
-      "enum": ["claude", "codex", "pi"]
+      "description": "claude: Claude Code. codex: Codex. pi: Pi, which has no permission control (it runs at its own config and extensions) and takes no mode. acp: Agent Client Protocol Chat-only session (default agy preset, takes no mode).",
+      "enum": ["claude", "codex", "pi", "acp"]
     },
     "model": {
       "description": "Passed as --model. Letters, digits and . _ : / [ ] -, never starting with -.",

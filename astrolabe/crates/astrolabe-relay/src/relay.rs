@@ -5,13 +5,13 @@
 
 use crate::approvals::{
     ApprovalBinding, ApprovalQueue, Decision, PendingApproval, approval_response_frame,
-    check_shown, deny_reason_delivered, deny_response_frame, deny_response_frame_with, state_bytes,
+    check_shown, deny_reason_delivered, deny_response_frame, deny_response_frame_with,
 };
 use crate::auth::{PaneAuthStore, PaneScope};
 use crate::backfill;
 use crate::egress::{deny_response, egress_operator_response, egress_request_to_needs_you};
 use crate::event_log::{EventBus, EventLog, LoggedEvent, ReplayWindow, emit_event as log_and_broadcast};
-use crate::network::{ChildKey, NetworkLedger, Revoked, attribute_peer, session_entries};
+use crate::network::{ChildKey, NetworkLedger, Revoked, attribute_peer};
 use crate::peer_auth::{self, ApproverPolicy, PeerIdentity, decide_approver};
 use crate::phase::Observed;
 use crate::runtime::{
@@ -20,7 +20,7 @@ use crate::runtime::{
 use crate::error::{ErrorCode, RelayError};
 use crate::session_sock;
 use crate::writer::{FileWriter, write_atomic};
-use crate::sessions::{SessionManager, TerminalHandoffSpec, TrackedSession};
+use crate::sessions::{SessionManager, SessionSettings, TerminalHandoffSpec, TrackedSession};
 use astrolabe_protocol::{
     ApprovalScope, ClientCommand, EgressRequest, EgressResponse, HarnessKind, HookRequest,
     HookRequester, HookResponse, NeedsYouItem, OperatorRequest, OperatorResponse, RelayEvent,
@@ -129,7 +129,13 @@ pub struct RelayState {
     /// The last snapshot handed to the `state.json` writer, countdowns zeroed. A write that
     /// would change only countdowns is skipped: the file's countdown is stale between writes
     /// anyway.
+    /// The last snapshot written, without its `sessions` (kept in `session_entries`) or
+    /// countdowns.
     last_state: Option<StateSnapshot>,
+    /// `state.json`'s `sessions` map, entry by entry.
+    session_entries: crate::state_file::SessionEntries,
+    /// An entry changed since `state.json` was last posted.
+    entries_unwritten: bool,
     /// Writes `state.json` on its own thread, so no fsync runs under the state lock; it
     /// retries a failed write every second (CAM-2820).
     pub state_writer: FileWriter,
@@ -146,6 +152,9 @@ pub struct RelayState {
     pub events_tx: EventBus,
     pub default_cwd: PathBuf,
     pub allowed_roots: Vec<PathBuf>,
+    /// Folders the person allowed in the app, resolved (`allowed-folders.json`).
+    pub allowed_folders: Vec<PathBuf>,
+    allowed_folders_file: PathBuf,
     approval_wake: Arc<Notify>,
     pool_wake: Arc<Notify>,
     /// Test seam: see [`PreSpawnBarrier`]. Absent from release builds.
@@ -157,6 +166,12 @@ pub struct RelayState {
     /// [`PreSpawnBarrier`]. Absent from release builds.
     #[cfg(any(test, feature = "test-seams"))]
     pub post_spawn_barrier: Option<PreSpawnBarrier>,
+    /// Test seam: stops `handle_client_command` after a prompt reached the child and the
+    /// state lock was let go, before the command returns, so a test can land the child's
+    /// turn-end report there. Same handshake as [`PreSpawnBarrier`]. Absent from release
+    /// builds.
+    #[cfg(any(test, feature = "test-seams"))]
+    pub post_prompt_barrier: Option<PreSpawnBarrier>,
 }
 
 /// Stops `handle_client_command` after it has planned a spawn and before it takes the locks
@@ -229,6 +244,10 @@ impl ConnTasks {
     }
 }
 
+fn lock_log(log: &Mutex<EventLog>) -> MutexGuard<'_, EventLog> {
+    log.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 fn lock(state: &SharedRelay) -> MutexGuard<'_, RelayState> {
     match state.lock() {
         Ok(g) => g,
@@ -237,38 +256,63 @@ fn lock(state: &SharedRelay) -> MutexGuard<'_, RelayState> {
 }
 
 impl RelayState {
-    /// The one `state.json` builder: pending items from the queue, and a `sessions` entry
-    /// per registry row from the registry, the live children, and the grant ledger. Takes the
-    /// runtime lock itself (state, then runtime), so a caller must not hold a runtime guard.
-    fn build_snapshot(&mut self) -> StateSnapshot {
-        let (children, spawned) = {
+    /// The one `state.json` builder: pending items from the queue (the snapshot it returns,
+    /// whose `sessions` is empty), and a `sessions` entry per registry row from the
+    /// registry, the live children, and the grant ledger, brought up to date in
+    /// [`Self::session_entries`]: true when an entry changed, an error when one could not be
+    /// serialized. Takes the runtime lock itself (state, then runtime), so a caller must not
+    /// hold a runtime guard.
+    fn build_snapshot(&mut self) -> (StateSnapshot, serde_json::Result<bool>) {
+        let mut changed = self.sessions.take_changed();
+        let children = {
             let rt = match self.runtime.lock() {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            (rt.live_children(), rt.spawned_sessions().clone())
+            for sid in rt.spawned_sessions() {
+                if self.network.note_spawn(sid) {
+                    changed.insert(sid.clone());
+                }
+            }
+            rt.live_children()
         };
-        for sid in &spawned {
-            self.network.note_spawn(sid);
-        }
+        let entries_changed =
+            self.session_entries
+                .update(&self.sessions, changed, &children, &self.network);
         let mut snap = self
             .approvals
             .snapshot(std::process::id(), self.port, Instant::now());
-        snap.sessions = session_entries(&self.sessions.list(), &children, &self.network);
-        snap
+        snap.acp_presets = Some(crate::acp::installed_presets());
+        (snap, entries_changed)
     }
 
     /// Hands the current snapshot to the `state.json` writer thread. Never blocks on disk.
     fn write_state_file(&mut self) {
-        let snap = self.build_snapshot();
-        let key = without_countdowns(snap.clone());
-        if self.last_state.as_ref() == Some(&key) {
+        self.post_state_file(None);
+    }
+
+    /// [`Self::write_state_file`], held for `hold` ([`FileWriter::post_parts_held`]) when
+    /// given.
+    fn post_state_file(&mut self, hold: Option<Duration>) {
+        let (head, entries_changed) = self.build_snapshot();
+        // A failed entry counts as changed: the file is behind until it is written.
+        self.entries_unwritten |= !matches!(entries_changed, Ok(false));
+        let key = without_countdowns(head.clone());
+        if !self.entries_unwritten && self.last_state.as_ref() == Some(&key) {
             return;
         }
-        match state_bytes(&snap) {
-            Ok(bytes) => {
-                self.state_writer.post(bytes);
+        let bytes = match entries_changed {
+            Ok(_) => self.session_entries.file_parts(&head),
+            Err(e) => Err(e.into()),
+        };
+        match bytes {
+            Ok(parts) => {
+                match hold {
+                    Some(hold) => self.state_writer.post_parts_held(parts, hold),
+                    None => self.state_writer.post_parts(parts),
+                }
                 self.last_state = Some(key);
+                self.entries_unwritten = false;
             }
             Err(e) => crate::relay_log!(
                 "[astrolabe-relay] state.json not written: could not serialize it. Path: {}, Error: {e}",
@@ -346,6 +390,21 @@ pub fn binary_config(
         "[astrolabe-relay] Claude children CLAUDE_CONFIG_DIR: {:?}",
         harness_bins.claude_config_dir
     );
+    let (study_policy, study_problem) = crate::study_acp::load_study_policy(
+        &state_dir.join(crate::study_acp::POLICY_FILE_NAME),
+        euid,
+    );
+    if let Some(problem) = study_problem {
+        crate::relay_log!(
+            "[astrolabe-relay] acp-study policy refused; ACP sessions start with all Study connectors disabled. Reason: {}",
+            log_text(&problem)
+        );
+    } else if !study_policy.mcp_servers.is_empty() {
+        crate::relay_log!(
+            "[astrolabe-relay] acp-study policy loaded: {} MCP server(s)",
+            study_policy.mcp_servers.len()
+        );
+    }
     RelayConfig {
         state_dir: state_dir.to_path_buf(),
         port,
@@ -382,6 +441,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
     let fallback_seq = Arc::new(AtomicU64::new(initial_seq));
     let (notice_tx, notice_rx) = mpsc::unbounded_channel();
     let mut session_runtime = SessionRuntime::new(config.harness_bins, notice_tx);
+    session_runtime.set_state_dir(config.state_dir.clone());
     if config.warm_pi_pool {
         session_runtime.enable_warm_pool();
     }
@@ -435,6 +495,18 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
             }
         }
     }
+    let allowed_folders_file = config
+        .state_dir
+        .join(crate::start_policy::ALLOWED_FOLDERS_FILE);
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let (allowed_folders, folders_problem) =
+        crate::start_policy::load_allowed_roots(&allowed_folders_file, unsafe { libc::geteuid() });
+    if let Some(problem) = folders_problem {
+        crate::relay_log!(
+            "[astrolabe-relay] allowed-folders refused; no folder allowed in the app counts. Reason: {}",
+            log_text(&problem)
+        );
+    }
     // Rows an earlier relay registered: their grant lists are unknown until respawned here.
     let network = NetworkLedger::new(
         sessions.list().into_iter().map(|s| s.session_id),
@@ -444,6 +516,8 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         sessions,
         network,
         last_state: None,
+        session_entries: Default::default(),
+        entries_unwritten: false,
         state_writer: FileWriter::start(config.state_dir.join("state.json"), "state.json"),
         runtime,
         auth: Arc::new(Mutex::new(PaneAuthStore::default())),
@@ -464,19 +538,24 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         events_tx,
         default_cwd: config.default_cwd,
         allowed_roots: config.allowed_roots,
+        allowed_folders,
+        allowed_folders_file,
         approval_wake: Arc::new(Notify::new()),
         pool_wake: Arc::new(Notify::new()),
         #[cfg(any(test, feature = "test-seams"))]
         pre_spawn_barrier: None,
         #[cfg(any(test, feature = "test-seams"))]
         post_spawn_barrier: None,
+        #[cfg(any(test, feature = "test-seams"))]
+        post_prompt_barrier: None,
     }));
     // The first write is direct (nothing else holds the state yet), so a relay that cannot
     // write `state.json` at all fails to start.
     let (first_path, first_bytes) = {
         let mut st = lock(&state);
-        let snap = st.build_snapshot();
-        let bytes = state_bytes(&snap)?;
+        let (snap, entries) = st.build_snapshot();
+        entries?;
+        let bytes = crate::writer::concat(&st.session_entries.file_parts(&snap)?);
         st.last_state = Some(without_countdowns(snap));
         (st.state_writer.path().to_path_buf(), bytes)
     };
@@ -486,6 +565,12 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
     let mut tasks = vec![
         tokio::spawn(run_notice_loop(notice_rx, Arc::clone(&state))),
     ];
+    let event_log = lock(&state).event_log.clone();
+    if let Some(log) = event_log {
+        let wake = Arc::new(Notify::new());
+        lock_log(&log).set_flush_wake(Arc::clone(&wake));
+        tasks.push(tokio::spawn(crate::event_log::run_flusher(log, wake)));
+    }
     if let Some(listener) = session_listener {
         tasks.push(tokio::spawn(run_session_sock_loop(
             listener,
@@ -926,8 +1011,8 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                     record_resolution(&state, p, Decision::Deny, ResolvedBy::ChildExit, None);
                 }
                 end_child_network(&state, &(session_id.clone(), generation));
-                if is_current_child(&state, &session_id, generation, true) {
-                    let mut st = lock(&state);
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, true) {
                     st.sessions.observe(&session_id, Observed::Gone);
                     st.write_state_file();
                 }
@@ -937,9 +1022,30 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 generation,
                 state: next,
             } => {
-                if is_current_child(&state, &session_id, generation, false) {
-                    let mut st = lock(&state);
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false) {
                     st.sessions.observe(&session_id, Observed::Reported(next));
+                    st.write_state_file();
+                }
+            }
+            RuntimeNotice::ModeRefused {
+                session_id,
+                generation,
+            } => {
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false) {
+                    st.sessions.forget_ask(&session_id);
+                }
+            }
+            RuntimeNotice::Settings {
+                session_id,
+                generation,
+                settings,
+            } => {
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false)
+                    && st.sessions.child_settings(&session_id, settings)
+                {
                     st.write_state_file();
                 }
             }
@@ -948,11 +1054,11 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 generation,
                 identity,
             } => {
-                if is_current_child(&state, &session_id, generation, false) {
-                    let mut st = lock(&state);
-                    if st.sessions.set_identity(&session_id, identity) {
-                        st.write_state_file();
-                    }
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false)
+                    && st.sessions.set_identity(&session_id, identity)
+                {
+                    st.write_state_file();
                 }
             }
         }
@@ -1005,14 +1111,15 @@ fn end_child_network(state: &SharedRelay, key: &ChildKey) {
 /// a State or Identity notice already queued from the killed child is dropped.
 /// `ensure_session` inserts the child under the runtime lock before any notice from it can
 /// be read here, so a new child is never missing.
+/// The caller keeps the state lock while it writes: a replacement's settings are read and its
+/// asks recorded under that lock.
 fn is_current_child(
-    state: &SharedRelay,
+    st: &RelayState,
     session_id: &str,
     generation: u64,
     missing_is_current: bool,
 ) -> bool {
-    let runtime = Arc::clone(&lock(state).runtime);
-    let current = lock_runtime(&runtime).generation_of(session_id);
+    let current = lock_runtime(&st.runtime).generation_of(session_id);
     match current {
         Some(g) => g == generation,
         None => missing_is_current,
@@ -1347,18 +1454,18 @@ pub async fn handoff_to_ui(
         st.write_state_file();
     }
     if eager_resume {
-        let (default_cwd, allowed_roots) = {
+        let (default_cwd, allowed_roots, allowed_folders) = {
             let st = lock(state);
-            (st.default_cwd.clone(), st.allowed_roots.clone())
+            (st.default_cwd.clone(), st.allowed_roots.clone(), st.allowed_folders.clone())
         };
         // SAFETY: geteuid has no preconditions and cannot fail.
         let euid = unsafe { libc::geteuid() };
         if let Err(e) =
-            crate::start_policy::check_folder(&sess.cwd, &default_cwd, &allowed_roots, euid)
+            crate::start_policy::check_folder(&sess.cwd, &default_cwd, &allowed_roots, &allowed_folders, euid)
         {
             crate::relay_log!(
                 "[astrolabe-relay] handoff_to_ui respawn refused by folder policy. SessionId: {session_id}, Reason: {}",
-                log_text(&e)
+                log_text(&e.message)
             );
             {
                 let mut st = lock(state);
@@ -1390,7 +1497,7 @@ pub async fn handoff_to_ui(
                 elapsed_ms: None,
             },
         );
-        let plan = spawn_plan_for(state, &runtime, session_id).await;
+        let mut plan = spawn_plan_for(state, &runtime, session_id).await;
         let spawn_res = {
             let st = lock(state);
             if st
@@ -1405,6 +1512,7 @@ pub async fn handoff_to_ui(
                 // Shutdown's `kill_all` may already have run: start no child (CAM-2823).
                 Err(format!("session {session_id} not resumed: the relay is stopping"))
             } else {
+                refresh_settings(&st, session_id, &mut plan);
                 let mut rt = lock_runtime(&runtime);
                 rt.ensure_session(
                     session_id,
@@ -1625,6 +1733,8 @@ pub async fn shutdown(state: &SharedRelay) -> usize {
         if let Some(path) = &st.session_sock_path {
             let _ = std::fs::remove_file(path);
         }
+        // Streamed deltas still waiting in the event log's buffer go to disk now.
+        mark_event_log_clean(&st);
     }
     // Wait, bounded, for the last write (the one that says nothing is live) to reach disk;
     // the writer threads retry a failed one meanwhile.
@@ -1638,6 +1748,17 @@ pub async fn shutdown(state: &SharedRelay) -> usize {
         );
     }
     killed
+}
+
+/// Writes the event log's waiting deltas and its clean-stop marker
+/// ([`EventLog::mark_clean`]). [`shutdown`] calls it, and the relay again once its tasks
+/// have stopped, since an approval task aborted after shutdown still records its end.
+pub fn mark_event_log_clean(st: &RelayState) {
+    if let Some(log) = &st.event_log
+        && let Err(e) = lock_log(log).mark_clean()
+    {
+        crate::relay_log!("[astrolabe-relay] shutdown: event log not flushed. Error: {e}");
+    }
 }
 
 /// How long shutdown waits for the last state writes to reach disk.
@@ -1739,7 +1860,7 @@ async fn spawn_plan_for(
     runtime: &Arc<Mutex<SessionRuntime>>,
     session_id: &str,
 ) -> SpawnPlan {
-    let (session_file, harness_session_id, model, permission_mode, preset, session_cwd) = {
+    let (session_file, harness_session_id, model, permission_mode, effort, preset, space, session_cwd) = {
         let st = lock(state);
         match st.sessions.get(session_id) {
             Some(s) => (
@@ -1749,10 +1870,12 @@ async fn spawn_plan_for(
                     .filter(|id| crate::sessions::filter_harness_session_id(s.harness, id)),
                 s.model.clone(),
                 s.permission_mode.clone(),
+                s.effort.clone(),
                 s.preset.clone(),
+                s.space.clone(),
                 s.cwd.clone(),
             ),
-            None => (None, None, None, None, None, st.default_cwd.clone()),
+            None => (None, None, None, None, None, None, None, st.default_cwd.clone()),
         }
     };
     let mut plan = SpawnPlan {
@@ -1760,7 +1883,9 @@ async fn spawn_plan_for(
         harness_session_id,
         model,
         permission_mode,
+        effort,
         preset,
+        space,
         ..SpawnPlan::default()
     };
     if SessionRuntime::infer_harness(session_id) != HarnessKind::Pi {
@@ -1916,16 +2041,19 @@ async fn dispatch_client_command(
     // Re-check folder policy whenever respawning an existing registered session so a changed
     // allowed-roots file, symlink swap, or loosened permission cannot slip past start_policy.
     if is_respawn && let Some(sid) = &spawning {
-        let allowed_roots = lock(state).allowed_roots.clone();
+        let (allowed_roots, allowed_folders) = {
+            let st = lock(state);
+            (st.allowed_roots.clone(), st.allowed_folders.clone())
+        };
         // SAFETY: geteuid has no preconditions and cannot fail.
         let euid = unsafe { libc::geteuid() };
         if let Err(e) =
-            crate::start_policy::check_folder(&cwd, &default_cwd, &allowed_roots, euid)
+            crate::start_policy::check_folder(&cwd, &default_cwd, &allowed_roots, &allowed_folders, euid)
         {
             let msg = format!("respawn refused by folder policy: {e}");
             crate::relay_log!(
                 "[astrolabe-relay] respawn refused by folder policy: {}. SessionId: {sid}",
-                log_text(&e)
+                log_text(&e.message)
             );
             {
                 let mut st = lock(state);
@@ -1944,7 +2072,7 @@ async fn dispatch_client_command(
             return Err(RelayError::new(ErrorCode::StartRefused, msg));
         }
     }
-    let plan = plan_spawn(state, &runtime, &cmd).await;
+    let mut plan = plan_spawn(state, &runtime, &cmd).await;
     #[cfg(any(test, feature = "test-seams"))]
     {
         let barrier = lock(state).pre_spawn_barrier.clone();
@@ -1956,7 +2084,7 @@ async fn dispatch_client_command(
     // The state lock is held from the mode check through the spawn (state, then runtime:
     // the order every other nested take uses), so a handoff either runs before and the
     // command is refused, or after and kills the child spawned here.
-    let (cmd_res, live_after) = {
+    let cmd_res = {
         let mut st = lock(state);
         if let Some(sid) = terminal_bound(&st, &cmd) {
             drop(st);
@@ -1978,6 +2106,9 @@ async fn dispatch_client_command(
                 ErrorCode::Stopping,
                 "the relay is stopping; send the message again",
             ));
+        }
+        if let Some(sid) = &spawning {
+            refresh_settings(&st, sid, &mut plan);
         }
         let mut rt = lock_runtime(&runtime);
         let res = rt.handle_command(
@@ -2005,36 +2136,90 @@ async fn dispatch_client_command(
                 .and_then(|p| backfill::snapshot_offset(&p));
             st.sessions.set_terminal_handoff_offset(session_id, offset);
         }
-        (res, live)
+        // Recorded in the same hold as the prompt's write: the child's own reports (a turn's
+        // end, its exit) take this lock too, so a fast child's report lands after `Working`
+        // and stands, never before it and overwritten.
+        if let Some((sid, live)) = &live {
+            if res.is_ok()
+                && let ClientCommand::PromptSend { text, .. } = &cmd
+            {
+                st.sessions.set_topic_if_unset(sid, text);
+            }
+            match (&cmd, *live) {
+                (_, false) if spawning.is_some() => {
+                    st.sessions.observe(sid, Observed::Gone);
+                }
+                (ClientCommand::PromptSend { .. }, true) => {
+                    // `live` was read in this hold, so the child is still the runtime's.
+                    let event = Observed::PromptSent {
+                        alive: true,
+                        spawned: spawning.is_some(),
+                        approval_pending: st.approvals.has_pending_for(sid),
+                    };
+                    st.sessions.observe(sid, event);
+                }
+                (ClientCommand::SetPermissionMode { mode, .. }, true)
+                    if res.is_ok() && SessionRuntime::infer_harness(sid) == HarnessKind::ClaudeCode =>
+                {
+                    st.sessions.ask_mode(sid, mode);
+                }
+                // No child to ask: the next one starts with it, and the panes hear it now.
+                (_, false) if res.is_ok() => {
+                    if let Some(new) = settings_of(&cmd)
+                        && SessionRuntime::infer_harness(sid) == HarnessKind::ClaudeCode
+                        && st.sessions.get(sid).is_some()
+                    {
+                        st.sessions.pick_settings(sid, new.clone());
+                        // What the row holds now: a value the start policy refuses was not kept.
+                        if let Some(row) = st.sessions.get(sid) {
+                            let event = crate::adapters::settings_now(
+                                sid,
+                                new.model.and(row.model.clone()),
+                                new.effort.and(row.effort.clone()),
+                                new.permission_mode.and(row.permission_mode.clone()),
+                            );
+                            emit_event_locked(&st, sid, event);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            st.write_state_file();
+        }
+        res
     };
-    let Some((sid, live)) = live_after else {
-        return cmd_res.map_err(RelayError::from);
-    };
-    if cmd_res.is_ok()
-        && let ClientCommand::PromptSend { text, .. } = &cmd
+    #[cfg(any(test, feature = "test-seams"))]
     {
-        lock(state).sessions.set_topic_if_unset(&sid, text);
-    }
-    match (&cmd, live) {
-        (_, false) if spawning.is_some() => {
-            lock(state).sessions.observe(&sid, Observed::Gone);
+        let barrier = lock(state).post_prompt_barrier.clone();
+        if let Some(b) = barrier
+            && matches!(cmd, ClientCommand::PromptSend { .. })
+        {
+            b.reached.notify_one();
+            b.release.notified().await;
         }
-        (ClientCommand::PromptSend { .. }, true) => {
-            let mut st = lock(state);
-            // The child may have exited since the command went out: on a spawn, ask the
-            // runtime again (state, then runtime).
-            let alive = spawning.is_none() || lock_runtime(&runtime).is_live(&sid);
-            let event = Observed::PromptSent {
-                alive,
-                spawned: spawning.is_some(),
-                approval_pending: st.approvals.has_pending_for(&sid),
-            };
-            st.sessions.observe(&sid, event);
-        }
-        _ => {}
     }
-    lock(state).write_state_file();
     cmd_res.map_err(RelayError::from)
+}
+
+/// Puts the settings as they are now in a plan made before the state lock was taken: one picked
+/// since then has been announced, so the child must start with it.
+fn refresh_settings(st: &RelayState, session_id: &str, plan: &mut SpawnPlan) {
+    if let Some(s) = st.sessions.get(session_id) {
+        plan.model.clone_from(&s.model);
+        plan.permission_mode.clone_from(&s.permission_mode);
+        plan.effort.clone_from(&s.effort);
+    }
+}
+
+/// The settings a command changes, if that is what it does.
+fn settings_of(cmd: &ClientCommand) -> Option<SessionSettings> {
+    let none = SessionSettings::default();
+    match cmd {
+        ClientCommand::SetModel { model, .. } => Some(SessionSettings { model: Some(model.clone()), ..none }),
+        ClientCommand::SetEffort { effort, .. } => Some(SessionSettings { effort: Some(effort.clone()), ..none }),
+        ClientCommand::SetPermissionMode { mode, .. } => Some(SessionSettings { permission_mode: Some(mode.clone()), ..none }),
+        _ => None,
+    }
 }
 
 /// The session id of a prompt or abort aimed at a session handed off to a terminal.
@@ -2112,7 +2297,9 @@ fn track_spawn(state: &SharedRelay, session_id: &str, default_cwd: &std::path::P
     if let Some(known) = st.sessions.get(session_id) {
         let cwd = known.cwd.clone();
         st.sessions.observe(session_id, Observed::Spawning);
-        st.write_state_file();
+        // The prompt's `working` follows once the child is spawned: held, one write usually
+        // carries both (the app draws `starting` as working too).
+        st.post_state_file(Some(crate::writer::STARTING_HOLD));
         return cwd;
     }
     let tracked = st.sessions.register(TrackedSession::new(
@@ -2177,9 +2364,9 @@ pub async fn read_request_line<R: AsyncBufRead + Unpin>(
 // ---------------------------------------------------------------------------------------
 
 /// The connecting process's pid, read from the socket at accept, before any request byte.
-/// `None` when it cannot be read (and on every non-macOS build): the ask is unattributed.
+/// `None` when it cannot be read (and outside macOS/Linux): the ask is unattributed.
 fn read_egress_peer(stream: &UnixStream) -> Option<EgressPeer> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         match peer_auth::egress_peer(stream) {
             Ok(peer) => Some(peer),
@@ -2191,22 +2378,22 @@ fn read_egress_peer(stream: &UnixStream) -> Option<EgressPeer> {
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = stream;
         None
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use peer_auth::EgressPeer;
 
-/// Off macOS no egress peer can be identified, so every ask is unattributed.
-#[cfg(not(target_os = "macos"))]
+/// Outside macOS/Linux no egress peer can be identified, so every ask is unattributed.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 #[derive(Debug, Clone, Copy)]
 struct EgressPeer;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 impl EgressPeer {
     fn pid(&self) -> u32 {
         0
@@ -2326,7 +2513,7 @@ async fn requester_gone<R: tokio::io::AsyncRead + Unpin>(mut reader: R) {
 
 pub async fn handle_egress_conn(stream: UnixStream, state: SharedRelay) -> std::io::Result<()> {
     let peer = read_egress_peer(&stream);
-    let peer_pid = peer.map(|p| p.pid());
+    let peer_pid = peer.as_ref().map(|p| p.pid());
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     let deadline = lock(&state).egress_request_deadline;
@@ -2867,6 +3054,17 @@ pub fn parse_operator_line(line: &str) -> Result<(u32, OperatorRequest), serde_j
     Ok((protocol, req))
 }
 
+/// Verifies that `peer_pid` is not the relay itself, any active agent, or a descendant of one.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn check_not_agent_descendant(state: &SharedRelay, peer_pid: u32) -> Result<(), String> {
+    let st = lock(state);
+    let blocked = match st.blocked_pids.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    peer_auth::verify_not_agent_descendant(peer_pid, &blocked, peer_auth::parent_pid)
+}
+
 /// One `operator.sock` request from a peer identified at connect time.
 pub async fn handle_operator_request(
     state: &SharedRelay,
@@ -2876,11 +3074,18 @@ pub async fn handle_operator_request(
 ) -> OperatorResponse {
     match req {
         // A start is a grant: gated by the same exact-executable check as Approve, so only
-        // the herdr-app GUI may start a session. Off macOS no peer can be identified, so
+        // the herdr-app GUI may start a session. Off macOS/Linux no peer can be identified, so
         // every start is refused, as every approval is.
         req @ OperatorRequest::SessionNew { .. } => {
             let policy = lock(state).approver_policy.clone();
             if let Err(reason) = identity.and_then(|p| peer_auth::decide_starter(&p, &policy)) {
+                crate::relay_log!(
+                    "[astrolabe-relay] session_new refused. PeerPid: {peer}, Reason: {reason}"
+                );
+                return refusal(ErrorCode::NotAllowed, reason);
+            }
+            #[cfg(target_os = "linux")]
+            if let Err(reason) = check_not_agent_descendant(state, peer) {
                 crate::relay_log!(
                     "[astrolabe-relay] session_new refused. PeerPid: {peer}, Reason: {reason}"
                 );
@@ -2908,16 +3113,7 @@ pub async fn handle_operator_request(
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
-                let auth_err = {
-                    let st = lock(state);
-                    let blocked = match st.blocked_pids.lock() {
-                        Ok(g) => g,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    peer_auth::verify_not_agent_descendant(peer, &blocked, peer_auth::parent_pid)
-                        .err()
-                };
-                if let Some(reason) = auth_err {
+                if let Err(reason) = check_not_agent_descendant(state, peer) {
                     crate::relay_log!(
                         "[astrolabe-relay] operator request refused. PeerPid: {peer}, Reason: {reason}"
                     );
@@ -2957,6 +3153,11 @@ async fn resolve_by_operator(
             return refusal(ErrorCode::NotAllowed, reason);
         }
     };
+    #[cfg(target_os = "linux")]
+    if let Err(reason) = check_not_agent_descendant(state, peer.pid) {
+        crate::relay_log!("[astrolabe-relay] {verb} refused. ApprovalId: {id_log}, Reason: {reason}");
+        return refusal(ErrorCode::NotAllowed, reason);
+    }
     // A Deny's reason, checked here and refused under the lock below (before the claim), so
     // a bad one leaves the item pending.
     let reason = astrolabe_protocol::deny_reason(reason.as_deref());
@@ -3325,6 +3526,7 @@ async fn handle_other_request(
             permission_mode,
             preset,
             worktree,
+            allow_folder,
         } => {
             let req = NewSession {
                 harness,
@@ -3334,6 +3536,7 @@ async fn handle_other_request(
                 permission_mode,
                 preset,
                 worktree,
+                allow_folder,
             };
             match session_new(state, req).await {
                 Ok(data) => OperatorResponse {
@@ -3342,7 +3545,7 @@ async fn handle_other_request(
                     error: None,
                     ..Default::default()
                 },
-                Err(e) => refusal(e.code, e.message),
+                Err(e) => OperatorResponse::failed(e.code, e.message, e.data),
             }
         }
         other => handle_sync_request(&mut lock(state), peer, other),
@@ -3393,6 +3596,8 @@ pub struct NewSession {
     pub permission_mode: Option<String>,
     pub preset: Option<String>,
     pub worktree: bool,
+    /// The resolved folder the person allowed for chats, as the refusal named it.
+    pub allow_folder: Option<String>,
 }
 
 fn non_empty(v: Option<String>) -> Option<String> {
@@ -3431,9 +3636,18 @@ pub async fn session_new(
     crate::start_policy::check_start(req.harness, model.as_deref(), permission_mode.as_deref())
         .and_then(|()| crate::start_policy::check_preset(req.harness, preset.as_deref()))
         .map_err(refused)?;
-    let (default_cwd, allowed_roots) = {
+    if req.harness == HarnessKind::Acp {
+        let has_test_override = {
+            let rt = lock(state).runtime.clone();
+            lock_runtime(&rt).has_acp_test_cmd()
+        };
+        if !has_test_override {
+            crate::acp::resolve_preset_on_path(preset.as_deref()).map_err(refused)?;
+        }
+    }
+    let (default_cwd, allowed_roots, allowed_folders) = {
         let st = lock(state);
-        (st.default_cwd.clone(), st.allowed_roots.clone())
+        (st.default_cwd.clone(), st.allowed_roots.clone(), st.allowed_folders.clone())
     };
     // An absent or blank folder means the default; any other value is checked as sent.
     let requested = match req.folder {
@@ -3442,8 +3656,48 @@ pub async fn session_new(
     };
     // SAFETY: geteuid has no preconditions and cannot fail.
     let euid = unsafe { libc::geteuid() };
-    let cwd = crate::start_policy::check_folder(&requested, &default_cwd, &allowed_roots, euid)
-        .map_err(refused)?;
+    let cwd = match crate::start_policy::check_folder(
+        &requested,
+        &default_cwd,
+        &allowed_roots,
+        &allowed_folders,
+        euid,
+    ) {
+        Ok(cwd) => cwd,
+        Err(e) => match e.could_allow {
+            // The person allowed exactly the folder this resolves to now, so a link moved
+            // since they were asked allows nothing.
+            Some(folder) if req.allow_folder.as_deref().is_some_and(|a| std::path::Path::new(a) == folder) => {
+                // Written without the state lock: no fsync runs under it.
+                let file = lock(state).allowed_folders_file.clone();
+                let folders = crate::start_policy::allow_folder(&file, &folder, euid)
+                    .map_err(refused)?;
+                {
+                    let mut st = lock(state);
+                    for f in folders {
+                        if !st.allowed_folders.contains(&f) {
+                            st.allowed_folders.push(f);
+                        }
+                    }
+                }
+                crate::relay_log!(
+                    "[astrolabe-relay] the operator allowed a folder for chats. Folder: {}",
+                    log_text(&folder.display().to_string())
+                );
+                folder
+            }
+            Some(folder) => {
+                return Err(RelayError {
+                    data: Some(serde_json::json!({ "folder": folder })),
+                    ..RelayError::new(
+                        ErrorCode::FolderNotAllowed,
+                        format!("session_new: {}", e.message),
+                    )
+                });
+            }
+            None => return Err(refused(e.message)),
+        },
+    };
 
     let (session_id, tracked) = {
         let mut st = lock(state);
@@ -3578,6 +3832,7 @@ fn handle_sync_request(st: &mut RelayState, peer: u32, req: OperatorRequest) -> 
                     "pendingApprovals": st.approvals.pending_count(),
                     "eventLog": event_log,
                     "features": astrolabe_protocol::FEATURES,
+                    "acpPresets": crate::acp::installed_presets(),
                 })),
                 error: None,
                 ..Default::default()
@@ -3784,6 +4039,56 @@ mod tests {
         assert!(written.contains("cc-1"), "{written}");
         for task in handles.tasks {
             task.abort();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A relay that stops through `shutdown` leaves the event log's clean-stop marker, so the
+    /// next relay on the folder carries on at the next seq with no gap.
+    #[tokio::test]
+    async fn a_relay_restart_after_shutdown_continues_the_event_seqs() {
+        let dir = std::env::temp_dir().join(format!("astrolabe-clean-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = || RelayConfig {
+            state_dir: dir.clone(),
+            port: 0,
+            approver_policy: ApproverPolicy::herdr_gui(),
+            approval_ttl_override: None,
+            harness_bins: HarnessBins::default(),
+            default_cwd: dir.clone(),
+            allowed_roots: Vec::new(),
+            spawn_approval_ticker: false,
+            warm_pi_pool: false,
+            bind_session_sock: false,
+        };
+        let delta = |text: &str| RelayEvent::TurnDelta {
+            session_id: "cc-1".into(),
+            message_id: "m".into(),
+            kind: "text".into(),
+            delta: text.into(),
+            block_index: None,
+            parent_tool_use_id: None,
+        };
+        let handles = start(config()).unwrap();
+        emit_event(&handles.state, "cc-1", delta("a"));
+        let last = emit_event(&handles.state, "cc-1", delta("b")).seq;
+        shutdown(&handles.state).await;
+        for t in handles.tasks {
+            t.abort();
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join("events.jsonl.clean")).unwrap(),
+            format!("{last}\n")
+        );
+
+        let handles = start(config()).unwrap();
+        assert_eq!(emit_event(&handles.state, "cc-1", delta("c")).seq, last + 1);
+        let (_rx, w) = subscribe_and_replay(&handles.state, "cc-1", last);
+        assert_eq!(w.needs_reseed, None);
+        shutdown(&handles.state).await;
+        for t in handles.tasks {
+            t.abort();
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4440,6 +4745,35 @@ mod tests {
         assert!(!crate::sessions::is_valid_opaque_remote_id("a..b"));
         assert!(!crate::sessions::is_valid_opaque_remote_id("a b"));
         assert!(!crate::sessions::is_valid_opaque_remote_id(&"a".repeat(129)));
+        finish_relay(dir, handles).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn session_new_fails_fast_for_missing_acp_preset_without_registering() {
+        // Only meaningful if `codex-acp` is absent on this machine's PATH; skip otherwise.
+        if crate::acp::find_on_path("codex-acp").is_some() {
+            return;
+        }
+        let (dir, handles, _key) = relay_with_live_pi("acp-missing-preset").await;
+        let before = lock(&handles.state).sessions.list().len();
+        let err = session_new(
+            &handles.state,
+            NewSession {
+                harness: HarnessKind::Acp,
+                folder: None,
+                space: Some("desk".into()),
+                model: None,
+                permission_mode: None,
+                preset: Some("codex-acp".into()),
+                worktree: false,
+                allow_folder: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::StartRefused);
+        assert!(err.message.contains("codex-acp"), "{}", err.message);
+        assert_eq!(lock(&handles.state).sessions.list().len(), before);
         finish_relay(dir, handles).await;
     }
 }

@@ -1,1 +1,2 @@
-{ "place": "none", "title": "Doc", "link_handlers": [{ "kind": "file", "pattern": "(?i)\\.(md|markdown)$" }] }
+{ "place": "none", "title": "Doc", "link_handlers": [{ "kind": "file", "pattern": "(?i)\\.(md|markdown)$" }],
+  "text_menu": [{ "label": "Add a comment", "command": "comment" }] }

@@ -20781,6 +20781,19 @@ declare module "gpui-base" {
     /** Where the selection ended, in logical window pixels. Absent for select-all. */
     position?: import("gpui-kit").Point;
   }
+  /** FORK(find): the places `find_words` found. */
+  export interface TextViewFound {
+    /** The words these are the places of. */
+    words: string;
+    /**
+     * Where each starts and ends, one after the other: start, end, start, end.
+     * UTF-16 offsets into the Markdown source, for `highlight_range` and
+     * `scroll_to_offset`.
+     */
+    places: number[];
+    /** Whether there are more than the 1,000 listed. */
+    more: boolean;
+  }
   /** FORK(textview-scroll): where a scrollable TextView is scrolled. */
   export interface TextViewScrollPosition {
     /**
@@ -20881,6 +20894,14 @@ declare module "gpui-base" {
      * only.
      */
     on_scroll_change(handler: (position: TextViewScrollPosition, cx: Context) => void): this;
+    /**
+     * FORK(find): looks for these words in the text as it is drawn, whatever
+     * their case, and tells `on_find`. A link's address or a heading's `#` is
+     * not drawn, so it is never found. Empty looks for nothing. Markdown only.
+     */
+    find_words(words: string): this;
+    /** FORK(find): called with the places of `find_words`, now and whenever the words or the text change. */
+    on_find(handler: (found: TextViewFound, cx: Context) => void): this;
     selectable(value?: boolean): this;
     scrollable(value?: boolean): this;
     /**
@@ -21717,6 +21738,20 @@ declare module "gpui-base" {
      * A second call replaces the marks. Not while rendering.
      */
     mark_lines(ranges: [start: number, count: number][], color: Color): void;
+    /**
+     * FORK(find): marks every place `words` are at, in either case, and goes
+     * to one: with new words the first on screen or below, with `step` 1 or
+     * -1 the next or the one before, round the ends. Returns which one it is
+     * at, from 1, and how many there are. Empty words end it. Not while
+     * rendering.
+     */
+    find(words: string, step?: number): [at: number, count: number];
+    /**
+     * FORK(files-remember): how many pixels down it is scrolled. With `y` it
+     * goes there, or to the end of a shorter text, by the next frame; not
+     * while rendering.
+     */
+    scroll_y(y?: number): number;
     /** Frees the state; it can't be read or drawn afterwards. Not a blur. */
     release(): boolean;
   }
