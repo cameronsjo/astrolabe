@@ -90,6 +90,8 @@ pub struct SessionView {
     header_width: Option<f32>,
     /// The text look chosen for agent messages, read once a render.
     text_look: Option<TextLook>,
+    /// `custom_look::sizes` as last drawn.
+    sizes: (f32, f32),
     rendered_row_count: usize,
     /// New rows and opened steps, for their fade-in.
     motion: motion::ChatMotion,
@@ -219,6 +221,7 @@ impl SessionView {
             list_state,
             header_width: None,
             text_look: None,
+            sizes: crate::fork::custom_look::sizes(),
             rendered_row_count: 0,
             motion: motion::ChatMotion::default(),
             find: find::ChatFind::default(),
@@ -673,8 +676,9 @@ impl Render for SessionView {
         let (jump, jump_ink) = (crate::settings::color(jump), crate::settings::color(jump_ink));
 
         let text_look = TextLook::current();
-        if text_look != self.text_look {
-            self.text_look = text_look;
+        let sizes = crate::fork::custom_look::sizes();
+        if text_look != self.text_look || sizes != self.sizes {
+            (self.text_look, self.sizes) = (text_look, sizes);
             // Rows off screen keep their old heights until they are measured again.
             self.list_state.remeasure();
         }

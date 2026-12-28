@@ -37,6 +37,12 @@ const BODIES: std::ops::RangeInclusive<f64> = 6.0..=96.0;
 const TITLE: (f32, f32, f32) = (36., 1.15, 28.);
 const SECTION: (f32, f32, f32) = (18., 1.3, 20.);
 
+/// A title at the size picked in Settings, which is a share of the designed one. It also
+/// keeps in step with the document's own text, as every heading does.
+fn title() -> (f32, f32, f32) {
+    (TITLE.0 * crate::fork_custom_look::title_scale(), TITLE.1, TITLE.2)
+}
+
 /// How many rows are looked at, from the end, for the document's last stop.
 const LOOK_BACK: usize = 500;
 
@@ -75,12 +81,12 @@ impl Track {
             Some(Bridged::Number(size)) if BODIES.contains(size) => *size,
             _ => BODY,
         };
-        Some(Self { line, ring, ground, face: face.into(), link: color(4), size })
+        Some(Self { line, ring, ground, face: crate::fork_custom_look::family(face.into()), link: color(4), size })
     }
 
-    /// How much larger than drawn above the headings are: the body's size, and the app's zoom.
+    /// How much larger than drawn above the headings are: the body's size, and the app's zoom and text size.
     fn scale(&self) -> f32 {
-        (self.size / BODY) as f32 * pixel_scale()
+        (self.size / BODY) as f32 * pixel_scale() * crate::fork_custom_look::text_scale()
     }
 
     fn style(&self, cx: &App) -> TextViewStyle {
@@ -97,7 +103,7 @@ impl Track {
                     StyleRefinement::default().text_size(px(size * scale)).line_height(relative(line)).pt(px(above * scale))
                 };
                 match level {
-                    1 => text(TITLE).font_family(face.clone()).font_weight(FontWeight::MEDIUM).pb(px(8. * scale)),
+                    1 => text(title()).font_family(face.clone()).font_weight(FontWeight::MEDIUM).pb(px(8. * scale)),
                     2 => text(SECTION).pb(px(6. * scale)),
                     _ => StyleRefinement::default(),
                 }
@@ -177,7 +183,7 @@ fn marks(view: Bounds<Pixels>, scale: f32, first: usize, last: Option<usize>, ro
     for (n, (top, bottom, level)) in rows.enumerate() {
         let opens = n == 0 && first == 0;
         let stop = match level {
-            Some(1) => Some(top + middle(TITLE, scale, opens)),
+            Some(1) => Some(top + middle(title(), scale, opens)),
             Some(2) => Some(top + middle(SECTION, scale, opens)),
             _ => None,
         };

@@ -53,7 +53,7 @@ impl SessionView {
         let BlockKind::User { text, optimistic, .. } = &block.kind else {
             return div().into_any_element();
         };
-        let words = div().text_size(look::SAID).line_height(look::SAID_LINE).child(self.find_in_text(block, text, cx));
+        let words = div().text_size(look::said()).line_height(look::said_line()).child(self.find_in_text(block, text, cx));
         let message = div().w_full().flex().flex_col().gap(px(2.)).child(bubble(Side::You, self.look, false, words.into_any_element()));
         let copy = (!*optimistic).then_some(block_index);
         let note = if *optimistic { Some("Sending…".to_owned()) } else { self.store.sent_at(block.id).and_then(look::clock) };
@@ -75,9 +75,9 @@ impl SessionView {
         let wide = needs_width(text);
         let has_copy = *complete && !text.trim().is_empty();
         // FORK(text-look): the look picked in the Doc pane's Aa menu, when chat follows it.
-        let style = self.text_look.as_ref().map_or_else(|| TextViewStyle::from_theme(&Theme::global(cx)), |look| look.style(cx));
+        let style = self.text_look.as_ref().map_or_else(|| crate::fork::look::said_style(cx), |look| look.style(cx));
 
-        let mut container = div().min_w(px(0.)).flex().flex_col().gap(px(4.)).text_size(look::SAID).line_height(look::SAID_LINE);
+        let mut container = div().min_w(px(0.)).flex().flex_col().gap(px(4.)).text_size(look::said()).line_height(look::said_line());
         if let Some(look) = &self.text_look {
             container = look.frame(container).gap(TextLook::block_gap(&style, px(4.)));
         }

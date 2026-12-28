@@ -6,8 +6,8 @@
 // working one: `astrolabe do mod.clone '{"name":"astrolabe-starter","as":"my-pane"}'`.
 //
 // `t` is always `theme()` from "herdr". `id` is the element's id. `cx` is the context the callback got.
-// Read a size when you draw it (`TEXT.body` in render), never into a constant of your own:
-// a later build may let it be changed.
+// Sizes are the designed ones. The app scales text, and swaps in the title font, by the person's settings as
+// it draws, so pass `TEXT.body` on as it is and don't work out a width or height from it.
 // The app sends Tab, ⌘., ⌘F, letters and the rows' keys to a mod that imports the part that reads them by
 // name (`import { rows } from "astrolabe"`, not `import * as`), and draws no header over one that imports `headRow`.
 
