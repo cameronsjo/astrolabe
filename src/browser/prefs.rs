@@ -84,13 +84,24 @@ pub fn parse(text: &str) -> BrowserPrefs {
         return BrowserPrefs::default();
     };
     // A mistake in one field must not undo the others: Settings still shows what they say.
-    self::section(section).unwrap_or_else(|| BrowserPrefs {
-        keep_sign_ins: section.get("keep_sign_ins").and_then(serde_json::Value::as_bool).unwrap_or(true),
-        agent_access: section.get("agent_access").and_then(|mode| serde_json::from_value(mode.clone()).ok()).unwrap_or(AgentAccessMode::Auto),
-        block_trackers: section.get("block_trackers").and_then(serde_json::Value::as_bool).unwrap_or(true),
-        clips_folder: section.get("clips_folder").and_then(serde_json::Value::as_str).map(str::to_owned),
-        ..BrowserPrefs::default()
+    self::section(section).unwrap_or_else(|| {
+        let default = BrowserPrefs::default();
+        BrowserPrefs {
+            agent_access: field(section, "agent_access").unwrap_or(default.agent_access),
+            agent_strip: field(section, "agent_strip").unwrap_or(default.agent_strip),
+            persistent_agent_profile: field(section, "persistent_agent_profile").unwrap_or(default.persistent_agent_profile),
+            keep_sign_ins: field(section, "keep_sign_ins").unwrap_or(default.keep_sign_ins),
+            block_trackers: field(section, "block_trackers").unwrap_or(default.block_trackers),
+            extensions: field(section, "extensions").unwrap_or(default.extensions),
+            clips_folder: field(section, "clips_folder"),
+            profiles: section.get("profiles").map(super::profiles::read).unwrap_or(default.profiles),
+        }
     })
+}
+
+/// One value of the section, when it is there and can be read.
+fn field<T: serde::de::DeserializeOwned>(section: &serde_json::Value, key: &str) -> Option<T> {
+    serde_json::from_value(section.get(key)?.clone()).ok()
 }
 
 /// The `"browser"` section, when every value in it can be read.
@@ -165,8 +176,9 @@ mod tests {
         assert!(!parse(r#"{ "browser": { "keep_sign_ins": false } }"#).keep_sign_ins);
         assert!(!parse(r#"{ "browser": { "keep_sign_ins": false, "agent_strip": "yes" } }"#).keep_sign_ins);
         assert!(p.block_trackers);
-        let kept = parse(r#"{ "browser": { "agent_access": "confirm", "block_trackers": false, "clips_folder": "/c", "agent_strip": "yes" } }"#);
+        let kept = parse(r#"{ "browser": { "agent_access": "confirm", "block_trackers": false, "clips_folder": "/c", "persistent_agent_profile": false, "agent_strip": "yes" } }"#);
         assert_eq!((kept.agent_access, kept.block_trackers, kept.clips_folder.as_deref()), (AgentAccessMode::Confirm, false, Some("/c")));
+        assert!(!kept.persistent_agent_profile && !kept.agent_strip);
         assert!(p.extensions.is_empty());
         assert_eq!(p.clips_folder, None);
         assert_eq!(parse(r#"{ "browser": { "clips_folder": "~/Vault/Clips" } }"#).clips_folder.as_deref(), Some("~/Vault/Clips"));
