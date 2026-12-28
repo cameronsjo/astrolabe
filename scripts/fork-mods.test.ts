@@ -5583,6 +5583,29 @@ test("astrolabe-menu: a press on a terminal starts with Copy, Paste, Select all 
   expect((await menuOf(null, {})).map((i: unknown[]) => i[1])).not.toContain("terminal.paste");
 });
 
+// FORK(text-menu): "Send right-clicks to pane" shows only where a program would use them; the way back always does.
+test("astrolabe-menu: right-clicks can be sent to a program that takes the mouse, never to a shell or an agent", async () => {
+  const itemOf = async (program: object, target: object, labels: object = {}) => (await load("astrolabe-menu", ["items"], {
+    terminals: () => [{ address: "t1", labels, program }], panes: () => [{ pane: "p1" }],
+  })).items({ tab: "pane", target: { pane: "p1", terminal: "t1", ...target } }, null).filter((i: unknown[]) => i[1] === "terminal.right_click");
+  const [vim, shell, agent] = [{ key: "vim" }, { shell: true }, { agent: true }];
+  const send = [["Send right-clicks to pane", "terminal.right_click", { terminal: "t1", to: "program" }]];
+  const back = [["Use Herdr right-click menu", "terminal.right_click", { terminal: "t1", to: "menu" }]];
+  expect(await itemOf(vim, { text: true, mouse: true })).toEqual(send);
+  expect(await itemOf(vim, { text: true, mouse: false })).toEqual([]);
+  expect(await itemOf(shell, { text: true, mouse: false })).toEqual([]);
+  // An agent takes the mouse too, for clicks and scrolling.
+  expect(await itemOf(agent, { text: true, mouse: true })).toEqual([]);
+  // A sidebar row doesn't say, and anything but `true` is no.
+  expect(await itemOf(vim, {})).toEqual([]);
+  expect(await itemOf(vim, { mouse: "yes" })).toEqual([]);
+  // While it is on: also at the prompt the program left behind, on an agent and from the sidebar.
+  const on = { "herdr.right-click": "program" };
+  for (const [program, target] of [[vim, { mouse: true }], [shell, { text: true, mouse: false }], [agent, { text: true, mouse: true }], [shell, {}]]) {
+    expect(await itemOf(program, target, on)).toEqual(back);
+  }
+});
+
 test("astrolabe-menu: a relay-backed terminal pane offers Flip to Chat", async () => {
   const { items } = await load("astrolabe-menu", ["items"], {
     terminals: () => [{ address: "t1", labels: { "astrolabe.session": "sess_abc" } }],
@@ -5596,9 +5619,9 @@ test("astrolabe-menu: a relay-backed terminal pane offers Flip to Chat", async (
 // (31 px rows, 9 px rules, 5 px padding), so an added item can't clip the menu silently.
 test("astrolabe-menu: overlay.height fits every menu's rendered items", async () => {
   const { height } = JSON.parse(await readFile(new URL("../defaults/mods/astrolabe-menu/mod.json", import.meta.url), "utf8")).overlay;
-  // A kept sub-agent in a tab: every pane item shows, Pin included (an agent).
+  // A kept sub-agent in a tab: every pane item shows, Pin included (an agent), and right-clicks go to it.
   const env = {
-    terminals: () => [{ address: "t1", labels: { "astrolabe.session": "sess_1" }, parent: "t0", program: { agent: true } }, { address: "t0", labels: {}, name: "lead" }],
+    terminals: () => [{ address: "t1", labels: { "astrolabe.session": "sess_1", "herdr.right-click": "program" }, parent: "t0", program: { agent: true } }, { address: "t0", labels: {}, name: "lead" }],
     panes: () => [{ pane: "p1" }],
     props: () => current, theme: () => ({}), keys: () => [], window: () => ({ platform: "linux" }),
     closeOverlay() {}, openOverlay() {}, run: (...args: unknown[]) => { ran.push(args); },

@@ -1,7 +1,8 @@
 // Astrolabe's context menus: cloned from menu at 1397d95; re-port upstream menu changes on merge
 // (scripts/fork-mods.test.ts records the hash it came from and fails when it moves).
 // Adds "Move to…" (the move-pane dialog), an agent's Pin or Unpin, and Dismiss (FORK(attention):
-// the sidebar's target says `dismissable` for an error or attention note) to the pane menu. Opened as a popup with
+// the sidebar's target says `dismissable` for an error or attention note) to the pane menu, and offers "Send
+// right-clicks to pane" only where a program would use them. Opened as a popup with
 // props { tab: "pane" | "tab" | "space" | "global", target }.
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args, off?]; `off` is dim and can't
 // be picked. A line goes between groups (`group`), and what closes something is last, in red
@@ -57,7 +58,10 @@ function items(p) {
         ...(term?.program?.agent === true
           ? [term.labels?.["herdr.pinned"] ? ["Unpin", "terminal.pin", { terminal: term.address, pinned: false }] : ["Pin to the top of its tab", "terminal.pin", { terminal: term.address, pinned: true }]]
           : []),
-        ...(term
+        // FORK(text-menu): only where it does something. `mouse` is the app saying that the program pressed takes the
+        // mouse. An agent takes it for clicks and scrolling, not for a menu, so it isn't offered there. While it is on,
+        // the way back shows in every case.
+        ...(term && (toProgram || (tg.mouse === true && term.program?.agent !== true))
           ? [
               toProgram
                 ? ["Use Herdr right-click menu", "terminal.right_click", { terminal: term.address, to: "menu" }]

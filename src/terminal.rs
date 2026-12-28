@@ -1350,7 +1350,8 @@ impl TerminalView {
     }
 
     /// The program tracks the mouse and Shift isn't held (Shift keeps the mouse Herdr's).
-    fn takes_mouse(&self, mods: Modifiers) -> bool {
+    // FORK(text-menu): pub(crate), for the terminal's menu.
+    pub(crate) fn takes_mouse(&self, mods: Modifiers) -> bool {
         self.grid.borrow().vt.mouse_tracking() && !mods.shift
     }
 

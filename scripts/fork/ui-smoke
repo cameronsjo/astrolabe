@@ -312,6 +312,8 @@ review_items() {
 }
 
 if [[ $only == 1 ]]; then # ---- part 1: the sidebar and the Doc pane ----
+step agent-pane-menu - click 760 400 3                                         # FORK(text-menu): an agent's menu has no "Send right-clicks to pane"
+close_overlays
 step sidebar-by-state - click 230 65
 step sidebar-state-folded - click 100 107                                      # the Needs you heading folds its group
 pointer_or_sandbox click 100 107 >/dev/null 2>&1 || true
