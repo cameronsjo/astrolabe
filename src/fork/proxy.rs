@@ -395,7 +395,7 @@ fn pac_text(pac_url: &str) -> Result<String, String> {
 #[cfg(target_os = "macos")]
 const PAC_EVAL: &str = "ObjC.import('Foundation'); ObjC.import('CoreServices');
 function run(argv) {
-  const script = $.NSProcessInfo.processInfo.environment.objectForKey('HERDR_PAC_SCRIPT');
+  const script = $.NSProcessInfo.processInfo.environment.objectForKey('ASTROLABE_PAC_SCRIPT');
   const res = $.CFNetworkCopyProxiesForAutoConfigurationScript(script, $.NSURL.URLWithString(argv[0]), null);
   return JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject(res)) || null);
 }";
@@ -420,7 +420,7 @@ pub fn pac_eval(
     }
     let mut child = std::process::Command::new("/usr/bin/osascript")
         .args(["-l", "JavaScript", "-e", PAC_EVAL, url])
-        .env("HERDR_PAC_SCRIPT", script)
+        .env("ASTROLABE_PAC_SCRIPT", script)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
