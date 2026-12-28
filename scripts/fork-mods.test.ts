@@ -5438,7 +5438,7 @@ test("astrolabe-agents: a chat's ✕ and menu close it, one at work asks first, 
   const cx = { stop_propagation() {}, notify() {}, spawn: (f: any) => f(later) }; // as the app: only a spawned cx can wait
   const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
   const node = (id: string) => scene.redraw().nodes.find((n: any) => n.id === id);
-  const press = async (id: string) => { node(id).handlers.on_click({ button: "left", click_count: 1 }, cx); await settle(); };
+  const press = async (id: string) => { scene.view.overBox = id.replace("chat-close-", "chat-"); node(id).handlers.on_click({ button: "left", click_count: 1 }, cx); await settle(); };
   // Never written in: gone at once, with nothing to bring back.
   await press("chat-close-acp-new");
   expect(kills).toEqual([["astrolabe-ctl", ["kill", "acp-new"]]]);
@@ -5469,6 +5469,7 @@ test("astrolabe-agents: a chat's ✕ and menu close it, one at work asks first, 
   expect(node("chat-row-cc-busy")).toBeDefined();
   expect(scene.notes.at(-1)).toMatchObject({ level: "error", verb: "Try again", action: { name: "astrolabe-agents.chat-end:cc-busy" } });
   // One in a terminal ends there: no ✕, no Close. An odd id reaches no command.
+  scene.view.overBox = "chat-cc-term";
   expect(node("chat-close-cc-term").handlers?.on_click).toBeUndefined();
   const count = kills.length;
   scene.view.chatRows.hear("chat-end:--help me", cx);

@@ -542,7 +542,7 @@ export default class Agents extends View {
       const c = chat.click;
       run(c.command, c.args);
     };
-    const row = (chat) => (own ? this.watch(h_flex().ml(INDENT), `chat-${chat.id}`) : h_flex())
+    const row = (chat) => this.watch(h_flex(), `chat-${chat.id}`).when(own, (el) => el.ml(INDENT))
       .id(`chat-row-${chat.id}`)
       .px(8)
       .h(30)
@@ -556,9 +556,10 @@ export default class Agents extends View {
       .when(own, (el) => el.child(this.front(t, mark(chat))))
       .when(Boolean(chat.where) && (!own || this.over(`chat-${chat.id}`)), (el) => el.child(div().flex_none().max_w(96).truncate().text_color(t.dim).child(`${chat.where} ·`)))
       .child(div().flex_1().min_w(0).truncate().text_color(chat.status === "idle" && !own ? t.muted : t.foreground).child(chat.title))
-      .when(Boolean(chat.harness) && (!own || this.over(`chat-${chat.id}`)), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(chat.harness)))
-      .when(!own, (el) => el.child(this.status(t, mark(chat))))
-      .child(this.chatRows.button(t, chat, !own || this.over(`chat-${chat.id}`)));
+      .when(Boolean(chat.harness) && own === this.over(`chat-${chat.id}`), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(chat.harness)))
+      // Without a look the ✕ stands where the harness did, so the marks stay in their column.
+      .when(own || this.over(`chat-${chat.id}`), (el) => el.child(this.chatRows.button(t, chat, this.over(`chat-${chat.id}`))))
+      .when(!own, (el) => el.child(this.status(t, mark(chat))));
     return [header, ...list.map(row)];
   }
 
