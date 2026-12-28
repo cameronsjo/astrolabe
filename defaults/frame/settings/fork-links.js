@@ -143,6 +143,7 @@ export const linksPage = {
         .child(this.heading(t, "Test a link"))
         .child(h_flex().w_full().gap(10).items_center()
           .child(div().flex_1().min_w(0).child(this.linkField(t, this.linkTest)))
-          .when(Boolean(verdict), (el) => el.child(verdict))));
+          .when(Boolean(verdict), (el) => el.child(verdict))))
+      .child(div().pt(12).child(this.browserGroups(t))); // FORK(custom-look)
   },
 };

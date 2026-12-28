@@ -117,7 +117,7 @@ export const forkRows = {
       const shown = `${Math.round(value * (row.percent ? 100 : 1) * 100) / 100}${row.unit ?? (row.percent ? "%" : "")}`;
       return this.stepper(t, id, shown, (_e, cx) => this.stepRow(row, -row.by, cx), (_e, cx) => this.stepRow(row, row.by, cx));
     }
-    return row.control(t, this);
+    return row.control(t, this, id);
   },
 
   forkRow(t, row) {

@@ -124,7 +124,7 @@ export const lookPage = {
         .child(h_flex().items_center().flex_wrap().gap(8)
           .child(div().text_size(15).font_semibold().text_color(t.foreground).child(title))
           .child(div().px(7).py(2).rounded(6).bg(t.control).text_size(11).font_medium().text_color(t.accent).child("In use")))
-        .when(!options, (el) => el.child(div().text_size(12).text_color(t.muted).child("This layout has no options."))));
+        .when(!options, (el) => el.child(div().text_size(12).text_color(t.muted).child(Object.keys(layout()?.options ?? {}).length ? "Its options are on the other pages." : "This layout has no options.")))); // FORK(custom-look): the other pages
     return v_flex().w_full().gap(20)
       .child(this.group(t, "Layout", options ? [active, options] : [active]))
       .when(others.length > 0, (el) => el.child(v_flex().w_full()

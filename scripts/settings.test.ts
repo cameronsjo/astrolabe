@@ -108,7 +108,7 @@ mock.module("gpui-base", () => ({
 mock.module("herdr", () => ({
   theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), themes: () => themeList, fonts: () => [], settings: () => ({ zoom: 1, ...themesInUse }),
   monoFonts: async () => [], // FORK(font-picker)
-  addFont: () => [], pickFiles: async () => null, // FORK(custom-look)
+  addFont: () => [], pickFiles: async () => null, pickFolder: async () => null, // FORK(custom-look)
   telemetry: () => ({}), playSound: () => {}, props: () => ({ overlay: "settings" }),
   closeOverlay: (id: string) => overlayChanges.push(["close", id]),
   openOverlay: (spec: unknown) => overlayChanges.push(["open", spec]),
@@ -767,14 +767,11 @@ test("every row on the fork's pages draws, and each layout option shows on one p
         expect(items).toContain(row.title);
         seen.push((row.path ?? [page, row.key]).join("."));
       }
-      expect(control(view[page]({}), "st-reset-page")).toBeUndefined();
+      expect(control(view[page === "browser" ? "browserGroups" : page]({}), "st-reset-page")).toBeUndefined();
     }
     expect(new Set(seen).size).toBe(seen.length);
     expect(seen).toContain("option_as_alt");
-    const left = [...renderedItems(view.layoutOptionRows({}))];
-    expect(left).toContain("Toasts");
-    expect(left).not.toContain("Pane gaps");
-    expect(left).not.toContain("Space marks");
+    expect(view.layoutOptionRows({})).toBeNull(); // each has a page of its own
   } finally {
     Object.assign(shown, { options: real });
     record = false;
@@ -877,4 +874,20 @@ test("the first color makes a copy and uses it, the next one edits it, and Reset
     themesInUse = {};
     themeFiles.clear();
   }
+});
+
+test("a picked sound or folder is saved, and a cancel or a wrong file changes nothing", async () => {
+  resetDisk('{"sounds":{"enabled":false}}');
+  const view = new Settings();
+  view.handle = { focus() {} };
+  let work = Promise.resolve();
+  const cx = { notify() {}, spawn: (f: any) => (work = f(cx)) };
+  await view.load();
+  const pick = async (answer: () => unknown) => { view.pickInto(["sounds", "blocked"], async () => answer(), cx); await Bun.sleep(1); await work; };
+  await pick(() => "/music/ping.mp3");
+  expect(JSON.parse(disk.raw!)).toEqual({ sounds: { enabled: false, blocked: "/music/ping.mp3" } });
+  await pick(() => null);
+  await pick(() => { throw new Error("That is not a sound file."); });
+  expect(view.settingsErrors["sounds.blocked"]).toBe("That is not a sound file.");
+  expect(disk.writes).toBe(1);
 });

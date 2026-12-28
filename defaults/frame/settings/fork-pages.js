@@ -1,6 +1,8 @@
 // FORK(custom-look): the settings pages the fork adds, as data for fork-rows.js. What a row's value
 // does is explained in the guide (`defaults/AGENTS.md`, "The person").
-import { addFont, layout, pickFiles, settings, window } from "herdr";
+import { div } from "gpui-kit";
+import { h_flex } from "gpui-base";
+import { addFont, home, layout, pickFiles, pickFolder, playSound, run, settings, window } from "herdr";
 import { colorRows } from "./fork-colors.js";
 import { at, forkRows, optionRows } from "./fork-rows.js";
 
@@ -80,6 +82,54 @@ const tabs = () => [
   ] },
 ];
 
+const sound = (title, which) => ({ title, about: (file) => file?.split(/[\\/]/).pop() ?? "Default sound", path: ["sounds", which], kind: "own",
+  control: (t, view, id) => h_flex().gap(8)
+    .child(view.button(t, `${id}-play`, "Play", () => playSound(which)))
+    .child(view.button(t, `${id}-choose`, "Choose…", (_e, cx) => view.pickInto(["sounds", which], async () => {
+      const [file] = (await pickFiles({ prompt: "Use" })) ?? [];
+      if (file && !SOUND.test(file)) throw new Error("That is not a sound file. MP3 works everywhere.");
+      return file;
+    }, cx))) });
+const SOUND = /\.(mp3|m4a|aac|wav|aiff?|caf)$/i;
+
+const alerts = () => [
+  { title: "Sounds", rows: [
+    { title: "Play sounds", about: "When an agent needs you, and when one finishes while you're not looking.", path: ["sounds", "enabled"], def: true, kind: "switch" },
+    sound("An agent needs you", "blocked"),
+    sound("An agent finished", "done"),
+  ] },
+  { title: "Notices", rows: [
+    { title: "Show notices", about: "In the app, or in the system's notifications.", path: ["notifications"], def: "in_app", kind: "choice", choices: [["in_app", "In-app"], ["system", "System"]] },
+    ...optionRows(["toast_position", "toast_max", "toast_on_finish", "desktop_notices"], {
+      toast_position: { title: "Position", about: undefined },
+      toast_max: { about: "Older ones close. Agents still waiting are counted under the stack." },
+      toast_on_finish: { title: "When an agent finishes", about: "A short card, for an agent you aren't looking at." },
+      desktop_notices: { title: mac() ? "Also in macOS notifications" : "Also in the system's notifications", about: "For an agent that needs you." },
+    }),
+    { title: "Send a test notification", key: "test-notification", about: mac() ? "macOS may ask for permission the first time." : "See how a notification shows outside the app.",
+      control: (t, view) => view.button(t, "st-test-notification", "Send", () => run("app.test_notification")) },
+  ] },
+];
+
+const CLIPS = "~/Documents/Clips";
+const short = (path) => (path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
+
+const browser = () => (mac() ? [
+  { title: "Privacy", rows: [
+    { title: "Keep me signed in", about: "Brings back sign-ins after a restart.", path: ["browser", "keep_sign_ins"], def: true, kind: "switch" },
+    { title: "Block trackers", path: ["browser", "block_trackers"], def: true, kind: "switch" },
+  ] },
+  { title: "Agents", rows: [
+    { title: "Agent access", about: "For browser panes an agent opens.", path: ["browser", "agent_access"], def: "auto", kind: "choice", choices: [["auto", "Automatic"], ["click", "One click"], ["confirm", "Ask me"]] },
+  ] },
+  { title: "Saved pages", rows: [
+    { title: "Folder", about: "Where pages saved as Markdown go.", path: ["browser", "clips_folder"], def: CLIPS, kind: "own",
+      control: (t, view, id) => h_flex().min_w(0).gap(10).items_center()
+        .child(div().min_w(0).max_w(220).truncate().text_size(12.5).text_color(t.muted).child(short(at(view.person, ["browser", "clips_folder"]) ?? CLIPS)))
+        .child(view.button(t, `${id}-choose`, "Choose…", (_e, cx) => view.pickInto(["browser", "clips_folder"], () => pickFolder({ prompt: "Use" }), cx))) },
+  ] },
+] : []);
+
 // One switch per chip, behind one button.
 function chipsMenu(t, view) {
   const rows = optionRows(CHIPS);
@@ -90,9 +140,9 @@ function chipsMenu(t, view) {
 }
 
 /** The layout options these pages show, so Look lists only the rest. */
-export const PLACED = new Set([...CHIPS, "pane_gaps", "space_marks", "update_line", "parked_auto_end", "parked_agent_end"]);
+export const PLACED = new Set([...CHIPS, "pane_gaps", "toast_position", "toast_max", "toast_on_finish", "desktop_notices", "space_marks", "update_line", "parked_auto_end", "parked_agent_end"]);
 
-export const PAGES = { fonts, spacing, terminal, tabs };
+export const PAGES = { fonts, spacing, terminal, tabs, alerts, browser };
 
 export const forkPages = {
   ...forkRows,
@@ -101,12 +151,30 @@ export const forkPages = {
   fonts(t) { return this.forkGroups(t, fonts()); },
   spacing(t) { return this.forkGroups(t, spacing()); },
   terminal(t) { return this.forkGroups(t, terminal()); },
+  alerts(t) { return this.forkGroups(t, alerts()); },
+  /** The groups fork-links.js draws under its own, on the Browser page. */
+  browserGroups(t) { return this.forkGroups(t, browser()); },
   tabs(t) { return this.forkGroups(t, tabs()); },
 
   // "Reset this page", for a page made of rows.
   pageAction(t) {
     if (this.section === "look") return this.lookReset(t);
     return Object.hasOwn(PAGES, this.section) ? this.resetPage(t, PAGES[this.section]()) : null;
+  },
+
+  // Asks for a file or folder, and saves it at `path`; closing the picker changes nothing.
+  pickInto(path, ask, cx) {
+    const key = path.join(".");
+    delete (this.settingsErrors ??= {})[key];
+    cx.spawn(async (cx) => {
+      try {
+        const picked = await ask();
+        if (picked) this.setRow({ path }, picked, cx);
+      } catch (e) {
+        this.settingsErrors[key] = String(e?.message ?? e);
+      }
+      cx.notify();
+    });
   },
 
   pickFont(cx) {
