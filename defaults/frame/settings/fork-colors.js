@@ -67,7 +67,8 @@ export const colorRows = {
     return [s.theme_dark, s.theme_light].some((name) => colorsOf(name)?.sky1);
   },
 
-  backgroundRows(t) { return this.hasSky() ? [this.forkRow(t, BACKGROUND)] : []; },
+  backgroundData() { return this.hasSky() ? [BACKGROUND] : []; },
+  backgroundRows(t) { return this.backgroundData().map((row) => this.forkRow(t, row)); },
 
   /** Look's rows that "Reset this page" puts back, and whether a mode uses a copy of its theme. */
   lookReset(t) {

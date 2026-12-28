@@ -924,3 +924,36 @@ test("a picked sound or folder is saved, and a cancel or a wrong file changes no
     picked = null;
   }
 });
+
+test("search finds rows by title, note, group and page, and opens the page of the ones it can't change", async () => {
+  const { find } = await import("../defaults/frame/settings/fork-search.js");
+  const view = new Settings();
+  view.handle = { focus() {} };
+  const pages = ["look", "fonts", "terminal", "alerts", "browser", "updates"].map((id) => ({ id, title: id }));
+  const found = (query: string) => find(view, pages, query).map((p: any) => [p.id, p.rows.map((r: any) => r.title)]);
+  expect(found("  ")).toEqual([]);
+  expect(found("title SIZE")).toEqual([["fonts", ["Title size"]]]);
+  expect(found("sounds").at(0)).toEqual(["alerts", ["Play sounds", "An agent needs you", "An agent finished"]]);
+  expect(found("zebra")).toEqual([]);
+
+  let typed = "color mode";
+  view.person = {};
+  view.searchInput = { value: () => typed, set_value(text: string) { typed = text; } };
+  record = true;
+  try {
+    expect([...renderedItems(view.results({}, pages))]).toContain("Color mode");
+    typed = "check for updates";
+    let opened = "";
+    view.selectSection = (page: string) => { opened = page; };
+    control(view.results({}, pages), "st-open-updates-1")!.click!(null, {});
+    expect(opened).toBe("updates");
+    typed = "zebra";
+    expect([...renderedItems(view.results({}, pages))]).toContain("Nothing by that name.");
+    // Escape empties the field before it closes the window.
+    const closes = overlayChanges.length;
+    view.stack = [];
+    view.cancelHerdEdit = () => false;
+    view.dismiss({ notify() {} });
+    expect([typed, overlayChanges.length]).toEqual(["", closes]);
+  } finally { record = false; }
+});
