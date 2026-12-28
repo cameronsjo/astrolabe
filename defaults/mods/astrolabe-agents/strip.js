@@ -4,7 +4,7 @@
 
 import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { TEXT, RADIUS, lift, liftText, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, tall, lift, liftText, sink, dim, dimMore } from "./tokens.js";
 import { dash } from "./parts.js";
 import { named } from "./card.js";
 
@@ -84,19 +84,19 @@ export function stripHead(t, { expand, home, search, keys }) {
 //   expand: opens the sidebar, where the idle ones are.
 export function stripProject(t, p, expand) {
   return v_flex().id(`strip-${p.id}`).flex_none().items_center().gap(2).pt(12)
-    .child(named(t, `strip-proj-${p.id}`, button(`strip-proj-${p.id}`, p.name, p.open).w(WIDE).h(16).hover(lift(t)).active(sink).child(p.letter ?? dash(p.color)), p.name, p.sum))
+    .child(named(t, `strip-proj-${p.id}`, button(`strip-proj-${p.id}`, p.name, p.open).w(WIDE).h(tall(16)).hover(lift(t)).active(sink).child(p.letter ?? dash(p.color)), p.name, p.sum))
     .children(p.agents.map(({ a, shown, name, line, mark, open }) => named(t, `ag-${a.address}`,
-      button(`ag-${a.address}`, `${name}, ${line}`, open).w(WIDE).h(28).when(shown, (el) => el.bg(t.selected)).hover(lift(t)).active(sink).child(mark),
+      button(`ag-${a.address}`, `${name}, ${line}`, open).w(WIDE).h(tall(28)).when(shown, (el) => el.bg(t.selected)).hover(lift(t)).active(sink).child(mark),
       name, `${line} · ${p.name}`)))
     .when(p.idle.length > 0, (el) => el.child(named(t, `strip-idle-${p.id}`,
-      button(`strip-idle-${p.id}`, `${p.idle.length} idle in ${p.name}`, expand).w(WIDE).h(24).text_size(TEXT.meta).text_color(t.dim).hover(liftText(t)).active(sink).child(`+${p.idle.length}`),
+      button(`strip-idle-${p.id}`, `${p.idle.length} idle in ${p.name}`, expand).w(WIDE).h(tall(24)).text_size(TEXT.meta).text_color(t.dim).hover(liftText(t)).active(sink).child(`+${p.idle.length}`),
       `${p.idle.length} idle`, listed(p.idle))));
 }
 
 // The plain terminals with no agent's row to stand under, as a count. shown: one of them is in front.
 export function stripTerminals(t, n, shown, expand) {
   return h_flex().flex_none().justify_center().py(4).child(named(t, "strip-terminals",
-    button("strip-terminals", `${n} terminal${n === 1 ? "" : "s"}`, expand).w(WIDE).h(32).gap(2).text_size(TEXT.meta).text_color(t.dim).when(shown, (el) => el.bg(t.selected)).hover(liftText(t)).active(sink)
+    button("strip-terminals", `${n} terminal${n === 1 ? "" : "s"}`, expand).w(WIDE).h(tall(32)).gap(2).text_size(TEXT.meta).text_color(t.dim).when(shown, (el) => el.bg(t.selected)).hover(liftText(t)).active(sink)
       .child(svg("mods/workspace-chrome/terminal.svg").size(14).flex_none()).child(String(n)),
     `${n} terminal${n === 1 ? "" : "s"}`, "Not tied to an agent. Opens the sidebar."));
 }

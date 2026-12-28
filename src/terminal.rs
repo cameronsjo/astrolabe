@@ -45,7 +45,7 @@ fn output_turn(
 }
 
 fn pad() -> (f32, f32) {
-    let p = crate::settings::get().terminal_padding;
+    let p = crate::fork::custom_look::terminal_padding(crate::settings::get().terminal_padding); // FORK(custom-look)
     let zoom = crate::settings::zoom();
     (p[0] * zoom, p[1] * zoom)
 }

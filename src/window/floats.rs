@@ -137,7 +137,7 @@ impl AppWindow {
         let slot = slot(&f.id);
         let content = match (&f.content, self.copies.get(&slot), self.terms.get(&slot)) {
             (Content::Terminal { .. }, _, Some(t)) => {
-                div().w(settings::z(560.0)).h(settings::z(320.0)).rounded(settings::z(10.0)).overflow_hidden().child(super::shown_terminal(&t.view, cx)).into_any_element()
+                div().w(settings::z(560.0)).h(settings::z(320.0)).rounded(settings::z(crate::fork::custom_look::corner(10.0))).overflow_hidden().child(super::shown_terminal(&t.view, cx)).into_any_element() // FORK(custom-look): corner
             }
             (_, Some(Copy { root: Some(root), inst, id, .. }), _) => {
                 div()
@@ -208,7 +208,7 @@ impl AppWindow {
                     .bg(c("popover"))
                     .border_1()
                     .border_color(c(if drag.is_some() { "accent" } else { "border" }))
-                    .rounded(settings::z(12.0))
+                    .rounded(settings::z(crate::fork::custom_look::corner(12.0))) // FORK(custom-look): corner
                     .shadow_lg()
             })
             .when_some(cut.zip(natural), |b, (c, n)| {

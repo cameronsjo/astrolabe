@@ -11,7 +11,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { agents, home, layout, layoutOptions, notify, panes, run, setShared, shared, spaces, terminals, focused } from "herdr";
 import { awaySpan, canApprove, canClear, laterLine, openReviews, changedReviews, recapLine, REVIEW_CHIPS, sourceNotes, spendShown, complete } from "./rows.js";
 import { waiting, parkedRows, endedRows, endedAgo, endsIn, limitMs, shortAge, idleShells, SWEEP_FROM, endAsk, refusal } from "./parked.js";
-import { TEXT, RADIUS, lift, sink, liftText, brighten, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, tall, lift, sink, liftText, brighten, dim, dimMore } from "./tokens.js";
 import { look, star, statusMark } from "./parts.js"; // FORK(astrolabe-parts)
 import { homeInFront } from "./homeview.js";
 import { LINE, copy, item as entry, open as first, rows as rowKeys } from "./rowkeys.js"; // FORK(text-menu)
@@ -251,7 +251,7 @@ export class Tray {
 
   // A row's first line: its mark, its name over who it is, and what stands at the end.
   head(t, { key, mark: m, title, sub, end, open = false, wrap = false }) {
-    return h_flex().id(`tray-row-${key}`).flex_none().w_full().min_w(0).min_h(48).px(8).py(4).gap(8).items_center().rounded(RADIUS.card)
+    return h_flex().id(`tray-row-${key}`).flex_none().w_full().min_w(0).min_h(tall(48)).px(8).py(tall(4)).gap(8).items_center().rounded(RADIUS.card)
       .child(m)
       .child(v_flex().flex_1().min_w(0)
         .child(div().min_w(0).when(open, (el) => el.font_semibold().whitespace_normal()).when(!open, (el) => el.font_medium().truncate()).child(title))
@@ -386,7 +386,7 @@ export class Tray {
       for (const l of lines) {
         const go = l.pane ? () => { this.view.closePanel(); if (agents().some((a) => a.pane === l.pane)) run("pane.focus", { pane: l.pane }); } : null;
         if (go) this.rows.push({ key: `away-${l.address}`, kin: "away", noun: "name", text: l.name, i: above + out.length, menu: () => [first(go, "Go to agent"), copy("Copy name", l.name)] });
-        add(this.menued(t, `away-${l.address}`, h_flex().id(`asks-recap-${l.address}`).flex_none().h(32).px(8).gap(8).items_center().rounded(RADIUS.card)
+        add(this.menued(t, `away-${l.address}`, h_flex().id(`asks-recap-${l.address}`).flex_none().h(tall(32)).px(8).gap(8).items_center().rounded(RADIUS.card)
           .border_1().border_color(this.at === `away-${l.address}` ? t.border : "#00000000")
           .when(Boolean(go), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(this.click(`away-${l.address}`, go)))
           .when(this.picked(`away-${l.address}`), (el) => el.bg(t.selected))

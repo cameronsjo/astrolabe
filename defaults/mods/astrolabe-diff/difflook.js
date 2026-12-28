@@ -5,7 +5,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar } from "gpui-base";
-import { TEXT, RADIUS, brighten, dimMore, lift, sink } from "./tokens.js";
+import { TEXT, RADIUS, brighten, dimMore, lift, tall, sink } from "./tokens.js";
 import { STOP_W, stopsOf } from "./stops.js";
 
 const NAV_W = 200, NAV_MIN = 120, NAV_H = 132;
@@ -44,7 +44,7 @@ function commitLine(t, { commits, capped, lastLook, picked, width, hue, onCommit
 }
 
 function fileList(t, { filter, scroll, shown, fileRow, filePicked, click, files, totals, open, mono, onFile, show, beside }) {
-  const row = (f) => fileRow(f.path, v_flex().id(`file-${f.path}`)).flex_none().px(8).py(8).rounded(RADIUS.control).cursor_pointer().when(!filePicked(f.path), (el) => el.hover(lift(t)).active(sink).when(open === f.path, (el) => el.bg(t.raised)))
+  const row = (f) => fileRow(f.path, v_flex().id(`file-${f.path}`)).flex_none().px(8).py(tall(8)).rounded(RADIUS.control).cursor_pointer().when(!filePicked(f.path), (el) => el.hover(lift(t)).active(sink).when(open === f.path, (el) => el.bg(t.raised)))
     .on_click(click(f.path, (_e, cx) => onFile(f.path, cx))).tooltip(show(f.path))
     .child(div().w_full().truncate().font_family(mono).when(open === f.path, (el) => el.font_semibold()).child(filter.text(t, show(f.path))))
     .child(h_flex().gap(4).text_size(TEXT.meta).when(f.binary, (el) => el.text_color(t.dim).child("binary"))

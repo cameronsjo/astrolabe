@@ -176,7 +176,7 @@ test("astrolabe-doc: the text runs along a line only on a theme with the look", 
   const skin = { ...plain, working: "#b8cad4", needs: "#e6c778", needs_fill: "#e6c778", needs_ink: "#000", hue1: "#d79aa3", hue2: "#b9a0e8", hue3: "#8fbf9b" };
   const text = (t: any) => trail(view.reader(t), "doc-text")!.at(-1)!;
   expect(text(plain).calls.some((c: any[]) => c[0] === "page_track")).toBe(false);
-  expect(has(text(skin), "page_track", "#d79aa3", "#fff", "#000", "Marcellus", "#b8cad4", 13)).toBe(true);
+  expect(has(text(skin), "page_track", "#d79aa3", "#fff", "#000", "Astrolabe Title", "#b8cad4", 13)).toBe(true);
   // Big headings scale the track's own titles, which no fixed size then replaces.
   const chosen = view.look();
   view.look = () => ({ ...chosen, head: "Big" });

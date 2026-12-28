@@ -977,7 +977,7 @@ The main ones:
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name, props?}` (`props` add to its mod.json props; again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}` (open or raise the movable Settings window and optionally select a section)
-  (sections: `look`, `machines`, `alerts`, `browser`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do). <!-- FORK(browser-links): browser -->
+  (sections: `look`, `fonts`, `spacing`, `terminal`, `tabs`, `machines`, `alerts`, `browser`, `updates`, and `privacy`; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do). <!-- FORK(browser-links): browser --> <!-- FORK(custom-look): fonts to tabs -->
   `app.check_updates` (check on demand, including when automatic checks are off), `app.download_update` (stage a release reported by `updates().app.available`), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
@@ -1085,6 +1085,23 @@ What's about the user, never a look:
   layout leaves them unset.
 - `font`, `font_size`, `font_weight`, `font_weight_bold`, `ui_font`: used where
   the layout doesn't set its own. Herdr (main) leaves these unset. Bigger panels: `zoom`.
+<!-- FORK(custom-look): sizes and the title font, read by src/fork/custom_look.rs -->
+- `look`: what the person tuned in Settings → Fonts and Spacing. All live, all optional:
+  `title_font` (default `"Marcellus"`; Home, Usage and document titles),
+  `title_size` (px of a screen's headline, default 42, 28..60; other titles keep their share of it),
+  `text_size` (percent, default 100, 85..130; all text in panels, not terminals; `zoom` still
+  changes everything), `chat_text_size` (px, default 15, 12..22),
+  `rows` (`"compact"`, `"normal"`, `"roomy"`: rows in the sidebar and the fork's lists),
+  `corners` (`"square"`, `"normal"`, `"round"`: panels, cards and buttons),
+  `terminal_margin` (px beside a terminal's text, 0..32; over and under it moves by
+  as much; unset, the layout's `terminal_padding`), `motion` (`"system"`, `"full"`, `"reduced"`).
+  Mods write the designed sizes and corners and need nothing for this. A row's
+  height is its mod's to scale: `h(tall(30))`, with `tall` from `tokens.js`, or
+  `30 * (shared("look.rows") ?? 1)`. To draw in the title font, a mod
+  uses `font_family("Astrolabe Title")`, a name that stands for the person's pick.
+  To use a font file that isn't installed, put it in the home's `fonts/`, or
+  call `addFont(path)` from a mod, which copies it there and loads it at once.
+<!-- /FORK(custom-look) -->
 - `font_ligatures`: programming ligatures are off by default; set `true` to
   enable them in terminal fonts such as JetBrains Mono and Fira Code. The cursor
   and background changes (including selections) break ligatures so individual cells stay clear.
@@ -1145,7 +1162,7 @@ What's about the user, never a look:
   Finder launches load the login shell's PATH, with the usual install
   folders as a fallback.
 - `option_as_alt`: macOS only, `"auto"` (default), `"on"`, `"off"`, `"left"`, or `"right"`.
-  Available in Settings → Keyboard.
+  Available in Settings → Terminal. <!-- FORK(custom-look) -->
   `"auto"` sends Option as Alt on US, US International, ABC and ABC-India;
   other layouts keep native Option text and dead keys. `"on"` enables terminal
   Alt shortcuts (including Option+E without composition); `"off"` keeps native
@@ -1713,7 +1730,7 @@ Then set `title` and `palette` in its `mod.json`. `astrolabe.d.ts` beside this f
 
 | For | Import |
 |---|---|
-| text sizes, corners, widths, motion | `TEXT`, `RADIUS`, `WIDTH`, `widthFits`, `MOTION`, `rise` |
+| text sizes, corners, widths, motion | `TEXT`, `RADIUS`, `tall` for a row's height, `WIDTH`, `widthFits`, `MOTION`, `rise` |
 | hover and press | `lift`, `liftText` with `sink`; `dim` with `dimMore` on a filled button |
 | a button that runs something: busy, Stop, a limit, the error, Try again | `action`, `actions`, `failure`, `plain` |
 | filling a pane, and its first load, slow and failed states | `load`, then `.pane(t)` and `.stale(t)`; `quiet` when there is nothing |
@@ -1726,7 +1743,7 @@ Then set `title` and `palette` in its `mod.json`. `astrolabe.d.ts` beside this f
 - Call `commands(cx, (text, cx) => …)` in `init` and never `nextCommand()`: it is what Tab and Stop reach the pane by.
 - Import by name, not `import * as`, in a file at the top of the mod's folder. The app reads the names to know which keys to send the pane, and that
   one with `headRow` needs no header drawn over it (on the astrolabe layout).
-- Read a size when you draw (`TEXT.body` inside `render`), never into a constant of your own: a later build may let it be changed.
+- Sizes are the designed ones. The app scales text and corners, and swaps in the title font, by the person's settings (`look`) as it draws, so pass `TEXT.body` on as it is and don't work out a width or height from it.
 - Colors come from `theme()`. Gold (`star`, `needsPill`) means "needs you" and nothing else.
 - The kit is the folder `mods/astrolabe-kit`. Don't edit it: like any shipped mod it is put back on the next start,
   and your edit is moved to `astrolabe-kit-edited`, which nothing imports. To change one part, copy that file into

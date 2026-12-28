@@ -364,6 +364,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("mermaidSvg", |a| Ok(crate::fork::mermaid::svg_future(a.string(0)?.to_owned(), crate::fork::mermaid::Colors::from_host(a.get(1))))); // FORK(mermaid)
     module = module.async_function("monoFonts", |_| Ok(async { Ok(HostValue::Array(vec![])) })); // FORK(font-picker)
+    module = module.function("addFont", |_| Ok(HostValue::Array(vec![]))); // FORK(custom-look)
     module = module.cancellable_async_function("execStoppable", HostValue::Null, |_| Ok(std::future::pending::<herdr_shell::HostResult>())); // FORK(exec-stop)
     module = module.function("browserAddress", |_| Ok(HostValue::Null)); // FORK(browser)
     module = module.function("copyId", |_| Ok(HostValue::Number(1.))); // FORK(copy-id)
@@ -946,9 +947,9 @@ fn windows_tab_buttons_use_matching_vector_icons(cx: &mut TestAppContext) {
 fn font_pickers_contain_scroll_on_the_wrapper(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
-    for which in ["font", "ui_font"] {
+    for which in ["font", "ui_font", "look.title_font"] {
         let mut p = props();
-        p["section"] = json!("look");
+        p["section"] = json!("fonts"); // FORK(custom-look): fonts have their own page
         let tree = describe(
             cx, &staged, "frame/settings", true, p, updates("current", "current"),
             Some(&format!("this.picking = '{which}';")),
@@ -967,7 +968,7 @@ fn font_picker_lists_every_installed_font(cx: &mut TestAppContext) {
     let staged = Staged::new();
     let names: Vec<String> = (0..300).map(|i| format!("Font {i:03}")).collect();
     let mut p = props();
-    p["section"] = json!("look");
+    p["section"] = json!("fonts"); // FORK(custom-look): fonts have their own page
     let mut values = fixture(true, p, updates("current", "current"));
     values.insert("fonts".into(), json!(names));
     let tree = describe_with_values(cx, &staged, "frame/settings", values.clone(), Some("this.picking = 'font';")).unwrap();
@@ -1586,14 +1587,14 @@ fn option_key_settings_are_only_shown_on_macos(cx: &mut TestAppContext) {
     let staged = Staged::new();
     for platform in ["linux", "windows", "macos"] {
         let mut p = props();
-        p["section"] = json!("keyboard");
+        p["section"] = json!("keyboard"); // FORK(custom-look): the old page's name opens Terminal
         let mut values = fixture(true, p, updates("current", "current"));
         values.insert("window".into(), json!({"platform":platform}));
-        let tree = describe_with_values(cx, &staged, "frame/settings", values, None).unwrap();
-        for value in ["auto", "on", "off", "left", "right"] {
-            assert_eq!(tree.contains(&format!("st-option-{value}")), platform == "macos", "{platform}: {tree}");
+        let tree = describe_with_values(cx, &staged, "frame/settings", values, Some("this.picking = 'option_as_alt';")).unwrap();
+        assert!(tree.contains("Copy when I select"), "{platform}: {tree}");
+        for value in 0..5 {
+            assert_eq!(tree.contains(&format!("st-mi-option_as_alt-{value}")), platform == "macos", "{platform}: {tree}");
         }
-        assert_eq!(tree.contains("st-s-keyboard"), platform == "macos", "{platform}: {tree}");
     }
 }
 
@@ -1602,7 +1603,7 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let start = Instant::now();
     let staged = Staged::new();
-    for section in ["look", "alerts", "browser", "privacy", "updates"] { // FORK(browser-links): browser
+    for section in ["look", "fonts", "terminal", "tabs", "alerts", "browser", "privacy", "updates"] { // FORK(browser-links): browser
         let mut p = props();
         p["section"] = json!(section);
         describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), None).unwrap();

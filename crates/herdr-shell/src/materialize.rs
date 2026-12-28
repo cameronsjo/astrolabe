@@ -3268,6 +3268,7 @@ pub(in crate::materialize) fn resolve_ops(
         }
     }
 
+    let refinement = crate::fork_custom_look::finish(refinement); // FORK(custom-look)
     (refinement, behavior, states, motions, slots)
 }
 
@@ -3607,7 +3608,7 @@ fn resolve_state(arena: &SpecArena, node: SpecId) -> StyleRefinement {
             _ => {}
         }
     }
-    refinement
+    crate::fork_custom_look::finish(refinement) // FORK(custom-look)
 }
 
 /// A count of rows or columns, clamped at zero.

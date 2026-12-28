@@ -1056,8 +1056,11 @@ pub fn load_home_fonts(cx: &mut gpui::App) -> bool {
     if new.is_empty() {
         return false;
     }
-    if let Err(e) = cx.text_system().add_fonts(new) {
-        tracing::warn!("fonts in {} not loaded: {e:#}", home.display());
+    // FORK(custom-look): one at a time, so a broken file doesn't take the fonts after it with it.
+    for font in new {
+        if let Err(e) = cx.text_system().add_fonts(vec![font]) {
+            tracing::warn!("a font in {} not loaded: {e:#}", home.display());
+        }
     }
     FONTS_ADDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     note_fonts(cx.text_system().all_font_names());

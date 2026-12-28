@@ -7,18 +7,35 @@ use std::{cell::RefCell, collections::HashMap};
 
 use gpui::{Hsla, ParentElement as _, Pixels, Styled as _, WindowId, div, px};
 
-use crate::{fork::tokens, layout::HeaderContent};
+use crate::{fork::tokens::{self, Radius}, layout::HeaderContent};
 
 /// The project colors in the order spaces take them (`parts.js` `PROJECT_TOKENS`; a test holds them equal).
 const PROJECT_TOKENS: [&str; 6] = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 
-/// Running text in a chat, and its lines, open enough to read at length.
-pub const SAID: Pixels = px(15.);
-pub const SAID_LINE: Pixels = px(23.);
+/// Running text in a chat, and its lines, open enough to read at length: 23px for the designed 15.
+pub fn said() -> Pixels {
+    px(super::custom_look::chat_text_size())
+}
+
+pub fn said_line() -> Pixels {
+    px((super::custom_look::chat_text_size() * 23. / 15.).round())
+}
+
+/// Code in that text: 13px for the designed 15.
+fn said_code() -> Pixels {
+    px((super::custom_look::chat_text_size() * 13. / 15.).round())
+}
+
+/// How the parts of that text are drawn: the theme's way, with code in step with the words.
+pub fn said_style(cx: &gpui::App) -> gpui_base::TextViewStyle {
+    let style = gpui_base::TextViewStyle::from_theme(&gpui_base::Theme::global(cx));
+    let code = style.code_block().clone().text_size(said_code());
+    style.with_code_block(code)
+}
 
 /// How round a chat's bubbles and its message box are: more than a card, so they read as speech.
-pub const BUBBLE: Pixels = px(20.);
-pub const BOX: Pixels = px(24.);
+pub const BUBBLE: Radius = Radius(20.);
+pub const BOX: Radius = Radius(24.);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {

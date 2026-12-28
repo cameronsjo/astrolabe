@@ -781,6 +781,15 @@ Smaller ones:
     then authorize your Developer ID–signed `Astrolabe.app` (in
     `/Applications` or `~/Applications`, non-symlinked; ad-hoc dev bundles are
     rejected by 1Password) in **1Password → Settings → Browser → Add Browser**.
+    Pick the copy you run, normally `~/Applications/Astrolabe.app`, and check
+    the path in the list: another app can show the same name, and trusting that
+    one leaves the browser refused. If the wrong one is there, remove that
+    entry and add yours. To see whether 1Password refused the browser, open the newest log
+    whose `Verifying browser` line names `Astrolabe.app` (every browser logs here) in
+    `~/Library/Group Containers/2BUA8C4S2C.com.1password/Library/Application Support/1Password/Data/logs/BrowserSupport/`:
+    a refused browser's ends at
+    `waiting for potential partner browser authorization`; a working one
+    reaches `Connected to BrowserHelper`.
     Invoke the extension's native `NSPopover` toolbar popup via the `"Ext"`
     button in the person-profile pane bar or `herdr-app do browser.extension_action`.
   - **Opting into Apple's native WebAuthn/passkey managed entitlement:**

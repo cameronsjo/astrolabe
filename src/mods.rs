@@ -1527,6 +1527,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("appHome", |_| Ok(app_dir().to_string_lossy().into_owned().into()))
         .function("fonts", |_| Ok(to_host(&json!(*FONTS.lock().unwrap()))))
         .async_function("monoFonts", |_| Ok(crate::fork::mono_fonts::future(FONTS.lock().unwrap().clone()))) // FORK(font-picker): src/fork/mono_fonts.rs
+        .function("addFont", |a| crate::fork::add_font::add(a.string(0)?)) // FORK(custom-look)
         .function("updates", |_| Ok(to_host(&crate::update::status())))
         .function("presentUpdateNotes", |a| {
             crate::update_notes::presented(&strings(a.get(0)));
@@ -1833,6 +1834,7 @@ pub fn apply_theme(cx: &mut App) {
             theme.appearance = if crate::settings::get().dark { gpui_base::ThemeAppearance::Dark } else { gpui_base::ThemeAppearance::Light };
             theme.tokens.colors = colors;
             crate::fork::scrollbar::style(theme); // FORK(scrollbar)
+            crate::fork::custom_look::style(theme); // FORK(custom-look)
         }
         Err(e) => tracing::error!("theme did not map onto mod tokens: {e}"),
     }

@@ -12,7 +12,7 @@ import { agents, terminals, focused, spaces, run, theme, shared, setShared, setA
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
 import { buildTree, urgencyList, runCounts, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, assignColors, projectMark, withUnder, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, chatText, updateState, PICKS_KEY, livePicks, clickPicks, machineOfTab } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
-import { TEXT, RADIUS, calm, lift, liftText, brighten, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, tall, calm, lift, liftText, brighten, sink, dim, dimMore } from "./tokens.js";
 import { look, projectHue, star, statusMark, stepLine } from "./parts.js"; // FORK(astrolabe-parts)
 import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
 import { RowDrag, pickFill } from "./drag.js"; // FORK(tab-batch): rows dragged onto a project
@@ -472,7 +472,7 @@ export default class Agents extends View {
       .pl(24)
       .pr(8)
       .rounded(RADIUS.card)
-      .h(26)
+      .h(tall(26))
       .flex_none()
       .gap(0)
       .items_center()
@@ -481,7 +481,7 @@ export default class Agents extends View {
       .hover(lift(t)).active(sink)
       .when(Boolean(look(t)) && Boolean(k.program?.name), (el) => el.tooltip(k.program.name)) // no icon says it
       .on_click(() => (this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)))
-      .children(s.lines.map(l => div().self_start().mt(-4).w(7).h(17).mr(2).flex_none()
+      .children(s.lines.map(l => div().self_start().mt(-4).w(7).h(4 + Math.round(tall(26) / 2)).mr(2).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
@@ -540,7 +540,7 @@ export default class Agents extends View {
     const list = this.chatRows.shown(relayChats(shared("astrolabe.sessions"), ps, all, sp));
     if (!list.length) return [];
     const own = Boolean(look(t));
-    const header = h_flex().id("relay-chats").px(8).pt(8).h(30).flex_none().gap(8).items_center().text_size(own ? TEXT.body : TEXT.meta).font_medium().when(own, (el) => el.mt(4))
+    const header = h_flex().id("relay-chats").px(8).pt(8).h(tall(30)).flex_none().gap(8).items_center().text_size(own ? TEXT.body : TEXT.meta).font_medium().when(own, (el) => el.mt(4))
       .child(div().text_color(t.dim).child("Chats"))
       .when(!own, (el) => el.child(div().text_color(t.dim).child(String(list.length))));
     const mark = (chat) => ({ status: chat.status, address: `chat-${chat.id}` });
@@ -552,7 +552,7 @@ export default class Agents extends View {
     const row = (chat) => this.watch(h_flex(), `chat-${chat.id}`).when(own, (el) => el.ml(INDENT))
       .id(`chat-row-${chat.id}`)
       .px(8)
-      .h(30)
+      .h(tall(30))
       .flex_none()
       .rounded(RADIUS.card)
       .items_center()
@@ -923,7 +923,7 @@ export default class Agents extends View {
       const row = h_flex()
         .id(`ag-${a.address}`)
         .px(8)
-        .h(30)
+        .h(tall(30))
         .flex_none()
         .rounded(RADIUS.card)
         .items_center()
@@ -1003,7 +1003,7 @@ export default class Agents extends View {
     const groupRow = (g, depth = 1, folded = false) => (g.members.length ? joinable : (el) => el)(placed(`tab-${g.tab.id}`, depth, (drawn(g.tab.id), h_flex())
       .id(`grp-${g.tab.id}`)
       .px(8)
-      .h(26)
+      .h(tall(26))
       .flex_none()
       .rounded(RADIUS.card)
       .items_center()
@@ -1063,7 +1063,7 @@ export default class Agents extends View {
     // when an agent needs you, how many work, its total, and a dot when one has finished, whatever
     // else goes on. Its machine gives way to the "!", so the name keeps its room.
     // FORK(tab-batch): a project's row while dragged rows are over it or a row under it.
-    const dropRow = (id, p, small = false) => this.drag.into(h_flex().when(Boolean(skin) && !small, (el) => el.mt(4)).id(id).px(8).when(!small, (el) => el.pt(4)).h(small ? 26 : 30).flex_none().rounded(RADIUS.card).items_center().gap(8)
+    const dropRow = (id, p, small = false) => this.drag.into(h_flex().when(Boolean(skin) && !small, (el) => el.mt(4)).id(id).px(8).when(!small, (el) => el.pt(4)).h(tall(small ? 26 : 30)).flex_none().rounded(RADIUS.card).items_center().gap(8)
       .bg(/^#[0-9a-f]{6}$/i.test(hues.get(p.space.id) ?? "") ? `${hues.get(p.space.id)}26` : t.selected)
       .when(!nameHue(p), (el) => el.child(mark(p, small)))
       .child(div().flex_1().min_w(0).truncate().font_medium().text_color(nameHue(p) ?? t.foreground).child(p.space.name || ""))
@@ -1072,7 +1072,7 @@ export default class Agents extends View {
       .id(`proj-${p.space.id}`)
       .px(8)
       .pt(4)
-      .h(30)
+      .h(tall(30))
       .flex_none()
       .rounded(RADIUS.card)
       .items_center()
@@ -1133,7 +1133,7 @@ export default class Agents extends View {
         .id(`run-${run.status}`)
         .px(8)
         .pt(8)
-        .h(32)
+        .h(tall(32))
         .flex_none()
         .gap(8)
         .items_center()
@@ -1231,7 +1231,7 @@ export default class Agents extends View {
         .ml(INDENT * depth)
         .pl(32)
         .pr(8)
-        .h(28)
+        .h(tall(28))
         .flex_none()
         .rounded(RADIUS.card)
         .items_center()
@@ -1291,7 +1291,7 @@ export default class Agents extends View {
       const tabRow = (g, open, depth, pics = starts(g)) => joinable(placed(`grp-${g.tab.id}`, depth, (drawn(g.tab.id), h_flex())
         .id(`grp-${g.tab.id}`)
         .px(8)
-        .h(30)
+        .h(tall(30))
         .flex_none()
         .rounded(RADIUS.card)
         .items_center()
@@ -1335,7 +1335,7 @@ export default class Agents extends View {
       const projectLabel = (run, p) => this.drag.over === p.space.id ? dropRow(`in-${run.status}-${p.space.id}`, p, true) : this.drag.into(h_flex(), p.space.id)
         .id(`in-${run.status}-${p.space.id}`)
         .px(8)
-        .h(26)
+        .h(tall(26))
         .flex_none()
         .gap(8)
         .items_center()
@@ -1366,7 +1366,7 @@ export default class Agents extends View {
           if (labelled) land(from, project);
         }
       }
-      if (!sections.length) rows.push(div().id("no-agents").px(8).h(28).flex_none().flex().items_center().text_size(TEXT.meta).text_color(t.dim).child("No agents yet."));
+      if (!sections.length) rows.push(div().id("no-agents").px(8).h(tall(28)).flex_none().flex().items_center().text_size(TEXT.meta).text_color(t.dim).child("No agents yet."));
     } else {
       rows = [];
       for (const p of tree) {
@@ -1375,7 +1375,7 @@ export default class Agents extends View {
         const from = rows.length;
         for (const r of projectRows(p, this.tabsFolded)) {
           if (r.kind === "group" && termTabIds.has(r.group.tab.id)) continue; // FORK(terminal-rows): its row is under its agent or Terminals
-          if (r.kind === "empty") rows.push(div().id(`empty-${p.space.id}`).ml(INDENT).px(8).h(24).flex_none().flex().items_center().text_size(TEXT.meta).text_color(t.dim).child("No sessions yet."));
+          if (r.kind === "empty") rows.push(div().id(`empty-${p.space.id}`).ml(INDENT).px(8).h(tall(24)).flex_none().flex().items_center().text_size(TEXT.meta).text_color(t.dim).child("No sessions yet."));
           else if (r.kind === "group") rows.push(groupRow(r.group, 1, r.folded === true));
           else {
             const lone = r.group?.members.length === 1;
@@ -1391,7 +1391,7 @@ export default class Agents extends View {
           .id(`proj-new-${q.name}`)
           .px(8)
           .pt(4)
-          .h(30)
+          .h(tall(30))
           .flex_none()
           .rounded(RADIUS.card)
           .items_center()
@@ -1419,7 +1419,7 @@ export default class Agents extends View {
         .id("strays")
         .px(8)
         .pt(8)
-        .h(30)
+        .h(tall(30))
         .flex_none()
         .gap(8)
         .items_center()
