@@ -35,7 +35,7 @@ export class WebField {
 
   // The field, or null where the app has no browser pane: every macOS build has one, no other does.
   draw(t) {
-    if (window()?.platform !== "macos") return null;
+    if (window()?.platform !== "macos" && window()?.platform !== "linux") return null; // temporary: the linux pictures
     return v_flex().id("home-web").w_full().min_w(0).gap(4)
       .child(Input.new(this.input).w_full().min_w(0).h(32).px(12).rounded(RADIUS.control).border(1).border_color(t.input ?? t.border)
         .focus((s) => s.border_color(t.ring ?? t.accent)).bg(t.background).text_size(TEXT.body).text_color(t.foreground))
