@@ -503,8 +503,8 @@ setup astrolabe-projects.main
 relay_state() { python3 "$fixtures/state.py" "$user/.local/state/astrolabe/state.json" "$repo/astrolabe/tests/fixtures/state-sessions.json" "$@"; sleep 1; }
 relay_state questions
 setup astrolabe-asks.open
-home_keys Down Down Return
-step agent-question
+step agent-question - click 600 364
+step agent-question-sending - click 600 425  # its first choice: five seconds to undo it
 relay_state
 setup astrolabe-projects.main
 # Review items (docs/fork/review-items.md): a stand-in in beta names a folder of items, and the
