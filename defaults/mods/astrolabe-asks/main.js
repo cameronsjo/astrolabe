@@ -22,7 +22,7 @@
 // write: `forgectl desk tidy`, once an hour, withdraws questions whose pull requests have merged.
 
 import { View, div } from "gpui-kit";
-import { approvalCard } from "herdr-native";
+import { approvalCard, questionCard } from "herdr-native";
 import { v_flex, h_flex, InputState, Input, ScrollHandle, TextView } from "gpui-base";
 import { agents, askAnswer, askAnswerReady, checking, closeOverlay, exec, layout, nextCommand, notify, openOverlay, panes, props, reviewAnswer, reviewFile, run, settings, setShared, shared, spaces, theme, window } from "herdr";
 import { arrange, countRows, listedRows, restLine, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, snapshot, recapLines, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, relayAsks, waitingRows, inboxCount, ageLabel, agentName, askView, askLinkConfirm, typedAnswer, answerHint, answerResult, tidied, clean, reviewRows, openReviews, reviewVerb } from "./rows.js";
@@ -621,6 +621,12 @@ export default class Asks extends View {
   // A relay approval, as the app's own card, named by id and nothing else.
   approval(a) {
     return div().id(`asks-apr-${a.id}`).w_full().min_w(0).flex_none().my(4).child(approvalCard(a.id));
+  }
+
+  // An agent's question: the app's native card, by its id alone. `chat`: the link to its conversation.
+  question(id, chat) {
+    const card = questionCard(id);
+    return div().w_full().min_w(0).child(chat ? card.child(chat) : card);
   }
 
   // Asks the needs-you copy to open the relay's page for a form's session.

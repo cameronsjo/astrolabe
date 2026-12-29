@@ -63,11 +63,12 @@ impl SessionView {
                 body = body.child(crate::fork::astrolabe_card::render_card(approval_id));
                 has_body = true;
             } else if let Some(status) = &node.approval_status {
+                let line = if status == "none" { "The agent stopped waiting for this approval".to_owned() } else { format!("Approval: {}", vis(status)) };
                 body = body.child(
                     div()
                         .text_size(tokens::text::META)
                         .text_color(dim)
-                        .child(SharedString::from(format!("Approval: {}", vis(status)))),
+                        .child(SharedString::from(line)),
                 );
                 has_body = true;
             }

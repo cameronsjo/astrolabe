@@ -1199,6 +1199,22 @@ test("a row that came back while you were away goes to its agent from its menu",
   expect(ran).toEqual([["pane.focus", { pane: "p1" }]]);
 });
 
+test("an agent's question is a whole title over its own card, says who asked, and opens its chat once", () => {
+  const question = "Where should the notes live? ".repeat(20).trim();
+  const asked = (id: string, ...questions: string[]) => ({ id, sessionId: "cc-1", title: question.slice(0, 100), inputKind: "question", questions: questions.map((q) => ({ question: q, options: [] })) });
+  const { forms } = R.relayAsks({ forms: [asked("apr_1", question), asked("apr_2", "One?", "Two?"), { ...asked("apr_3"), title: "No choices came" }, { ...asked("apr_4", "x"), inputKind: "text", title: "Name it" }] });
+  expect(forms).toEqual([
+    { id: "apr_1", session: "cc-1", title: question, asks: 1 },
+    { id: "apr_2", session: "cc-1", title: "2 questions for you", asks: 2 },
+    { id: "apr_3", session: "cc-1", title: "No choices came" },
+    { id: "apr_4", session: "cc-1", title: "Name it" },
+  ]);
+  const sessions = [{ id: "cc-1", harness: "claude-code", topic: "Retry\u202e fix" }];
+  expect(R.askedBy("cc-1", sessions, [])).toEqual({ who: "Retry fix · Claude Code", open: { command: "tab.new", args: { mod: "astrolabe-session", props: { session: "cc-1" } } } });
+  expect(R.askedBy("cc-1", sessions, [{ pane: "p9", mod: "astrolabe-session", session: "cc-1" }]).open).toEqual({ command: "pane.focus", args: { pane: "p9" } });
+  expect(R.askedBy(null, null, [{ pane: "p9", mod: "astrolabe-session" }])).toEqual({ who: "An agent", open: null });
+});
+
 // The list moves for an approval, so an answer being typed gives up the keys: Enter must not send what is out of sight.
 test("Home goes to its top for a new approval or when asked for, and takes the keys from an answer being typed", async () => {
   const store: Record<string, any> = {}, went: number[] = [];
@@ -1211,8 +1227,8 @@ test("Home goes to its top for a new approval or when asked for, and takes the k
   const list = { at: null, start: () => {}, hold: () => {} };
   const tray = Object.assign(Object.create(Tray.prototype), { list, view, onHome: true, approved: null, first: null, handle: { focus: () => { focused++; } },
     needs: () => ["row"], parked: () => ["p1", "p2"], section: () => "line", link: () => "link" });
-  const draw = (...ids: string[]) => { tray.home({}, { relay: { approvals: ids.map((id) => ({ id })) } }); return went.splice(0); };
-  expect(draw()).toEqual([]);
+  const draw = (...ids: string[]) => { tray.home({}, { relay: { approvals: ids.map((id) => ({ id })), forms: [{ id: "frm_1" }] } }); return went.splice(0); };
+  expect(draw()).toEqual([]); // a form that opens the relay's page moves nothing
   expect(draw("a")).toEqual([0]);
   expect(draw("a")).toEqual([]);
   // Typing: the new one shows, the box gives up the keys, and what it holds can't be sent unseen.

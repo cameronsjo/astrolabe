@@ -1,5 +1,5 @@
 //! FORK(arrange): runs `tab.arrange` (Linear CAM-2384), which puts a tab's
-//! panes side by side. The tree work is `crate::fork::arrange`; `src/window.rs`
+//! panes side by side or evens out its splits. The tree work is `crate::fork::arrange`; `src/window.rs`
 //! carries only a `FORK(arrange)` call site.
 
 use super::*;
@@ -12,15 +12,19 @@ const KEPT: usize = 40;
 
 impl AppWindow {
     pub(super) fn fork_arrange(&mut self, a: &Value, active_ctx: Option<String>, cx: &mut Context<Self>) {
-        let apart = Self::arg(a, "how") == Some("apart");
-        if !apart && Self::arg(a, "how") != Some("side-by-side") {
-            return self.fail("tab.arrange: how must be \"side-by-side\"");
+        let how = Self::arg(a, "how");
+        let (apart, equal) = (how == Some("apart"), how == Some("equal"));
+        if !apart && !equal && how != Some("side-by-side") {
+            return self.fail("tab.arrange: how must be \"side-by-side\" or \"equal\"");
         }
         // Not a string: without this it would arrange the tab's own panes, which nothing undoes.
         if a.get("from").is_some_and(|v| !v.is_string()) {
             return self.fail("tab.arrange: from must be a tab's id");
         }
         let from = Self::owned(a, "from");
+        if equal && from.is_some() {
+            return self.fail("tab.arrange: equal takes no from");
+        }
         if apart && from.is_none() {
             return self.fail("tab.arrange: apart needs from, the tab that joined");
         }
@@ -48,7 +52,8 @@ impl AppWindow {
         let Some(tab) = self.model.tab_mut(&id) else {
             return self.fail(format!("no tab {id:?}"));
         };
-        match arrange::side_by_side(&tab.root) {
+        let arranged = if equal { arrange::equal(&tab.root) } else { arrange::side_by_side(&tab.root) };
+        match arranged {
             Err(e) => self.fail(format!("tab.arrange: {e}")),
             Ok(None) => self.answer(Ok(json!({ "ok": true, "changed": false }))),
             Ok(Some(root)) => {
@@ -144,13 +149,18 @@ mod tests {
     }
 
     #[test]
-    fn refuses_any_how_but_side_by_side() {
+    fn refuses_any_how_it_does_not_know() {
         alone("refuses_how");
     }
 
     #[test]
     fn clears_zoom_and_keeps_focus() {
         alone("zoom_focus");
+    }
+
+    #[test]
+    fn equal_evens_the_splits_from_a_key() {
+        alone("equal_splits");
     }
 
     #[test]
@@ -258,7 +268,7 @@ mod tests {
                 let out = this.run_as("tab.arrange", args.clone(), false, window, cx);
                 assert_eq!(
                     out,
-                    json!({ "error": "tab.arrange: how must be \"side-by-side\"" }),
+                    json!({ "error": "tab.arrange: how must be \"side-by-side\" or \"equal\"" }),
                     "{args}"
                 );
             }
@@ -307,6 +317,40 @@ mod tests {
                 cx,
             );
             assert_eq!(out, json!({ "ok": true, "changed": false }), "{out}");
+        });
+    }
+
+    #[gpui::test]
+    fn equal_splits(cx: &mut gpui::TestAppContext) {
+        if std::env::var("HERDR_TEST_WINDOW").as_deref() != Ok("fork_equal_splits") {
+            return;
+        }
+        let (view, cx) = three_panes(cx);
+        view.update_in(cx, |this, window, cx| {
+            // d right of a: a and d are a quarter each, b over c has half.
+            assert!(this.model.split("a", super::Axis::Row, "d", "term-d"));
+            this.live.insert("term-d".into(), json!({ "state": "live" }));
+            assert!(this.model.toggle_zoom("d"));
+            // What the key `tab.arrange:equal` sends.
+            let args = crate::commands::shorthand(crate::commands::find("tab.arrange").unwrap(), "equal");
+            let out = this.run_as("tab.arrange", args.clone(), true, window, cx);
+            assert_eq!(out, json!({ "ok": true, "changed": true }), "{out}");
+            let tab = this.model.tab("t1").unwrap();
+            assert_eq!((tab.zoomed.as_deref(), tab.focused.as_deref()), (None, Some("d")));
+            assert_eq!(pane_ids(this), ["a", "d", "b", "c"]);
+            this.sync(window, cx);
+            let out = this.run_as("tab.arrange", args, true, window, cx);
+            assert_eq!(out, json!({ "ok": true, "changed": false }), "{out}");
+            let out = this.run_as("tab.arrange", json!({ "how": "equal", "from": "t2" }), false, window, cx);
+            assert_eq!(out, json!({ "error": "tab.arrange: equal takes no from" }));
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, _, _| {
+            let bounds = this.bounds.borrow();
+            let width = |id: &str| f32::from(bounds[id].size.width);
+            for id in ["d", "b", "c"] {
+                assert!((width(id) - width("a")).abs() <= 1.0, "{id}: {} beside {}", width(id), width("a"));
+            }
         });
     }
 

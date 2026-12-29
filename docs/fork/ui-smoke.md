@@ -73,8 +73,8 @@ count on the opening and on what its own part did before it. When one part is
 much longer than the others, move steps to a shorter one. To run one part:
 `UI_SMOKE_PART=2 scripts/fork/ui-smoke target/ui-smoke-2`.
 
-Step names are 1-40 characters of `[a-z0-9-]` and at most 170 steps. The post
-job drops other names and posts at most 170 shots. Keep fixture data
+Step names are 1-40 characters of `[a-z0-9-]` and at most 200 steps. The post
+job drops other names and posts at most 200 shots. Keep fixture data
 generic: this repo is public.
 
 ## README screenshots

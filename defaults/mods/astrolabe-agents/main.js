@@ -1654,5 +1654,5 @@ function paneMenu(a) {
   const name = layout()?.terminal_menu || "menu";
   const dismissable = a.status === "blocked" && (a.reason === "error" || a.reason === "attention");
   const target = { pane: a.pane, terminal: a.address, ...(dismissable ? { dismissable: true } : {}) };
-  return { mod: name, width: 220, height: 378, props: { tab: "pane", target } };
+  return { mod: name, width: 220, height: 409, props: { tab: "pane", target } };
 }

@@ -18,6 +18,7 @@ pub mod peer_auth;
 pub mod phase;
 pub mod pool;
 pub mod probe;
+pub mod questions;
 pub mod relay;
 pub mod runtime;
 pub mod session_sock;

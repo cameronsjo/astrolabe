@@ -2,7 +2,8 @@ use astrolabe_protocol::{
     ApprovalKind, ApprovalOption, ApprovalProvenance, ApprovalScope, HarnessKind, HookRun, ModelInfo,
     RelayEvent, SessionMode, SessionStatus, SlashCommandInfo, TodoItem,
 };
-use serde_json::Value;
+use crate::approvals::claude_control_response;
+use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 
@@ -122,14 +123,22 @@ pub fn claude_stream_args(resume_session_id: Option<&str>) -> Vec<String> {
 }
 
 /// Claude's original tool `input` on a `can_use_tool` control request. The relay echoes it
-/// back unchanged as `updatedInput` when the operator allows the call.
+/// back as `updatedInput` when the operator allows the call: unchanged, but for a question.
 pub fn claude_tool_input(frame: &Value) -> Option<Value> {
     if frame.get("type").and_then(Value::as_str) != Some("control_request")
         || frame.pointer("/request/subtype").and_then(Value::as_str) != Some("can_use_tool")
     {
         return None;
     }
-    frame.pointer("/request/input").cloned()
+    let mut input = frame.pointer("/request/input").cloned()?;
+    if frame.pointer("/request/tool_name").and_then(Value::as_str) == Some("AskUserQuestion")
+        && let Some(fields) = input.as_object_mut()
+    {
+        // Its other fields (`answers`, `annotations`, `response`) are the person's to fill in:
+        // echoed back, words the agent put there would read as theirs.
+        fields.retain(|key, _| key == "questions");
+    }
+    Some(input)
 }
 
 /// Pi's own dialog `timeout` (ms) on an `extension_ui_request`. After it, Pi resolves to its
@@ -139,6 +148,48 @@ pub fn pi_dialog_timeout_ms(frame: &Value) -> Option<u64> {
         return None;
     }
     frame.get("timeout").and_then(Value::as_u64).filter(|t| *t > 0)
+}
+
+/// The answer to a form no client can fill in yet, and the chat line that says so: Pi's
+/// `input` and `editor` dialogs are cancelled, a Claude MCP elicitation is declined. Without
+/// it the agent waits on a prompt nobody sees. `frame` is what `event` was read from. `None`
+/// for any other event.
+pub fn unshown_form_reply(event: &RelayEvent, frame: &Value) -> Option<(Value, RelayEvent)> {
+    let RelayEvent::FormRequest { id, session_id, harness, title, .. } = event else {
+        return None;
+    };
+    let clean = |text: &str| astrolabe_protocol::last_lines(text).join("\n");
+    let asked = |key: &str| frame.pointer(key).and_then(Value::as_str).map(clean).filter(|t| !t.is_empty());
+    let (reply, message, asked) = match harness {
+        HarnessKind::Pi => (
+            json!({ "type": "extension_ui_response", "id": id, "cancelled": true }),
+            "An extension asked you to type something. Astrolabe can't show that yet, so it was told there's no answer.".into(),
+            Some(clean(title)).filter(|t| !t.is_empty()),
+        ),
+        HarnessKind::ClaudeCode => {
+            let who = asked("/request/mcp_server_name")
+                .map_or_else(|| "A connector".into(), |name| format!("The connector {}", name.replace('\n', " ")));
+            let wants = match frame.pointer("/request/mode").and_then(Value::as_str) {
+                Some("url") => "asked you to open a web page",
+                _ => "asked you to fill in a form",
+            };
+            (
+                claude_control_response(id, json!({ "action": "decline" })),
+                format!("{who} {wants}. Astrolabe can't show that yet, so it was turned down."),
+                asked("/request/message"),
+            )
+        }
+        // Both answer their own elicitations (`unhandled_request_reply`) and raise no form.
+        HarnessKind::Codex | HarnessKind::Acp => return None,
+    };
+    let notice = RelayEvent::SystemNotice {
+        session_id: session_id.clone(),
+        subtype: "form_declined".into(),
+        message,
+        detail: asked,
+        hook: None,
+    };
+    Some((reply, notice))
 }
 
 /// Empty-file guard (Workaround #3): Pi mints a fresh `sessionId` if `--session <path>` has no
@@ -439,7 +490,7 @@ pub fn normalize_pi_frame(
                         },
                     });
                 }
-                "input" => out.push(RelayEvent::FormRequest {
+                "input" | "editor" => out.push(RelayEvent::FormRequest {
                     id,
                     session_id: session_id.into(),
                     harness: HarnessKind::Pi,
