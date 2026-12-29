@@ -255,7 +255,7 @@ pub fn deny_response_frame_with(binding: &ApprovalBinding, reason: Option<&str>)
     let frame = match (binding.harness, binding.kind) {
         (HarnessKind::ClaudeCode, _) => {
             let message = match reason {
-                Some(r) if binding.is_question() => format!("{NO_ANSWER_MESSAGE} They said: {r}"),
+                Some(r) if binding.is_question() => format!("The person did not answer. They said: {r}"),
                 None if binding.is_question() => NO_ANSWER_MESSAGE.to_owned(),
                 Some(r) => format!("{CLAUDE_DENY_MESSAGE}. The operator's reason: {r}"),
                 None => CLAUDE_DENY_MESSAGE.to_owned(),

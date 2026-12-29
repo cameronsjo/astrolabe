@@ -123,14 +123,22 @@ pub fn claude_stream_args(resume_session_id: Option<&str>) -> Vec<String> {
 }
 
 /// Claude's original tool `input` on a `can_use_tool` control request. The relay echoes it
-/// back unchanged as `updatedInput` when the operator allows the call.
+/// back as `updatedInput` when the operator allows the call: unchanged, but for a question.
 pub fn claude_tool_input(frame: &Value) -> Option<Value> {
     if frame.get("type").and_then(Value::as_str) != Some("control_request")
         || frame.pointer("/request/subtype").and_then(Value::as_str) != Some("can_use_tool")
     {
         return None;
     }
-    frame.pointer("/request/input").cloned()
+    let mut input = frame.pointer("/request/input").cloned()?;
+    if frame.pointer("/request/tool_name").and_then(Value::as_str) == Some("AskUserQuestion")
+        && let Some(fields) = input.as_object_mut()
+    {
+        // Its other fields (`answers`, `annotations`, `response`) are the person's to fill in:
+        // echoed back, words the agent put there would read as theirs.
+        fields.retain(|key, _| key == "questions");
+    }
+    Some(input)
 }
 
 /// Pi's own dialog `timeout` (ms) on an `extension_ui_request`. After it, Pi resolves to its

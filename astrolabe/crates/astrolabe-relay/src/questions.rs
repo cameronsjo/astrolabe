@@ -21,7 +21,7 @@ pub const NO_ANSWER_MESSAGE: &str =
 
 /// The questions in a Claude `can_use_tool` request for `AskUserQuestion`. `None` for any
 /// other frame, and for a question that could not be shown or answered whole (too long, too
-/// many choices, or two that read the same): that one stays an ordinary approval.
+/// many choices, a preview, or two that read the same): that one stays an ordinary approval.
 pub fn claude_questions(frame: &Value) -> Option<Vec<FormQuestion>> {
     let request = frame.get("request")?;
     if request.get("subtype").and_then(Value::as_str) != Some("can_use_tool")
@@ -45,6 +45,10 @@ fn question(raw: &Value) -> Option<FormQuestion> {
         .as_array()?
         .iter()
         .map(|o| {
+            // A mockup or code to compare: the card has no place for it.
+            if o.get("preview").is_some_and(|p| !p.is_null()) {
+                return None;
+            }
             Some(FormOption {
                 label: text(o, "label").filter(|t| !t.trim().is_empty())?,
                 description: optional(o, "description")?,
@@ -83,7 +87,7 @@ fn all_distinct<'a>(mut items: impl Iterator<Item = &'a str>) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub struct AnswerRefusal {
     pub code: ErrorCode,
-    /// The part refused: `value`, `question`, `choices` or `text`.
+    /// The part refused: `id` (not a question), `value`, `question`, `choices` or `text`.
     pub field: &'static str,
     pub message: String,
 }
@@ -91,12 +95,15 @@ pub struct AnswerRefusal {
 /// Claude's `answers` for `questions`: each question's own text and what was picked or typed,
 /// several joined by `", "`. Every question must be answered, with the text the relay holds
 /// and labels it listed: `state.json` is same-user writable, so the card may have shown
-/// something else.
+/// something else. With no `questions` the item is an approval, which no answer resolves.
 pub fn claude_answers(
     questions: &[FormQuestion],
     value: &Value,
 ) -> Result<Map<String, Value>, AnswerRefusal> {
     let refuse = |code, field, message: String| AnswerRefusal { code, field, message };
+    if questions.is_empty() {
+        return Err(refuse(ErrorCode::StaleCard, "id", "it is an approval, not a question".into()));
+    }
     let given: FormAnswers = serde_json::from_value(value.clone()).map_err(|e| {
         refuse(ErrorCode::VersionMismatch, "value", format!("not a question's answer: {e}"))
     })?;
@@ -174,6 +181,7 @@ mod tests {
             ("the same choice twice", json!([ask(json!("q"), &["a", "a"])])),
             ("too many choices", json!([ask(json!("q"), &["1", "2", "3", "4", "5", "6", "7", "8", "9"])])),
             ("the same question twice", json!([ask(json!("q"), &["a"]), ask(json!("q"), &["b"])])),
+            ("a preview", json!([{ "question": "q", "options": [{ "label": "a", "preview": "+--+" }, { "label": "b" }] }])),
             ("not a list", json!("q")),
         ] {
             assert_eq!(claude_questions(&frame(bad)), None, "{why}");

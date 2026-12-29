@@ -868,8 +868,19 @@ async fn a_question_is_listed_with_its_choices_and_the_answer_reaches_claude() {
         let resp = live.op(answer(id, bad)).await;
         assert_eq!(resp.code.as_deref(), Some(code), "{resp:?}");
     }
-    let resp = live.approve(id, "allow").await;
-    assert!(!resp.ok, "{resp:?}");
+    let shown = ShownText {
+        v: Some(3),
+        cwd: form["cwd"].as_str().map(str::to_string),
+        title: form["title"].as_str().unwrap().into(),
+        detail: String::new(),
+        option_label: "Allow once".into(),
+        session_id: "cc-1".into(),
+        harness: "claude-code".into(),
+        kind: "tool".into(),
+    };
+    let resp = live.op(approve_request(id, "allow", Some(shown))).await;
+    assert_eq!(resp.code.as_deref(), Some("stale_card"), "{resp:?}");
+    assert_eq!(live.refused_events()[3]["field"], "option_label");
     assert_eq!(live.refused_events().len(), 4);
     assert!(live.answers().is_empty());
 
@@ -877,7 +888,10 @@ async fn a_question_is_listed_with_its_choices_and_the_answer_reaches_claude() {
     let resp = live.op(answer(id, picked.clone())).await;
     assert!(resp.ok, "{resp:?}");
     wait_until(|| live.answers().len() == 1).await;
-    let mut input = fixture_lines("claude-ask-user-question.jsonl")[0]["request"]["input"].clone();
+    // The fixture's agent filled in `answers` itself: that never goes back as the person's.
+    let asked = &fixture_lines("claude-ask-user-question.jsonl")[0]["request"]["input"];
+    assert_eq!(asked["answers"], serde_json::json!({ "Where should the notes live?": "In a file" }));
+    let mut input = serde_json::json!({ "questions": asked["questions"] });
     input["answers"] = serde_json::json!({ "Where should the notes live?": "In a database" });
     let sent = &live.answers()[0]["response"];
     assert_eq!(sent["request_id"], fixture_lines("claude-ask-user-question.jsonl")[0]["request_id"]);
@@ -924,8 +938,11 @@ async fn an_answer_needs_the_app_and_a_question() {
     // An approval is not a question: an answer never allows it.
     let live = Live::start("ask-appr", Case::claude("serve")).await;
     let ids = live.wait_for_pending(1).await;
-    let resp = live.op(answer(&ids[0], serde_json::json!([]))).await;
-    assert_eq!(resp.code.as_deref(), Some("stale_card"));
+    for sent in [serde_json::json!([]), serde_json::json!([{ "question": "Allow ExitPlanMode?", "choices": ["Allow once"] }])] {
+        let resp = live.op(answer(&ids[0], sent)).await;
+        assert_eq!(resp.code.as_deref(), Some("stale_card"));
+    }
+    assert!(live.refused_events().iter().all(|e| e["field"] == "id"));
     assert_eq!(live.pending_ids(), ids);
     live.finish().await;
 
@@ -933,8 +950,47 @@ async fn an_answer_needs_the_app_and_a_question() {
     let live = Live::start("ask-off", Case { questions: false, ..question_case() }).await;
     let ids = live.wait_for_pending(1).await;
     assert_eq!(live.state_json()["needsYou"][0]["title"], "Allow AskUserQuestion?");
-    let resp = live.op(OperatorRequest::Deny { id: ids[0].clone(), reason: None }).await;
+    let resp = live.approve(&ids[0], "allow").await;
     assert!(resp.ok, "{resp:?}");
+    let sent = &live.answers()[0]["response"]["response"]["updatedInput"];
+    assert!(sent["questions"].is_array() && sent["answers"].is_null(), "{sent}");
+    live.finish().await;
+}
+
+#[tokio::test]
+async fn a_question_ends_with_its_session_or_when_claude_withdraws_it() {
+    let picked = serde_json::json!([{ "question": "Where should the notes live?", "choices": ["In a database"] }]);
+
+    // Handed off to a terminal: no answer goes through.
+    let live = Live::start("ask-term", question_case()).await;
+    let form = live.wait_for_form().await;
+    assert!(live.state.lock().unwrap().sessions.mark_terminal("cc-1"));
+    let resp = live.op(answer(form["id"].as_str().unwrap(), picked.clone())).await;
+    assert_eq!(resp.code.as_deref(), Some("in_terminal"), "{resp:?}");
+    assert!(live.answers().is_empty());
+    live.finish().await;
+
+    // A reason sent with a skip leads, in place of "use your judgment".
+    let live = Live::start("ask-why", question_case()).await;
+    let form = live.wait_for_form().await;
+    let id = form["id"].as_str().unwrap().to_string();
+    assert!(live.op(OperatorRequest::Deny { id, reason: Some("stop here".into()) }).await.ok);
+    let sent = live.answers()[0]["response"]["response"]["message"].clone();
+    assert_eq!(sent, "The person did not answer. They said: stop here");
+    live.finish().await;
+
+    let mut case = question_case();
+    let id = case.frames[0]["request_id"].clone();
+    case.frames.push(serde_json::json!({ "type": "control_cancel_request", "request_id": id }));
+    let live = Live::start("ask-cancel", case).await;
+    wait_until(|| live.resolved_events().len() == 1).await;
+    assert_eq!(live.resolved_events()[0]["resolvedBy"], "requester_gone");
+    assert_eq!(live.state_json()["forms"], serde_json::json!([]));
+    live.finish().await;
+
+    let live = Live::start("ask-exit", Case { mode: "exit", ..question_case() }).await;
+    wait_until(|| live.resolved_events().len() == 1).await;
+    assert_eq!(live.resolved_events()[0]["resolvedBy"], "child_exit");
     live.finish().await;
 }
 

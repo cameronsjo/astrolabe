@@ -3278,12 +3278,8 @@ async fn resolve_by_operator(
             };
             let asked = pending.binding.as_ref().map(|b| b.questions.as_slice()).unwrap_or_default();
             match crate::questions::claude_answers(asked, value) {
-                Ok(given) if !asked.is_empty() => answers = Some(given),
-                other => {
-                    let (code, field, why) = match other {
-                        Ok(_) => (ErrorCode::StaleCard, "id", "it is an approval, not a question".to_string()),
-                        Err(e) => (e.code, e.field, e.message),
-                    };
+                Ok(given) => answers = Some(given),
+                Err(crate::questions::AnswerRefusal { code, field, message: why }) => {
                     let session_id = pending.item.session_id.clone();
                     let ev = RelayEvent::ApprovalRefused {
                         approval_id: id.clone(),
