@@ -292,7 +292,11 @@ struct Tailnet {
 }
 
 fn tailnet() -> Result<Tailnet, Why> {
-    let out = tailscale(&["status", "--json", "--peers=false"]).ok_or(Why::NoTailscale)?;
+    let out = tailscale(
+        &["status", "--json", "--peers=false"],
+        Duration::from_secs(6),
+    )
+    .ok_or(Why::NoTailscale)?;
     read_tailnet(&out)
 }
 
@@ -327,7 +331,7 @@ fn read_tailnet(out: &str) -> Result<Tailnet, Why> {
 
 /// What Tailscale's own command prints, or None where there is none or it said nothing. The Mac app
 /// is that command too, when it is told so.
-fn tailscale(args: &[&str]) -> Option<String> {
+fn tailscale(args: &[&str], limit: Duration) -> Option<String> {
     [
         "/usr/local/bin/tailscale",
         "/opt/homebrew/bin/tailscale",
@@ -339,7 +343,7 @@ fn tailscale(args: &[&str]) -> Option<String> {
     .find_map(|path| {
         let mut command = Command::new(path);
         command.args(args).env("TAILSCALE_BE_CLI", "1");
-        run(command, Duration::from_secs(6)).filter(|out| !out.trim().is_empty())
+        run(command, limit).filter(|out| !out.trim().is_empty())
     })
 }
 
@@ -578,7 +582,8 @@ fn owner(address: &str) -> Owner {
         return Owner::Unknown;
     }
     let ask = |args: &[&str]| {
-        tailscale(args)
+        // The phone waits for this, and gives up after ten seconds.
+        tailscale(args, Duration::from_secs(2))
             .and_then(|out| serde_json::from_str::<Value>(&out).ok())
             .unwrap_or(Value::Null)
     };
