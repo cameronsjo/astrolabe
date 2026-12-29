@@ -817,6 +817,35 @@ async fn child_exit_records_child_exit_and_writes_nothing() {
 }
 
 #[tokio::test]
+async fn a_request_claude_withdraws_leaves_the_list_unanswered() {
+    let mut case = Case::claude("serve");
+    let req = case.frames[0].clone();
+    let mut other = req.clone();
+    other["request_id"] = "req-other".into();
+    let cancel = |id: &Value| serde_json::json!({ "type": "control_cancel_request", "request_id": id });
+    case.frames = vec![
+        req.clone(),
+        other,
+        cancel(&"req-unknown".into()),
+        cancel(&req["request_id"]),
+    ];
+    let live = Live::start("withdrawn", case).await;
+    wait_until(|| live.resolved_events().len() == 1).await;
+    let events = live.resolved_events();
+    assert_eq!(events[0]["resolvedBy"], "requester_gone");
+    assert_eq!(events[0]["decision"], "deny");
+    let left = live.pending_ids();
+    assert_eq!(left.len(), 1, "only the withdrawn one goes");
+    assert_ne!(events[0]["id"], left[0]);
+    assert!(live.answers().is_empty(), "nothing is written for it");
+    // An answer sent after it was withdrawn finds nothing.
+    let gone = events[0]["id"].as_str().unwrap();
+    let late = live.op(OperatorRequest::Deny { id: gone.into(), reason: None }).await;
+    assert_eq!(late.code.as_deref(), Some("gone"));
+    live.finish().await;
+}
+
+#[tokio::test]
 async fn write_failure_is_reported_and_recorded_as_deny() {
     let live = Live::start("wfail", Case::claude("close-stdin")).await;
     let ids = live.wait_for_pending(1).await;

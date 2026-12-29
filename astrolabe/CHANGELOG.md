@@ -12,6 +12,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Fixed
 
+- An approval Claude Code no longer waited for (its turn was interrupted) stayed in Needs you for up to an hour. The relay now reads Claude Code's `control_cancel_request` and drops the item at once, recorded `requester_gone`.
 - Changing the effort of a Claude Code session did nothing: the relay sent a `set_effort` request Claude Code does not have. It now sends `apply_flag_settings`.
 - A changed permission mode was never confirmed to the app. The relay now reads Claude Code's own `status` line, and a change Claude Code refuses gives a `setting_refused` notice. A refused change to a stricter mode still holds for the next child.
 - The relay wrote `events.jsonl` once per streamed delta, tens of times a second per session, and the app pays about 0.76 ms of its main thread for each write in the state folder. Text, thinking and tool-input deltas now reach the file in batches at most 100 ms apart (about 10 writes a second however many sessions stream, from about 45 a second for one session and 90 to 190 for five); every other event is still written at once, and subscribers still get every event as it happens. A relay killed before writing its waiting deltas no longer lets the next relay reuse their seqs, which made a reconnecting app skip new events: without the clean-stop marker `events.jsonl.clean`, the next relay starts its seqs past any the old one could have handed out, and a client that saw a lost delta reseeds.

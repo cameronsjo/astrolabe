@@ -1000,6 +1000,20 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 harness_timeout_ms,
                 ApprovalContext { cwd, last_lines },
             ),
+            RuntimeNotice::Withdrawn {
+                session_id,
+                generation,
+                harness_request_id,
+            } => {
+                let withdrawn =
+                    lock(&state)
+                        .approvals
+                        .withdraw(&session_id, generation, &harness_request_id);
+                // Nothing is written: the child ignores an answer to a request it withdrew.
+                if let Some(p) = withdrawn {
+                    record_resolution(&state, &p, Decision::Deny, ResolvedBy::RequesterGone, None);
+                }
+            }
             RuntimeNotice::Ended {
                 session_id,
                 generation,

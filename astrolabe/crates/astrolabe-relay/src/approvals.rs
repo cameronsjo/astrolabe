@@ -509,6 +509,22 @@ impl ApprovalQueue {
         self.drain_where(|b| b.session_id == session_id && b.generation == generation)
     }
 
+    /// Removes the item that one child generation of `session_id` asked for as
+    /// `harness_request_id`, expired or not: that child stopped waiting for it.
+    pub fn withdraw(
+        &mut self,
+        session_id: &str,
+        generation: u64,
+        harness_request_id: &str,
+    ) -> Option<PendingApproval> {
+        self.drain_where(|b| {
+            b.session_id == session_id
+                && b.generation == generation
+                && b.harness_request_id == harness_request_id
+        })
+        .pop()
+    }
+
     /// Removes every egress item (relay shutdown), expired or not.
     pub fn drain_egress(&mut self) -> Vec<PendingApproval> {
         let ids: Vec<String> = self

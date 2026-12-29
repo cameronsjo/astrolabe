@@ -281,6 +281,13 @@ pub enum RuntimeNotice {
         /// The last lines of the child's latest assistant text ([`astrolabe_protocol::last_lines`]).
         last_lines: Vec<String>,
     },
+    /// The child no longer wants an answer to one of its own requests (Claude's
+    /// `control_cancel_request`, as when its turn was interrupted).
+    Withdrawn {
+        session_id: String,
+        generation: u64,
+        harness_request_id: String,
+    },
     /// The child's stdout closed or failed, or it was killed: its pending approvals are dead.
     Ended { session_id: String, generation: u64 },
     /// The child reported a state change (working, idle, …) for the session registry.
@@ -828,6 +835,17 @@ impl LineProcessor {
                 generation: self.generation,
                 state: SessionState::Idle,
             });
+        }
+        if self.harness == HarnessKind::ClaudeCode
+            && frame.get("type").and_then(Value::as_str) == Some("control_cancel_request")
+            && let Some(id) = frame.get("request_id").and_then(Value::as_str)
+        {
+            let _ = self.notice_tx.send(RuntimeNotice::Withdrawn {
+                session_id: self.sid.clone(),
+                generation: self.generation,
+                harness_request_id: id.to_string(),
+            });
+            return;
         }
         if frame.get("type").and_then(Value::as_str) == Some("message_start")
             && frame.pointer("/message/role").and_then(Value::as_str) == Some("assistant")
