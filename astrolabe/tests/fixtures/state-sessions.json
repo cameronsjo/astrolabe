@@ -31,6 +31,34 @@
       "sessionId": "pi-1a2b3c4d",
       "title": "Pick a branch",
       "inputKind": "text"
+    },
+    {
+      "id": "apr_3c4d5e6f7a8b",
+      "spaceId": "default",
+      "sessionId": "cc-2b3c4d5e",
+      "title": "Where should the notes live?",
+      "inputKind": "question",
+      "questions": [
+        {
+          "question": "Where should the notes live?",
+          "header": "Storage",
+          "multiSelect": false,
+          "options": [
+            {
+              "label": "In a file",
+              "description": "One Markdown file per note"
+            },
+            {
+              "label": "In a database"
+            }
+          ]
+        }
+      ],
+      "remainingAwakeMs": 3480000,
+      "cwd": "/work/notes",
+      "lastLines": [
+        "The search page needs somewhere to read notes from."
+      ]
     }
   ],
   "sessions": {

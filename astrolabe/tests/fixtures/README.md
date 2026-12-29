@@ -21,6 +21,7 @@ A driver wrote the `initialize` control request and one user message asking for 
 - `claude-can-use-tool.jsonl`: the `control_request` Claude emitted. The key set is verbatim; the `input` values were shortened and the plan path replaced with a placeholder. The tool was `ExitPlanMode` because the operator's default permission mode is plan.
 - `claude-control-response-allow.json`: the frame the driver wrote back. Claude accepted it and went on to run the tool, so this shape is confirmed live.
 - `claude-control-response-deny.json`: built from the schema string in the 2.1.334 binary (`{behavior: 'deny', message: string}`). It was not exercised live in this capture.
+- `claude-ask-user-question.jsonl`: written by hand, not captured. Its `input` follows the published `AskUserQuestionInput` type (`@anthropic-ai/claude-agent-sdk` 0.3.358) and its envelope the captured `can_use_tool` frame. Its `answers` stands for one the agent filled in itself, which the relay must drop. Replace it with a live capture when there is one.
 
 ## Pi
 

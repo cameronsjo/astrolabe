@@ -155,7 +155,8 @@ pub enum ResolvedBy {
     ChildExit,
     /// The operator answered but the frame could not be delivered; recorded as deny.
     WriteFailed,
-    /// The egress requester closed its connection before an answer; recorded as deny.
+    /// The requester stopped waiting before an answer. An egress requester that closed its
+    /// connection is recorded as deny; a hook's, or a request Claude Code withdrew, as none.
     RequesterGone,
     /// The operator answered and the writer had started the frame, but no write outcome
     /// came within the relay's claimed-write limit. The harness may or may not have read it;
@@ -811,6 +812,8 @@ pub enum OperatorRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// Answers a `forms` item. For a question (`inputKind` [`FORM_QUESTION`]) `value` is a
+    /// [`FormAnswers`]; a Deny of the same id skips it. Gated like Approve.
     AnswerForm {
         id: String,
         value: Value,
@@ -890,13 +893,22 @@ pub const DENY_REASON_MAX: usize = 2000;
 /// zero-width characters, line and paragraph separators: the `lastLines` strip list), so
 /// no part of it is hidden from someone reading it back.
 pub fn deny_reason(raw: Option<&str>) -> Result<Option<String>, String> {
+    operator_text(raw, "deny reason")
+}
+
+/// What the person typed as an answer to a question, checked as [`deny_reason`] is.
+pub fn answer_text(raw: Option<&str>) -> Result<Option<String>, String> {
+    operator_text(raw, "answer")
+}
+
+fn operator_text(raw: Option<&str>, what: &str) -> Result<Option<String>, String> {
     let Some(text) = raw.map(str::trim).filter(|t| !t.is_empty()) else {
         return Ok(None);
     };
     let chars = text.chars().count();
     if chars > DENY_REASON_MAX {
         return Err(format!(
-            "deny reason is {chars} characters, over the {DENY_REASON_MAX}-character limit"
+            "{what} is {chars} characters, over the {DENY_REASON_MAX}-character limit"
         ));
     }
     if let Some(c) = text
@@ -904,13 +916,13 @@ pub fn deny_reason(raw: Option<&str>) -> Result<Option<String>, String> {
         .find(|c| c.is_control() && !matches!(c, '\n' | '\t'))
     {
         return Err(format!(
-            "deny reason holds control character U+{:04X}; only newlines and tabs are kept",
+            "{what} holds control character U+{:04X}; only newlines and tabs are kept",
             c as u32
         ));
     }
     if let Some(c) = text.chars().find(|&c| invisible(c)) {
         return Err(format!(
-            "deny reason holds invisible character U+{:04X}",
+            "{what} holds invisible character U+{:04X}",
             c as u32
         ));
     }
@@ -1010,7 +1022,7 @@ impl ErrorCode {
                 "Check what the agent did before asking again: it may already have the answer."
             }
             ErrorCode::BadReason => {
-                "Shorten the reason or remove special characters, then deny again."
+                "Shorten the text or remove special characters, then send it again."
             }
             ErrorCode::Stopping => "Try again in a few seconds.",
             ErrorCode::StartRefused => {
@@ -1369,6 +1381,59 @@ pub fn tool_input_sha256(input: &Value) -> String {
 /// `sessionId` of an egress item the relay could not attribute. Never a real session id.
 pub const UNATTRIBUTED_SESSION_ID: &str = "unattributed";
 
+/// `inputKind` of a form that is an agent's question with choices ([`FormQuestion`]).
+pub const FORM_QUESTION: &str = "question";
+/// Most questions in one form.
+pub const QUESTIONS_MAX: usize = 4;
+/// Most choices a question lists. Claude Code sends 2 to 4.
+pub const QUESTION_OPTIONS_MAX: usize = 8;
+/// Longest question, label or description, in characters. A longer one can't be shown whole,
+/// so the relay lists it as an ordinary approval instead.
+pub const QUESTION_TEXT_MAX: usize = 2000;
+
+/// One question of a form, as the agent wrote it: untrusted text, which a client escapes and
+/// never draws as markdown or a link. A client also offers a typed answer to every question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormQuestion {
+    pub question: String,
+    /// A word or two naming what it is about.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub header: String,
+    /// Several choices may be picked.
+    #[serde(default)]
+    pub multi_select: bool,
+    pub options: Vec<FormOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+/// An `answer_form` value for a question: one answer for each, in order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormAnswers {
+    pub answers: Vec<FormAnswer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormAnswer {
+    /// The question's raw text as `state.json` has it. The relay refuses one that differs.
+    pub question: String,
+    /// The labels picked, each exactly as listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    /// What the person typed instead of a choice, or beside them when several may be picked.
+    /// Checked by [`answer_text`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingFormItem {
@@ -1377,6 +1442,18 @@ pub struct PendingFormItem {
     pub session_id: String,
     pub title: String,
     pub input_kind: String,
+    /// What is asked, when `input_kind` is [`FORM_QUESTION`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<FormQuestion>,
+    /// Awake time left before the agent is told there is no answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_awake_ms: Option<u64>,
+    /// As on [`NeedsYouItem`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// As on [`NeedsYouItem`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub last_lines: Vec<String>,
 }
 
 /// One host the operator allowed with the `session` option, whose allow the relay delivered

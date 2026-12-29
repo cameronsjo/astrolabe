@@ -364,6 +364,8 @@ pub enum RelayEvent {
         id: String,
         #[serde(default)]
         title: Option<String>,
+        #[serde(default, alias = "input_kind")]
+        input_kind: Option<String>,
     },
 
     #[serde(rename = "widget.update", rename_all = "camelCase")]
@@ -582,7 +584,6 @@ mod tests {
             ("approval.refused", "peerPid"),
             ("form.request", "awakeTtlMs"),
             ("form.request", "harness"),
-            ("form.request", "inputKind"),
             ("form.request", "placeholder"),
             ("form.request", "schema"),
             // Not drawn yet.

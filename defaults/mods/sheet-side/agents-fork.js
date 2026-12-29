@@ -29,7 +29,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, layout, props, run, shared } from "herdr";
-import { approvalCard } from "herdr-native";
+import { approvalCard, questionCard } from "herdr-native";
 
 export const FORK_SORTS = [
   { id: "needs", label: "Needs you", icon: "search" },
@@ -64,17 +64,23 @@ export function panelHeader(t) {
     .when(n > 0, (el) => el.child(div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child(n > 99 ? "99+" : String(n))));
 }
 
-// The pane's Approvals group (header(g) draws it like any section), or null when none wait.
+// The pane's Approvals group (header(g) draws it like any section), agents' questions among them, or
+// null when none wait.
 export function approvalGroup() {
-  const items = shared("astrolabe.state")?.needsYou;
-  const members = (Array.isArray(items) ? items : [])
-    .filter((i) => i && typeof i.id === "string")
-    .map((i) => ({ address: `approval:${i.id}`, id: i.id, status: "blocked" }));
-  return members.length ? { id: "sec-approvals", label: "Approvals", status: "blocked", members } : null;
+  const state = shared("astrolabe.state");
+  const listed = (items) => (Array.isArray(items) ? items : []).filter((i) => i && typeof i.id === "string");
+  const questions = listed(state?.forms).filter((f) => f.inputKind === "question");
+  const members = [
+    ...listed(state?.needsYou).map((i) => ({ address: `approval:${i.id}`, id: i.id, status: "blocked" })),
+    ...questions.map((f) => ({ address: `question:${f.id}`, id: f.id, status: "blocked", asks: String(f.title ?? "").replace(REVIEW_HIDDEN, " ").trim() || "A question for you" })),
+  ];
+  return members.length ? { id: "sec-approvals", label: questions.length ? "Approvals and questions" : "Approvals", status: "blocked", members } : null;
 }
 
-// One approval's row: the app's own card, named by id and nothing else.
-export const approvalRow = (m) => div().id(`ny-${m.id}`).w_full().min_w(0).flex_none().py(2).child(approvalCard(m.id));
+// One approval's or question's row: the app's own card, named by id and nothing else.
+export const approvalRow = (m) => div().id(`ny-${m.id}`).w_full().min_w(0).flex_none().py(2)
+  .when(Boolean(m.asks), (el) => el.child(div().pb(6).font_medium().child(m.asks)))
+  .child(m.asks ? questionCard(m.id) : approvalCard(m.id));
 
 // FORK(review-items): review items waiting on the person (docs/fork/review-items.md), as a group
 // above the agents in the needs-you pane and panel, on a layout without the Asks panel (which

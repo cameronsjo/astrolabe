@@ -388,6 +388,20 @@ fn the_panel_draws_relay_approvals_first_as_native_cards(cx: &mut TestAppContext
     assert!(!tree.contains("Nothing is waiting on you.") && tree.contains("asks-apr-apr_1"), "{tree}");
 }
 
+/// An agent's question is a row titled with it, over the app's own card and the way to its chat.
+#[gpui::test]
+fn an_agents_question_opens_to_the_native_card(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let setup = format!("{ROWS} setShared('astrolabe.sessions', [{{ id: 'cc-1', harness: 'claude-code', topic: 'Retry fix' }}]); \
+        setShared('astrolabe.state', {{ pendingCount: 0, unreadable: false, needsYou: [], forms: [{{ id: 'apr_9', sessionId: 'cc-1', title: 'Where?', inputKind: 'question', \
+        questions: [{{ question: 'Where should the notes live?', options: [{{ label: 'In a file' }}] }}] }}] }});");
+    let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &setup, astrolabe_layout);
+    for want in ["asks-form-apr_9", "Where should the notes live?", "Retry fix · Claude Code", "AstrolabeQuestion", "Open the chat"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    assert!(!tree.contains("Fill in") && !effects.iter().any(|(name, _)| name == "exec"), "{tree}");
+}
+
 /// FORK(astrolabe-inbox): an agent waiting on a prompt, as the needs-you copy counted it, is a
 /// row with its question, who asked and where, and Answer (CAM-2797). The count includes it.
 #[gpui::test]

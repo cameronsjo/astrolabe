@@ -261,6 +261,7 @@ pub(crate) fn mount_with(cx: &mut TestAppContext, name: &str, local: &Value) -> 
             .with_host_module(
                 HostModule::new("herdr-native")
                     .function("approvalCard", |_| Ok(HostValue::Null))
+                    .function("questionCard", |_| Ok(HostValue::Null))
                     .function("nativeView", |_| Ok(HostValue::Null)),
             )
             .expect("herdr-native stand-in"),

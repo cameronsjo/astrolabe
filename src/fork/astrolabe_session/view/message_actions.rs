@@ -70,11 +70,22 @@ impl SessionView {
         cx.notify();
     }
 
+    /// Puts `words` after the draft and gives the message box the keyboard. Nothing is sent.
+    pub(super) fn add_to_draft(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.composer.read(cx).value().to_string();
+        let text = if draft.trim().is_empty() { words.to_owned() } else { format!("{}\n\n{words}", draft.trim_end()) };
+        self.set_draft(text, window, cx);
+    }
+
     /// Puts `words`, or the whole message, under the draft as a quote and gives the message box
     /// the keyboard. Nothing is sent.
     fn quote_message(&mut self, block_index: usize, words: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(words) = words.or_else(|| self.message_text(block_index)) else { return };
         let text = quoted(&words, &self.composer.read(cx).value());
+        self.set_draft(text, window, cx);
+    }
+
+    fn set_draft(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |input, cx| {
             input.set_value(&text, window, cx);
             let end = input.value().len();
@@ -123,7 +134,7 @@ mod tests {
     }
 }
 
-fn action_button(id: ElementId, label: &'static str) -> gpui::Stateful<gpui::Div> {
+pub(super) fn action_button(id: ElementId, label: &'static str) -> gpui::Stateful<gpui::Div> {
     let dim = crate::settings::color("dim");
     let fg = crate::settings::color("foreground");
     let hover = crate::settings::color("hover");

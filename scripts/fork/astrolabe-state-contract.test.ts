@@ -62,6 +62,8 @@ test("the sidebar's Chats section draws every live fixture session with a known 
 test("Asks lists the fixture's relay approvals and forms", () => {
   const r = asks.relayAsks(fixture);
   expect(r.approvals.map((a: any) => a.id)).toEqual(fixture.needsYou.map((i: any) => i.id));
-  expect(r.forms).toEqual(fixture.forms.map((f: any) => ({ id: f.id, session: f.sessionId, title: f.title })));
+  const row = (f: any) => (f.inputKind === "question" ? { title: f.questions[0].question, asks: f.questions.length } : { title: f.title });
+  expect(r.forms).toEqual(fixture.forms.map((f: any) => ({ id: f.id, session: f.sessionId, ...row(f) })));
+  expect(r.forms.some((f: any) => f.asks)).toBe(true);
   expect(asks.relayCount(r)).toBe(fixture.needsYou.length + fixture.forms.length);
 });

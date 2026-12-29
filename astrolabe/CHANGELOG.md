@@ -6,12 +6,14 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Added
 
+- The relay can list Claude Code's questions (`AskUserQuestion`) in `state.json` `forms` with their choices, and `answer_form` on `operator.sock` sends back what was picked or typed. A skipped or expired question tells Claude to use its best judgment. An app without the question card shows such a form but can't answer it, so update the app and the relay together.
 - `system.notice` carries `hook` (`event`, `failed`, `exitCode`) for a Claude Code hook, and the message of an `api_retry` notice says which attempt it is.
 - `session.capabilities` carries `modelInfo` (`value`, `resolved`, `description`, `autoMode`) for the models Claude Code lists.
 - A model, effort or permission mode changed in a Claude Code session is kept, so the session's next child starts with it. With no child running, the change is recorded and announced at once.
 
 ### Fixed
 
+- A Pi extension's `input` or `editor` dialog, or a Claude Code connector's request for a form or a web page (MCP elicitation), was never answered, which hung the turn with nothing on screen. The relay now cancels or declines it at once and says so in the chat with a `form_declined` notice.
 - Changing the effort of a Claude Code session did nothing: the relay sent a `set_effort` request Claude Code does not have. It now sends `apply_flag_settings`.
 - A changed permission mode was never confirmed to the app. The relay now reads Claude Code's own `status` line, and a change Claude Code refuses gives a `setting_refused` notice. A refused change to a stricter mode still holds for the next child.
 - The relay wrote `events.jsonl` once per streamed delta, tens of times a second per session, and the app pays about 0.76 ms of its main thread for each write in the state folder. Text, thinking and tool-input deltas now reach the file in batches at most 100 ms apart (about 10 writes a second however many sessions stream, from about 45 a second for one session and 90 to 190 for five); every other event is still written at once, and subscribers still get every event as it happens. A relay killed before writing its waiting deltas no longer lets the next relay reuse their seqs, which made a reconnecting app skip new events: without the clean-stop marker `events.jsonl.clean`, the next relay starts its seqs past any the old one could have handed out, and a client that saw a lost delta reseeds.
@@ -27,6 +29,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
   - The stack verbs use only the account's own folders. With `ASTROLABE_STATE_DIR` set to another one, those that change something now refuse (exit 1), and `status` and `--dry-run` say so on stderr.
 - A Codex App Server or ACP request the relay does not queue for approval (such as `item/permissions/requestApproval`, `item/tool/requestUserInput`, `mcpServer/elicitation/request` or `fs/read_text_file`) was dropped, which hung the turn. The relay now refuses it at once: the method's own decline where it has one, otherwise JSON-RPC `-32601` (cameronsjo/herdr-app#554).
 - A Codex turn posted a `turn_diff` notice with the whole diff on every change. It now posts one, with the last diff, just before the turn ends or when Codex exits (cameronsjo/herdr-app#554).
+- An approval Claude Code no longer waited for (its turn was interrupted) stayed in Needs you for up to an hour. The relay now reads Claude Code's `control_cancel_request` and drops the item at once, recorded `requester_gone` with decision `none`.
 - `scripts/install.sh` restarted the relay while an approval was waiting, which dropped the request. `install` and `rollback` now refuse while one waits, or when the count can't be read, unless `--force` is given (cameronsjo/herdr-app#592).
 - A successful `astrolabe-ctl stack rollback` printed `installed: installed the bundled relay`. It now says it rolled back to the previous relay and that installs are held until `astrolabe-ctl stack release-hold`. Exit codes are unchanged.
 - A session whose turn ended just as its prompt was written could stay `working` in `state.json` and `sessions.json` after it finished: the prompt was recorded after the relay let go of its state lock (and after the topic save), so a fast turn's end landing in between was overwritten. The prompt is now recorded in the same lock hold as its write, so the turn's end always comes after it. Under load (3,000 sessions, 20 instant turns) this hit 1 run in 4; now none in 20.
