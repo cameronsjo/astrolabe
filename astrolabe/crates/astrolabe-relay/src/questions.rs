@@ -10,10 +10,9 @@ use astrolabe_protocol::{
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
-/// Whether a question is listed as a form with its choices. Off until the app draws the
-/// question card: without one, a form could not be answered, while the approval card this
-/// falls back to can at least turn the question down.
-pub const QUESTION_CARDS: bool = false;
+/// Whether a question is listed as a form with its choices, for the app's question card. Off,
+/// it is an ordinary approval, which can only turn the question down.
+pub const QUESTION_CARDS: bool = true;
 
 /// What Claude is told when a question ends with no answer: skipped, timed out or drained.
 pub const NO_ANSWER_MESSAGE: &str =

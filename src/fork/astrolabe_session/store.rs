@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::fork::astrolabe_question::KIND as QUESTION;
+
 use super::diff::{DiffSummary, diff_from_tool_input};
 use super::markdown::{IncrementalMarkdownScanner, MarkdownChunks};
 use super::notices::{self, HookNote};
@@ -1346,8 +1348,17 @@ impl ThreadStore {
                 self.handoff_status = Some(format!("{target}: {status}"));
             }
 
-            RelayEvent::FormRequest { .. }
-            | RelayEvent::WidgetUpdate { .. }
+            // A question of the agent's: its choices come from `state.json` (`astrolabe_question`), and
+            // `approval.resolved` ends it. A form of any other kind has no card.
+            RelayEvent::FormRequest { id, title, input_kind, .. } => {
+                if input_kind.as_deref() == Some(QUESTION) && !self.approval_index.contains_key(&id) {
+                    let idx = self.push_block(BlockKind::Approval { id: id.clone(), tool_use_id: None, title, kind: input_kind, resolved: None, refused: None });
+                    self.open_approvals.insert(id.clone());
+                    self.approval_index.insert(id, idx);
+                }
+            }
+
+            RelayEvent::WidgetUpdate { .. }
             | RelayEvent::TurnSummary { .. }
             | RelayEvent::Unknown => {}
         }
@@ -1936,6 +1947,25 @@ mod tests {
         store.plan.state = "working".into();
         store.apply_frame(ev(5, RelayEvent::ApprovalRefused { session_id: "s1".into(), id: "a2".into(), reason: "no".into() }));
         assert!(!store.waiting_on_approval());
+    }
+
+    #[test]
+    fn a_question_waits_in_the_chat_until_it_is_over() {
+        let ask = |seq, id: &str, kind: &str| {
+            ev(seq, RelayEvent::FormRequest { session_id: "s1".into(), id: id.into(), title: Some("Where?".into()), input_kind: Some(kind.into()) })
+        };
+        let mut store = SessionStore::new("s1");
+        store.plan.state = "working".into();
+        store.apply_frame(ask(1, "f0", "text"));
+        assert!(store.blocks.is_empty(), "nothing here answers a form of another kind");
+        store.apply_frame(ask(2, "f1", "question"));
+        store.apply_frame(ask(3, "f1", "question"));
+        assert_eq!(store.blocks.len(), 1, "one row for one question");
+        assert!(store.waiting_on_approval());
+        store.apply_frame(ev(4, RelayEvent::ApprovalResolved { session_id: "s1".into(), id: "f1".into(), decision: "none".into() }));
+        assert!(!store.waiting_on_approval());
+        let BlockKind::Approval { kind, title, resolved, .. } = &store.blocks[0].kind else { panic!("a question's row") };
+        assert_eq!((kind.as_deref(), title.as_deref(), resolved.as_deref()), (Some(QUESTION), Some("Where?"), Some("none")));
     }
 
     #[test]

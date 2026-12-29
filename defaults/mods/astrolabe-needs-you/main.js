@@ -12,7 +12,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { approvalCard } from "herdr-native";
+import { approvalCard, questionCard } from "herdr-native";
 import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, reviewAnswer, reviewItems, run, setBadge, setShared, shared, terminals, theme, watchFolder } from "herdr";
 import { TEXT, RADIUS, lift, sink } from "./tokens.js";
 import { actions, commands, failure } from "./actions.js";
@@ -30,6 +30,7 @@ const KIND_LABELS = {
   url_open: "Link",
   factory: "Factory",
   form: "Form",
+  question: "Question",
 };
 
 const REASON_LABELS = {
@@ -203,6 +204,8 @@ function parseStateSnapshot(raw) {
   }
 }
 
+const isQuestion = (form) => form?.inputKind === "question" && Array.isArray(form.questions) && form.questions.length > 0;
+
 function dedupeNeedsYou(relayItems, forms, herdrAgents) {
   const out = [];
   const seenKeys = new Set();
@@ -236,9 +239,10 @@ function dedupeNeedsYou(relayItems, forms, herdrAgents) {
       id: form.id,
       sessionId: form.sessionId ?? "",
       spaceId: form.spaceId ?? "default",
-      kind: "form",
+      // An agent's question has the app's own card; another form opens the relay's page.
+      kind: isQuestion(form) ? "question" : "form",
       title: form.title ?? "Input needed",
-      detail: form.inputKind ?? "",
+      detail: isQuestion(form) ? "" : form.inputKind ?? "",
       options: [],
       remainingAwakeMs: 0,
     });
@@ -571,17 +575,21 @@ export default class NeedsYou extends View {
     if (!unreadable) this.toastNew(items);
   }
 
-  // A toast for each relay approval not seen before, so one waiting while the sidebar is
+  // A toast for each relay approval or agent's question not seen before, so one waiting while the sidebar is
   // hidden or another layout shows is still seen before it times out as a no. The first
   // read after start toasts what is already waiting, once.
   toastNew(items) {
-    const ids = items.filter((i) => i.source === "relay").map((i) => i.id);
+    const toasts = items.filter((i) => i.source === "relay" || i.kind === "question");
+    const ids = toasts.map((i) => i.id);
     const fresh = [...new Set(ids.filter((id) => !this.toasted?.has(id)))];
     this.toasted = new Set(ids);
     if (fresh.length === 0) return;
-    const one = fresh.length === 1 ? items.find((i) => i.source === "relay" && i.id === fresh[0]) : null;
-    const what = one ? Array.from(cleanLine(one.title)).slice(0, 80).join("") || "a tool call" : "";
-    const body = one ? `Approval waiting: ${what}` : `${new Set(fresh).size} approvals waiting`;
+    const news = toasts.filter((i) => fresh.includes(i.id));
+    const asks = news.filter((i) => i.kind === "question").length;
+    const one = fresh.length === 1 ? news[0] : null;
+    const what = one ? Array.from(cleanLine(one.title)).slice(0, 80).join("") || (asks ? "an agent's question" : "a tool call") : "";
+    const many = [[fresh.length - asks, "approval"], [asks, "question"]].filter(([n]) => n > 0).map(([n, word]) => `${n} ${word}${n === 1 ? "" : "s"}`).join(" and ");
+    const body = one ? `${asks ? "Question" : "Approval"} waiting: ${what}` : `${many} waiting`;
     notify({ title: "Needs you", body, level: "warning" });
   }
 
@@ -707,11 +715,11 @@ export default class NeedsYou extends View {
             div()
               .flex_1()
               .min_w(0)
-              .truncate()
+              // A question is read here whole; any other title is cut to its line.
+              .when(item.kind !== "question", (el) => el.truncate().tooltip(title))
               .text_size(TEXT.meta)
               .font_medium()
               .text_color(t.foreground)
-              .tooltip(title)
               .child(title),
           )
           .when(Boolean(ttl), (el) =>
@@ -730,7 +738,8 @@ export default class NeedsYou extends View {
             .child(detail),
         ),
       )
-      .when(item.source === "form", (el) =>
+      .when(item.kind === "question", (el) => el.child(questionCard(item.id)))
+      .when(item.kind === "form", (el) =>
         el.child(
           this.opens.of(item.id).view(t, { small: true, primary: true, args: [item.sessionId], why: item.sessionId ? null : "It names no session." }),
         ),

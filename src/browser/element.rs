@@ -91,7 +91,7 @@ thread_local! {
 }
 
 /// The component catalog every mod VM gets: `herdr-native`'s `nativeView`, the
-/// Astrolabe `approvalCard` (`src/fork/astrolabe_card.rs`), `sessionView` and `sessionTimeline`.
+/// Astrolabe `approvalCard` (`src/fork/astrolabe_card.rs`), `questionCard`, `sessionView` and `sessionTimeline`.
 /// An empty catalog if it can't be built (logged), so mods still run.
 pub fn components() -> FrozenComponentRegistry {
     catalog().unwrap_or_else(|e| {
@@ -115,6 +115,7 @@ fn catalog() -> Result<FrozenComponentRegistry, RegistryError> {
             ),
     )?;
     crate::fork::astrolabe_card::register(&mut registry)?; // FORK(astrolabe): `approvalCard(id)`, the native approval card
+    crate::fork::astrolabe_question::register(&mut registry)?; // FORK(astrolabe): `questionCard(id)`, an agent's question and its choices
     crate::fork::astrolabe_session::register(&mut registry)?; // FORK(astrolabe-session): `sessionView(id)`, the native session pane
     crate::fork::session_timeline_view::register(&mut registry)?; // FORK(session-timeline): `sessionTimeline(path, offset)`, the Timeline pane's list
     crate::fork::row_menu::register(&mut registry)?; // FORK(text-menu): `rowSpot(copy)`, where a pane's row with the keyboard is
@@ -283,7 +284,7 @@ mod tests {
     fn the_catalog_builds_with_native_view_in_herdr_native() {
         let c = catalog().expect("catalog");
         assert_eq!(c.module_specifier(), Some(MODULE));
-        assert_eq!(c.descriptors().map(|d| d.name()).collect::<Vec<_>>(), ["NativeView", crate::fork::astrolabe_card::COMPONENT, crate::fork::astrolabe_session::COMPONENT, crate::fork::session_timeline_view::COMPONENT, crate::fork::row_menu::COMPONENT]);
+        assert_eq!(c.descriptors().map(|d| d.name()).collect::<Vec<_>>(), ["NativeView", crate::fork::astrolabe_card::COMPONENT, crate::fork::astrolabe_question::COMPONENT, crate::fork::astrolabe_session::COMPONENT, crate::fork::session_timeline_view::COMPONENT, crate::fork::row_menu::COMPONENT]);
     }
 
     #[test]

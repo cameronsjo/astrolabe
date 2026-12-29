@@ -504,7 +504,7 @@ const WORD_AFTER: Duration = Duration::from_millis(300);
 enum ParsedState {
     Empty,
     Unreadable(String),
-    Parsed(HashMap<String, Lookup>),
+    Parsed(HashMap<String, Lookup>, HashMap<String, Rc<super::astrolabe_question::Form>>),
 }
 
 impl ParsedState {
@@ -541,14 +541,21 @@ impl ParsedState {
                 .map_or_else(|e| Lookup::Malformed(format!("approval {id}: {e}")), Lookup::Found);
             by_id.insert(id.to_owned(), entry);
         }
-        Self::Parsed(by_id)
+        Self::Parsed(by_id, super::astrolabe_question::forms(&state))
     }
 
     fn get(&self, id: &str) -> Lookup {
         match self {
             Self::Empty => Lookup::NotFound,
             Self::Unreadable(e) => Lookup::Unreadable(e.clone()),
-            Self::Parsed(map) => map.get(id).cloned().unwrap_or(Lookup::NotFound),
+            Self::Parsed(map, _) => map.get(id).cloned().unwrap_or(Lookup::NotFound),
+        }
+    }
+
+    fn question(&self, id: &str) -> Option<Rc<super::astrolabe_question::Form>> {
+        match self {
+            Self::Parsed(_, forms) => forms.get(id).cloned(),
+            Self::Empty | Self::Unreadable(_) => None,
         }
     }
 }
@@ -645,7 +652,7 @@ fn lookup_cached(id: &str) -> Lookup {
     };
     // Forget the status of items that are gone.
     STATUS.with_borrow_mut(|s| match &parsed {
-        ParsedState::Parsed(map) => s.retain(|k, _| map.contains_key(k)),
+        ParsedState::Parsed(map, _) => s.retain(|k, _| map.contains_key(k)),
         ParsedState::Empty | ParsedState::Unreadable(_) => s.clear(),
     });
     let result = parsed.get(id);
@@ -667,11 +674,24 @@ pub fn current(id: &str) -> Lookup {
     }
 }
 
+/// The question `id` as `state.json` has it now, `None` when it is not waiting.
+pub(super) fn question_form(id: &str) -> Result<Option<Rc<super::astrolabe_question::Form>>, String> {
+    #[cfg(test)]
+    if let Some(text) = TEST_STATE.with_borrow(Clone::clone) {
+        return Ok(ParsedState::from_text(&text).question(id));
+    }
+    // Reads the file again when it is time to; the question is then beside the approvals.
+    if let Lookup::Unreadable(e) = lookup_cached(id) {
+        return Err(e);
+    }
+    Ok(STATE.with_borrow(|s| s.as_ref().and_then(|c| c.parsed.question(id))))
+}
+
 /// Writes `line` to the relay off the UI thread, then calls `done` with the
 /// status line, on the UI thread. Tests record the line instead.
 pub(super) fn send(line: String, id: String, window: &mut Window, cx: &mut App, done: impl FnOnce(Result<String, String>) + 'static) {
-    let verb = if line.starts_with("{\"op\":\"approve\"") { "approve" } else { "deny" };
-    tracing::info!("astrolabe: sending {verb} for approval {id}");
+    let verb = ["approve", "answer_form"].into_iter().find(|op| line.contains(&format!("\"op\":\"{op}\""))).unwrap_or("deny");
+    tracing::info!("astrolabe: sending {verb} for {id}");
     let (tx, rx) = async_channel::bounded(1);
     #[cfg(not(test))]
     std::thread::spawn(move || {

@@ -6,7 +6,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Added
 
-- The relay can list Claude Code's questions (`AskUserQuestion`) in `state.json` `forms` with their choices, and `answer_form` on `operator.sock` sends back what was picked or typed. A skipped or expired question tells Claude to use its best judgment. Off until the app has the card (`questions::QUESTION_CARDS`); until then a question is an ordinary approval, as before.
+- The relay can list Claude Code's questions (`AskUserQuestion`) in `state.json` `forms` with their choices, and `answer_form` on `operator.sock` sends back what was picked or typed. A skipped or expired question tells Claude to use its best judgment. An app without the question card shows such a form but can't answer it, so update the app and the relay together.
 - `system.notice` carries `hook` (`event`, `failed`, `exitCode`) for a Claude Code hook, and the message of an `api_retry` notice says which attempt it is.
 - `session.capabilities` carries `modelInfo` (`value`, `resolved`, `description`, `autoMode`) for the models Claude Code lists.
 - A model, effort or permission mode changed in a Claude Code session is kept, so the session's next child starts with it. With no child running, the change is recorded and announced at once.

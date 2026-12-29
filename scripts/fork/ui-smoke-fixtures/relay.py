@@ -1,5 +1,5 @@
 # FORK(astrolabe-chat): a stand-in relay for the chat pane: it answers the hello on the session
-# socket and seeds one short conversation, then holds the connection open. It takes no action: a
+# socket and seeds one short conversation (its question's choices are in the shared state fixture), then holds the connection open. It takes no action: a
 # message or a button sent to it goes nowhere.
 #
 #   python3 relay.py <socket-path> <session-id> <approval-id>
@@ -44,6 +44,7 @@ add("user.message", 4, messageId="u2", text="Good. Add the lockfile and push it.
 add("approval.request", 3, id=approval, title="Network", kind="egress")
 add("todo.update", 3, items=[{"id": str(i), "content": name, "status": status} for i, (name, status) in enumerate([
     ("Find it", "completed"), ("Add a wait", "completed"), ("Test", "completed"), ("Push", "in_progress"), ("Open the PR", "pending")])])
+add("form.request", 2, id="apr_3c4d5e6f7a8b", title="Where should the notes live?", inputKind="question")
 add("usage.update", 3, inputTokens=1200, outputTokens=800, costUsd=1.24, contextPct=41.0)
 
 

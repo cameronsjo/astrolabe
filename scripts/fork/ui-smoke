@@ -77,7 +77,7 @@ if [[ -z $only ]]; then
     target=$account/.local/state/astrolabe/state.json
     if [[ -n $account && ! -e $target && ! -L $target ]]; then
       mkdir -p "$account/.local/state/astrolabe"
-      python3 "$fixtures/state.py" "$target" "$repo/astrolabe/tests/fixtures/state-sessions.json"
+      python3 "$fixtures/state.py" "$target" "$repo/astrolabe/tests/fixtures/state-sessions.json" questions
       # FORK(astrolabe-chat): one short conversation for the chat pane, from a stand-in relay.
       python3 "$fixtures/relay.py" "$account/.local/state/astrolabe/session.sock" cc-2b3c4d5e eg_1f00aa11bb22cc33dd >"$out/relay.log" 2>&1 &
       relay=$!
@@ -498,6 +498,14 @@ setup astrolabe-asks.refresh
 sleep "$settle"
 step later-open - click 1048 555  # the answered question left the list, so the line moved up
 "$sandbox" click 1048 555 >/dev/null 2>&1 || true  # folded again, so later rows keep their places
+setup astrolabe-projects.main
+# FORK(astrolabe): an agent's question, listed only for these shots. Its row opens to the native card.
+relay_state() { python3 "$fixtures/state.py" "$user/.local/state/astrolabe/state.json" "$repo/astrolabe/tests/fixtures/state-sessions.json" "$@"; sleep 1; }
+relay_state questions
+setup astrolabe-asks.open
+home_keys Down Down Return
+step agent-question
+relay_state
 setup astrolabe-projects.main
 # Review items (docs/fork/review-items.md): a stand-in in beta names a folder of items, and the
 # Home lists them, a blocking plan on top.

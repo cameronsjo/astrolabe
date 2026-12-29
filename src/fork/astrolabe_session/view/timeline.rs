@@ -1,6 +1,7 @@
 //! FORK(astrolabe-session): Chat timeline rows: user and agent text, thinking, activity groups, approvals, notices.
 
 use super::*;
+use crate::fork::astrolabe_question::{KIND as QUESTION, Said};
 use crate::fork::look;
 use super::bubble::{self, Side, bubble, needs_width};
 use super::rows::{StepState, activity_summary, step_body, step_detail, step_mark, step_row, tool_title};
@@ -39,7 +40,7 @@ impl SessionView {
                 self.render_activity_group(ix, &row_key, preceding_thinking, &tool_indices, cx)
             }
             TimelineRow::ToolCall { row_key, block_index } => self.render_tool_call_block(ix, &row_key, block_index, cx),
-            TimelineRow::Approval { block_index, .. } => self.render_approval_block(block_index),
+            TimelineRow::Approval { block_index, .. } => self.render_approval_block(block_index, cx),
             TimelineRow::SystemNotice { row_key, block_index } => self.render_system_notice(ix, &row_key, block_index, cx),
             TimelineRow::Hooks { row_key, first, end } => self.render_hooks(ix, &row_key, first..end, cx),
             TimelineRow::TurnEnd { block_index, .. } => self.render_turn_end(block_index),
@@ -218,13 +219,46 @@ impl SessionView {
     }
 
 
-    pub(super) fn render_approval_block(&self, block_index: usize) -> AnyElement {
+    /// A question's row: its card while it waits, then what it was and how it ended.
+    fn render_question(&self, id: &str, title: Option<&str>, resolved: Option<&str>, cx: &Context<Self>) -> AnyElement {
+        let Some(decision) = resolved else {
+            return crate::fork::astrolabe_question::in_chat(id);
+        };
+        let (dim, ink) = (crate::settings::color("dim"), crate::settings::color("foreground"));
+        let (end, answer) = question_end(decision, crate::fork::astrolabe_question::said(id));
+        let asked = title.map_or_else(|| "Asked you a question".to_owned(), |t| format!("Asked you: {}", crate::fork::astrolabe_question::short(t)));
+        // What was typed and never went can still go, as a message.
+        let unsent = (decision == "none").then(|| crate::fork::astrolabe_question::unsent(id)).flatten();
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(8.))
+            .gap_y(px(2.))
+            .text_size(tokens::text::META)
+            .text_color(dim)
+            .child(div().min_w(px(0.)).child(SharedString::from(asked)))
+            .child(div().min_w(px(0.)).when(answer, |d| d.text_color(ink)).child(SharedString::from(end)))
+            .when_some(unsent, |el, words| {
+                let id = ElementId::Name(format!("as-unsent-{id}").into());
+                el.child(super::message_actions::action_button(id, "Put your answer in the message box").on_click(cx.listener(move |this, _, window, cx| this.add_to_draft(&words, window, cx))))
+            })
+            .into_any_element()
+    }
+
+    pub(super) fn render_approval_block(&self, block_index: usize, cx: &Context<Self>) -> AnyElement {
         let Some(block) = self.store.blocks.get(block_index) else {
             return div().into_any_element();
         };
-        let BlockKind::Approval { id, resolved, refused, .. } = &block.kind else {
+        let BlockKind::Approval { id, title, kind, resolved, refused, .. } = &block.kind else {
             return div().into_any_element();
         };
+        // An answer the relay refused is on the card, which still waits.
+        if kind.as_deref() == Some(QUESTION) {
+            return self.render_question(id, title.as_deref(), resolved.as_deref(), cx);
+        }
         if resolved.is_none() && refused.is_none() {
             // Single approval path: embed `astrolabe_card::render_card(id)` directly.
             return crate::fork::astrolabe_card::render_card(id);
@@ -260,6 +294,19 @@ impl SessionView {
     }
 }
 
+/// How a question ended, and whether that is the person's own answer. `decision` is the relay's; what
+/// was answered is known only where it was answered.
+fn question_end(decision: &str, said: Option<Said>) -> (String, bool) {
+    match (decision, said) {
+        ("allow", Some(Said::Answered(words))) => (crate::fork::astrolabe_question::short(&words), true),
+        ("allow", _) => ("You answered".to_owned(), false),
+        ("deny", Some(Said::Skipped)) => ("You skipped it".to_owned(), false),
+        // Skipped in another window, or its time ran out: the relay says the same for both.
+        ("deny", _) => ("No answer was given".to_owned(), false),
+        _ => ("The agent went on without an answer".to_owned(), false),
+    }
+}
+
 /// "Done in 1m 12s"; "Stopped with an error after 4s"; no time when the relay sent none.
 fn turn_end_text(duration_ms: Option<u64>, is_error: bool) -> String {
     let lead = if is_error { "Stopped with an error" } else { "Done" };
@@ -282,6 +329,15 @@ fn turn_end_text(duration_ms: Option<u64>, is_error: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_says_how_it_ended() {
+        assert_eq!(question_end("allow", Some(Said::Answered("After 3 tries".into()))), ("After 3 tries".to_owned(), true));
+        assert_eq!(question_end("allow", None).0, "You answered");
+        assert_eq!(question_end("deny", Some(Said::Skipped)).0, "You skipped it");
+        assert_eq!(question_end("deny", None).0, "No answer was given");
+        assert_eq!(question_end("none", None).0, "The agent went on without an answer");
+    }
 
     #[test]
     fn turn_end_reads_in_words() {
