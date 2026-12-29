@@ -1516,6 +1516,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 - `tab.arrange {id?, how: "side-by-side"}` puts every pane of a tab (default: the shown one)
   in one row, equal widths, in their current order; a tab with a stacked group is refused.
   The palette lists it as "Arrange panes side by side" on the astrolabe layout.
+  `how: "equal"` evens out the tab's splits and moves no pane: each part of a row or column gets a
+  share for every pane it is across, so three columns are thirds however they were split. There it is
+  "Equalize splits" in the palette and a pane's right-click menu, for a tab with two or more panes. No
+  key has it by default; in `keys.json` it is `"cmd-ctrl-=": "tab.arrange:equal"`.
   With `from`, another tab's id on the same machine, that tab joins this one: its panes go to the
   right of this tab's and its terminals keep running. `{id, from, how: "apart"}` undoes that. The
   astrolabe sidebar does it when a row is dropped on an agent's row.
