@@ -155,8 +155,8 @@ pub enum ResolvedBy {
     ChildExit,
     /// The operator answered but the frame could not be delivered; recorded as deny.
     WriteFailed,
-    /// The requester stopped waiting before an answer: an egress requester closed its
-    /// connection, or Claude Code withdrew its request. Recorded as deny.
+    /// The requester stopped waiting before an answer. An egress requester that closed its
+    /// connection is recorded as deny; a hook's, or a request Claude Code withdrew, as none.
     RequesterGone,
     /// The operator answered and the writer had started the frame, but no write outcome
     /// came within the relay's claimed-write limit. The harness may or may not have read it;

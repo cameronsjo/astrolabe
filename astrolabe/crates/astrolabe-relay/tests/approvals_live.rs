@@ -833,7 +833,7 @@ async fn a_request_claude_withdraws_leaves_the_list_unanswered() {
     wait_until(|| live.resolved_events().len() == 1).await;
     let events = live.resolved_events();
     assert_eq!(events[0]["resolvedBy"], "requester_gone");
-    assert_eq!(events[0]["decision"], "deny");
+    assert_eq!(events[0]["decision"], "none");
     let left = live.pending_ids();
     assert_eq!(left.len(), 1, "only the withdrawn one goes");
     assert_ne!(events[0]["id"], left[0]);

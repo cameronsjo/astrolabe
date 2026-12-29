@@ -233,6 +233,8 @@ impl SessionView {
         let blocked = crate::settings::color("blocked");
         let (msg, color) = if let Some(r) = refused {
             (format!("Approval refused: {r}"), blocked)
+        } else if resolved.as_deref() == Some("none") {
+            ("The agent stopped waiting for this approval".to_owned(), dim)
         } else {
             (format!("Approval resolved: {}", resolved.as_deref().unwrap_or("done")), dim)
         };

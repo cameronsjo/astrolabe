@@ -1009,9 +1009,10 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                     lock(&state)
                         .approvals
                         .withdraw(&session_id, generation, &harness_request_id);
-                // Nothing is written: the child ignores an answer to a request it withdrew.
+                // Nothing is written: the child ignores an answer to a request it withdrew. Not a
+                // deny: a hook or another client may have answered it, and the tool ran.
                 if let Some(p) = withdrawn {
-                    record_resolution(&state, &p, Decision::Deny, ResolvedBy::RequesterGone, None);
+                    record_resolution(&state, &p, Decision::None, ResolvedBy::RequesterGone, None);
                 }
             }
             RuntimeNotice::Ended {

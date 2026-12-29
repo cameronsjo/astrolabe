@@ -138,8 +138,8 @@ pub enum Decision {
     Allow,
     Deny,
     /// No decision: a hook item that expired, was drained at shutdown, or whose agent's own
-    /// prompt was answered (the requester hung up). The relay allowed nothing; what the
-    /// agent did is the agent's prompt's business.
+    /// prompt was answered (the requester hung up), or a request Claude Code withdrew. The
+    /// relay allowed nothing; what the agent did is the agent's prompt's business.
     None,
 }
 
