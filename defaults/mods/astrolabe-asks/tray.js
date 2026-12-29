@@ -364,7 +364,10 @@ export class Tray {
     // The first row is open until the person opens another or closes it; once theirs is done with, the
     // first again. An approval's own card is open already, so then none is.
     if (this.open !== null && !all.some((i) => i.key === this.open)) this.open = undefined;
-    const opened = relay.approvals.length ? null : groups.hot[0] ?? (this.onHome ? null : groups.rest[0]);
+    // A question that is open stays open while it waits: it may be half typed, or counting down with
+    // its Undo, and what arrives above it must not fold it.
+    const kept = groups.hot.find((i) => i.card && i.key === this.shown);
+    const opened = kept ?? (relay.approvals.length ? null : groups.hot[0] ?? (this.onHome ? null : groups.rest[0]));
     this.shown = this.open === undefined ? opened?.key ?? null : this.open;
     this.first = all.find((i) => i.key === this.shown)?.question ?? null;
 

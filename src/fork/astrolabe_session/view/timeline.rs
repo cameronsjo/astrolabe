@@ -228,7 +228,7 @@ impl SessionView {
         let (end, answer) = question_end(decision, crate::fork::astrolabe_question::said(id));
         let asked = title.map_or_else(|| "Asked you a question".to_owned(), |t| format!("Asked you: {}", crate::fork::astrolabe_question::short(t)));
         // What was typed and never went can still go, as a message.
-        let unsent = (decision == "none").then(|| crate::fork::astrolabe_question::unsent(id)).flatten();
+        let unsent = (decision != "allow").then(|| crate::fork::astrolabe_question::unsent(id)).flatten();
         div()
             .w_full()
             .flex()

@@ -37,7 +37,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::astrolabe;
-use super::astrolabe_card::{self as card, Lookup, visible};
+use super::astrolabe_card::{self as card, visible};
 use super::tokens;
 
 /// The constructor a mod imports from `herdr-native`.
@@ -67,8 +67,6 @@ const KEPT: usize = 200;
 pub struct Form {
     pub id: String,
     #[serde(default)]
-    input_kind: String,
-    #[serde(default)]
     pub questions: Vec<Question>,
 }
 
@@ -88,14 +86,17 @@ pub struct Choice {
     pub description: String,
 }
 
-/// The questions `state.json` lists, by id. A form of another kind, or one this app can't read, is
-/// left out: its row still says it waits.
+/// The questions `state.json` lists, by id. One this app can't read is kept with no questions, so its
+/// card says so and can still be skipped. A form of another kind is left out.
 pub fn forms(state: &Value) -> HashMap<String, Rc<Form>> {
     let listed = state.get("forms").and_then(Value::as_array).into_iter().flatten();
     listed
-        .filter_map(|form| Form::deserialize(form).ok())
-        .filter(|form| form.input_kind == KIND && !form.questions.is_empty())
-        .map(|form| (form.id.clone(), Rc::new(form)))
+        .filter(|form| form.get("inputKind").and_then(Value::as_str) == Some(KIND))
+        .filter_map(|form| {
+            let id = form.get("id")?.as_str()?.to_owned();
+            let form = Form::deserialize(form).unwrap_or_else(|_| Form { id: id.clone(), questions: Vec::new() });
+            Some((id, Rc::new(form)))
+        })
         .collect()
 }
 
@@ -138,7 +139,7 @@ enum Stage {
 struct Draft {
     picked: Vec<Picked>,
     stage: Stage,
-    /// Why the last answer didn't reach the agent.
+    /// Why the last answer wasn't confirmed.
     error: Option<String>,
     /// What was sent, for the chat's line once the question is over.
     said: Option<Said>,
@@ -219,16 +220,8 @@ thread_local! {
     static TURN: RefCell<u64> = const { RefCell::new(0) };
 }
 
-/// How far past its time a countdown may be before it counts as lost, with the window that ran it.
-const LOST: Duration = Duration::from_secs(3);
-
 fn draft(id: &str) -> Draft {
-    let mut draft = DRAFTS.with_borrow(|d| d.get(id).cloned().unwrap_or_default());
-    if matches!(draft.stage, Stage::Counting { at, .. } if at.elapsed() > LOST) {
-        change(id, |d| d.stage = Stage::Open);
-        draft.stage = Stage::Open;
-    }
-    draft
+    DRAFTS.with_borrow(|d| d.get(id).cloned().unwrap_or_default())
 }
 
 fn change<R>(id: &str, f: impl FnOnce(&mut Draft) -> R) -> R {
@@ -289,8 +282,18 @@ fn count_down(form: &Rc<Form>, window: &mut Window, cx: &mut App) {
                     window.refresh();
                     waits
                 });
-                if !waits.unwrap_or(false) {
-                    return;
+                match waits {
+                    Ok(true) => {}
+                    Ok(false) => return,
+                    // Its window closed, so nothing is sent: the question is open again.
+                    Err(_) => {
+                        change(&form.id, |d| {
+                            if matches!(d.stage, Stage::Counting { turn: t, .. } if t == turn) {
+                                d.stage = Stage::Open;
+                            }
+                        });
+                        return;
+                    }
                 }
             }
         })
@@ -436,6 +439,7 @@ impl RenderOnce for QuestionCard {
         let titled = self.heading && form.questions.len() == 1;
         let keys = form.clone();
         let here = focus.clone();
+        let boxes = fields.clone();
         div()
             .id(ElementId::Name(format!("question-card-{}", form.id).into()))
             .track_focus(&focus.tab_stop(true))
@@ -452,11 +456,21 @@ impl RenderOnce for QuestionCard {
                 if let Some((q, ix)) = letter(&event.keystroke.key).and_then(|ix| target(&keys, ix)) {
                     cx.stop_propagation();
                     press(&keys, q, ix, window, cx);
+                    type_in(&keys, q, ix, boxes.get(q), window, cx);
                 }
             })
             .when(titled, |el| el.child(title(&form.questions[0].question)))
             .child(body)
             .into_any_element()
+    }
+}
+
+/// Gives [`OTHER`]'s box the keyboard once that is what was picked, so the next letter is typed and
+/// picks nothing.
+fn type_in(form: &Form, q: usize, ix: usize, field: Option<&Entity<TextareaState>>, window: &mut Window, cx: &mut App) {
+    let other = form.questions.get(q).is_some_and(|question| ix == question.options.len());
+    if let Some(field) = field.filter(|_| other && draft(&form.id).picked.get(q).is_some_and(|p| p.other)) {
+        field.update(cx, |field, cx| field.focus(window, cx));
     }
 }
 
@@ -472,6 +486,9 @@ fn letter(key: &str) -> Option<usize> {
 /// The question a letter answers: the first one with nothing picked, else the last. `None` for a
 /// letter past its choices.
 fn target(form: &Form, ix: usize) -> Option<(usize, usize)> {
+    if form.questions.is_empty() {
+        return None;
+    }
     let draft = draft(&form.id);
     let q = (0..form.questions.len()).find(|q| !draft.picked.get(*q).is_some_and(Picked::ready)).unwrap_or(form.questions.len() - 1);
     (ix <= form.questions[q].options.len()).then_some((q, ix))
@@ -507,6 +524,9 @@ fn asked(form: &Rc<Form>, draft: &Draft, heading: bool, fields: &[Entity<Textare
     let several = form.questions.len() > 1;
     let empty = Picked::default();
     let mut out = div().w_full().flex().flex_col().gap(px(7.));
+    if form.questions.is_empty() {
+        out = out.child(card::small("This app can't show this question. Skip it, or answer the agent in its chat.".into()));
+    }
     for (q, question) in form.questions.iter().enumerate() {
         let picked = draft.picked.get(q).unwrap_or(&empty);
         if several {
@@ -519,16 +539,10 @@ fn asked(form: &Rc<Form>, draft: &Draft, heading: bool, fields: &[Entity<Textare
         for (ix, (label, description, on)) in listed.chain(others).enumerate() {
             let row = choice(format!("question-{}-{q}-{ix}", form.id), label, description, ix, on, mark, open);
             let (form, field) = (form.clone(), fields.get(q).cloned());
-            let other = ix == question.options.len();
             out = out.child(row.when(open, |row| {
                 row.on_click(move |_, window, cx| {
                     press(&form, q, ix, window, cx);
-                    // Its box takes the keyboard once it is there to type in.
-                    if other && self::draft(&form.id).picked.get(q).is_some_and(|p| p.other) {
-                        if let Some(field) = &field {
-                            field.update(cx, |field, cx| field.focus(window, cx));
-                        }
-                    }
+                    type_in(&form, q, ix, field.as_ref(), window, cx);
                 })
             }));
         }
@@ -552,7 +566,7 @@ fn asked(form: &Rc<Form>, draft: &Draft, heading: bool, fields: &[Entity<Textare
         Stage::Sending { skip, since } if since.elapsed() >= Duration::from_millis(300) => Some(if skip { "Skipping" } else { "Sending" }),
         _ => None,
     };
-    let needs_send = !one_click(form) || draft.picked.iter().any(|p| p.other);
+    let needs_send = !form.questions.is_empty() && !one_click(form) || draft.picked.iter().any(|p| p.other);
     let ready = open && draft.ready(form);
     let (sent, skipped) = (form.clone(), form.id.clone());
     out.child(
@@ -570,7 +584,7 @@ fn asked(form: &Rc<Form>, draft: &Draft, heading: bool, fields: &[Entity<Textare
             .children(after)
             .when_some(sending, |el, word| el.child(card::working(word))),
     )
-    .when_some(draft.error.as_ref(), |el, e| el.child(card::error_lines(&format!("Your answer didn't reach the agent. {e}"))))
+    .when_some(draft.error.as_ref(), |el, e| el.child(card::error_lines(&format!("Your answer wasn't confirmed. {e}"))))
     // `heading` names a single question; several name themselves above.
     .when(heading, |el| el.pt(px(2.)))
 }
@@ -719,7 +733,9 @@ mod tests {
         let asked = &listed["apr_3c4d5e6f7a8b"].questions[0];
         assert_eq!((asked.question.as_str(), asked.multi_select, asked.options.len()), ("Where should the notes live?", false, 2));
         assert!(forms(&json!({})).is_empty());
-        assert!(forms(&json!({ "forms": [{ "id": "x", "inputKind": "question" }, { "inputKind": "question", "questions": one() }, 3] })).is_empty());
+        let odd = forms(&json!({ "forms": [{ "id": "x", "inputKind": "question", "questions": [{ "ask": 1 }] }, { "inputKind": "question", "questions": one() }, 3] }));
+        assert_eq!(odd.keys().collect::<Vec<_>>(), ["x"], "one with no id can't be named");
+        assert!(odd["x"].questions.is_empty() && target(&odd["x"], 0).is_none());
     }
 
     #[test]
@@ -838,6 +854,32 @@ mod tests {
         change("apr_1", |d| d.picked[0].typed = "after an hour".into());
         click(shown, "question-apr_1-send");
         assert_eq!(sent()[0]["value"]["answers"][0]["text"], "after an hour");
+    }
+
+    #[gpui::test]
+    fn a_letter_for_something_else_starts_typing_it(cx: &mut TestAppContext) {
+        form(one());
+        let cx = open(cx);
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("c");
+        cx.simulate_input("always");
+        cx.run_until_parked();
+        seconds(cx, 6);
+        assert!(sent().is_empty(), "the letters picked nothing");
+        assert_eq!(unsent("apr_1").as_deref(), Some("always"));
+    }
+
+    #[gpui::test]
+    fn a_question_this_app_cannot_read_can_still_be_skipped(cx: &mut TestAppContext) {
+        let state = json!({ "forms": [{ "id": "apr_1", "inputKind": "question", "questions": [{ "ask": 1 }] }] });
+        TEST_STATE.set(Some(state.to_string()));
+        SENT.take();
+        DRAFTS.take();
+        let cx = open(cx);
+        assert!(cx.debug_bounds("question-apr_1-send").is_none());
+        click(cx, "question-apr_1-skip");
+        assert_eq!(sent(), [json!({ "op": "deny", "id": "apr_1" })]);
     }
 
     #[gpui::test]

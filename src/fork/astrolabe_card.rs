@@ -1860,7 +1860,7 @@ pub(super) mod tests {
         let catalog = crate::browser::element::components();
         let mut names: Vec<_> = catalog.descriptors().map(|d| d.name()).collect();
         names.sort_unstable();
-        assert_eq!(names, [COMPONENT, crate::fork::astrolabe_session::COMPONENT, "NativeView", crate::fork::row_menu::COMPONENT, crate::fork::session_timeline_view::COMPONENT]);
+        assert_eq!(names, [COMPONENT, crate::fork::astrolabe_question::COMPONENT, crate::fork::astrolabe_session::COMPONENT, "NativeView", crate::fork::row_menu::COMPONENT, crate::fork::session_timeline_view::COMPONENT]);
         // The only method is the Timeline's `since`, which counts asks after a time; any other
         // method needs a look here first.
         for d in catalog.descriptors() {

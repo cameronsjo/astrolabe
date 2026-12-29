@@ -1246,7 +1246,11 @@ impl ThreadStore {
             }
 
             RelayEvent::ApprovalRefused { id, reason, .. } => {
-                self.open_approvals.remove(&id);
+                // A question whose answer was refused still waits; only `approval.resolved` ends it.
+                let block = self.approval_index.get(&id).and_then(|&idx| self.blocks.get(idx));
+                if !matches!(block.map(|b| &b.kind), Some(BlockKind::Approval { kind: Some(kind), .. }) if kind == QUESTION) {
+                    self.open_approvals.remove(&id);
+                }
                 if let Some(&idx) = self.approval_index.get(&id) {
                     if let Some(b) = self.blocks.get_mut(idx) {
                         match &mut b.kind {
@@ -1954,15 +1958,16 @@ mod tests {
         let ask = |seq, id: &str, kind: &str| {
             ev(seq, RelayEvent::FormRequest { session_id: "s1".into(), id: id.into(), title: Some("Where?".into()), input_kind: Some(kind.into()) })
         };
-        let mut store = SessionStore::new("s1");
+        let mut store = ThreadStore::new("s1");
         store.plan.state = "working".into();
         store.apply_frame(ask(1, "f0", "text"));
         assert!(store.blocks.is_empty(), "nothing here answers a form of another kind");
         store.apply_frame(ask(2, "f1", "question"));
         store.apply_frame(ask(3, "f1", "question"));
         assert_eq!(store.blocks.len(), 1, "one row for one question");
-        assert!(store.waiting_on_approval());
-        store.apply_frame(ev(4, RelayEvent::ApprovalResolved { session_id: "s1".into(), id: "f1".into(), decision: "none".into() }));
+        store.apply_frame(ev(4, RelayEvent::ApprovalRefused { session_id: "s1".into(), id: "f1".into(), reason: "form_answer".into() }));
+        assert!(store.waiting_on_approval(), "a refused answer leaves it open");
+        store.apply_frame(ev(5, RelayEvent::ApprovalResolved { session_id: "s1".into(), id: "f1".into(), decision: "none".into() }));
         assert!(!store.waiting_on_approval());
         let BlockKind::Approval { kind, title, resolved, .. } = &store.blocks[0].kind else { panic!("a question's row") };
         assert_eq!((kind.as_deref(), title.as_deref(), resolved.as_deref()), (Some(QUESTION), Some("Where?"), Some("none")));
