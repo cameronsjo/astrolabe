@@ -183,7 +183,7 @@ fn set(parts: &mut Parts, part: &str, property: &str, value: PartValue) -> Optio
         PartValue::Number(n) if range.contains(&n) => Some(n as f32),
         _ => None,
     };
-    let size = || number(SIZES).map(scaled_px);
+    let size = || number(SIZES).map(|n| scaled_px(n * crate::fork_custom_look::text_scale()));
     let color = || match value {
         PartValue::Color(color) => Some(color),
         PartValue::Number(_) => None,
@@ -304,7 +304,7 @@ mod tests {
         let plain = StyleRefinement::default;
         let track = TextViewStyle::default()
             .with_code_block(plain().rounded(px(8.)))
-            .with_heading(move |_| plain().font_family("Bodoni Moda").pt(px(28.)))
+            .with_heading(move |_| plain().font_family("Marcellus").pt(px(28.)))
             .with_table_cell(plain().pl(px(0.)));
         let ops = [
             number("code", "size", 18.),
@@ -317,7 +317,7 @@ mod tests {
             &plain().rounded(px(8.)).text_size(scaled_px(18.))
         );
         let hex: Hsla = gpui::rgb(0x112233).into();
-        let title = plain().font_family("Bodoni Moda").pt(px(28.));
+        let title = plain().font_family("Marcellus").pt(px(28.));
         assert_eq!(over.heading(1), title.text_color(hex));
         let cell = plain().pl(px(0.)).border_color(transparent_black());
         assert_eq!(over.table_cell(), &cell);

@@ -301,6 +301,11 @@ impl TextViewState {
         this
     }
 
+    // FORK(text-menu)
+    pub(crate) fn is_markdown(&self) -> bool {
+        self.format == TextViewFormat::Markdown
+    }
+
     /// Get the text content.
     pub(crate) fn source(&self) -> SharedString {
         self.parsed_content.document.source.clone()

@@ -6,8 +6,8 @@ import { readFile } from "node:fs/promises";
 import * as P from "../../defaults/mods/astrolabe-projects/projects.js";
 import * as F from "../../defaults/mods/astrolabe-projects/firstopen.js";
 import { mix } from "../../defaults/mods/astrolabe-projects/draw.js";
-import * as H from "../../defaults/mods/astrolabe-projects/home.js";
-import * as C from "../../defaults/mods/astrolabe-projects/cost.js";
+import * as H from "../../defaults/mods/astrolabe-asks/home.js";
+import * as C from "../../defaults/mods/astrolabe-asks/cost.js";
 import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const here = (p: string) => new URL(`../../defaults/mods/astrolabe-projects/${p}`, import.meta.url);
@@ -278,17 +278,20 @@ test("astrolabe-projects: a remove is undone from its toast, and a failed write 
   const first = text;
   let fails: string[] = [];
   const toasts: any[] = [];
-  const Home = new Function("remove", "restore", "readTextFile", "writeTextFile", "notify", "clip", "UNDO_MS", "STAYS_MS", `return class { removed = new Map(); order = []; path = "p"; ${methods} };`)(
+  let foot: any = null; // the sidebar's Undo line
+  const Home = new Function("remove", "restore", "readTextFile", "writeTextFile", "notify", "clip", "UNDO_MS", "STAYS_MS", "UNDO_KEY", "UNDO_FOR", "shared", "setShared", `return class { removed = new Map(); order = []; path = "p"; ${methods} };`)(
     P.remove, P.restore, async () => text,
     async (_p: string, next: string, was: string) => { expect(was).toBe(text); const e = fails.shift(); if (e) throw new Error(e); text = next; },
-    (n: any) => toasts.push(n), (s: string) => s, 8000, 86_400_000);
+    (n: any) => toasts.push(n), (s: string) => s, 20_000, 86_400_000, "astrolabe.undo", 600_000, () => foot, (_k: string, v: any) => { foot = v; });
   const v = new Home();
   // The file changed in between: read again, once.
   fails = ["file changed"];
   await v.removeNamed("lab");
   expect(JSON.parse(text).projects.map((p: any) => p.name)).toEqual(["a"]);
-  expect(toasts.pop()).toEqual({ title: "Removed lab", body: "Click to put it back in the list.", level: "success", timeout: 8000, verb: "Undo", action: { name: "astrolabe-projects.restore:lab" } });
+  expect(toasts.pop()).toEqual({ title: "Removed lab", body: "Click to put it back in the list.", level: "success", timeout: 20_000, verb: "Undo", action: { name: "astrolabe-projects.restore:lab" } });
+  expect(foot).toMatchObject({ label: "Removed lab", action: "astrolabe-projects.restore:lab" });
   await v.restoreNamed("lab");
+  expect(foot).toBeNull();
   expect(JSON.parse(text)).toEqual(JSON.parse(first));
   // A second click puts nothing back twice.
   await v.restoreNamed("lab");
@@ -368,6 +371,16 @@ test("astrolabe-projects: orderMoves puts project spaces in file order and moves
   expect(apply(["b", "a"], P.orderMoves(["b", "a"], ["a", "gone", "b"]))).toEqual(["a", "b"]);
 });
 
+test("home.js: its copies of projects.js' own functions are the same text", async () => {
+  const read = (p: string) => readFile(new URL(`../../defaults/mods/${p}`, import.meta.url), "utf8");
+  const [home, projects] = await Promise.all([read("astrolabe-asks/home.js"), read("astrolabe-projects/projects.js")]);
+  for (const f of ["export function expandHome(", "export function belongs(", "export const shownField = "]) {
+    const at = projects.indexOf(f), text = projects.slice(at, projects.indexOf(f.includes("const") ? "\n" : "\n}\n", at) + 1);
+    expect(text.length).toBeGreaterThan(40);
+    expect(home, f).toContain(text);
+  }
+});
+
 // ---- main.js: the background copy and the first-open view ----
 
 const MAIN_NAMES = ["Projects", "commandOf", "wantedChild", "planOrder", "record", "fileMessage", "astrolabeStack", "roleOf", "inOrder"];
@@ -395,7 +408,7 @@ async function harness(over: Record<string, unknown> = {}) {
   };
   const source = inlineTokens(await readFile(here("main.js"), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1");
   const mod = new Function("View", "div", "v_flex", "h_flex", ...Object.keys(env), `${source}; return { ${MAIN_NAMES.join(", ")} };`)(class {}, () => el, () => el, () => el, ...Object.values(env));
-  const background = () => Object.assign(new mod.Projects(), { role: "background", adding: false, homeDir: "/h", dir: "/h/app/astrolabe", path: "/h/app/astrolabe/projects.json", parsed: null, problem: null, sent: null, started: 0, noTabTicks: 0, pending: null });
+  const background = () => Object.assign(new mod.Projects(), { role: "background", adding: false, homeDir: "/h", dir: "/h/app/astrolabe", path: "/h/app/astrolabe/projects.json", parsed: null, problem: null, sent: null, started: 0, noTabTicks: 0, held: null, pending: null });
   const block = () => Object.assign(new mod.Projects(), { role: "block", adding: false });
   const cx = { timer: { after: (_ms: number, f: () => void) => f(), every: () => {} }, spawn: () => {}, notify: () => {} };
   // The band's gradient layer: `window` in main.js is herdr's, the painter is the global one.
@@ -417,7 +430,7 @@ test("astrolabe-projects: only the background copy reads commands; the block cop
   new b.mod.Projects().init({}, bcx);
   expect(b.calls.filter(([c]) => c === "nextCommand").length).toBe(1);
   expect(b.mod.roleOf({ background: true })).toBe("background");
-  expect(b.mod.roleOf({ part: "first-open" })).toBe("block");
+  expect(b.mod.roleOf({ part: "first-open" })).toBe("other");
 });
 
 test("astrolabe-projects: the stack switches on the noTab predicate, skips loading, and only when work-main exists", async () => {
@@ -441,12 +454,8 @@ test("astrolabe-projects: the stack switches on the noTab predicate, skips loadi
   lay = astro("first-open");
   v.stackTick();
   expect(h.calls.length).toBe(1);
-  // A tab while the launch's home view is held (CAM-2799): home stays.
+  // Launch never holds Home: a tab, and the tabs show at once, before any focus.
   sp = [sp_("s1", "/x", ["t1"])];
-  v.stackTick();
-  expect(h.calls.length).toBe(1);
-  // The person picks a pane: main at once, and it stays main.
-  foc = { space: "s1", tab: "t1", pane: "p1" };
   v.stackTick();
   expect(h.calls.at(-1)).toEqual(["layout.select", { stack: "work-main", child: "main" }]);
   lay = astro("main");
@@ -714,7 +723,7 @@ test("astrolabe-projects: Other… stops on a bad file, and a pane click opens a
   expect(argvCalls(h.calls)).toEqual([]);
 });
 
-test("astrolabe-projects: drawing the first-open view runs nothing (the background copy switches the stack)", async () => {
+test("astrolabe-projects: a copied layout's old Home block runs nothing", async () => {
   const h = await harness({ layout: () => astro("first-open"), spaces: () => [sp_("s", "/x", ["t"])] });
   h.store["astrolabe.lastSession"] = { name: "docs-pass", program: "Codex", key: "codex", folder: "/h/docs", at: Date.now() - 3600e3 };
   h.block().render({}, h.cx);
@@ -768,10 +777,10 @@ test("astrolabe-projects: the last-session file is checked, and its words read l
   for (const bad of ["", "{", "null", JSON.stringify({ ...rec, at: "x" }), JSON.stringify({ ...rec, name: "" })]) expect(F.parseLast(bad)).toBeNull();
   expect(F.parseLast(JSON.stringify({ ...rec, folder: "../x", name: "a\u202Eb" }))).toEqual({ ...rec, folder: null, name: "a b" });
   const at = new Date(2026, 11, 6, 18, 40).getTime();
-  expect(F.finishedWords(at, new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished yesterday, 6:40 pm");
-  expect(F.finishedWords(new Date(2026, 11, 7, 0, 5).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished today, 12:05 am");
-  expect(F.finishedWords(new Date(2026, 11, 3, 12, 0).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished Thursday, 12:00 pm");
-  expect(F.finishedWords(new Date(2026, 10, 20, 9, 7).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished Nov 20, 9:07 am");
+  expect(F.finishedWords(at, new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished yesterday, 6:40 PM");
+  expect(F.finishedWords(new Date(2026, 11, 7, 0, 5).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished today, 12:05 AM");
+  expect(F.finishedWords(new Date(2026, 11, 3, 12, 0).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished Thursday, 12:00 PM");
+  expect(F.finishedWords(new Date(2026, 10, 20, 9, 7).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished Nov 20, 9:07 AM");
 });
 
 test("astrolabe-projects: the background copy writes a newer finished session once, and skips an older one", async () => {
@@ -1603,26 +1612,53 @@ test("home: at most ROWS_MAX rows, the rest counted", () => {
   expect([alpha.rows.length, alpha.more]).toEqual([H.ROWS_MAX, 2]);
 });
 
-test("home: launch holds only on the astrolabe layout, waits for a focus, and Home holds at the next one", async () => {
-  let lay: any = astro("main", "menu");
-  let foc: any = null;
-  const sp = [sp_("s1", "/x", ["t1"])];
+test("home: closing its tab shows the tabs and keeps it off the row until Home is asked for", async () => {
+  const CLOSED = "astrolabe-projects.home_closed";
+  let lay: any = astro("first-open");
+  let sp: any[] = [];
+  const foc = { space: "s1", tab: "t1", pane: "p1" };
   const h = await harness({ layout: () => lay, spaces: () => sp, focused: () => foc });
   const v = h.background();
-  // Started on another layout: never held, so switching to astrolabe later shows the tabs.
-  v.stackTick();
-  expect(v.held).toBeNull();
-  lay = astro("first-open");
-  v.stackTick();
-  expect(h.calls.at(-1)).toEqual(["layout.select", { stack: "work-main", child: "main" }]);
-  // A fresh launch on astrolabe with no focus yet: holds (home shows) and takes the first focus.
-  const w = h.background();
+  // No tab to go back to: Home stays.
+  await v.command("home_close");
+  expect([h.calls, h.store[CLOSED]]).toEqual([[], undefined]);
+  sp = [sp_("s1", "/x", ["t1"])];
+  await v.command("home_close");
+  expect([h.calls.at(-1), h.store[CLOSED]]).toEqual([["layout.select", { stack: "work-main", child: "main" }], true]);
+  // It let go, so the next look leaves the tabs up.
   lay = astro("main");
+  const n = h.calls.length;
+  v.stackTick();
+  expect([h.calls.length, h.store[CLOSED]]).toEqual([n, true]);
+  await v.command("home");
+  expect([h.calls.at(-1), h.store[CLOSED]]).toEqual([["layout.select", { stack: "work-main", child: "first-open" }], false]);
+  // Closed, then the last tab goes: Home comes up by itself, as an open tab.
+  await v.command("main");
+  h.store[CLOSED] = true;
+  sp = [];
+  v.stackTick(); v.stackTick();
+  expect([h.calls.at(-1), h.store[CLOSED]]).toEqual([["layout.select", { stack: "work-main", child: "first-open" }], false]);
+});
+
+test("home: launch shows the tabs, not Home, keeps a closed Home closed, and Home holds at the next focus", async () => {
+  let lay: any = astro("main");
+  let foc: any = null;
+  const sp = [sp_("s1", "/x", ["t1"])];
+  const h = await harness({ layout: () => lay, spaces: () => sp, focused: () => foc, props: () => ({ background: true }) });
+  // Quit with Home in front, started again: the tabs come back, with or without a focus.
+  const CLOSED = "astrolabe-projects.home_closed";
+  h.store[CLOSED] = true;
+  const w: any = new h.mod.Projects();
+  w.init({}, h.cx); // the real start, with its first wait still running
+  lay = astro("first-open");
   w.stackTick();
-  expect(w.held).toBeUndefined();
+  expect(h.calls.at(-1)).toEqual(["layout.select", { stack: "work-main", child: "main" }]);
+  expect(h.store[CLOSED]).toBe(true);
+  lay = astro("main");
+  const n = h.calls.length;
   foc = { space: "s1", tab: "t1", pane: "p1" };
   w.stackTick();
-  expect(w.held).toBe("s1/t1/p1");
+  expect([w.held, h.calls.length]).toEqual([null, n]);
   // Home while the palette has the keyboard (no focus): held at the next focus, not released by it.
   await w.command("main");
   foc = null;
@@ -1630,9 +1666,19 @@ test("home: launch holds only on the astrolabe layout, waits for a focus, and Ho
   w.stackTick();
   foc = { space: "s1", tab: "t1", pane: "p1" };
   w.stackTick();
-  expect(w.held).toBe("s1/t1/p1");
+  expect(w.held).toBe("pane/p1");
   // Opening a project lets go.
   await w.command("open:app");
+  expect(w.held).toBeNull();
+  // Auto-sort moving the focused tab to another project is not a person going there: Home stays.
+  await w.command("home");
+  foc = { space: "s1", tab: "t1", pane: "p1", terminal: null }; // a mod's pane has no terminal
+  w.stackTick();
+  foc = { ...foc, space: "s2" };
+  w.stackTick();
+  expect(w.held).toBe("pane/p1");
+  foc = { ...foc, tab: "t2", pane: "p2", terminal: "c2" };
+  w.stackTick();
   expect(w.held).toBeNull();
 });
 

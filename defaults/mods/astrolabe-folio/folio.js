@@ -90,3 +90,19 @@ export function openInDocArgs(folioDir, id, direction = "right") {
     },
   };
 }
+
+export function parseOpenRequest(rawText, lastSeq = 0) {
+  if (typeof rawText !== "string" || !rawText.trim()) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  if (!isValidFolioId(parsed.id)) return null;
+  if (!Number.isSafeInteger(parsed.seq) || parsed.seq <= 0) return null;
+  const seen = Number.isSafeInteger(lastSeq) && lastSeq > 0 ? lastSeq : 0;
+  if (parsed.seq <= seen) return null;
+  return { id: parsed.id, seq: parsed.seq };
+}

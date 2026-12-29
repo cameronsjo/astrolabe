@@ -1,10 +1,11 @@
-//! Host-injected stdio JSON-RPC 2.0 MCP servers (`astrolabe-ctl mcp --role <folio|panes>`).
+//! Host-injected stdio JSON-RPC 2.0 MCP servers (`astrolabe-ctl mcp --role <folio|panes|desk>`).
 //!
-//! Keeping both roles inside `astrolabe-ctl` keeps `Astrolabe.app/Contents/Helpers` strictly to
-//! the three signed helper binaries (`astrolabe-relay`, `astrolabe-ctl`, `astrolabe-hook`).
-//! Neither role connects to `operator.sock` or exposes approval/shell-launch operations.
+//! Keeping all built-in roles inside `astrolabe-ctl` keeps `Astrolabe.app/Contents/Helpers`
+//! strictly to the three signed helper binaries (`astrolabe-relay`, `astrolabe-ctl`,
+//! `astrolabe-hook`). None of these roles connects to `operator.sock` or exposes approval or
+//! shell-launch operations.
 
-use astrolabe_protocol::{LOCAL_NODE_ID, is_valid_node_id};
+use astrolabe_protocol::{LOCAL_NODE_ID, StudyProfile, is_valid_node_id};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
@@ -18,19 +19,19 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const MCP_USAGE: &str = "usage: astrolabe-ctl mcp --role <folio|panes>";
+const MCP_USAGE: &str = "usage: astrolabe-ctl mcp --role <folio|panes|desk>";
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const MAX_HEADERS: usize = 64;
 const MAX_BODY_BYTES: usize = 512 * 1024;
-const MAX_RECORD_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_RECORD_BYTES: usize = 64 * 1024;
 const MAX_INDEX_BYTES: usize = 2 * 1024 * 1024;
-const MAX_INDEX_ITEMS: usize = 200;
+pub(crate) const MAX_INDEX_ITEMS: usize = 200;
 /// What `folio_list` returns without a `limit`: the newest few, so a call lands in an agent's
 /// context small. `total` and `truncated` tell it when to ask for more.
-const DEFAULT_LIST_ITEMS: usize = 20;
-const MAX_TITLE_CHARS: usize = 200;
+pub(crate) const DEFAULT_LIST_ITEMS: usize = 20;
+pub(crate) const MAX_TITLE_CHARS: usize = 200;
 const MAX_SUMMARY_CHARS: usize = 500;
-const MAX_ROOM_BYTES: usize = 128;
+pub(crate) const MAX_ROOM_BYTES: usize = 128;
 const MAX_ID_LEN: usize = 64;
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26"];
@@ -44,6 +45,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 pub enum McpRole {
     Folio,
     Panes,
+    Desk,
 }
 
 impl McpRole {
@@ -51,6 +53,7 @@ impl McpRole {
         match self {
             Self::Folio => "study-folio",
             Self::Panes => "study-panes",
+            Self::Desk => "study-desk",
         }
     }
 }
@@ -88,6 +91,7 @@ pub fn parse_role(args: &[String]) -> Result<McpRole, String> {
     match role {
         Some("folio") => Ok(McpRole::Folio),
         Some("panes") => Ok(McpRole::Panes),
+        Some("desk") => Ok(McpRole::Desk),
         _ => Err(MCP_USAGE.into()),
     }
 }
@@ -163,14 +167,14 @@ fn default_app_home() -> Option<PathBuf> {
     Some(home.join(".config/astrolabe"))
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
 
-fn is_valid_id(id: &str) -> bool {
+pub(crate) fn is_valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_ID_LEN
         && id.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
@@ -179,7 +183,7 @@ fn is_valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
@@ -200,7 +204,7 @@ fn is_invisible(c: char) -> bool {
         )
 }
 
-fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
+pub(crate) fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
     let mut out = String::new();
     let mut count = 0usize;
     let mut prev_space = true;
@@ -270,18 +274,21 @@ fn ensure_private_dir(path: &Path, strict_0700: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn check_existing_private_folio_dir(state_dir: &Path) -> Result<Option<PathBuf>, String> {
-    let dir = folio_dir(state_dir);
+pub(crate) fn check_existing_private_subdir(
+    state_dir: &Path,
+    subdir: &str,
+) -> Result<Option<PathBuf>, String> {
+    let dir = state_dir.join(subdir);
     match fs::symlink_metadata(&dir) {
-        Ok(_) => check_private_folio_dir(state_dir).map(Some),
+        Ok(_) => check_private_subdir(state_dir, subdir).map(Some),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("cannot inspect {}: {e}", dir.display())),
     }
 }
 
-fn check_private_folio_dir(state_dir: &Path) -> Result<PathBuf, String> {
+pub(crate) fn check_private_subdir(state_dir: &Path, subdir: &str) -> Result<PathBuf, String> {
     let uid = euid();
-    let dir = folio_dir(state_dir);
+    let dir = state_dir.join(subdir);
     for leaf in [state_dir, dir.as_path()] {
         let meta = fs::symlink_metadata(leaf)
             .map_err(|e| format!("cannot inspect {}: {e}", leaf.display()))?;
@@ -335,18 +342,26 @@ fn check_private_folio_dir(state_dir: &Path) -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
-fn folio_dir(state_dir: &Path) -> PathBuf {
-    state_dir.join("folio")
+pub(crate) fn ensure_private_subdir(state_dir: &Path, subdir: &str) -> Result<PathBuf, String> {
+    ensure_private_dir(state_dir, false)?;
+    let dir = state_dir.join(subdir);
+    ensure_private_dir(&dir, true)?;
+    check_private_subdir(state_dir, subdir)
+}
+
+fn check_existing_private_folio_dir(state_dir: &Path) -> Result<Option<PathBuf>, String> {
+    check_existing_private_subdir(state_dir, "folio")
+}
+
+fn check_private_folio_dir(state_dir: &Path) -> Result<PathBuf, String> {
+    check_private_subdir(state_dir, "folio")
 }
 
 fn ensure_folio_dir(state_dir: &Path) -> Result<PathBuf, String> {
-    ensure_private_dir(state_dir, false)?;
-    let dir = folio_dir(state_dir);
-    ensure_private_dir(&dir, true)?;
-    check_private_folio_dir(state_dir)
+    ensure_private_subdir(state_dir, "folio")
 }
 
-fn open_private_regular_read(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn open_private_regular_read(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, String> {
     let mut opts = OpenOptions::new();
     opts.read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
@@ -413,7 +428,7 @@ fn open_private_regular_read(path: &Path, max_bytes: usize) -> Result<Option<Vec
     Ok(Some(buf))
 }
 
-fn write_atomic_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+pub(crate) fn write_atomic_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     let target = dir.join(name);
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = dir.join(format!(".tmp-{}-{seq}-{name}", std::process::id()));
@@ -486,6 +501,21 @@ fn write_index_items(dir: &Path, mut items: Vec<Value>) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn validate_node_id_for_profile(
+    node_id: &str,
+    profile: StudyProfile,
+) -> Result<(), String> {
+    if !is_valid_node_id(node_id) {
+        return Err("node_id must be 1-64 ASCII letters, digits, '.', '_' or '-'".into());
+    }
+    if !profile.allows_node_id(node_id) {
+        return Err(format!(
+            "non-local node_id {node_id:?} is refused under work profile"
+        ));
+    }
+    Ok(())
+}
+
 fn call_folio_publish(state_dir: &Path, args: &Value) -> Result<Value, String> {
     let raw_title = args
         .get("title")
@@ -547,9 +577,7 @@ fn call_folio_publish(state_dir: &Path, args: &Value) -> Result<Value, String> {
         None | Some(Value::Null) => LOCAL_NODE_ID.to_owned(),
         Some(v) => {
             let s = v.as_str().ok_or("node_id must be a string")?;
-            if !is_valid_node_id(s) {
-                return Err("node_id must be 1-64 ASCII letters, digits, '.', '_' or '-'".into());
-            }
+            validate_node_id_for_profile(s, StudyProfile::from_env_or_compiled())?;
             s.to_owned()
         }
     };
@@ -808,6 +836,27 @@ fn call_panes_focus(app_home: Option<&Path>, args: &Value) -> Result<Value, Stri
     )
 }
 
+fn find_active_tab_mod_pane(world: &Value, mod_name: &str) -> Option<String> {
+    let spaces = world.get("spaces")?.as_array()?;
+    let active_space = spaces
+        .iter()
+        .find(|s| s.get("active").and_then(Value::as_bool) == Some(true))?;
+    let tabs = active_space.get("tabs")?.as_array()?;
+    let active_tab = tabs
+        .iter()
+        .find(|t| t.get("active").and_then(Value::as_bool) == Some(true))?;
+    let mods = active_tab.get("mods")?.as_array()?;
+    for entry in mods {
+        if entry.get("mod").and_then(Value::as_str) == Some(mod_name)
+            && let Some(pane) = entry.get("pane").and_then(Value::as_str)
+            && is_valid_id(pane)
+        {
+            return Some(pane.to_owned());
+        }
+    }
+    None
+}
+
 fn call_panes_open_folio(
     state_dir: &Path,
     app_home: Option<&Path>,
@@ -843,24 +892,46 @@ fn call_panes_open_folio(
         return Err(format!("folio item {id:?} does not exist"));
     };
 
-    let split_args = if view == "doc" {
-        json!({
+    if view == "doc" {
+        let split_args = json!({
             "direction": direction,
             "mod": "astrolabe-doc",
             "props": {
                 "file": md_path.to_string_lossy(),
                 "untrusted": true,
             }
-        })
-    } else {
-        json!({
-            "direction": direction,
-            "mod": "astrolabe-folio",
-            "props": {
-                "id": id,
-            }
-        })
-    };
+        });
+        return send_app_command(app_home, &json!({ "do": "pane.split", "args": split_args }));
+    }
+
+    let prev_seq = open_private_regular_read(&dir.join("open.json"), MAX_RECORD_BYTES)?
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|v| v.get("seq").and_then(Value::as_u64))
+        .filter(|&s| s < 9_007_199_254_740_991)
+        .unwrap_or(0);
+    let seq = now_ms().max(prev_seq.saturating_add(1));
+    let open_bytes = serde_json::to_vec(&json!({ "id": id, "seq": seq }))
+        .map_err(|e| format!("cannot serialize folio open.json: {e}"))?;
+    write_atomic_private(&dir, "open.json", &open_bytes)?;
+
+    let split_args = json!({
+        "direction": direction,
+        "mod": "astrolabe-folio",
+        "props": {
+            "id": id,
+        }
+    });
+
+    if let Ok(world) = call_panes_list(app_home)
+        && let Some(pane) = find_active_tab_mod_pane(&world, "astrolabe-folio")
+        && let Ok(focused) = send_app_command(
+            app_home,
+            &json!({ "do": "pane.focus", "args": { "pane": pane } }),
+        )
+        && focused.get("error").is_none()
+    {
+        return Ok(focused);
+    }
 
     send_app_command(app_home, &json!({ "do": "pane.split", "args": split_args }))
 }
@@ -944,7 +1015,7 @@ fn tool_definitions(role: McpRole) -> Value {
             },
             {
                 "name": "panes_open_folio",
-                "description": "Open a published Study Folio deliverable in a split pane alongside the active view (untrusted doc mode when view=\"doc\").",
+                "description": "Open a published Study Folio deliverable alongside the active view (reuses an open Folio pane in the active tab via open.json + pane.focus when view=\"folio\"; untrusted doc mode when view=\"doc\").",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -957,6 +1028,7 @@ fn tool_definitions(role: McpRole) -> Value {
                 }
             }
         ]),
+        McpRole::Desk => crate::desk::desk_tool_definitions(),
     }
 }
 
@@ -1045,6 +1117,18 @@ fn handle_request(
                 (McpRole::Panes, "panes_focus") => call_panes_focus(app_home, args_obj),
                 (McpRole::Panes, "panes_open_folio") => {
                     call_panes_open_folio(state_dir, app_home, args_obj)
+                }
+                (McpRole::Desk, "desk_list_pending") => {
+                    crate::desk::call_desk_list_pending(state_dir, args_obj)
+                }
+                (McpRole::Desk, "desk_request_decision") => {
+                    crate::desk::call_desk_request_decision(state_dir, args_obj)
+                }
+                (McpRole::Desk, "desk_post_slate") => {
+                    crate::desk::call_desk_post_slate(state_dir, args_obj)
+                }
+                (McpRole::Desk, "desk_propose_rule") => {
+                    crate::desk::call_desk_propose_rule(state_dir, args_obj)
                 }
                 _ => {
                     return Some(json!({
@@ -1444,6 +1528,133 @@ mod tests {
     }
 
     #[test]
+    fn panes_open_folio_writes_monotonic_open_json_and_reuses_active_tab_folio_pane() {
+        let dir = temp_dir("open-reuse");
+        let sock_dir = temp_dir("open-sock");
+        let sock_path = sock_dir.join("herdr-app.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let ls_replies = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from([
+            // 1st call: Folio only on an inactive tab -> must split, not steal focus.
+            json!({
+                "spaces": [{
+                    "active": true,
+                    "tabs": [
+                        { "active": false, "mods": [{ "pane": "p-old", "mod": "astrolabe-folio" }] },
+                        { "active": true, "mods": [{ "pane": "p-doc", "mod": "astrolabe-doc" }] }
+                    ]
+                }]
+            }),
+            // 2nd call: Folio already open in the active tab -> must focus p9.
+            json!({
+                "spaces": [{
+                    "active": true,
+                    "tabs": [
+                        { "active": true, "mods": [{ "pane": "p9", "mod": "astrolabe-folio" }] }
+                    ]
+                }]
+            }),
+            // 3rd call: Folio appears open, then pane.focus returns error -> falls back to split.
+            json!({
+                "spaces": [{
+                    "active": true,
+                    "tabs": [
+                        { "active": true, "mods": [{ "pane": "p-gone", "mod": "astrolabe-folio" }] }
+                    ]
+                }]
+            }),
+        ])));
+        let replies_clone = std::sync::Arc::clone(&ls_replies);
+
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while seen.len() < 7 && std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                        let mut line = String::new();
+                        BufReader::new(&stream).read_line(&mut line).unwrap();
+                        let parsed: Value = serde_json::from_str(line.trim()).unwrap();
+                        let reply = if parsed.get("ls").is_some() {
+                            replies_clone.lock().unwrap().pop_front().unwrap_or(json!({"spaces":[]}))
+                        } else if parsed.pointer("/args/pane").and_then(Value::as_str) == Some("p-gone") {
+                            json!({"error": "no such pane"})
+                        } else {
+                            json!({"ok": true})
+                        };
+                        seen.push(parsed);
+                        stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("mock listener accept failed: {e}"),
+                }
+            }
+            seen
+        });
+
+        call_folio_publish(&dir, &json!({"id":"note-a","title":"A","body":"Body A"})).unwrap();
+        call_folio_publish(&dir, &json!({"id":"note-b","title":"B","body":"Body B"})).unwrap();
+
+        let open_path = dir.join("folio/open.json");
+        let read_open = || -> Value {
+            serde_json::from_slice(&fs::read(&open_path).unwrap()).unwrap()
+        };
+
+        // 1st open: splits because inactive tab is ignored.
+        let r1 = call_panes_open_folio(&dir, Some(&sock_dir), &json!({"id":"note-a"})).unwrap();
+        assert_eq!(r1["ok"], true);
+        let o1 = read_open();
+        assert_eq!(o1["id"], "note-a");
+        assert_eq!(fs::symlink_metadata(&open_path).unwrap().mode() & 0o777, 0o600);
+        let seq1 = o1["seq"].as_u64().unwrap();
+        assert!(seq1 > 0);
+
+        // 2nd open: reuses p9 via pane.focus and bumps seq monotonically.
+        let r2 = call_panes_open_folio(&dir, Some(&sock_dir), &json!({"id":"note-b"})).unwrap();
+        assert_eq!(r2["ok"], true);
+        let o2 = read_open();
+        assert_eq!(o2["id"], "note-b");
+        assert!(o2["seq"].as_u64().unwrap() > seq1);
+
+        // 3rd open: focus fails -> falls back to pane.split.
+        let r3 = call_panes_open_folio(&dir, Some(&sock_dir), &json!({"id":"note-a","direction":"down"})).unwrap();
+        assert_eq!(r3["ok"], true);
+        let o3 = read_open();
+        assert_eq!(o3["id"], "note-a");
+        assert!(o3["seq"].as_u64().unwrap() > o2["seq"].as_u64().unwrap());
+
+        let seen = server.join().unwrap();
+        assert_eq!(seen.len(), 7, "got {seen:?}");
+        assert_eq!(seen[0], json!({"ls": true}));
+        assert_eq!(seen[1]["do"], "pane.split");
+        assert_eq!(seen[1]["args"]["mod"], "astrolabe-folio");
+        assert_eq!(seen[2], json!({"ls": true}));
+        assert_eq!(seen[3], json!({"do": "pane.focus", "args": {"pane": "p9"}}));
+        assert_eq!(seen[4], json!({"ls": true}));
+        assert_eq!(seen[5], json!({"do": "pane.focus", "args": {"pane": "p-gone"}}));
+        assert_eq!(seen[6]["do"], "pane.split");
+        assert_eq!(seen[6]["args"]["direction"], "down");
+
+        // Symlinked open.json fails closed before sending any socket command.
+        let outside = dir.join("outside.json");
+        fs::write(&outside, r#"{"id":"x","seq":1}"#).unwrap();
+        fs::remove_file(&open_path).unwrap();
+        std::os::unix::fs::symlink(&outside, &open_path).unwrap();
+        let sym_err = call_panes_open_folio(&dir, Some(&sock_dir), &json!({"id":"note-a"})).unwrap_err();
+        assert!(sym_err.contains("symlink"), "expected symlink error, got: {sym_err}");
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&sock_dir);
+    }
+
+    #[test]
     fn folio_refuses_symlink_record() {
         let dir = temp_dir("symlink");
         let fdir = ensure_folio_dir(&dir).unwrap();
@@ -1497,5 +1708,18 @@ mod tests {
         let mut reader2 = BufReader::new(Cursor::new(flood.into_bytes()));
         let mut framing2 = Framing::Unknown;
         assert!(read_next_message(&mut reader2, &mut framing2).unwrap_err().contains("too many headers"));
+    }
+
+    #[test]
+    fn validate_node_id_enforces_study_profile() {
+        assert!(validate_node_id_for_profile("local", StudyProfile::Home).is_ok());
+        assert!(validate_node_id_for_profile("compute-east", StudyProfile::Home).is_ok());
+        assert!(validate_node_id_for_profile("local", StudyProfile::Work).is_ok());
+        assert!(
+            validate_node_id_for_profile("compute-east", StudyProfile::Work)
+                .unwrap_err()
+                .contains("work profile")
+        );
+        assert!(validate_node_id_for_profile("../bad", StudyProfile::Home).is_err());
     }
 }

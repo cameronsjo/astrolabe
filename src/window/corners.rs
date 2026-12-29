@@ -207,6 +207,7 @@ impl Cover {
         let radii = self
             .cut
             .radii
+            .map(|r| crate::fork::custom_look::corner(r)) // FORK(custom-look)
             .map(|r| (f32::from(settings::z(r.min(MAX_RADIUS))) * scale).min(max_radius));
         let tiles = [(false, false), (true, false), (true, true), (false, true)]
             .into_iter()

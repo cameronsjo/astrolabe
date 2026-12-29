@@ -5,7 +5,7 @@
 //! [`RETRY`] until it works or newer bytes replace it.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -13,6 +13,40 @@ use std::time::{Duration, Instant};
 
 /// How often a failed write is tried again.
 pub const RETRY: Duration = Duration::from_secs(1);
+
+/// How long a write posted with [`FileWriter::post_parts_held`] waits for newer bytes. A
+/// prompt that respawns a session posts `starting`, then `working` a few milliseconds later
+/// once the child is spawned; holding the first lets one write carry both.
+pub const STARTING_HOLD: Duration = Duration::from_millis(40);
+
+/// One piece of a file's bytes. A file goes to the writer as pieces written one after
+/// another, so pieces kept between writes (a registry row, a `state.json` entry) are shared
+/// with the writer thread rather than copied into one buffer under the state lock.
+#[derive(Debug, Clone)]
+pub enum Part {
+    Static(&'static [u8]),
+    Shared(Arc<[u8]>),
+    Owned(Vec<u8>),
+}
+
+impl AsRef<[u8]> for Part {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Part::Static(b) => b,
+            Part::Shared(b) => b,
+            Part::Owned(b) => b,
+        }
+    }
+}
+
+/// The bytes `parts` add up to.
+pub fn concat(parts: &[Part]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(parts.iter().map(|p| p.as_ref().len()).sum());
+    for p in parts {
+        out.extend_from_slice(p.as_ref());
+    }
+    out
+}
 
 /// A handle to one file's writer thread. Clones share the thread. The thread stops once
 /// every handle is gone and the last bytes posted are written (or fail once more).
@@ -31,7 +65,9 @@ struct Shared {
 #[derive(Default)]
 struct Slot {
     /// Bytes waiting to be written, with the number `post` gave them.
-    next: Option<(u64, Vec<u8>)>,
+    next: Option<(u64, Vec<Part>)>,
+    /// Not before this: the waiting bytes were held ([`FileWriter::post_parts_held`]).
+    hold_until: Option<Instant>,
     /// The number of the last bytes posted.
     posted: u64,
     /// The number of the last bytes on disk.
@@ -105,9 +141,31 @@ impl FileWriter {
 
     /// Queues `bytes` to be written, replacing any bytes still waiting. Never blocks on disk.
     pub fn post(&self, bytes: Vec<u8>) {
+        self.post_parts(vec![Part::Owned(bytes)]);
+    }
+
+    /// Queues the file `parts` add up to, as [`Self::post`] does.
+    pub fn post_parts(&self, parts: Vec<Part>) {
         let mut slot = self.shared.lock();
         slot.posted += 1;
-        slot.next = Some((slot.posted, bytes));
+        slot.next = Some((slot.posted, parts));
+        slot.hold_until = None;
+        drop(slot);
+        self.shared.changed.notify_all();
+    }
+
+    /// Queues `parts` like [`Self::post_parts`], but written only after `hold` unless newer
+    /// bytes replace them first (then those are written at once, as usual). Bytes already
+    /// waiting to go at once still go at once, and a hold already running is not extended,
+    /// so held posts in a row wait at most `hold`. [`Self::flush`] and shutdown end a hold.
+    pub fn post_parts_held(&self, parts: Vec<Part>, hold: Duration) {
+        let mut slot = self.shared.lock();
+        let waiting = slot.next.is_some();
+        slot.posted += 1;
+        slot.next = Some((slot.posted, parts));
+        if !waiting {
+            slot.hold_until = Some(Instant::now() + hold);
+        }
         drop(slot);
         self.shared.changed.notify_all();
     }
@@ -123,6 +181,9 @@ impl FileWriter {
     pub fn flush(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         let mut slot = self.shared.lock();
+        if slot.hold_until.take().is_some() {
+            self.shared.changed.notify_all();
+        }
         while slot.written < slot.posted {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -184,6 +245,20 @@ pub fn close_all(writers: &[FileWriter], timeout: Duration) -> bool {
 fn run(shared: &Shared, what: &str) {
     let mut slot = shared.lock();
     loop {
+        if let Some(until) = slot.hold_until
+            && !slot.stop
+        {
+            let left = until.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                slot = shared
+                    .changed
+                    .wait_timeout(slot, left)
+                    .unwrap_or_else(|p| p.into_inner())
+                    .0;
+                continue;
+            }
+        }
+        slot.hold_until = None;
         let Some((num, bytes)) = slot.next.take() else {
             if slot.stop {
                 return;
@@ -192,7 +267,7 @@ fn run(shared: &Shared, what: &str) {
             continue;
         };
         drop(slot);
-        let result = write_atomic(&shared.path, &bytes);
+        let result = write_atomic_parts(&shared.path, &bytes);
         slot = shared.lock();
         match result {
             Ok(()) => {
@@ -233,6 +308,18 @@ fn run(shared: &Shared, what: &str) {
 
 /// Writes `bytes` to `path` with mode `0600`: a temp file beside it, fsync, rename.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_slices(path, [bytes])
+}
+
+/// [`write_atomic`] for the file `parts` add up to.
+pub fn write_atomic_parts(path: &Path, parts: &[Part]) -> std::io::Result<()> {
+    write_atomic_slices(path, parts.iter().map(AsRef::as_ref))
+}
+
+fn write_atomic_slices<'a>(
+    path: &Path,
+    slices: impl IntoIterator<Item = &'a [u8]>,
+) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
     let open_tmp = || {
         OpenOptions::new()
@@ -252,10 +339,15 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         }
         Err(e) => return Err(e),
     };
-    let written = f
-        .write_all(bytes)
-        .and_then(|()| f.sync_all())
-        .and_then(|()| fs::rename(&tmp, path));
+    let written = (|| {
+        let mut w = BufWriter::with_capacity(256 * 1024, &mut f);
+        for b in slices {
+            w.write_all(b)?;
+        }
+        w.flush()
+    })()
+    .and_then(|()| f.sync_all())
+    .and_then(|()| fs::rename(&tmp, path));
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -285,6 +377,55 @@ mod tests {
         assert!(w.flush(Duration::from_secs(5)));
         assert!(!w.is_behind());
         assert_eq!(fs::read_to_string(&path).unwrap(), "49");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_held_write_waits_for_newer_bytes_and_flush_ends_the_hold() {
+        let dir = temp_dir("held");
+        let path = dir.join("state.json");
+        let w = FileWriter::start(path.clone(), "test file");
+        let hold = Duration::from_millis(300);
+        // Newer bytes within the hold replace the held ones, and go at once.
+        w.post_parts_held(vec![Part::Static(b"starting")], hold);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!path.exists(), "held bytes waited");
+        let t = Instant::now();
+        w.post_parts(vec![Part::Static(b"work"), Part::Owned(b"ing".to_vec())]);
+        while !path.exists() {
+            assert!(t.elapsed() < hold, "the newer bytes waited out the hold");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(w.flush(Duration::from_secs(5)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "working");
+        // Alone, held bytes land once the hold is over.
+        let t = Instant::now();
+        w.post_parts_held(vec![Part::Static(b"idle")], hold);
+        while fs::read_to_string(&path).unwrap() != "idle" {
+            assert!(t.elapsed() < Duration::from_secs(5), "held bytes never landed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(t.elapsed() >= hold, "landed before the hold was over");
+        // Held posts in a row wait out the first hold only.
+        let t = Instant::now();
+        for n in 0..10 {
+            w.post_parts_held(vec![Part::Owned(format!("held {n}").into_bytes())], hold);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(t.elapsed() >= hold * 3 / 2);
+        let mid = fs::read_to_string(&path).unwrap();
+        assert!(
+            mid != "idle" && mid != "held 9",
+            "the first hold was extended: {mid}"
+        );
+        assert!(w.flush(Duration::from_secs(5)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "held 9");
+        // A flush ends a hold.
+        let t = Instant::now();
+        w.post_parts_held(vec![Part::Static(b"exited")], Duration::from_secs(30));
+        assert!(w.flush(Duration::from_secs(5)));
+        assert!(t.elapsed() < Duration::from_secs(5));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "exited");
         let _ = fs::remove_dir_all(&dir);
     }
 

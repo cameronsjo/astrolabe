@@ -1,7 +1,7 @@
 //! Person-profile-only `WKWebExtensionController` host for `browser-webkit`
 //! (macOS 15.4+): loads configured/discovered unpacked WebExtensions, exposes
 //! person-profile panes as `WKWebExtensionWindow` / `WKWebExtensionTab`
-//! adapters, bridges allowlisted native messaging hosts (such as 1Password)
+//! adapters (a sign-in window is a tab too, see `create_popup` in webkit.rs), bridges allowlisted native messaging hosts (such as 1Password)
 //! over Chrome's 4-byte LE framed-stdio protocol, and presents native
 //! `NSPopover` action popups.
 //!
@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
@@ -40,7 +41,11 @@ use super::prefs::{self, ExtensionEntry};
 use super::reply; // FORK(callback-guard)
 use crate::fork::guard;
 use super::webkit_ext_compat;
-use super::webkit_ext_helpers::{self, EXTENSION_CONTROLLER_UUID, NativeHostSpec};
+use super::webkit_ext_helpers::{self, EXTENSION_CONTROLLER_UUID, NativeHostSpec, StartGate};
+
+/// The longest a page's first load waits for the extensions to start. Once per run
+/// of the app; a small extension takes about a second on a slow Mac.
+const START_LIMIT: Duration = Duration::from_secs(5);
 
 /// One loaded WebExtension context and its metadata.
 struct LoadedExtension {
@@ -88,6 +93,8 @@ struct ExtState {
     tab_order: Vec<String>,
     /// Currently active (focused or last-focused) person-profile browser id.
     active_browser: Option<String>,
+    /// The page that was active before the sign-in window that is now.
+    page_before_popup: Option<String>,
     /// Loaded extension contexts.
     extensions: Vec<LoadedExtension>,
     /// Active persistent native messaging ports, keyed by port id.
@@ -96,7 +103,11 @@ struct ExtState {
     /// Pending one-shot `sendNativeMessage` reply blocks and child handles.
     pending_replies: HashMap<u64, PendingReply>,
     next_reply_id: u64,
+    /// Page loads held until every extension has started.
+    start: StartGate<Load>,
 }
+
+type Load = Box<dyn FnOnce()>;
 
 thread_local! {
     static EXT_STATE: RefCell<ExtState> = RefCell::new(ExtState::default());
@@ -259,15 +270,46 @@ pub fn controller_for_person(mtm: MainThreadMarker) -> Option<Retained<WKWebExte
         controller.didFocusWindow(Some(ProtocolObject::from_ref(&*window)));
     }
 
+    EXT_STATE.with_borrow_mut(|s| s.start.expect(entries.len()));
     for entry in entries {
         load_extension(mtm, &controller, entry);
     }
+    super::webkit::after(START_LIMIT, || {
+        if let Some(loads) = EXT_STATE.with_borrow_mut(|s| s.start.give_up()) {
+            tracing::warn!("browser: the extensions took over {START_LIMIT:?} to start; {} page(s) load without waiting", loads.len());
+            loads.into_iter().for_each(|load| load());
+        }
+    });
 
     Some(controller)
 }
 
+/// Runs `load`, a **person-profile** page's first load, once the extensions
+/// have started. A content script speaks to its background page as soon as its
+/// page opens, and WebKit drops what it says before the background listens:
+/// 1Password asks for its setup once, so on that page it would stay silent
+/// until a reload.
+pub fn when_started(load: impl FnOnce() + 'static) {
+    if let Some(load) = EXT_STATE.with_borrow_mut(|s| s.start.hold(Box::new(load))) {
+        load();
+    }
+}
+
+/// One extension's start is over when this is dropped, however it went: a
+/// return on an error, a panic, or WebKit letting its handler go unanswered.
+struct Starting;
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        // `try_with`: a handler can outlive this thread's state at exit.
+        let loads = EXT_STATE.try_with(|s| s.try_borrow_mut().ok().and_then(|mut s| s.start.one_done())).ok().flatten();
+        loads.into_iter().flatten().for_each(|load| load());
+    }
+}
+
 /// Asynchronously loads one unpacked WebExtension directory into `controller`.
 fn load_extension(mtm: MainThreadMarker, controller: &WKWebExtensionController, entry: ExtensionEntry) {
+    let starting = Starting;
     let path = PathBuf::from(&entry.path);
     if !path.is_dir() || !path.join("manifest.json").is_file() {
         tracing::warn!(
@@ -298,8 +340,10 @@ fn load_extension(mtm: MainThreadMarker, controller: &WKWebExtensionController, 
     let controller = controller.retain();
     let url = NSURL::fileURLWithPath_isDirectory(&ns(path_str), true);
 
+    let starting = Cell::new(Some(starting));
     let done = RcBlock::new(move |ext_ptr: *mut WKWebExtension, err_ptr: *mut NSError| {
         guard::quiet("extension loaded", || {
+            let starting = starting.take();
             if EXT_STATE.with_borrow(|s| s.down) {
                 return;
             }
@@ -391,8 +435,10 @@ fn load_extension(mtm: MainThreadMarker, controller: &WKWebExtensionController, 
 
                 if ext.hasBackgroundContent() {
                     let bg_name = display_name.clone();
+                    let starting = Cell::new(starting);
                     let bg_done = RcBlock::new(move |bg_err: *mut NSError| {
                         guard::quiet("background content loaded", || {
+                            let _started = starting.take();
                             if !bg_err.is_null() {
                                 let msg = (*bg_err).localizedDescription().to_string();
                                 tracing::warn!(
@@ -461,7 +507,7 @@ pub fn did_close_tab(browser_id: &str) {
             s.tab_order.remove(pos);
         }
         let next = if s.active_browser.as_deref() == Some(browser_id) {
-            s.active_browser = s.tab_order.last().cloned();
+            s.active_browser = webkit_ext_helpers::next_active_tab(s.page_before_popup.take().as_deref(), &s.tab_order);
             s.active_browser.as_deref().and_then(|id| s.tabs.get(id).cloned())
         } else {
             None
@@ -496,7 +542,12 @@ pub fn did_activate_tab(browser_id: &str) {
             .active_browser
             .as_deref()
             .and_then(|id| s.tabs.get(id).cloned());
-        s.active_browser = Some(browser_id.to_owned());
+        let was = s.active_browser.replace(browser_id.to_owned());
+        if webkit_ext_helpers::popup_of_tab(browser_id).is_none() {
+            s.page_before_popup = None;
+        } else if was.as_deref().is_some_and(|id| webkit_ext_helpers::popup_of_tab(id).is_none()) {
+            s.page_before_popup = was;
+        }
         (s.controller.clone(), Some(tab), prev)
     });
 
@@ -506,6 +557,19 @@ pub fn did_activate_tab(browser_id: &str) {
             let prev_proto = previous.as_deref().map(ProtocolObject::from_ref);
             ctrl.didActivateTab_previousActiveTab(ProtocolObject::from_ref(&*tab), prev_proto);
         }
+    }
+}
+
+/// The person went from sign-in window `tab` back to a main window: if it is the
+/// active tab, the page before it is again.
+pub fn did_leave_popup(tab: &str) {
+    let next = EXT_STATE.with_borrow(|s| {
+        (s.active_browser.as_deref() == Some(tab))
+            .then(|| webkit_ext_helpers::next_active_tab(s.page_before_popup.as_deref(), &s.tab_order))
+            .flatten()
+    });
+    if let Some(next) = next {
+        did_activate_tab(&next);
     }
 }
 
@@ -563,6 +627,11 @@ pub fn perform_action(browser_id: &str, extension: Option<&str>) -> Result<Value
     let Some(tab) = tab else {
         return Err(format!("browser {browser_id} is not registered as a person-profile extension tab"));
     };
+    // The extension's popup asks for the active tab, and a press on the header
+    // isn't one in the page. A page out of sight can't show the popup.
+    if super::view::is_visible(browser_id) {
+        did_activate_tab(browser_id);
+    }
 
     // SAFETY: main-thread WebKit action invocation after dropping EXT_STATE borrow.
     unsafe {
@@ -580,6 +649,7 @@ pub fn perform_action(browser_id: &str, extension: Option<&str>) -> Result<Value
 pub fn shutdown() {
     let (ctrl, window, contexts, ports, replies) = EXT_STATE.with_borrow_mut(|s| {
         s.down = true;
+        s.start = StartGate::default();
         s.native_tx.take();
         let ctrl = s.controller.take();
         let window = s.window.take();
@@ -792,7 +862,7 @@ define_class!(
                     s.active_browser
                         .as_deref()
                         .and_then(|id| s.tabs.get(id))
-                        .or_else(|| s.tab_order.last().and_then(|id| s.tabs.get(id)))
+                        .or_else(|| webkit_ext_helpers::next_active_tab(None, &s.tab_order).and_then(|id| s.tabs.get(&id)))
                         .map(|t| ProtocolObject::from_retained(t.clone()))
                 })
             })
@@ -1287,7 +1357,7 @@ define_class!(
                             s.active_browser
                                 .as_deref()
                                 .and_then(|id| s.tabs.get(id))
-                                .or_else(|| s.tab_order.last().and_then(|id| s.tabs.get(id)))
+                                .or_else(|| webkit_ext_helpers::next_active_tab(None, &s.tab_order).and_then(|id| s.tabs.get(&id)))
                                 .and_then(|t| t.ivars().web.load())
                         })
                     });

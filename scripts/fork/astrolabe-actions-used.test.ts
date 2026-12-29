@@ -10,13 +10,13 @@ const mods = new URL("../../defaults/mods/", import.meta.url);
 const LEFT: Record<string, number> = {
   "astrolabe-asks/main.js": 6,
   "astrolabe-diff/main.js": 1,
-  "astrolabe-doc/main.js": 10,
+  "astrolabe-doc/main.js": 9,
   "astrolabe-projects/main.js": 6,
   "astrolabe-studio/main.js": 2,
 };
 
 // These read commands in their background copy, which starts no action.
-const OWN_READER = ["astrolabe-needs-you/main.js", "astrolabe-trouble/main.js"];
+const OWN_READER = ["astrolabe-cost/main.js", "astrolabe-needs-you/main.js", "astrolabe-trouble/main.js"];
 
 // The lines (from 1) that run a command directly and give no reason. `go.exec(` is actions.js's own.
 function direct(source: string): number[] {
@@ -56,7 +56,7 @@ test("actions: every Astrolabe pane runs its commands through actions.js", async
 test("actions: a pane that uses actions.js reads its commands through commands()", async () => {
   const bad: string[] = [];
   for (const m of await readdir(mods)) {
-    if (!(await Bun.file(new URL(`${m}/actions.js`, mods)).exists())) continue;
+    if (!(await Bun.file(new URL(`${m}/actions.js`, mods)).exists()) && m !== "astrolabe-starter") continue;
     for (const f of (await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "actions.js")) {
       if (OWN_READER.includes(`${m}/${f}`)) continue;
       if (/^(?!\s*\/\/).*\bnextCommand\s*\(/m.test(await readFile(new URL(`${m}/${f}`, mods), "utf8"))) bad.push(`${m}/${f} calls nextCommand(). Use commands(cx, handler) from actions.js.`);
@@ -95,7 +95,7 @@ test("actions: every pane that uses it reads its keys from init on, or Tab and S
   for (const m of await readdir(mods)) {
     const source = await readFile(new URL(`${m}/main.js`, mods), "utf8").catch(() => "");
     const shared = await readFile(new URL(`${m}/actions.js`, mods), "utf8").catch(() => null);
-    if (shared !== null && !/^ {4}(if \([^\n]*\) )?commands\(cx[,)]/m.test(source)) deaf.push(m);
+    if ((shared !== null || /from "astrolabe";/.test(source)) && m !== "astrolabe-kit" && !/^ {4}(if \([^\n]*\) )?commands\(cx[,)]/m.test(source)) deaf.push(m);
   }
   expect(deaf).toEqual([]);
 });

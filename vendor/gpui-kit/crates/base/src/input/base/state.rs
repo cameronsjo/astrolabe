@@ -2741,18 +2741,25 @@ impl<M: InputModeKind> InputBaseState<M> {
             M::on_hover_definition(self, offset, window, cx);
         }
 
-        if let Some(handler) = self.context_menu_handler.clone() {
+        // FORK(text-menu): with no handler of its own, the host's drawn menu, given the mode's items.
+        let host = crate::context_press::input_menu(cx).filter(|_| self.context_menu_handler.is_none());
+        let menu = if host.is_some() {
+            M::populate_context_menu(self, offset, NativeMenu::new())
+        } else {
+            NativeMenu::new()
+        };
+        if let Some(handler) = self.context_menu_handler.clone().or(host) {
             let capabilities = self.context_menu_capabilities();
             let input = cx.weak_entity();
             // The handler runs with the input released, so a custom builder can
-            // read it (cursor, selection, text) to build its items. Keep the
-            // passed NativeMenu empty to preserve the upstream handler contract.
+            // read it (cursor, selection, text) to build its items. The passed
+            // NativeMenu stays empty for it, as upstream's handler contract has it.
             window.defer(cx, move |window, cx| {
                 if input.upgrade().is_none() {
                     return;
                 }
                 let previous_focus = window.focused(cx);
-                handler(NativeMenu::new(), capabilities, position, window, cx);
+                handler(menu, capabilities, position, window, cx);
                 // A drawn menu takes focus synchronously; native menus leave it
                 // on the input. Capture it here rather than in the handler.
                 input

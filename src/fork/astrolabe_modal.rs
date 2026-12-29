@@ -238,6 +238,9 @@ pub struct Modal {
     /// The operator's Reduce motion setting, read when the modal opened: no
     /// fill, only the not-ready and ready looks.
     reduce_motion: bool,
+    /// The right-click menu is open over the modal: neither wait runs, so a click that
+    /// chooses from the menu can't be followed by one on an Approve armed under it.
+    covered: bool, // FORK(text-menu)
     /// The deny-reason field, when the card [`card::takes_reason`] (CAM-2385).
     /// It only feeds Deny: no key in it sends anything.
     reason: Option<(Entity<InputState>, FocusHandle)>,
@@ -265,6 +268,7 @@ impl Modal {
             early: None,
             local_refusal: false,
             reduce_motion: false,
+            covered: false,
             reason: None,
         }
     }
@@ -325,7 +329,7 @@ impl Modal {
         if let Some(slot) = self.buttons.get_mut(index) {
             *slot = Some(bounds);
         }
-        let enabled = self.approve_enabled(index);
+        let enabled = self.approve_enabled(index) && !self.covered;
         if let Some(arm) = self.arms.get_mut(index) {
             arm.observe(enabled, bounds, now);
         }
@@ -356,9 +360,19 @@ impl Modal {
     pub fn pointer_moved(&mut self, position: Point<Pixels>, hardware: bool, now: Instant) -> bool {
         let mut changed = false;
         for (aim, bounds) in self.aims.iter_mut().zip(&self.buttons) {
-            changed |= aim.moved(bounds.is_some_and(|b| b.contains(&position)), hardware, now);
+            changed |= aim.moved(!self.covered && bounds.is_some_and(|b| b.contains(&position)), hardware, now);
         }
         changed
+    }
+
+    /// Notes whether a menu is open over the modal at this paint. Both waits start
+    /// over when it opens, and again only once it has gone.
+    fn cover(&mut self, covered: bool) {
+        self.covered = covered;
+        if covered {
+            self.aims.fill(Aim::default());
+            self.arms.iter_mut().for_each(|arm| arm.at = None);
+        }
     }
 
     /// Whether `click` on the Approve for option `index` may send. The press
@@ -659,7 +673,9 @@ fn scroll_hint(has_choice: bool, read_all: bool) -> bool {
 /// The panel was painted at `bounds`: count the paint (asking for frames
 /// until the modal has settled), and listen to this frame's mouse events.
 fn panel_painted(bounds: Bounds<Pixels>, window: &mut Window) {
+    let covered = crate::fork::text_menu::open_in(window.window_handle().window_id());
     let settling = with_open(|m| {
+        m.cover(covered);
         m.panel = Some(bounds);
         m.paints = m.paints.saturating_add(1);
         m.paints <= SETTLE_PAINTS
@@ -1168,6 +1184,28 @@ mod tests {
         // Pointer resting, not yet 500 ms: keep drawing the fill.
         m.pointer_moved(point(px(10.), px(10.)), true, t0 + ARM_DELAY * 3);
         assert!(m.painted(0, at, false, t0 + ARM_DELAY * 3 + Duration::from_millis(200)));
+    }
+
+    /// FORK(text-menu): a menu open over the modal (its deny-reason box) hides Approve,
+    /// so nothing done in it counts toward the waits, and both start over after it.
+    #[test]
+    fn a_menu_over_the_modal_starts_both_waits_over() {
+        let t0 = Instant::now();
+        let (on, at) = (point(px(10.), px(10.)), bounds(0.0, 0.0));
+        let mut m = ready(t0);
+        assert!(m.approve_ready(0, t0 + ARM_DELAY));
+        m.cover(true);
+        m.pointer_moved(on, true, t0);
+        assert!(!m.painted(0, at, false, t0), "no frames run under the menu");
+        assert!(!m.approve_ready(0, t0 + ARM_DELAY * 4));
+        let gone = t0 + ARM_DELAY * 4;
+        m.cover(false);
+        m.painted(0, at, false, gone);
+        m.presses[0] = Some(hardware_press(gone));
+        assert!(m.may_approve(0, &mouse()).is_err(), "the second click of a double click");
+        m.pointer_moved(on, true, gone);
+        assert!(!m.approve_ready(0, gone + ARM_DELAY / 2));
+        assert!(m.approve_ready(0, gone + ARM_DELAY));
     }
 
     /// A move redraws the buttons only when it starts or resets an aim.

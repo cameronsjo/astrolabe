@@ -158,8 +158,8 @@ fn new_id() -> String {
 fn with_added(text: &str, profile: &Profile) -> Result<String, String> {
     const BROKEN: &str = "settings.json has errors: fix it first";
     let mut raw: Value = if text.trim().is_empty() { serde_json::json!({}) } else { serde_json::from_str(text).map_err(|_| BROKEN)? };
-    // With a bad value there every browser setting reads as its default, so a
-    // profile added now wouldn't be listed.
+    // With a bad value there, the person's file is theirs to put right before
+    // anything is added to it.
     if raw.get("browser").is_some_and(|b| super::prefs::section(b).is_none()) {
         return Err("a setting under \"browser\" in settings.json has a value Astrolabe can't read: fix it first".to_owned());
     }

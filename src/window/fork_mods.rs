@@ -31,7 +31,7 @@ pub(super) fn handles_links(id: &str) -> bool {
 }
 
 /// The shipped fork mods that run in the background (`defaults/mods/<name>/`).
-pub(super) const BACKGROUND: &[&str] = &["open-folder", "space-groups", "name-sync", "auto-sort", "threads", "outside-agents", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-cost", "astrolabe-trouble", "astrolabe-asks", "parked-end"];
+pub(super) const BACKGROUND: &[&str] = &["open-folder", "space-groups", "name-sync", "auto-sort", "threads", "outside-agents", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-cost", "astrolabe-trouble", "astrolabe-asks", "parked-end", "astrolabe-scenes", "astrolabe-say"];
 
 /// Where a background copy lives in `AppWindow::copies`. No layout node has
 /// this id: layout ids are the layout file's, and they never hold a colon here.

@@ -10,6 +10,11 @@
 // `opening` is when it was last asked back. A record goes once its session runs in a terminal again.
 
 export const ENDED = "parked-end.ended";
+// Shared, the agents ended by hand that can still be kept: { [terminal]: { session, at } }.
+export const ENDING = "parked-end.ending";
+// Shared, the last agent asked to end that can't come back: { terminal, why, at }. The tray asks first.
+export const CANT = "parked-end.cant";
+export const UNDO_MS = 8000; // docs/fork/interactions.md
 const MOST = 50; // records kept; an older session still comes back with `claude --resume`
 const DYING_MS = 10_000; // how long a terminal may take to go after its end
 const OPENING_MS = 30_000; // a second press this soon is the same press
@@ -58,7 +63,11 @@ export function backArgv(t, session) {
     const eq = words[i].startsWith("--") ? words[i].indexOf("=") : -1;
     const flag = eq < 0 ? words[i] : words[i].slice(0, eq);
     if (flag === "--add-dir") {
-      if (eq > 0) dirs.push(words[i].slice(eq + 1));
+      if (eq > 0) {
+        const dir = words[i].slice(eq + 1);
+        if (dir.startsWith("-")) return { why: "it was started with an added folder that can't be passed on" }; // it would read as a flag
+        dirs.push(dir);
+      }
       else while (i + 1 < words.length && !words[i + 1].startsWith("-")) dirs.push(words[++i]);
     } else if (Object.hasOwn(KEEP, flag)) {
       const value = eq < 0 ? words[++i] : words[i].slice(eq + 1);
@@ -86,6 +95,13 @@ export function inMode(record, look) {
 
 const plain = (s) => String(s ?? "").replace(/[\p{Cc}\p{Cf}]/gu, "").trim();
 const unmarked = (s) => plain(s).replace(/^[^\p{L}\p{N}]+/u, ""); // Claude's title starts with a mark
+
+// FORK(row-picks): the ids of what waits for an answer now, itself or a helper under it, which ends with it.
+export function waiting(all) {
+  const by = new Map(all.map((t) => [idOf(t), t])), out = new Set();
+  for (const t of all) if (t.status === "blocked" && live(t)) for (let at = t; at && !out.has(idOf(at)); at = by.get(at.parent)) out.add(idOf(at));
+  return out;
+}
 
 // The record to keep for an agent at rest that can come back, or { why } it is left alone.
 // null: not an agent at rest at all, so nothing to say. `parents`: ids that have sub-agents.
@@ -181,10 +197,17 @@ export function bringBack(ended, all, session, now) {
   return { act: "start", record, ended: list(ended).map((r) => (r === record ? { ...r, opening: now } : r)) };
 }
 
-// `restore:<session>`, `forget:<session>` and `end:<terminal>` → { action, session | terminal }, else null.
+// `end:<terminal>`, `undo:<terminal>`, `restore:<session>`, `forget:<session>`, `unforget:<session>` and
+// `sweep` or `sweep:<ms>` → { action, ids | session | by }, else null. FORK(row-picks): end, undo, forget and
+// unforget take several, with commas between. `endpicked:` is `end:` for what was picked as one of many: it leaves
+// alone what can't come back or waits for an answer.
+const TERMINAL = /^[A-Za-z0-9_-]{1,64}$/;
 export function commandOf(text) {
-  const end = /^end:([A-Za-z0-9_-]{1,64})$/.exec(String(text ?? ""));
-  if (end) return { action: "end", terminal: end[1] };
-  const m = /^(restore|forget):([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(String(text ?? ""));
-  return m ? { action: m[1], session: m[2] } : null;
+  const sweep = /^sweep(?::(\d{1,15}))?$/.exec(String(text ?? ""));
+  if (sweep) return { action: "sweep", by: sweep[1] ? Number(sweep[1]) : null };
+  const [, action, rest] = /^([a-z]+):(.+)$/.exec(String(text ?? "")) ?? [];
+  const session = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+  if (action === "restore") return session.test(rest) ? { action, session: rest } : null;
+  const one = new Map([["end", TERMINAL], ["endpicked", TERMINAL], ["undo", TERMINAL], ["forget", session], ["unforget", session]]).get(action), ids = one ? [...new Set(rest.split(","))] : [];
+  return ids.length && ids.every((id) => one.test(id)) ? { action, ids } : null;
 }

@@ -94,6 +94,8 @@ mod webkit_profiles; // FORK(browser-profiles)
 use webkit as engine;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
 mod reply;
+#[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
+mod page_a11y;
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
 mod offscreen;
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
@@ -250,7 +252,7 @@ pub enum Source {
     /// A mod's `run()` (and keys.json bindings, the native key monitor): agents write mods and keys.
     Mod,
     /// The dev-only switch (debug builds with the `dev-agent-access` feature,
-    /// `HERDR_DEV_AGENT_ACCESS=1` at launch).
+    /// `ASTROLABE_DEV_AGENT_ACCESS=1` at launch).
     DevSwitch,
     Close,
     Quit,
@@ -364,7 +366,7 @@ pub fn dev_switch_note() -> Option<&'static str> {
 }
 
 /// Debug builds with the `dev-agent-access` feature only:
-/// `HERDR_DEV_AGENT_ACCESS=1` in the app's own environment at launch lets
+/// `ASTROLABE_DEV_AGENT_ACCESS=1` in the app's own environment at launch lets
 /// the control socket turn agent access on, so an agent can test the path
 /// end to end without a person's click. That drops the consent property, so
 /// the dev bundle people run (`just browser-dev`) is built without it. Read
@@ -374,7 +376,7 @@ pub fn dev_switch_note() -> Option<&'static str> {
 pub fn read_dev_switch() {
     #[cfg(all(debug_assertions, feature = "dev-agent-access"))]
     {
-        const NAME: &str = "HERDR_DEV_AGENT_ACCESS";
+        const NAME: &str = "ASTROLABE_DEV_AGENT_ACCESS";
         let on = std::env::var(NAME).is_ok_and(|v| v == "1");
         // SAFETY: called first thing in main, before any other thread exists.
         unsafe { std::env::remove_var(NAME) };
@@ -1524,7 +1526,7 @@ mod tests {
     /// another `frame-` name is not loaded (`fork::frame_names`).
     #[test]
     fn a_user_mod_named_frame_palette_loses_to_the_shipped_one() {
-        const CHILD: &str = "HERDR_TEST_FRAME_PALETTE_NAME";
+        const CHILD: &str = "ASTROLABE_TEST_FRAME_PALETTE_NAME";
         let me = "browser::tests::a_user_mod_named_frame_palette_loses_to_the_shipped_one";
         if std::env::var_os(CHILD).is_none() {
             let home = crate::test_tmp().join(format!("herdr-frame-palette-name-{}", std::process::id()));

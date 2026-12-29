@@ -1,5 +1,5 @@
 //! FORK(astrolabe-projects): the projects file's copies (`defaults/mods/astrolabe-projects/main.js`,
-//! Linear CAM-2352). The first-open view draws only what the background copy published in
+//! Linear CAM-2352), and the projects on Home (`astrolabe-asks/homeview.js`), which draws only what the background copy published in
 //! shared `astrolabe.projects` and `astrolabe.lastSession` (CAM-2612); drawing reads no file,
 //! runs no process and starts nothing.
 
@@ -17,11 +17,11 @@ setShared("astrolabe.lastSession", { name: "docs-pass", program: "Codex", key: "
 #[gpui::test]
 fn the_first_open_view_draws_each_project_from_shared_state(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
-    let (tree, effects, _) = draw_with(cx, "mods/astrolabe-projects", json!({ "part": "first-open" }), 268, LIST, astrolabe_layout);
+    let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "home" }), 268, LIST, astrolabe_layout);
     // The home view (Linear CAM-2799; was screen 2, CAM-2612): the sky (mascot, no wordmark),
     // the projects heading, one card per project with its buttons, "Open another folder…",
     // and the last session with Reopen.
-    for text in ["first-open-band", "sky-0", "first-open-mascot", "Projects", "app", "~/app", "Open another folder…", "New agent", "Diff", "Terminal", "Nothing needs you", "line 4, column 3: not valid JSON", "docs-pass", "Codex · finished", "Reopen"] {
+    for text in ["first-open-band", "sky-0", "first-open-mascot", "Projects", "app", "~/app", "Open another folder…", "New agent", "Diff", "Terminal", "line 4, column 3: not valid JSON", "docs-pass", "Codex · finished", "Reopen"] {
         assert!(tree.contains(text), "the view shows {text:?}: {tree}");
     }
     // The design's panes carry a name and a place only: no start line, no shell line.
@@ -38,7 +38,7 @@ fn the_first_open_view_draws_each_project_from_shared_state(cx: &mut TestAppCont
 #[gpui::test]
 fn the_first_open_view_draws_with_no_published_list(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
-    let (tree, _, _) = draw_with(cx, "mods/astrolabe-projects", json!({ "part": "first-open" }), 268, "", astrolabe_layout);
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "home" }), 268, "", astrolabe_layout);
     assert!(tree.contains("Open another folder…") && tree.contains("first-open-band") && !tree.contains("astrolabe."), "{tree}");
     // No session has finished here yet: no last-session line.
     assert!(!tree.contains("Reopen") && !tree.contains("first-open-last"), "{tree}");

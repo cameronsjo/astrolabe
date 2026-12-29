@@ -106,9 +106,12 @@ impl NetworkLedger {
     }
 
     /// Records that this relay spawned a child for `session_id`: from now on its list is
-    /// this relay's own.
-    pub fn note_spawn(&mut self, session_id: &str) {
-        self.spawned_this_life.insert(session_id.to_string());
+    /// this relay's own. True the first time, when the session's entry may change.
+    pub fn note_spawn(&mut self, session_id: &str) -> bool {
+        if self.spawned_this_life.contains(session_id) {
+            return false;
+        }
+        self.spawned_this_life.insert(session_id.to_string())
     }
 
     /// Records a session grant for the child `key`, only while `key` is the session's
@@ -291,37 +294,48 @@ pub fn session_entries(
         .iter()
         .map(|s| {
             let child = children_by_sid.get(s.session_id.as_str()).copied();
-            let reason = unknown_reason(s, child, ledger);
-            let session_grants = match (reason, child) {
-                (None, Some(c)) => ledger
-                    .grants_for(&(c.session_id.clone(), c.generation))
-                    .to_vec(),
-                _ => Vec::new(),
-            };
-            let pane = (s.mode == SessionMode::Ui).then(|| PaneHandle {
-                kind: PaneKind::SessionPage,
-                path: format!("/session/{}", s.session_id),
-            });
-            let entry = SessionEntry {
-                harness: s.harness,
-                space: s.space.clone(),
-                mode: s.mode,
-                live: child.is_some(),
-                pane,
-                network: SessionNetwork {
-                    posture: NetworkPosture::Unknown,
-                    session_grants,
-                    grants_known: reason.is_none(),
-                    unknown_reason: reason,
-                },
-                topic: s.topic.clone(),
-                state: Some(s.state),
-                created_at_ms: s.created_at_ms,
-                node_id: None,
-            };
-            (s.session_id.clone(), entry)
+            (s.session_id.clone(), session_entry(s, child, ledger))
         })
         .collect()
+}
+
+/// One registry row's `state.json` entry. It reads the ledger only through `child` (its
+/// grants and whether it is confirmed) and through whether this relay spawned the session
+/// ([`NetworkLedger::note_spawn`]), so a row with no child changes only with the row itself
+/// or a first spawn.
+pub fn session_entry(
+    s: &TrackedSession,
+    child: Option<&LiveChild>,
+    ledger: &NetworkLedger,
+) -> SessionEntry {
+    let reason = unknown_reason(s, child, ledger);
+    let session_grants = match (reason, child) {
+        (None, Some(c)) => ledger
+            .grants_for(&(c.session_id.clone(), c.generation))
+            .to_vec(),
+        _ => Vec::new(),
+    };
+    let pane = (s.mode == SessionMode::Ui).then(|| PaneHandle {
+        kind: PaneKind::SessionPage,
+        path: format!("/session/{}", s.session_id),
+    });
+    SessionEntry {
+        harness: s.harness,
+        space: s.space.clone(),
+        mode: s.mode,
+        live: child.is_some(),
+        pane,
+        network: SessionNetwork {
+            posture: NetworkPosture::Unknown,
+            session_grants,
+            grants_known: reason.is_none(),
+            unknown_reason: reason,
+        },
+        topic: s.topic.clone(),
+        state: Some(s.state),
+        created_at_ms: s.created_at_ms,
+        node_id: None,
+    }
 }
 
 #[cfg(test)]

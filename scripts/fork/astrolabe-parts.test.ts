@@ -49,6 +49,18 @@ test("look: the app's mark opens Home beside upstream's search field, only on a 
   expect(withView(skin, settings)).toBe(settings);
 });
 
+test("toolbar: every pane with the two rows holds the same bytes, and the app gives it no header", async () => {
+  const canonical = await readFile(new URL("astrolabe-doc/toolbar.js", mods), "utf8"), own: string[] = [];
+  for (const m of await readdir(mods)) {
+    const copy = await readFile(new URL(`${m}/toolbar.js`, mods), "utf8").catch(() => null);
+    if (copy === null) continue;
+    if (m !== "astrolabe-kit") own.push(m); // a mod that imports the kit is found by that (src/fork/kit.rs)
+    expect(copy, `${m}/toolbar.js`).toBe(canonical);
+  }
+  const rust = await readFile(new URL("../../src/window/fork_browser.rs", mods), "utf8");
+  expect([...rust.match(/const OWN_HEAD[^=]*= \[([^\]]*)\]/)![1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort()).toEqual(own.sort());
+});
+
 test("parts: every copy is the same bytes", async () => {
   const canonical = await readFile(new URL("astrolabe-agents/parts.js", mods), "utf8");
   let copies = 0;
@@ -104,10 +116,24 @@ test("parts: needs you is a gold star that takes the click; working takes its pr
   expect(drawn(statusMark(t, { status: "done" })).some((n) => n.kind?.endsWith("check.svg"))).toBe(true);
 });
 
+test("parts: an agent that stopped unexpectedly is the needs-you star as an outline, in the blocked color", async () => {
+  for (const name of ["astrolabe-dark", "astrolabe-light"]) {
+    const t = await theme(name);
+    for (const compact of [true, false]) {
+      const nodes = drawn(statusMark(t, { status: "crashed" }, { compact }));
+      expect(colorOf(nodes.find((n) => n.kind?.endsWith("star-outline.svg")))).toBe(t.blocked);
+      expect(nodes).not.toContain("!");
+    }
+  }
+  const svg = await readFile(new URL("astrolabe-agents/star-outline.svg", mods), "utf8");
+  expect(svg).toContain('stroke="currentColor"');
+});
+
 test("parts: with any other theme the marks are the words, ring and dot they were", async () => {
   const t = await theme("artificer-dark");
   expect(drawn(statusMark(t, { status: "blocked", address: "a" }))).toContain("Needs you");
   expect(drawn(statusMark(t, { status: "blocked" }, { compact: true }))).toContain("!");
+  expect(drawn(statusMark(t, { status: "crashed" }, { compact: true }))).toContain("!");
   expect(colorOf(statusMark(t, { status: "working" }, { hue: "#ffffff" }).node)).toBe(t.working);
   expect(statusMark(t, { status: "done" }).node.calls).toContainEqual(["bg", t.done]);
   expect(statusMark(t, { status: "idle" }).node.calls).toContainEqual(["border", 1.5]);

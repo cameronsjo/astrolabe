@@ -5,7 +5,8 @@
 //       "wire"?: { "from", "to", "verb"?, "label"? } }] }
 // and each one waits on the board, dashed, until the person keeps it or says no.
 
-import { LIMITS, PARTS, VERBS, addLink, addPart, cells, freeCell, isId, setLink, tidy } from "./board.js";
+import { PARTS, addLink, addPart, setLink, tidy } from "./board.js";
+import { LIMITS, VERBS, cells, freeCell, isId } from "./core-board.js";
 import { LOOK } from "./live.js";
 
 const MOST = 20;

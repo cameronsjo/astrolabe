@@ -1,5 +1,7 @@
 //! FORK(astrolabe-session): Docked composer: notices, queue, popups, draft, and controls.
 
+use crate::fork::look::{icon, Icon};
+use super::menus::{ChipMenu, effort_chip_label, mode_chip_label};
 use super::*;
 
 impl SessionView {
@@ -15,7 +17,7 @@ impl SessionView {
         let blocked = crate::settings::color("blocked");
         let hover = crate::settings::color("hover");
 
-        // The composer is one rounded box (draft + chips + send) with notices, the queue, and
+        // The composer is one rounded box (add a file, draft, chips, send) with notices, the queue, and
         // popups stacked above it, all on the pane's own background.
         let mut box_el = div()
             .w_full()
@@ -103,7 +105,7 @@ impl SessionView {
             );
         }
 
-        // Queued / steering messages: one quiet row each, removed with ✕.
+        // Queued / steering messages: one quiet row each, removed with its close button.
         if !self.store.queued_messages.is_empty() {
             let mut tray = div().w_full().flex().flex_col().gap(px(4.));
             for q in &self.store.queued_messages {
@@ -118,7 +120,6 @@ impl SessionView {
                         .py(px(5.))
                         .rounded(tokens::radius::CONTROL)
                         .bg(hover)
-                        .child(div().flex_none().text_size(tokens::text::META).text_color(accent).child("↳"))
                         .child(
                             div()
                                 .flex_1()
@@ -131,18 +132,17 @@ impl SessionView {
                         .child(
                             div()
                                 .id(ElementId::Name(format!("as-withdraw-{}", q.client_id).into()))
+                                .group("as-withdraw")
+                                .aria_label("Take back this message")
                                 .flex_none()
-                                .px(px(6.))
+                                .p(px(4.))
                                 .rounded(tokens::radius::CONTROL)
                                 .cursor_pointer()
-                                .text_size(tokens::text::META)
-                                .text_color(dim)
-                                .hover(|h| h.text_color(blocked))
                                 .active(|s| s.opacity(tokens::state::PRESS))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.withdraw_message(&cid, cx);
                                 }))
-                                .child("✕"),
+                                .child(icon(Icon::Close, px(12.), dim).id("mark").group_hover("as-withdraw", move |s| s.text_color(blocked))),
                         ),
                 );
             }
@@ -287,18 +287,17 @@ impl SessionView {
                         .child(
                             div()
                                 .id(ElementId::Name(format!("as-att-rm-{att_id}").into()))
+                                .group("as-att-rm")
+                                .aria_label("Remove this file")
                                 .cursor_pointer()
-                                .px(px(2.))
-                                .text_size(tokens::text::META)
-                                .text_color(dim)
-                                .hover(|h| h.text_color(blocked))
+                                .p(px(2.))
                                 .active(|s| s.opacity(tokens::state::PRESS))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if remove_attachment(&mut this.attachments, att_id) {
                                         cx.notify();
                                     }
                                 }))
-                                .child("×"),
+                                .child(icon(Icon::Close, px(12.), dim).id("mark").group_hover("as-att-rm", move |s| s.text_color(blocked))),
                         ),
                 );
             }
@@ -335,33 +334,32 @@ impl SessionView {
         }
 
         // One box: the draft, then a row of plain-word chips and a round send button.
-        let model_label = model_chip_label(self.store.plan.model.as_deref());
+        let model_label = self.model_label();
         let effort_label = effort_chip_label(self.store.plan.effort.as_deref());
         let actual_perm = self.store.plan.permission_mode.as_deref().unwrap_or("manual");
         let perm_label = match self.pending_permission_mode.as_deref() {
-            Some(p) if p != actual_perm => format!("{} → {}…", mode_chip_label(actual_perm), mode_chip_label(p)),
+            Some(p) if p != actual_perm => format!("Switching to {}…", mode_chip_label(p)),
             _ => mode_chip_label(actual_perm),
         };
         // While the agent is being ended, a message starts the next one: it steers nothing.
         let busy = self.steers();
 
-        let track = self.look.is_some();
+        let look = self.look.is_some();
         let chip = |id: &'static str, text: String| {
             div()
                 .id(id)
                 .min_w(px(0.))
                 .max_w(px(180.))
-                .px(px(if track { 4. } else { 8. }))
-                .h(px(20.))
+                .px(px(8.))
+                .h(px(28.))
                 .flex()
                 .items_center()
                 .rounded(tokens::radius::CONTROL)
-                .when(!track, |d| d.bg(hover))
                 .cursor_pointer()
                 .text_size(tokens::text::META)
                 .text_color(dim)
-                .hover(|h| h.text_color(fg))
-                .active(|s| s.opacity(tokens::state::PRESS))
+                .hover(|h| h.bg(hover).text_color(fg))
+                .active(|s| s.bg(tokens::press()))
                 .child(div().min_w(px(0.)).truncate().child(SharedString::from(text)))
         };
 
@@ -369,66 +367,57 @@ impl SessionView {
             div()
                 .id(id)
                 .flex_none()
-                .size(px(26.))
+                .size(px(34.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_full()
                 .cursor_pointer()
-                .text_size(tokens::text::BODY)
-                .font_weight(FontWeight::BOLD)
+                .text_size(tokens::text::TITLE)
         };
 
         let numbers = super::header::header_metrics(self.store.plan.context_pct, self.store.plan.cost_usd);
-        let (send, send_ink) = if track { ("solid", "solid_foreground") } else { ("accent", "background") };
+        let (send, send_ink) = if look { ("solid", "solid_foreground") } else { ("accent", "background") };
         let (send, send_ink) = (crate::settings::color(send), crate::settings::color(send_ink));
         let controls = div()
-            .when(!track, |d| d.w_full())
             // On a line of its own it still ends at the right edge.
-            .when(track, |d| d.ml_auto().max_w_full())
+            .ml_auto()
+            .max_w_full()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.))
-            .overflow_hidden()
-            .child(chip("as-pill-model", model_label).on_click(cx.listener(|this, _, _, cx| this.toggle_menu(ChipMenu::Model, cx))))
-            .child(chip("as-pill-effort", effort_label).on_click(cx.listener(|this, _, _, cx| this.toggle_menu(ChipMenu::Effort, cx))))
-            .child(
-                chip("as-pill-perm", perm_label)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(ChipMenu::Mode, cx))),
-            )
-            .when(track && !numbers.is_empty(), |d| {
-                d.child(div().min_w(px(0.)).truncate().px(px(4.)).text_size(tokens::text::META).text_color(dim).child(SharedString::from(numbers)))
+            .gap(px(2.))
+            .child(self.with_menu(ChipMenu::Model, chip("as-pill-model", model_label), cx))
+            .child(self.with_menu(ChipMenu::Effort, chip("as-pill-effort", effort_label), cx))
+            .child(self.with_menu(ChipMenu::Mode, chip("as-pill-perm", perm_label), cx))
+            .when(!numbers.is_empty(), |d| {
+                d.child(div().min_w(px(0.)).truncate().px(px(8.)).text_size(tokens::text::META).text_color(dim).child(SharedString::from(numbers)))
             })
-            .child(div().flex_1())
             .child(
                 // Mid-turn, a send steers the agent, so the button says so in a word.
                 round_btn("as-send-btn")
-                    .when(busy, |d| d.w_auto().px(px(10.)).text_size(tokens::text::META))
-                    .when(track, |d| d.size(px(34.)).rounded(tokens::radius::CONTROL))
-                    .when(track && busy, |d| d.w_auto())
+                    .when(busy, |d| d.w_auto().px(px(14.)).text_size(tokens::text::BODY))
                     .bg(send)
                     .text_color(send_ink)
                     .on_click(cx.listener(|this, _, window, cx| this.submit_composer(None, window, cx)))
-                    .child(if busy { "Steer" } else { "↑" }),
+                    .aria_label(if busy { "Steer" } else { "Send" })
+                    .map(|d| if busy { d.child("Steer") } else { d.child(icon(Icon::ArrowUp, px(18.), send_ink)) }),
             );
-
-        if let Some(menu) = self.open_menu {
-            box_el = box_el.child(self.render_chip_menu(menu, cx));
-        }
 
         box_el.child(
             div()
                 .w_full()
                 .flex()
-                .rounded(tokens::radius::CARD)
-                // One line under the look: the draft, its words and Send side by side, wrapping when narrow.
-                .when(track, |d| {
-                    d.flex_row().flex_wrap().items_center().gap(px(6.)).pl(px(14.)).pr(px(6.)).py(px(6.)).bg(crate::settings::color("chrome"))
-                })
-                .when(!track, |d| {
-                    d.flex_col().gap(px(6.)).px(px(12.)).pt(px(10.)).pb(px(8.)).bg(surface).border_1().border_color(border)
-                })
+                .rounded(crate::fork::look::BOX)
+                .bg(raised)
+                .border_1()
+                .border_color(border)
+                // The draft, its words and Send side by side, wrapping when narrow.
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.))
+                .p(px(6.))
                 // Up and Down in an empty draft walk back through what you sent. Captured
                 // before the textarea sees them; any other draft keeps normal cursor keys.
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -448,21 +437,42 @@ impl SessionView {
                     if ev.keystroke.key == "escape" && this.open_menu.is_some() {
                         // Esc closes an open chip menu before it interrupts the agent.
                         this.open_menu = None;
+                        cx.stop_propagation();
                         cx.notify();
-                    } else if ev.keystroke.key == "escape" && this.store.is_busy() {
+                    } else if ev.keystroke.key == "escape" && !this.finding() && this.store.is_busy() {
                         this.send_interrupt(cx);
                     }
                 }))
-                .child(if track {
+                .child(
+                    round_btn("as-add-file")
+                        .group("as-add-file")
+                        .aria_label("Mention a file")
+                        .hover(|h| h.bg(hover))
+                        .active(|s| s.bg(tokens::press()))
+                        .on_click(cx.listener(|this, _, window, cx| this.add_file(window, cx)))
+                        .child(icon(Icon::Plus, px(18.), dim).group_hover("as-add-file", move |s| s.text_color(fg))),
+                )
+                .child({
                     // Little text shares the line with the words; more of it takes the width. A pane
                     // narrower than that shrinks the words' room.
                     let room = if self.store.composer_draft.chars().count() > 20 { 340. } else { 150. };
-                    div().flex_grow(1.).flex_shrink(1.).flex_basis(px(room)).min_w(px(0.)).child(Textarea::new(&self.composer)).into_any_element()
-                } else {
-                    Textarea::new(&self.composer).into_any_element()
+                    div().flex_grow(1.).flex_shrink(1.).flex_basis(px(room)).min_w(px(0.)).child(Textarea::new(&self.composer))
                 })
                 .child(controls),
         )
+    }
+
+    /// Starts a file mention at the end of the draft, which lists the files to pick from.
+    fn add_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |input, cx| {
+            let text = input.value();
+            input.set_selected_range(text.len()..text.len(), cx);
+            let apart = text.chars().next_back().is_none_or(char::is_whitespace);
+            input.insert(if apart { "@" } else { " @" }, window, cx);
+            input.focus(window, cx);
+        });
+        self.store.composer_draft = self.composer.read(cx).value().to_string();
+        cx.notify();
     }
 
     /// Puts an older (or newer) sent message in the composer. Returns false, changing
@@ -518,92 +528,6 @@ impl SessionView {
         }
         "Working".into()
     }
-
-    fn toggle_menu(&mut self, menu: ChipMenu, cx: &mut Context<Self>) {
-        self.open_menu = if self.open_menu == Some(menu) { None } else { Some(menu) };
-        cx.notify();
-    }
-
-    /// The open chip's choices, as a list above the composer box. The current value is checked.
-    fn render_chip_menu(&self, menu: ChipMenu, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let fg = crate::settings::color("foreground");
-        let dim = crate::settings::color("dim");
-        let hover = crate::settings::color("hover");
-        let raised = crate::settings::color("raised");
-        let border = crate::settings::color("border");
-
-        let (choices, current, note): (Vec<(String, String)>, String, Option<&'static str>) = match menu {
-            ChipMenu::Model => (
-                self.store.capabilities.models.iter().map(|m| (m.clone(), model_chip_label(Some(m)))).collect(),
-                self.store.plan.model.clone().unwrap_or_default(),
-                self.store.capabilities.models.is_empty().then_some("This session lists no other models."),
-            ),
-            ChipMenu::Effort => (
-                EFFORT_LEVELS.iter().map(|e| ((*e).to_owned(), effort_chip_label(Some(e)))).collect(),
-                self.store.plan.effort.clone().unwrap_or_else(|| "medium".into()),
-                None,
-            ),
-            ChipMenu::Mode => (
-                if self.can_set_permission_mode() {
-                    SAFE_PERMISSION_MODES.iter().map(|m| ((*m).to_owned(), mode_chip_label(m))).collect()
-                } else {
-                    Vec::new()
-                },
-                self.pending_permission_mode
-                    .clone()
-                    .or_else(|| self.store.plan.permission_mode.clone())
-                    .unwrap_or_else(|| "manual".into()),
-                (!self.can_set_permission_mode()).then_some("Only Claude Code sessions can change this here."),
-            ),
-        };
-
-        // Capped and scrollable, so a long model list never pushes the draft out of view.
-        let mut list = div()
-            .id(ElementId::Name(format!("as-menu-{menu:?}").into()))
-            .max_h(px(240.))
-            .overflow_y_scroll()
-            .w(px(220.))
-            .p(px(4.))
-            .rounded(tokens::radius::CARD)
-            .bg(raised)
-            .border_1()
-            .border_color(border)
-            .flex()
-            .flex_col()
-            .gap(px(2.));
-        if let Some(note) = note {
-            list = list.child(div().px(px(8.)).py(px(4.)).text_size(tokens::text::META).text_color(dim).child(note));
-        }
-        for (i, (value, label)) in choices.into_iter().enumerate() {
-            let on = value == current;
-            list = list.child(
-                div()
-                    .id(ElementId::Name(format!("as-menu-{menu:?}-{i}").into()))
-                    .h(px(24.))
-                    .px(px(8.))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded(tokens::radius::CONTROL)
-                    .cursor_pointer()
-                    .hover(|h| h.bg(hover))
-                    .active(|s| s.bg(tokens::press()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_menu = None;
-                        match menu {
-                            ChipMenu::Model => this.set_model(&value, cx),
-                            ChipMenu::Effort => this.set_effort(&value, cx),
-                            ChipMenu::Mode => this.set_permission_mode(&value, cx),
-                        }
-                        cx.notify();
-                    }))
-                    .child(div().flex_none().w(px(12.)).text_size(tokens::text::META).text_color(fg).child(if on { "✓" } else { "" }))
-                    .child(div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::META).text_color(fg).child(SharedString::from(label))),
-            );
-        }
-        list
-    }
 }
 
 /// The next history position for Up (`older`) or Down: `Some(Some(i))` shows message `i`
@@ -655,48 +579,6 @@ fn tool_doing(name: &str, target: &str) -> String {
     if target.is_empty() { verb.trim_end_matches(':').to_owned() } else { format!("{verb} {target}") }
 }
 
-/// A composer chip whose choices open as a menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ChipMenu {
-    Model,
-    Effort,
-    Mode,
-}
-
-/// The model as the agent names it, first letter raised ("opus" → "Opus").
-fn model_chip_label(model: Option<&str>) -> String {
-    let model = vis(model.filter(|m| !m.is_empty()).unwrap_or("Model"));
-    let mut chars = model.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => model,
-    }
-}
-
-/// "Medium effort"; `xhigh` reads "Extra high effort".
-fn effort_chip_label(effort: Option<&str>) -> String {
-    let word = match effort.unwrap_or("medium") {
-        "low" => "Low",
-        "medium" => "Medium",
-        "high" => "High",
-        "xhigh" => "Extra high",
-        "max" => "Max",
-        other => return format!("{} effort", vis(other)),
-    };
-    format!("{word} effort")
-}
-
-/// The permission mode in plain words. Only the safe modes can be set from the pane; any
-/// other mode the agent reports keeps its own name behind "Mode:", so it can never read
-/// as one of the plain-word safe modes.
-fn mode_chip_label(mode: &str) -> String {
-    match mode {
-        "manual" => "Ask first".into(),
-        "plan" => "Plan only".into(),
-        other => format!("Mode: {}", vis(other)),
-    }
-}
-
 /// Lead word for a queued message: a steer goes in mid-turn, anything else waits its turn.
 fn queued_lead(behavior: &str) -> &'static str {
     if behavior == "steer" { "Steering:" } else { "Next:" }
@@ -705,26 +587,6 @@ fn queued_lead(behavior: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn chips_use_plain_words() {
-        assert_eq!(model_chip_label(Some("opus")), "Opus");
-        assert_eq!(model_chip_label(None), "Model");
-        assert_eq!(model_chip_label(Some("")), "Model");
-        assert_eq!(effort_chip_label(None), "Medium effort");
-        assert_eq!(effort_chip_label(Some("xhigh")), "Extra high effort");
-        assert_eq!(mode_chip_label("manual"), "Ask first");
-        assert_eq!(mode_chip_label("plan"), "Plan only");
-        assert_eq!(mode_chip_label("acceptEdits"), "Mode: acceptEdits");
-        assert_ne!(mode_chip_label("Ask first"), mode_chip_label("manual"));
-    }
-
-    #[test]
-    fn agent_text_in_chips_shows_hidden_characters() {
-        assert!(!model_chip_label(Some("op\u{202e}us")).contains('\u{202e}'));
-        assert!(!effort_chip_label(Some("hi\u{202e}gh")).contains('\u{202e}'));
-        assert!(!mode_chip_label("au\u{202e}to").contains('\u{202e}'));
-    }
 
     #[test]
     fn text_given_back_goes_before_what_is_being_written() {

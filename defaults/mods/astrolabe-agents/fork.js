@@ -18,7 +18,7 @@
 //   each member reads its harness. A pinned agent stays alone under Pinned.
 // - Cache: a finished row's time column is the time left on its prompt cache:
 //   exact from the `cache_until` label a status line publishes, else estimated
-//   (`agents.cacheTtlMin`, Claude's default 60); a snowflake once it ran out.
+//   (`agents.cacheTtlMin`, Claude's default 60); nothing once it ran out.
 //
 // The sheet layout's sidebar (`sheet-side/agents.js`) is a second agents list;
 // it reaches the same one-space, pair and cache code from its own marked lines.
@@ -29,7 +29,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, layout, props, run, shared } from "herdr";
-import { approvalCard } from "herdr-native";
+import { approvalCard, questionCard } from "herdr-native";
 
 export const FORK_SORTS = [
   { id: "needs", label: "Needs you", icon: "search" },
@@ -64,17 +64,23 @@ export function panelHeader(t) {
     .when(n > 0, (el) => el.child(div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child(n > 99 ? "99+" : String(n))));
 }
 
-// The pane's Approvals group (header(g) draws it like any section), or null when none wait.
+// The pane's Approvals group (header(g) draws it like any section), agents' questions among them, or
+// null when none wait.
 export function approvalGroup() {
-  const items = shared("astrolabe.state")?.needsYou;
-  const members = (Array.isArray(items) ? items : [])
-    .filter((i) => i && typeof i.id === "string")
-    .map((i) => ({ address: `approval:${i.id}`, id: i.id, status: "blocked" }));
-  return members.length ? { id: "sec-approvals", label: "Approvals", status: "blocked", members } : null;
+  const state = shared("astrolabe.state");
+  const listed = (items) => (Array.isArray(items) ? items : []).filter((i) => i && typeof i.id === "string");
+  const questions = listed(state?.forms).filter((f) => f.inputKind === "question");
+  const members = [
+    ...listed(state?.needsYou).map((i) => ({ address: `approval:${i.id}`, id: i.id, status: "blocked" })),
+    ...questions.map((f) => ({ address: `question:${f.id}`, id: f.id, status: "blocked", asks: String(f.title ?? "").replace(REVIEW_HIDDEN, " ").trim() || "A question for you" })),
+  ];
+  return members.length ? { id: "sec-approvals", label: questions.length ? "Approvals and questions" : "Approvals", status: "blocked", members } : null;
 }
 
-// One approval's row: the app's own card, named by id and nothing else.
-export const approvalRow = (m) => div().id(`ny-${m.id}`).w_full().min_w(0).flex_none().py(2).child(approvalCard(m.id));
+// One approval's or question's row: the app's own card, named by id and nothing else.
+export const approvalRow = (m) => div().id(`ny-${m.id}`).w_full().min_w(0).flex_none().py(2)
+  .when(Boolean(m.asks), (el) => el.child(div().pb(6).font_medium().child(m.asks)))
+  .child(m.asks ? questionCard(m.id) : approvalCard(m.id));
 
 // FORK(review-items): review items waiting on the person (docs/fork/review-items.md), as a group
 // above the agents in the needs-you pane and panel, on a layout without the Asks panel (which
@@ -111,7 +117,7 @@ export function openReviews(value) {
 // The Asks panel is on this layout (astrolabe): it lists the items, so this pane doesn't.
 function asksOnLayout(node) {
   if (!node || typeof node !== "object") return false;
-  if ((node.id === "asks" || node.id === "asks-dock") && node.content?.mod === "astrolabe-asks") return true;
+  if (node.id === "asks" && node.content?.mod === "astrolabe-asks") return true;
   return (Array.isArray(node.children) ? node.children : []).some(asksOnLayout);
 }
 
@@ -125,9 +131,9 @@ export function reviewGroup() {
 const waited = (ms) => {
   const m = Math.max(0, Math.floor((Number(ms) || 0) / 60000));
   if (m < 1) return "just now";
-  if (m < 60) return `${m} min`;
+  if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);
-  return h < 48 ? `${h} h` : `${Math.floor(h / 24)} d`;
+  return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
 };
 
 // Opens an item's file in the Doc pane beside its session's pane, drawn untrusted (images, raw
@@ -431,7 +437,7 @@ export function cacheUntil(terminal, now) {
   return ms - now <= 86400000 ? ms : null;
 }
 
-// Whether a finished row's prompt cache ran out: exactly when timeColumn draws the `❄`.
+// Whether a finished row's prompt cache ran out: exactly when timeColumn draws nothing for it.
 export function cacheCold(a, when, now, all = []) {
   if (a.status !== "done" && a.status !== "idle") return false;
   const until = cacheUntil(byAddress(all).get(a.address), now);
@@ -441,9 +447,9 @@ export function cacheCold(a, when, now, all = []) {
 }
 
 // The row's time column. A finished row (done or idle) shows the time left on
-// its prompt cache instead of its age: `⏱ 42m`, green while warm, yellow (ansi3)
-// under 10 minutes, a dim `❄` once it ran out; a tooltip says which and where
-// the number came from. The exact source is the `cache_until` label the
+// its prompt cache instead of its age: "cached 42m", green while warm, in the text color
+// under 10 minutes, and nothing once it ran out; a tooltip says where the
+// number came from. The exact source is the `cache_until` label the
 // harness's status line publishes (Claude Code hands its status line the
 // expiry). Without one, a harness with a lifetime (`ttlFor`) gets an estimate
 // from the row's last status change (`when`): the list redraws when an agent's
@@ -457,12 +463,12 @@ export function timeColumn(a, when, now, t, duration, size = 11, all = []) {
   const ttl = until === null ? ttlFor(a.program?.key) : null;
   if (until === null && ttl === null) return age();
   const left = until !== null ? Math.max(0, Math.ceil((until - now) / 60000)) : cacheLeft(when, now, ttl);
-  const source = until !== null ? "from its status line" : `estimated: ${ttl} min from its last status change`;
-  // Green while warm (cheap to resume), yellow when it is about to go, dim once cold.
+  const source = until !== null ? "from its status line" : `estimated: ${ttl}m from its last status change`;
+  // Green while warm (cheap to resume), plain when it is about to go, nothing once cold.
   const tip = div().id(`cache-${a.address}`).flex_none().text_size(size);
-  if (!left) return tip.text_color(t.dim).tooltip(`Prompt cache expired (${source})`).child("\u2744");
-  return tip.text_color(left < 10 ? (t.ansi3 ?? t.blocked ?? t.dim) : (t.done ?? t.dim))
-    .tooltip(`Prompt cache warm: ${left} min left (${source})`).child(`\u23f1 ${left}m`);
+  if (!left) return tip;
+  return tip.text_color(left < 10 ? t.foreground : (t.done ?? t.dim))
+    .tooltip(`Prompt cache warm: ${left}m left (${source})`).child(`cached ${left}m`);
 }
 
 // FORK(outside-agents): the agents outside Herdr's terminals this sort shows
@@ -479,6 +485,9 @@ export function empty(id, any, outside) {
   return id === "needs" && (any || (Array.isArray(outside) && outside.length)) ? "No agents need you." : null;
 }
 
+// FORK(custom-look): a row's height, as `tall` in tokens.js, which this folder has no copy of.
+const tall = (height) => Math.round(height * (Number(shared("look.rows")) || 1));
+
 // FORK(outside-agents): an "Elsewhere" header and a row for each agent outside
 // Herdr's terminals, after the rest; nothing on the narrow rail. `status(a)`
 // draws upstream's status mark for the agent's status and reason. There is no pane to go to, so a row does nothing.
@@ -490,7 +499,7 @@ export function outside(t, id, collapsed, list, status) {
     .flex()
     .px(8)
     .pt(8)
-    .h(30)
+    .h(tall(30))
     .flex_none()
     .gap(6)
     .items_center()
@@ -504,7 +513,7 @@ export function outside(t, id, collapsed, list, status) {
     .child(div()
       .flex()
       .px(8)
-      .h(30)
+      .h(tall(30))
       .rounded(8)
       .items_center()
       .gap(9)

@@ -56,7 +56,7 @@ mod tests {
     /// still load. Runs in a child with its own app home.
     #[test]
     fn the_scan_skips_a_user_frame_folder_and_logs_why() {
-        const CHILD: &str = "HERDR_TEST_FRAME_NAMES_SCAN";
+        const CHILD: &str = "ASTROLABE_TEST_FRAME_NAMES_SCAN";
         let me = "fork::frame_names::tests::the_scan_skips_a_user_frame_folder_and_logs_why";
         if std::env::var_os(CHILD).is_none() {
             let home = crate::test_tmp().join(format!("herdr-frame-names-{}", std::process::id()));

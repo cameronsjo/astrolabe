@@ -20,10 +20,58 @@ export const TEXT = Object.freeze({ title: 18, body: 13, meta: 12, mono: 12, dis
 // spaced mod on any other. The steps: 2, 4, 8, 12, 16, 24, 32, 48.
 export const SPACE = Object.freeze([0, 1, 2, 4, 8, 12, 16, 24, 32, 48]);
 
+// A row's height (px): `.h(tall(30))`. Settings makes rows compact or roomy, which the app publishes
+// as a shared value (src/fork/custom_look.rs). Call it where the row is drawn. A row as high as its
+// text takes it for its padding instead.
+export function tall(height) {
+  return Math.round(height * times("look.rows"));
+}
+
+// A radius (px) for a shape drawn as a path. `.rounded(RADIUS.card)` needs nothing: the app makes a
+// box's corners as square or round as Settings says.
+export function corner(radius) {
+  return radius * times("look.corners");
+}
+
+function times(key) {
+  try {
+    const n = shared(key);
+    return typeof n === "number" ? n : 1;
+  } catch {
+    return 1;
+  }
+}
+
 // Corner radii (px): marks (the small colored squares for projects and agents, so they stay
 // squares), controls (buttons, inputs, badges), cards (rows, panels, popups), and pills (chips,
 // counts, dots).
 export const RADIUS = Object.freeze({ mark: 2, control: 6, card: 9, pill: 999 });
+
+// Widths (px, at zoom 1): how a pane lays out by its own width, which a divider can make anything.
+// Two shared cuts name three classes: narrow (menus and one column), medium, and wide (side by side,
+// with a capped line length). A pane whose own parts need another cut names it and asks `reaches`,
+// never `width >= n`: a cut holds until the width is WIDTH_SLACK past it either way, 16 px in all, so
+// dragging a divider near one doesn't flip the layout on every pixel.
+export const WIDTH = Object.freeze({ medium: 560, wide: 900 });
+const WIDTH_SLACK = 8, CLASSES = ["narrow", "medium", "wide"];
+
+// Whether `width` reaches `cut`. was: the last answer, or null for the first one, which goes by the
+// cut itself. A width not known yet keeps the last answer, and counts as reaching at first.
+export function reaches(width, cut, was) {
+  if (!Number.isFinite(width) || width <= 0) return was ?? true;
+  return width >= (was == null ? cut : was ? cut - WIDTH_SLACK : cut + WIDTH_SLACK);
+}
+
+// The same for a pane with several cuts: { name: px } in, { name: boolean } out. was: the last result.
+export function widthFits(width, cuts, was = null) {
+  return Object.fromEntries(Object.entries(cuts).map(([name, cut]) => [name, reaches(width, cut, was?.[name])]));
+}
+
+// "narrow", "medium" or "wide". was: the last class. A width not known yet keeps it, wide at first.
+export function widthClass(width, was) {
+  const at = CLASSES.indexOf(was), held = (i) => (at < 0 ? null : at >= i);
+  return reaches(width, WIDTH.wide, held(2)) ? "wide" : reaches(width, WIDTH.medium, held(1)) ? "medium" : "narrow";
+}
 
 // Motion (ms). Moves run natively: GPUI plays them and render doesn't run. A mod can move opacity,
 // size and position only, and nothing animates out (a view that leaves is gone at once), so these

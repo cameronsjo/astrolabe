@@ -25,6 +25,19 @@ pub(super) fn same_machine(paths: &DraggedPaths, target: &str) -> Result<bool, &
     }
 }
 
+/// FORK(drag-files): what dropping these on the terminal at `target` does, while they are held; None when it takes none of them.
+pub(super) fn drop_says(paths: &DraggedPaths, target: &str) -> Option<String> {
+    let (same, n) = (same_machine(paths, target).ok()?, paths.paths.len());
+    match target.split_once('/') {
+        // A file of this computer's goes there first, so that is what it says.
+        Some((machine, _)) if !same => {
+            let n = paths.paths.iter().filter(|p| upload_refusal(std::path::Path::new(p)).is_none()).count();
+            (n > 0).then(|| if n == 1 { format!("Copy it to {machine} and type its path") } else { format!("Copy {n} files to {machine} and type their paths") })
+        }
+        _ => Some(if n == 1 { "Type its path here".into() } else { format!("Type {n} paths here") }),
+    }
+}
+
 pub(super) fn validate_upload(paths: &[PathBuf]) -> Result<(), &'static str> {
     validate_paths(paths.iter().map(|p| p.to_string_lossy()))
 }
@@ -39,12 +52,22 @@ pub(super) fn quote_paths(paths: impl IntoIterator<Item = String>, target: &str,
     let paths: Vec<_> = paths.into_iter().collect();
     validate_paths(&paths)?;
     // Remote Files and file transfers currently target Unix machines, even from Windows.
-    let windows = local_windows && !target.contains('/');
+    let local_windows = local_windows && !target.contains('/');
     let quote = |p: String| {
+        // FORK(text-menu): Files also lists a Windows machine's folders from here; the path says so.
+        let drive = p.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && p.as_bytes().get(1) == Some(&b':');
+        let windows = local_windows || drive || p.starts_with(r"\\");
         if p.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+=:@%~".contains(c) || (!windows && c == ',')) {
             return p;
         }
-        if windows { format!("'{}'", p.replace('\'', "''")) } else { format!("'{}'", p.replace('\'', "'\\''")) }
+        // FORK(text-menu): a name in a repo is anyone's. PowerShell closes a string at a curly quote too, and
+        // fish reads \' and \\ inside quotes, so a backslash goes outside them, where every shell reads it alike.
+        let quoted: String = p.chars().map(|c| match c {
+            '\'' | '\u{2018}'..='\u{201b}' if windows => format!("{c}{c}"),
+            '\'' | '\\' if !windows => format!("'\\{c}'"),
+            c => c.to_string(),
+        }).collect();
+        format!("'{quoted}'")
     };
     let mut out = paths.into_iter().map(quote).collect::<Vec<_>>().join(" ");
     out.push(' ');
@@ -87,6 +110,31 @@ mod tests {
         assert_eq!(q(&["/tmp/my shot.png", "/a/b"]), "'/tmp/my shot.png' /a/b ");
         assert_eq!(q(&["/tmp/it's.png"]), "'/tmp/it'\\''s.png' ");
         assert_eq!(q(&["/tmp/a,b.txt"]), "/tmp/a,b.txt ");
+    }
+
+    // FORK(drag-files)
+    #[test]
+    fn a_terminal_says_what_a_drop_on_it_does() {
+        let one = |on: Option<&str>| DraggedPaths { paths: vec!["/work/a.txt".into()], on: on.map(str::to_owned) };
+        assert_eq!(drop_says(&one(None), "t1").unwrap(), "Type its path here");
+        assert_eq!(drop_says(&paths(Some("box")), "box/t1").unwrap(), "Type 2 paths here");
+        assert_eq!(drop_says(&one(None), "box/t1").unwrap(), "Copy it to box and type its path");
+        assert_eq!(drop_says(&one(Some("box")), "t1"), None);
+        let folder = DraggedPaths { paths: vec![std::env::temp_dir().to_string_lossy().into_owned()], on: None };
+        assert!(drop_says(&folder, "t1").is_some() && drop_says(&folder, "box/t1").is_none());
+        let both = DraggedPaths { paths: vec!["/work/a.txt".into(), std::env::temp_dir().to_string_lossy().into_owned()], on: None };
+        assert_eq!(drop_says(&both, "box/t1").unwrap(), "Copy it to box and type its path"); // a folder stays here
+    }
+
+    // FORK(text-menu)
+    #[test]
+    fn a_name_cannot_leave_its_quotes_in_fish_or_powershell() {
+        let q = |p: &str, windows| quote_paths(vec![p.into()], "t1", windows).unwrap();
+        assert_eq!(q(r"/r/a\';touch x;#", false), r"'/r/a'\\''\'';touch x;#' ");
+        assert_eq!(q("C:/r/a\u{2019};calc;\u{2018}b", true), "'C:/r/a\u{2019}\u{2019};calc;\u{2018}\u{2018}b' ");
+        // A Windows machine seen from a Mac.
+        let far = quote_paths(vec![r"C:\r\x’;calc;#".into()], "box/t1", false).unwrap();
+        assert_eq!(far, "'C:\\r\\x\u{2019}\u{2019};calc;#' ");
     }
 
     #[test]

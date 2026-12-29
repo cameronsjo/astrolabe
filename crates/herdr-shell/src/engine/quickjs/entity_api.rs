@@ -715,6 +715,37 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         ),
     )?;
 
+    // FORK(find): the places some words are at (src/fork_editor_find.rs).
+    let find_editor = runtime.clone();
+    globals.set(
+        "__editor_find",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle, words: String, step: i32| -> JsResult<Vec<usize>> {
+                refuse_mutation_in_render(&ctx, "find(words, step)")?;
+                let editor = live_editor(&ctx, &find_editor, handle)?;
+                scope::with_current(|_, cx| crate::fork_editor_find::find(&editor, &words, step, cx).to_vec())
+                    .ok_or_else(|| needs_call(&ctx, "find()"))
+            },
+        ),
+    )?;
+
+    // FORK(files-remember): how far down it is (src/fork_editor_scroll.rs). Below 0: only says.
+    let scroll_editor = runtime.clone();
+    globals.set(
+        "__editor_scroll_y",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle, y: f64| -> JsResult<f64> {
+                let to = (y >= 0.).then_some(y);
+                if to.is_some() {
+                    refuse_mutation_in_render(&ctx, "scroll_y(y)")?;
+                }
+                let editor = live_editor(&ctx, &scroll_editor, handle)?;
+                scope::with_current(|_, cx| crate::fork_editor_scroll::scroll_y(&editor, to, cx))
+                    .ok_or_else(|| needs_call(&ctx, "scroll_y()"))
+            },
+        ),
+    )?;
+
     let read_editor = runtime.clone();
     globals.set(
         "__editor_value",

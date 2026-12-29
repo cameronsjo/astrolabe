@@ -8,8 +8,8 @@
 {"type":"tool.progress","sessionId":"cc-1","toolUseId":"tu-1","output":"partial","elapsedMs":50,"parentToolUseId":"tu-0"}
 {"type":"usage.update","sessionId":"cc-1","inputTokens":10,"outputTokens":20,"cacheReadTokens":30,"cacheCreationTokens":40,"costUsd":0.5,"contextPct":12.5,"model":"opus"}
 {"type":"todo.update","sessionId":"cc-1","items":[{"id":"t-1","content":"write tests","status":"in_progress","activeForm":"Writing tests"}]}
-{"type":"system.notice","sessionId":"cc-1","subtype":"compact","message":"compacted","detail":"saved 10k tokens"}
-{"type":"session.capabilities","sessionId":"cc-1","model":"opus","effort":"high","permissionMode":"plan","slashCommands":[{"name":"review","description":"Review the diff","argumentHint":"[target]"}],"models":["opus","sonnet"]}
+{"type":"system.notice","sessionId":"cc-1","subtype":"compact","message":"compacted","detail":"saved 10k tokens","hook":{"event":"SessionStart","failed":true,"exitCode":1}}
+{"type":"session.capabilities","sessionId":"cc-1","model":"opus","effort":"high","permissionMode":"plan","slashCommands":[{"name":"review","description":"Review the diff","argumentHint":"[target]"}],"models":["opus","sonnet"],"modelInfo":[{"value":"opus","resolved":"claude-opus-5-6","description":"Opus 5.6 · For complex work","autoMode":true}]}
 {"type":"prompt.suggestion","sessionId":"cc-1","suggestions":["run the tests"]}
 {"type":"turn.end","sessionId":"cc-1","durationMs":900,"costUsd":0.25,"isError":true}
 {"type":"approval.request","id":"ap-1","sessionId":"cc-1","harness":"claude-code","kind":"tool","title":"Run Bash?","detail":"ls","options":[{"id":"allow","label":"Allow","scope":"once"}],"awakeTtlMs":60000,"provenance":{"spaceId":"demo","threadChild":true,"serverName":"files","toolName":"Bash","punycodeWarning":"xn--"}}

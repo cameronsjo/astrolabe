@@ -46,8 +46,8 @@ export default class Confirm extends View {
           .justify_end()
           .gap(8)
           .text_size(12)
-          .child(button("no", "Cancel", t.raised, t.foreground, () => closeOverlay(props().overlay)))
-          .child(button("yes", "Confirm", t.solid, t.solid_foreground, () => this.yes())),
+          .child(button("no", p.no ?? "Cancel", /* FORK(confirm-words) */ t.raised, t.foreground, () => closeOverlay(props().overlay)))
+          .child(button("yes", p.yes ?? "Confirm", /* FORK(confirm-words) */ t.solid, t.solid_foreground, () => this.yes())),
       );
   }
 }

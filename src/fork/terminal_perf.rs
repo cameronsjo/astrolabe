@@ -2,7 +2,7 @@
 //! sprite classification, row shaping (`row_ops`), and GPUI grid painting.
 //!
 //! Run with:
-//! `HERDR_TERMINAL_PERF_BENCH=1 ./target/release/herdr-app`
+//! `ASTROLABE_TERMINAL_PERF_BENCH=1 ./target/release/herdr-app`
 //!
 //! Measures `CLOCK_THREAD_CPUTIME_ID` (on-CPU thread time, immune to OS
 //! scheduler preemption on busy machines), macOS retired instructions via
@@ -621,7 +621,7 @@ pub fn bench_row_ops_and_paint(_results: &mut Vec<BenchResult>) {
         for r in &all {
             r.print();
         }
-        if let Ok(path) = std::env::var("HERDR_TERMINAL_PERF_JSON") {
+        if let Ok(path) = std::env::var("ASTROLABE_TERMINAL_PERF_JSON") {
             let mut combined: Vec<serde_json::Value> = Vec::new();
             if let Ok(prev) = std::fs::read_to_string(&path)
                 && let Ok(serde_json::Value::Array(arr)) = serde_json::from_str(&prev)
@@ -643,11 +643,11 @@ pub fn bench_main() -> i32 {
     for r in &vt_results {
         r.print();
     }
-    if let Ok(path) = std::env::var("HERDR_TERMINAL_PERF_JSON") {
+    if let Ok(path) = std::env::var("ASTROLABE_TERMINAL_PERF_JSON") {
         let json: Vec<serde_json::Value> = vt_results.iter().map(BenchResult::to_json).collect();
         let _ = std::fs::write(&path, serde_json::to_string_pretty(&json).unwrap_or_default());
     }
-    if std::env::var_os("HERDR_TERMINAL_PERF_VT_ONLY").is_some() {
+    if std::env::var_os("ASTROLABE_TERMINAL_PERF_VT_ONLY").is_some() {
         return 0;
     }
     let mut paint_results = Vec::new();
@@ -1336,18 +1336,25 @@ pub fn paint_sprite_span_edges(
     }
 }
 
+/// Sprite shapes `paint_sprite` hands to `sprites::paint` unchanged. Every other sprite must be
+/// drawn by `braille_stack`, `blocks_stack` or `box_lines_fast`, or it paints nothing.
+fn delegates_to_sprites(c: char) -> bool {
+    matches!(
+        c,
+        '\u{23FA}'
+            | '\u{E0B0}'..='\u{E0BF}'
+            | '\u{F5D0}'..='\u{F60D}'
+            | '╭' | '╮' | '╯' | '╰'
+            | '┄' | '┅' | '┆' | '┇' | '┈' | '┉' | '┊' | '┋' | '╌' | '╍' | '╎' | '╏'
+    )
+}
+
 /// Zero-alloc replacement for `sprites::paint` for braille, blocks, and solid box lines.
 /// Non-allocating sprite shapes (record dot, powerline, rounded corners, dashes) delegate to `sprites::paint`.
 pub fn paint_sprite(text: &str, cell: gpui::Bounds<gpui::Pixels>, color: gpui::Hsla, window: &mut gpui::Window) {
     use gpui::{Bounds, fill, point, px, size};
     let Some(c) = text.chars().next() else { return };
-    if matches!(
-        c,
-        '\u{23FA}'
-            | '\u{E0B0}'..='\u{E0BF}'
-            | '╭' | '╮' | '╯' | '╰'
-            | '┄' | '┅' | '┆' | '┇' | '┈' | '┉' | '┊' | '┋' | '╌' | '╍' | '╎' | '╏'
-    ) {
+    if delegates_to_sprites(c) {
         crate::sprites::paint(text, cell, color, window);
         return;
     }
@@ -1485,6 +1492,22 @@ impl<T> RowOpCache<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paint_sprite_draws_every_sprite() {
+        for raw in 0u32..=0x10FFFF {
+            let Some(c) = char::from_u32(raw) else { continue };
+            let mut buf = [0u8; 4];
+            if !crate::sprites::is_sprite(c.encode_utf8(&mut buf)) {
+                continue;
+            }
+            let drawn = delegates_to_sprites(c)
+                || braille_stack(c, 8, 16).is_some()
+                || blocks_stack(c).is_some()
+                || box_lines_fast(c).is_some();
+            assert!(drawn, "paint_sprite draws nothing for U+{raw:04X}");
+        }
+    }
 
     #[test]
     fn is_sprite_exhaustive_equivalence() {

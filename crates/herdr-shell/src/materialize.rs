@@ -799,10 +799,25 @@ fn materialize_node(
     let (mut refinement, mut behavior, states, motions, slot_specs) = resolve_ops(arena, node);
     let motion_identity = motion_element_id(id, behavior.key.clone(), &component);
     apply_motion(motion_identity, &motions, &mut refinement, window, cx);
-    let svg_animation = if matches!(component, Component::Svg(_)) {
-        svg_animation(&mut behavior, &mut refinement)
-    } else {
-        None
+    let scene_animation = match component {
+        Component::Svg(_) => svg_animation(&mut behavior, &mut refinement),
+        // Only the background quad fades. Anything else painted by the div
+        // must continue to inherit the sampled element opacity.
+        Component::Div
+            if behavior.loops.len() == 1
+                && behavior.frames.is_none()
+                && node.children().is_empty()
+                && motions.is_empty()
+                && states.hover.is_none()
+                && !states.needs_identity()
+                && refinement.background.is_some()
+                && refinement.border_color.is_none()
+                && refinement.box_shadow.is_none()
+                && !checking() =>
+        {
+            take_opacity_loop(&mut behavior, &mut refinement)
+        }
+        _ => None,
     };
     let frame_text = apply_loops(&behavior, &mut refinement, window, cx);
     let inherited = refinement.text.color.unwrap_or(inherited);
@@ -909,7 +924,7 @@ fn materialize_node(
                 children,
                 slots,
                 slot_specs,
-                svg_animation,
+                scene_animation,
             }),
             window,
             cx,
@@ -1057,7 +1072,7 @@ struct MaterializeParts {
     children: Children,
     slots: Slots,
     slot_specs: SlotSpecs,
-    svg_animation: Option<gpui::TimedTransformation>,
+    scene_animation: Option<gpui::TimedTransformation>,
 }
 
 /// Dispatches a built-in component through small `#[inline(never)]` helpers
@@ -1174,10 +1189,14 @@ fn materialize_flex_component(
         behavior,
         states,
         children,
+        scene_animation,
         ..
     } = *parts;
     let base = match component {
-        Component::Div => div(),
+        Component::Div => match scene_animation {
+            Some(fade) => div().with_timed_background_opacity(fade),
+            None => div(),
+        },
         Component::HFlex => h_flex(),
         Component::VFlex => v_flex(),
         _ => unreachable!(),
@@ -1246,8 +1265,9 @@ fn materialize_text_view(
     }
     // HERDR: highlights and selection reports, in UTF-16 offsets of
     // the Markdown source, the way a script indexes its strings.
+    let mut walk = crate::fork_text_scroll::Walk::default(); // FORK(find): one walk for many
     for &(start, end, color) in &behavior.text_highlights {
-        if let Some(range) = utf16_range_to_bytes(&source_text, start..end) {
+        if let Some(range) = walk.bytes(&source_text, start..end, utf16_range_to_bytes) {
             view = view.highlight_source_range(range, color);
         }
     }
@@ -1763,7 +1783,7 @@ fn materialize_media_component(
     let MaterializeParts {
         refinement,
         behavior,
-        svg_animation,
+        scene_animation,
         ..
     } = *parts;
     match component {
@@ -1779,7 +1799,7 @@ fn materialize_media_component(
             let mut image = gpui::svg().path(path);
             image.style().refine(&refinement);
             image.style().text.color = Some(inherited);
-            if let Some(animation) = svg_animation {
+            if let Some(animation) = scene_animation {
                 image = image.with_timed_transformation(animation);
             }
             image.into_any_element()
@@ -3174,6 +3194,7 @@ pub(in crate::materialize) fn resolve_ops(
                 "on_click" => behavior.on_click = Some(*id),
                 "on_link_click" => behavior.on_link_click = Some(*id),
                 "on_selection_change" => behavior.on_selection_change = Some(*id),
+                "on_find" => {} // FORK(find): read off the node by src/fork_text_scroll.rs
                 "on_scroll_change" => {} // FORK(textview-scroll): read off the node by src/fork_text_scroll.rs
                 "on_mouse_move" => behavior.on_mouse_move = Some(*id),
                 "on_window_mouse_move" => behavior.on_window_mouse_move = Some(*id),
@@ -3247,6 +3268,7 @@ pub(in crate::materialize) fn resolve_ops(
         }
     }
 
+    let refinement = crate::fork_custom_look::finish(refinement); // FORK(custom-look)
     (refinement, behavior, states, motions, slots)
 }
 
@@ -3275,7 +3297,7 @@ fn svg_animation(
     behavior: &mut Behavior,
     refinement: &mut StyleRefinement,
 ) -> Option<gpui::TimedTransformation> {
-    use gpui::{Easing, TimedTransformation, Transformation};
+    use gpui::{TimedTransformation, Transformation};
 
     if checking() {
         return None;
@@ -3293,6 +3315,15 @@ fn svg_animation(
     {
         return None;
     }
+    take_opacity_loop(behavior, refinement)
+}
+
+fn take_opacity_loop(
+    behavior: &mut Behavior,
+    refinement: &mut StyleRefinement,
+) -> Option<gpui::TimedTransformation> {
+    use gpui::{Easing, TimedTransformation, Transformation};
+
     let index = behavior
         .loops
         .iter()
@@ -3577,7 +3608,7 @@ fn resolve_state(arena: &SpecArena, node: SpecId) -> StyleRefinement {
             _ => {}
         }
     }
-    refinement
+    crate::fork_custom_look::finish(refinement) // FORK(custom-look)
 }
 
 /// A count of rows or columns, clamped at zero.
@@ -3843,6 +3874,7 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         "code_color" | "word_color" | "mark_phrases" => {} // FORK(textview-colors): read off the node by src/fork_text_colors.rs
         "text_part" => {} // FORK(textview-style): read off the node by src/fork_text_style.rs
         "page_track" => {} // FORK(page-track): read off the node by src/fork_page_track.rs
+        "find_words" => {} // FORK(find): read off the node by src/fork_text_scroll.rs
         "scroll_to_offset" => {} // FORK(textview-scroll): read off the node by src/fork_text_scroll.rs
         "highlight_range" => match (args.first(), args.get(1), args.get(2)) {
             (Some(Bridged::Number(start)), Some(Bridged::Number(end)), Some(color))

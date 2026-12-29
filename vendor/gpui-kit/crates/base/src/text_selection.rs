@@ -3007,6 +3007,12 @@ impl TextSelection {
         live_text_selection_state(window, cx).is_some_and(|state| state.read(cx).has_selection(cx))
     }
 
+    /// FORK(text-menu): whether the selection lies in one participant.
+    pub(crate) fn in_one_text(window: &mut Window, cx: &mut App) -> bool {
+        live_text_selection_state(window, cx)
+            .is_some_and(|state| state.read(cx).copy_items(cx).len() == 1)
+    }
+
     /// Clears window selection and every participant's local selection.
     pub fn clear(window: &mut Window, cx: &mut App) {
         if let Some(state) = live_text_selection_state(window, cx) {

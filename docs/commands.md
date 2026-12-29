@@ -33,7 +33,7 @@ Make a space: its name (default: none, so it's called after where its first term
 
 ## `space.close`
 
-Close a space and end its terminals (asks first unless confirmed).
+Close a space and end its terminals (asks first unless confirmed). When the person answers that question, the space is held instead: its terminals keep running for `hold_close_s` (default 10 minutes) and `held.reopen` brings it back; then they end. A close passing confirmed: true ends them now.
 
 | Argument | Required |
 |---|---|
@@ -75,12 +75,13 @@ Make a tab in a space (default: the caller's space when run via `herdr-app do` f
 
 ## `tab.close`
 
-Close a tab and end its terminals.
+Close a tab; end its terminals. Closed by the person (a key, a click, a menu) without confirmed: true, the tab is held instead: its terminals keep running for `hold_close_s` (default 10 minutes) and `held.reopen` brings it back; then they end. `quiet: true` holds it with no notice. Agents and scripts, and any close passing confirmed: true, end them now.
 
 | Argument | Required |
 |---|---|
 | `id` | no |
 | `confirmed` | no |
+| `quiet` | no |
 
 ## `tab.rename`
 
@@ -103,7 +104,7 @@ Move a tab (the active one if no id) to a position in its space (1 = first), or 
 
 ## `tab.move_to_space`
 
-Move a tab (the active one if no id) with its panes and terminals to another space on the same machine, at a position (1 = first; default: last). Moving a space's last tab takes the space away; its terminals keep running. A shown tab stays shown.
+Move a tab to another space. Moves a tab (the active one if no id) with its panes and terminals to another space on the same machine, at a position (1 = first; default: last). Moving a space's last tab takes the space away; its terminals keep running. A shown tab stays shown.
 
 | Argument | Required |
 |---|---|
@@ -122,16 +123,80 @@ Move every tab of a space (default: the shown one) to the end of another space o
 
 ## `tab.arrange`
 
-Put every pane of a tab (the shown one if no id) in one row of equal widths, in their current order. `how` is "side-by-side". Refused for a tab with a stacked group; the zoom is cleared; focus and pane ids stay.
+Arrange a tab's panes. `how` "side-by-side" puts every pane of a tab (the shown one if no id) in one row of equal widths, in their current order. "equal" evens out its splits and moves no pane: three columns are thirds however they were split. Refused for a tab with a stacked group; the zoom is cleared; focus and pane ids stay. With `from`, another tab's id, that tab joins this one instead: its panes go to the right of this tab's, both keep their shape, and its terminals keep running. `how` "apart" with the same `from` undoes that, for the last 40 joins, until the app restarts.
 
 | Argument | Required |
 |---|---|
-| `id` | no |
 | `how` | yes |
+| `id` | no |
+| `from` | no |
+
+## `scene.show`
+
+Show a project's scene. That is a saved arrangement of a tab's panes. `index` is its number (1 to 9) or its name; `tab` defaults to the caller's tab when run via `herdr-app do` from a Herdr terminal, else the shown one. The agent stays where it is, the panes beside it change, and nothing closes: what a scene leaves out goes off screen and keeps running (`panes` in `herdr-app ls` say `hidden`). A pane it has and the tab hasn't is opened; `missing` names what couldn't be.
+
+| Argument | Required |
+|---|---|
+| `index` | yes |
+| `tab` | no |
+
+## `scene.keep`
+
+Save changes to this scene. The tab's panes as they are now become the scene it shows (with none shown: a new scene). Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `tab` | no |
+
+## `scene.new`
+
+Save a new scene. The tab's panes as they are now, under the project's next number (at most 9). No name: named after what is beside the agent. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `name` | no |
+| `tab` | no |
+
+## `scene.back`
+
+Undo the last scene step. A scene just removed comes back; else the changes to this scene since it was saved go; else the arrangement before the last switch returns. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `tab` | no |
+
+## `scene.name`
+
+Name a scene (default: the one shown), in at most 32 characters. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `name` | yes |
+| `index` | no |
+| `tab` | no |
+
+## `scene.remove`
+
+Remove a scene from its project. Its panes stay as they are; `scene.back` brings it back. A project's only scene stays. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `index` | yes |
+| `tab` | no |
+
+## `voice.listen`
+
+Turn the microphone on or off for the bar you talk to. What is said goes to the astrolabe-say mod as `<ear>:heard:<words>`, `ear` being a number the bar makes up each time; `words` are names it may hear. macOS only, on this Mac's own speech recognition. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `on` | yes |
+| `ear` | no |
+| `words` | no |
 
 ## `session.flip`
 
-Flip a pane (default: the focused one) in place between its terminal and its native Astrolabe session view (`astrolabe-session`).
+Flip to Chat or back. Its terminal and its native Astrolabe session view (`astrolabe-session`) take each other's place (default: the focused pane).
 
 | Argument | Required |
 |---|---|
@@ -140,7 +205,7 @@ Flip a pane (default: the focused one) in place between its terminal and its nat
 
 ## `session.start`
 
-Start a new local Astrolabe relay session (`claude-code`, `pi`, `codex` or `acp`) in `folder` and open it in a new Chat (`astrolabe-session`) tab. Palette-only: refused on the control socket and from other mods.
+Start a Chat in a folder. Starts a new local Astrolabe relay session (`claude-code`, `pi`, `codex` or `acp`) in a new Chat (`astrolabe-session`) tab. `allow_folder` is the key of the app's own "Allow chats in ...?" question, sent when the person allows it. Palette-only: refused on the control socket and from other mods.
 
 | Argument | Required |
 |---|---|
@@ -150,6 +215,7 @@ Start a new local Astrolabe relay session (`claude-code`, `pi`, `codex` or `acp`
 | `permission_mode` | no |
 | `preset` | no |
 | `space_id` | no |
+| `allow_folder` | no |
 
 ## `pane.split`
 
@@ -227,7 +293,7 @@ End a terminal and its sub-agents. Spare branches whose first sub-agent has a pa
 
 ## `browser.open`
 
-Open a web page (http, https or about:blank) in a browser pane (macOS builds with the browser feature): "right" (default) or "down" of a pane (default: the caller's pane when run via `herdr-app do` from a Herdr terminal, else the focused one), or as a new "tab" in its space. When opening a "tab" in the caller's space while another space is shown, `focus` defaults to false; otherwise true. Beside a pane, `focus` false leaves the keyboard where it is. profile "agent": a separate test profile, the only kind an agent can drive once the person allows it; from a mod or a key, also a name or id from settings.json's browser.profiles. chrome "full" (default); "none" (chromeless) is refused until a shipped surface needs it, and always with the person profile. Says its browser id and pane.
+Open a web page. It (http, https or about:blank) goes in a browser pane (macOS builds with the browser feature): "right" (default) or "down" of a pane (default: the caller's pane when run via `herdr-app do` from a Herdr terminal, else the focused one), or as a new "tab" in its space. When opening a "tab" in the caller's space while another space is shown, `focus` defaults to false; otherwise true. Beside a pane, `focus` false leaves the keyboard where it is. profile "agent": a separate test profile, the only kind an agent can drive once the person allows it; from a mod or a key, also a name or id from settings.json's browser.profiles. chrome "full" (default); "none" (chromeless) is refused until a shipped surface needs it, and always with the person profile. Says its browser id and pane.
 
 | Argument | Required |
 |---|---|
@@ -411,7 +477,7 @@ Show a browser pane's next page (by -1: the previous). A pane with one page: the
 
 ## `browser.agent_browser_setup`
 
-Add Herdr's provider to agent-browser's user config (~/.agent-browser/config.json), so a terminal that started before this Herdr can drive a browser pane with: agent-browser -p herdr --session herdr-$HC_TERMINAL_ID. Other plugins and settings in the file are kept.
+Set up agent-browser. Adds Herdr's provider to its user config (~/.agent-browser/config.json), so a terminal that started before this Herdr can drive a browser pane with: agent-browser -p herdr --session herdr-$HC_TERMINAL_ID. Other plugins and settings in the file are kept.
 
 No arguments.
 
@@ -495,7 +561,7 @@ Open a page's print dialog. The macOS one, for a person-profile WebKit browser p
 
 ## `browser.markdown`
 
-A browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". to "copy" (default: the clipboard), "file" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips, or at `path`), "doc" (that file, opened in the Doc pane beside the page) or "agent" (that file, handed to a new agent in a projects.json project: `project`, `grant` and `shown` as the markdown menu's project row gives them; astrolabe-projects starts it; never on the control socket). `path` (only with to "file" or "doc"): an absolute or ~/… path ending in .md or .markdown; never overwrites an existing file. Over the control socket, waits for completion and returns `path` (for file/doc), `words`, and `truncated`. A toast says how many words; quiet true skips it for a batch run (an error still shows). The control socket converts only agent-profile (test) pages.
+Read a page as markdown. A browser's page with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". to "copy" (default: the clipboard), "file" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips, or at `path`), "doc" (that file, opened in the Doc pane beside the page) or "agent" (that file, handed to a new agent in a projects.json project: `project`, `grant` and `shown` as the markdown menu's project row gives them; astrolabe-projects starts it; never on the control socket). `path` (only with to "file" or "doc"): an absolute or ~/… path ending in .md or .markdown; never overwrites an existing file. Over the control socket, waits for completion and returns `path` (for file/doc), `words`, and `truncated`. A toast says how many words; quiet true skips it for a batch run (an error still shows). The control socket converts only agent-profile (test) pages.
 
 | Argument | Required |
 |---|---|
@@ -636,6 +702,27 @@ Stop what the focused pane is doing: a run with a Stop button, or a Chat's agent
 
 No arguments.
 
+## `pane.menu`
+
+Open the app's right-click menu for a row of a mod's pane. A mod calls it through `rowkeys.js`: `copy` is its copyId(), `items` a list of {label, key?, off?, ends?} with null for a line, and the choice comes back as the command `row-pick`. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `copy` | yes |
+| `items` | yes |
+| `token` | no |
+| `row` | no |
+
+## `pane.atmosphere`
+
+Glass atmosphere over a pane. Draws a pass-through particle overlay ("embers", "shimmer", "frost", "snow" or "off") over `pane` (default: the caller's or focused one, or "all" with "off") for `seconds` (0.5 to 120). Sweeps clear when you type or leave the window, and skips animation with Reduce motion on.
+
+| Argument | Required |
+|---|---|
+| `preset` | yes |
+| `pane` | no |
+| `seconds` | no |
+
 ## `terminal.peek`
 
 Peek at a running terminal over the tab, with keep-as-tab and close controls.
@@ -691,9 +778,11 @@ Clear a terminal's selection (default: the focused one).
 
 ## `terminal.copy`
 
-Copy the focused terminal's selection. With nothing selected, that key goes to the program.
+Copy the focused terminal's selection. `terminal`: that one's instead. With nothing selected, that key goes to the program.
 
-No arguments.
+| Argument | Required |
+|---|---|
+| `terminal` | no |
 
 ## `terminal.scroll`
 
@@ -717,9 +806,21 @@ Send one key in keys.json syntax, such as ctrl-b, to a terminal (default: the fo
 
 ## `terminal.paste`
 
-Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it).
+Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it). `terminal`: into that one instead.
 
-No arguments.
+| Argument | Required |
+|---|---|
+| `terminal` | no |
+
+## `terminal.put_path`
+
+Type a file's path, or a list of them, at the prompt of the terminal a pane shows, quoted for its shell, without Enter, and focus it; in a Chat pane, as mentions in its message. `on` is the path's machine, null for this one, and must be the terminal's. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `path` | yes |
+| `pane` | yes |
+| `on` | no |
 
 ## `terminal.paste_image`
 
@@ -729,17 +830,37 @@ No arguments.
 
 ## `terminal.search`
 
-Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal.
+Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal. `terminal`: search that one instead.
 
-No arguments.
+| Argument | Required |
+|---|---|
+| `terminal` | no |
+
+## `held.reopen`
+
+Reopen a closed space or tab that is still held (its tab tree and terminals, same addresses), or every hold in `ids`. No id: the newest; the person gets a list when several are held. `herdr-app ls` lists them under `held`.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `ids` | no |
+
+## `tab.end`
+
+Close the person's tabs together, after a dialog of a mod's own asked them: `ids` is a list of tab ids. They are held as `tab.close` holds one, a space losing every tab goes whole, and one toast undoes it all. Tabs on another machine, or with `hold_close_s` 0, end their terminals now. Agents and scripts use `tab.close`. Refused on the control socket.
+
+| Argument | Required |
+|---|---|
+| `ids` | yes |
 
 ## `agent.dismiss`
 
-Put away an agent's error, or the note that it stopped waiting on you, so it leaves Needs you for Idle; an error in a later turn needs you again. Approvals and questions are answered in the agent.
+Put away an agent's error. Or the note that it stopped waiting on you: it leaves Needs you for Idle; an error in a later turn needs you again. `terminal` may name several, with commas between. `undo` brings back what was put away last, while the agent is still in that turn. Approvals and questions are answered in the agent.
 
 | Argument | Required |
 |---|---|
 | `terminal` | yes |
+| `undo` | no |
 
 ## `agent.focus`
 
@@ -943,7 +1064,7 @@ Post a system notification as Herdr. A later one with the same tag (1 to 64 lett
 
 ## `app.withdraw_notification`
 
-Take down the system notification app.notify posted with this tag.
+Withdraw a notification. Takes down the system notification app.notify posted with this tag.
 
 | Argument | Required |
 |---|---|
