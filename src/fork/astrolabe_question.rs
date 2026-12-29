@@ -292,6 +292,7 @@ fn count_down(form: &Rc<Form>, window: &mut Window, cx: &mut App) {
                                 d.stage = Stage::Open;
                             }
                         });
+                        cx.refresh();
                         return;
                     }
                 }
@@ -872,7 +873,7 @@ mod tests {
 
     #[gpui::test]
     fn a_question_this_app_cannot_read_can_still_be_skipped(cx: &mut TestAppContext) {
-        let state = json!({ "forms": [{ "id": "apr_1", "inputKind": "question", "questions": [{ "ask": 1 }] }] });
+        let state = json!({ "needsYou": [], "forms": [{ "id": "apr_1", "inputKind": "question", "questions": [{ "ask": 1 }] }] });
         TEST_STATE.set(Some(state.to_string()));
         SENT.take();
         DRAFTS.take();

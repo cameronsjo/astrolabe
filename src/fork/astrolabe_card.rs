@@ -717,10 +717,9 @@ pub(super) fn send(line: String, id: String, window: &mut Window, cx: &mut App, 
             if let Err(e) = &result {
                 tracing::warn!("astrolabe: approval {id} was not resolved: {e}");
             }
-            let _ = cx.update(|window, _| {
-                done(result);
-                window.refresh();
-            });
+            // Kept even when the window has closed: the item may be drawn again.
+            done(result);
+            let _ = cx.update(|window, _| window.refresh());
         })
         .detach();
 }
