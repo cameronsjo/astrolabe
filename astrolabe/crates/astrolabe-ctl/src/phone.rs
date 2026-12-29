@@ -555,7 +555,10 @@ fn add(places: &Places, id: &str, key: &str, name: &str, now: u64) -> Result<(),
         })
         .map_err(failed)?;
     // In this order: `wait` takes a code that is neither open nor done for one that was replaced.
-    let _ = write_new(&places.done(id), format!("{name}\n{key}").as_bytes(), 0o600);
+    // Whole or not at all, since `wait` is looking for it.
+    let half = places.state.join(format!("{id}.new"));
+    let _ = write_new(&half, format!("{name}\n{key}").as_bytes(), 0o600)
+        .and_then(|()| fs::rename(&half, places.done(id)));
     let _ = fs::remove_file(places.open_code(id));
     Ok(())
 }
@@ -653,8 +656,9 @@ fn read_owner(phone: &Value, mac: &Value) -> Owner {
 
 /// Until the phone is in or the code is over. It then takes the throwaway key out. A window that is
 /// closed kills this, and with it the lock that `accept` looks for: the code is dead from then on, and
-/// the next one clears its line.
+/// the next one clears its line. An app that dies without killing it leaves it to another parent.
 fn wait(places: &Places, id: &str) -> Value {
+    let window = std::os::unix::process::parent_id();
     let mut watching = None;
     loop {
         // Again if it was held just then: `accept` takes it for a moment to look.
@@ -670,6 +674,10 @@ fn wait(places: &Places, id: &str) -> Value {
         let until = fs::read_to_string(places.open_code(id))
             .ok()
             .and_then(|text| text.parse::<u64>().ok());
+        if std::os::unix::process::parent_id() != window {
+            close(places, id);
+            return json!({ "ok": false, "why": "closed" });
+        }
         // Neither open nor done: finished just now, or a newer code replaced it.
         if until.is_none() && !places.done(id).exists() {
             return json!({ "ok": false, "why": "replaced" });
