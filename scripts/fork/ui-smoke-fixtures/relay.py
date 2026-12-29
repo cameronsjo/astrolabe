@@ -1,6 +1,7 @@
 # FORK(astrolabe-chat): a stand-in relay for the chat pane: it answers the hello on the session
-# socket and seeds one short conversation (its question's choices are in the shared state fixture), then holds the connection open. It takes no action: a
-# message or a button sent to it goes nowhere.
+# socket and seeds one short conversation, then holds the connection open. It takes no action: a
+# message or a button sent to it goes nowhere. The choices of the question it seeds are in the shared
+# state fixture.
 #
 #   python3 relay.py <socket-path> <session-id> <approval-id>
 import json, os, socket, sys, threading, time

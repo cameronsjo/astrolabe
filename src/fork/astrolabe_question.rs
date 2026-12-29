@@ -27,7 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{AnyElement, App, ElementId, Entity, FocusHandle, FontWeight, KeyDownEvent, SharedString, Stateful, Subscription, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, ElementId, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, SharedString, Stateful, Subscription, Window, div, prelude::*, px};
 use gpui_base::input::{InputEvent, Textarea, TextareaState};
 use herdr_shell::{
     ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry,
@@ -416,6 +416,13 @@ impl RenderOnce for QuestionCard {
         let boxes = window.use_keyed_state(ElementId::Name(format!("question-{}", form.id).into()), cx, |window, cx| Boxes::new(&form, window, cx));
         let draft = draft(&form.id);
         let (focus, fields) = boxes.read_with(cx, |boxes, _| (boxes.focus.clone(), boxes.typed.clone()));
+
+        // What is typed in the other place shows here too.
+        for (field, picked) in fields.iter().zip(&draft.picked) {
+            if field.read(cx).value() != picked.typed.as_str() && !field.focus_handle(cx).is_focused(window) {
+                field.update(cx, |field, cx| field.set_value(picked.typed.clone(), window, cx));
+            }
+        }
 
         let body = match draft.stage {
             Stage::Counting { at, .. } => counting(&form, &draft, at).into_any_element(),
@@ -818,6 +825,17 @@ mod tests {
         seconds(shown, 6);
         assert!(sent().is_empty());
         assert_eq!(unsent("apr_1").as_deref(), Some("after an hour"));
+        // Words typed where the question is also drawn show in this box.
+        shown.update(|window, cx| window.blur(cx));
+        change("apr_1", |d| d.picked[0].typed = "after two hours".into());
+        shown.update(|window, _| window.refresh());
+        shown.run_until_parked();
+        click(shown, "question-apr_1-0-2");
+        shown.simulate_input("!");
+        shown.run_until_parked();
+        let typed = unsent("apr_1").unwrap();
+        assert!(typed.contains("after two hours") && typed.contains('!'), "{typed}");
+        change("apr_1", |d| d.picked[0].typed = "after an hour".into());
         click(shown, "question-apr_1-send");
         assert_eq!(sent()[0]["value"]["answers"][0]["text"], "after an hour");
     }
