@@ -1803,3 +1803,14 @@ Added 2026-12-28 (Cameron picked it from three drawings). The rail numbered ever
 ## A tab with only a mod pane has that pane's name
 
 - It read "Terminal". The tab row now shows the pane's name (the first pane's when there are several); a name you gave the tab stays. `modName` in `astrolabe-tabs/marks.js`. Diff and Files have a `title` for it in their `mod.json`.
+
+## Add your phone (`FORK(astrolabe-phone)`)
+
+Added 2026-12-29. Letting the phone app in to a Mac took a command to copy across, an address to type and a fingerprint to compare. Now a window shows a code, and the phone scans it.
+
+- **How it works** (`astrolabe/crates/astrolabe-ctl/src/phone.rs`): `astrolabe-ctl phone code` lists a throwaway SSH key in `~/.ssh/authorized_keys` and puts its private half in the code, with the account, the Mac's tailnet name and the Mac's own host key. sshd runs one command for that key, `phone accept`, which swaps it for the public key the phone made for itself. `phone wait` tells the window. Nothing new listens on the network: it is the Remote Login the phone uses every day after.
+- **Rejected:** a small listener on the tailnet that takes the phone's key. It would be a second way in to guard, could meet the firewall's prompt, and would prove nothing about the path the phone then uses.
+- **What a code is worth to someone else:** it works once, for five minutes, from a tailnet address, and only to add a phone. A phone signed in to Tailscale as someone else is refused.
+- **Where it is:** the palette, and the sidebar's machines menu (`sheet-side/menus.js`, one line).
+- `qr.js` draws the code, so there is no new dependency.
+- Pins: `phone.rs`'s tests, `scripts/fork/astrolabe-phone.test.ts`. ui-smoke: `phone-code`.

@@ -26,6 +26,7 @@ The output that matters most is the build `fork-mac-build.yml`'s `sign` job sign
 5. **The relay and the approver.** The app trusts `astrolabe-relay` because it sits at `<passwd home>/.local/bin` and passes the peer check. That is path trust: anything that can write `~/.local/bin` can stand in for the relay. The reverse holds too: the relay's `ApproverPolicy` accepts approvals only from the GUI at its install path under the passwd home, again path trust. cameronsjo/herdr-app#462 replaces both with code-signature trust.
 6. **Mods.** A mod is trusted JavaScript with Cameron's access ([docs/security.md](docs/security.md)). Fork mods ship in `defaults/mods/` and are reviewed like code.
 7. **Untrusted content that reaches an agent.** Web pages in the browser pane, clipped markdown, issue and PR text, terminal output from other programs. It can carry instructions. It goes to agents as data (for example the `<hc from=…>` envelope), and nothing that reads it holds a key.
+8. **A phone let in by a code** (`astrolabe-ctl phone`, the Add your phone window). The code holds a throwaway SSH private key, so whoever reads the screen holds it too. What limits it: sshd runs only `phone accept` for that key, once, for five minutes, from a tailnet address, and refuses a phone signed in to Tailscale as someone else. A phone that is in has the account's own access over SSH, as the window says. An agent on the Mac can already write `~/.ssh/authorized_keys`, so the commands give it nothing new.
 
 ## Attackers
 

@@ -1,6 +1,7 @@
 mod desk;
 mod install;
 mod mcp;
+mod phone;
 mod stack;
 
 use astrolabe_protocol::{HarnessKind, OperatorRequest, OperatorResponse};
@@ -407,12 +408,15 @@ fn stack_main(args: &[String]) -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // The stack and mcp verbs never reach socket_path() or connect_or_autostart below.
+    // The stack, mcp and phone verbs never reach socket_path() or connect_or_autostart below.
     if args.first().map(String::as_str) == Some("stack") {
         return stack_main(&args[1..]);
     }
     if args.first().map(String::as_str) == Some("mcp") {
         return mcp::mcp_main(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("phone") {
+        return phone::phone_main(&args[1..]);
     }
     let req = match parse_args(&args) {
         Ok(r) => r,
