@@ -1,11 +1,12 @@
-//! `astrolabe-ctl phone code | wait | accept`: lets the Astrolabe app on a phone in to this Mac with
+//! `astrolabe-ctl phone code | wait | accept | forget`: lets the Astrolabe app on a phone in to this Mac with
 //! one scan, in place of a command to paste.
 //!
 //! `code` makes a throwaway SSH key, lists it in `~/.ssh/authorized_keys` and prints what the phone
 //! scans: the account, the Mac's name on its tailnet, the Mac's own SSH host key and the throwaway
 //! key. That key works for five minutes, only from a tailnet address, and sshd runs one command for
 //! it whatever the phone asks for: `accept`. `accept` reads the public key the phone made for
-//! itself, lists that one and takes the throwaway out. `wait` tells the window how it went.
+//! itself, lists that one and takes the throwaway out. `wait` tells the window how it went, and the
+//! code is good only while it runs: close the window and nothing gets in. `forget` takes a phone out.
 //!
 //! Nothing listens on the network that wasn't already (Remote Login), and the phone signs in the
 //! way it will every day after, so a scan that works proves the whole path. The phone knows the Mac
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const USAGE: &str = "usage: astrolabe-ctl phone code | wait <id>\n(sshd runs `phone accept <id>` when the phone answers)";
+const USAGE: &str = "usage: astrolabe-ctl phone code | wait <id> | forget <key>\n(sshd runs `phone accept <id>` when the phone answers)";
 
 /// How long a code is good for.
 const OPEN_FOR: Duration = Duration::from_secs(5 * 60);
@@ -68,6 +69,7 @@ pub(crate) fn phone_main(args: &[String]) -> ExitCode {
     let answer = match words[..] {
         ["code"] => code(&places),
         ["wait", id] if is_id(id) => Ok(wait(&places, id)),
+        ["forget", key] if is_phone_key(key) => forget(&places, key),
         ["accept", id] if is_id(id) => {
             println!("{}", accept_main(&places, id));
             return ExitCode::SUCCESS;
@@ -292,12 +294,12 @@ struct Tailnet {
 }
 
 fn tailnet() -> Result<Tailnet, Why> {
-    let out = tailscale(
-        &["status", "--json", "--peers=false"],
-        Duration::from_secs(6),
-    )
-    .ok_or(Why::NoTailscale)?;
-    read_tailnet(&out)
+    if installed().next().is_none() {
+        return Err(Why::NoTailscale);
+    }
+    // An app that isn't running says so on its error output, and nothing here.
+    let status = &["status", "--json", "--peers=false"];
+    read_tailnet(&tailscale(status, Duration::from_secs(6)).unwrap_or_default())
 }
 
 fn read_tailnet(out: &str) -> Result<Tailnet, Why> {
@@ -310,7 +312,9 @@ fn read_tailnet(out: &str) -> Result<Tailnet, Why> {
     let me = &status["Self"];
     let name = me["DNSName"].as_str().unwrap_or("").trim_end_matches('.');
     let named = status["CurrentTailnet"]["MagicDNSEnabled"].as_bool() == Some(true);
-    let host = if named && is_host(name) {
+    // The phone calls no other names, so a tailnet with a domain of its own goes by the address.
+    let ours = name.to_ascii_lowercase().ends_with(".ts.net");
+    let host = if named && ours && is_host(name) {
         name
     } else {
         // An address works without MagicDNS, and Tailscale never changes it.
@@ -329,18 +333,21 @@ fn read_tailnet(out: &str) -> Result<Tailnet, Why> {
     })
 }
 
-/// What Tailscale's own command prints, or None where there is none or it said nothing. The Mac app
-/// is that command too, when it is told so.
-fn tailscale(args: &[&str], limit: Duration) -> Option<String> {
+/// Tailscale's own command, wherever it is. The Mac app is that command too, when it is told so.
+fn installed() -> impl Iterator<Item = &'static str> {
     [
         "/usr/local/bin/tailscale",
         "/opt/homebrew/bin/tailscale",
         "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
         "/usr/bin/tailscale",
     ]
-    .iter()
+    .into_iter()
     .filter(|path| Path::new(path).exists())
-    .find_map(|path| {
+}
+
+/// What it prints, or None where there is none or it said nothing.
+fn tailscale(args: &[&str], limit: Duration) -> Option<String> {
+    installed().find_map(|path| {
         let mut command = Command::new(path);
         command.args(args).env("TAILSCALE_BE_CLI", "1");
         run(command, limit).filter(|out| !out.trim().is_empty())
@@ -473,7 +480,7 @@ fn accept_main(places: &Places, id: &str) -> Value {
     }
     let from = std::env::var("SSH_CONNECTION").unwrap_or_default();
     let from = from.split(' ').next().unwrap_or("").to_string();
-    accept(places, id, &line, now(), || owner(&from))
+    accept(places, id, &line, now(), || device(&from))
 }
 
 /// Who a tailnet address belongs to, as far as Tailscale says.
@@ -482,9 +489,23 @@ enum Owner {
     You,
     Unknown,
     Someone,
+    /// A server or another shared machine, which belongs to the tailnet and to nobody. No phone is one.
+    Tagged,
 }
 
-fn accept(places: &Places, id: &str, line: &str, now: u64, owner: impl FnOnce() -> Owner) -> Value {
+/// The device that scanned, as Tailscale knows it: a name the phone didn't choose for this.
+struct Device {
+    owner: Owner,
+    name: Option<String>,
+}
+
+fn accept(
+    places: &Places,
+    id: &str,
+    line: &str,
+    now: u64,
+    device: impl FnOnce() -> Device,
+) -> Value {
     let request: Value = serde_json::from_str(line).unwrap_or(Value::Null);
     let number = request["id"].as_u64().unwrap_or(0);
     if request["method"] != "add_phone" {
@@ -499,13 +520,17 @@ fn accept(places: &Places, id: &str, line: &str, now: u64, owner: impl FnOnce() 
             Err("that isn't a key made by the Astrolabe app".into()),
         );
     };
-    if owner() == Owner::Someone {
-        return reply(
-            number,
-            Err("that phone is signed in to Tailscale as someone else".into()),
-        );
+    let device = device();
+    let refusal = match device.owner {
+        Owner::You | Owner::Unknown => None,
+        Owner::Someone => Some("that phone is signed in to Tailscale as someone else"),
+        Owner::Tagged => Some("that isn't a phone but a tagged device on your tailnet"),
+    };
+    if let Some(refusal) = refusal {
+        return reply(number, Err(refusal.into()));
     }
-    let name = comment(request["params"]["name"].as_str().unwrap_or(""));
+    let given = request["params"]["name"].as_str().unwrap_or("");
+    let name = comment(device.name.as_deref().unwrap_or(given));
     reply(number, add(places, id, key, &name, now))
 }
 
@@ -518,6 +543,9 @@ fn add(places: &Places, id: &str, key: &str, name: &str, now: u64) -> Result<(),
     if until.is_none_or(|until| now >= until) {
         return Err("that code was used or ran out, so show a new one on the Mac".into());
     }
+    if !is_watched(&places.open_code(id)) {
+        return Err("the window with that code was closed, so show a new one on the Mac".into());
+    }
     let line = phone_line(key, name);
     places
         .change_keys(|old| {
@@ -527,7 +555,7 @@ fn add(places: &Places, id: &str, key: &str, name: &str, now: u64) -> Result<(),
         })
         .map_err(failed)?;
     // In this order: `wait` takes a code that is neither open nor done for one that was replaced.
-    let _ = write_new(&places.done(id), name.as_bytes(), 0o600);
+    let _ = write_new(&places.done(id), format!("{name}\n{key}").as_bytes(), 0o600);
     let _ = fs::remove_file(places.open_code(id));
     Ok(())
 }
@@ -576,21 +604,33 @@ fn comment(name: &str) -> String {
 }
 
 /// Asks Tailscale whose device `address` is. The code already proves the scan, so an answer that
-/// doesn't come stops nobody; someone else's device is refused.
-fn owner(address: &str) -> Owner {
-    if address.parse::<std::net::IpAddr>().is_err() {
-        return Owner::Unknown;
-    }
+/// doesn't come stops nobody (sshd may not be allowed to ask the Mac app); the window names what got in.
+fn device(address: &str) -> Device {
     let ask = |args: &[&str]| {
         // The phone waits for this, and gives up after ten seconds.
         tailscale(args, Duration::from_secs(2))
             .and_then(|out| serde_json::from_str::<Value>(&out).ok())
             .unwrap_or(Value::Null)
     };
-    read_owner(
-        &ask(&["whois", "--json", address]),
-        &ask(&["status", "--json", "--peers=false"]),
-    )
+    let phone = match address.parse::<std::net::IpAddr>() {
+        Ok(_) => ask(&["whois", "--json", address]),
+        Err(_) => Value::Null,
+    };
+    // With no answer to that one, a second question only spends the phone's time.
+    let mac = match phone {
+        Value::Null => Value::Null,
+        _ => ask(&["status", "--json", "--peers=false"]),
+    };
+    Device {
+        owner: read_owner(&phone, &mac),
+        name: read_name(&phone),
+    }
+}
+
+/// `iphone-15` of `iphone-15.example.ts.net.`
+fn read_name(phone: &Value) -> Option<String> {
+    let name = phone["Node"]["Name"].as_str()?.split('.').next()?;
+    is_host(name).then(|| name.to_string())
 }
 
 fn read_owner(phone: &Value, mac: &Value) -> Owner {
@@ -600,8 +640,9 @@ fn read_owner(phone: &Value, mac: &Value) -> Owner {
         mac["Self"]["UserID"].as_u64(),
     );
     match (theirs, yours) {
-        // A tagged device belongs to the tailnet and not to a person.
-        _ if tagged(&phone["Node"]["Tags"]) || tagged(&mac["Self"]["Tags"]) => Owner::Unknown,
+        _ if tagged(&phone["Node"]["Tags"]) => Owner::Tagged,
+        // Nobody's Mac, so there is no login to compare.
+        _ if tagged(&mac["Self"]["Tags"]) => Owner::Unknown,
         (Some(theirs), Some(yours)) if theirs == yours => Owner::You,
         (Some(_), Some(_)) => Owner::Someone,
         _ => Owner::Unknown,
@@ -611,12 +652,20 @@ fn read_owner(phone: &Value, mac: &Value) -> Owner {
 // wait ----------------------------------------------------------------------------------------------
 
 /// Until the phone is in or the code is over. It then takes the throwaway key out. A window that is
-/// closed ends this early: the key still runs out by itself, and the next code clears its line.
+/// closed kills this, and with it the lock that `accept` looks for: the code is dead from then on, and
+/// the next one clears its line.
 fn wait(places: &Places, id: &str) -> Value {
+    let mut watching = None;
     loop {
-        if let Ok(name) = fs::read_to_string(places.done(id)) {
+        // Again if it was held just then: `accept` takes it for a moment to look.
+        watching = watching.or_else(|| {
+            let code = File::open(places.open_code(id)).ok()?;
+            code.try_lock().is_ok().then_some(code)
+        });
+        if let Ok(done) = fs::read_to_string(places.done(id)) {
             let _ = fs::remove_file(places.done(id));
-            return json!({ "ok": true, "added": name });
+            let (name, key) = done.split_once('\n').unwrap_or((&done, ""));
+            return json!({ "ok": true, "added": name, "key": key });
         }
         let until = fs::read_to_string(places.open_code(id))
             .ok()
@@ -633,6 +682,27 @@ fn wait(places: &Places, id: &str) -> Value {
         }
         std::thread::sleep(Duration::from_millis(300));
     }
+}
+
+/// Whether a window is showing the code: `wait` holds a lock on its file for as long as it runs.
+fn is_watched(code: &Path) -> bool {
+    File::open(code).is_ok_and(|code| matches!(code.try_lock(), Err(fs::TryLockError::WouldBlock)))
+}
+
+/// Takes a phone out again. A connection it already has stays until it ends.
+fn forget(places: &Places, key: &str) -> Result<Value, Why> {
+    let _lock = places.lock()?;
+    places.change_keys(|old| {
+        old.split_inclusive(|b| *b == b'\n')
+            .filter(|line| {
+                !String::from_utf8_lossy(line)
+                    .split_whitespace()
+                    .any(|word| word == key)
+            })
+            .collect::<Vec<_>>()
+            .concat()
+    })?;
+    Ok(json!({ "ok": true }))
 }
 
 fn close(places: &Places, id: &str) {
@@ -762,26 +832,34 @@ mod tests {
     const ID: &str = "0123456789abcdef";
 
     /// Folders of a test's own, gone when it ends.
-    struct Home(Places);
+    struct Home(Places, Option<File>);
+
+    fn whose(owner: Owner) -> Device {
+        Device { owner, name: None }
+    }
 
     impl Home {
         fn new(test: &str) -> Self {
             let root =
                 std::env::temp_dir().join(format!("astrolabe-phone-{test}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&root);
-            Home(Places {
+            let places = Places {
                 ssh: root.join("ssh"),
                 state: root.join("state"),
-            })
+            };
+            Home(places, None)
         }
 
-        /// With `keys` listed, and a code open until `until`.
+        /// With `keys` listed, and a code open until `until` in a window.
         fn open(test: &str, keys: &str, until: u64) -> Self {
-            let home = Home::new(test);
+            let mut home = Home::new(test);
             private_dir(&home.0.ssh).unwrap();
             private_dir(&home.0.state).unwrap();
             fs::write(home.0.keys(), keys).unwrap();
             fs::write(home.0.open_code(ID), until.to_string()).unwrap();
+            let window = File::open(home.0.open_code(ID)).unwrap();
+            window.lock().unwrap();
+            home.1 = Some(window);
             home
         }
 
@@ -824,7 +902,7 @@ mod tests {
     fn a_scan_swaps_the_throwaway_key_for_the_phones_own() {
         let mine = "ssh-ed25519 AAAAmine me@laptop";
         let home = Home::open("swap", &format!("# my keys\n{mine}\n{}\n", invite()), 100);
-        let said = accept(&home.0, ID, &ask(&phone_key(1)), 99, || Owner::You);
+        let said = accept(&home.0, ID, &ask(&phone_key(1)), 99, || whose(Owner::You));
         assert_eq!(
             said,
             json!({ "jsonrpc": "2.0", "id": 1, "result": { "added": true } })
@@ -833,23 +911,62 @@ mod tests {
         assert_eq!(home.keys(), format!("# my keys\n{mine}\n{line}\n"));
         assert_eq!(
             wait(&home.0, ID),
-            json!({ "ok": true, "added": "astrolabe-cameron-s-iphone" })
+            json!({ "ok": true, "added": "astrolabe-cameron-s-iphone", "key": phone_key(1) })
         );
     }
 
     #[test]
     fn a_code_works_once() {
         let home = Home::open("once", "", 100);
-        assert!(accept(&home.0, ID, &ask(&phone_key(1)), 1, || Owner::You)["result"].is_object());
+        assert!(
+            accept(&home.0, ID, &ask(&phone_key(1)), 1, || whose(Owner::You))["result"].is_object()
+        );
         let before = home.keys();
-        assert!(accept(&home.0, ID, &ask(&phone_key(2)), 1, || Owner::You)["error"].is_object());
+        assert!(
+            accept(&home.0, ID, &ask(&phone_key(2)), 1, || whose(Owner::You))["error"].is_object()
+        );
         assert_eq!(home.keys(), before);
+    }
+
+    #[test]
+    fn a_code_dies_with_its_window() {
+        let mut home = Home::open("closed", "", u64::MAX);
+        home.1 = None;
+        let scan = |home: &Home| accept(&home.0, ID, &ask(&phone_key(1)), 1, || whose(Owner::You));
+        assert!(scan(&home)["error"].is_object());
+        assert_eq!(home.keys(), "");
+        // `wait` is what keeps it open.
+        std::thread::scope(|s| {
+            let window = s.spawn(|| wait(&home.0, ID));
+            while !is_watched(&home.0.open_code(ID)) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(scan(&home)["result"].is_object());
+            assert_eq!(window.join().unwrap()["ok"], true);
+        });
+    }
+
+    #[test]
+    fn a_phone_is_called_what_tailscale_calls_it_and_can_be_taken_out() {
+        let home = Home::open("forget", "mine\n", 100);
+        accept(&home.0, ID, &ask(&phone_key(1)), 1, || Device {
+            owner: Owner::You,
+            name: Some("iphone-15".into()),
+        });
+        assert!(home.keys().ends_with(" astrolabe-iphone-15\n"));
+        forget(&home.0, &phone_key(2)).unwrap();
+        assert!(home.keys().ends_with(" astrolabe-iphone-15\n"));
+        forget(&home.0, &phone_key(1)).unwrap();
+        assert_eq!(home.keys(), "mine\n");
     }
 
     #[test]
     fn a_code_that_ran_out_adds_nothing() {
         let home = Home::open("late", "", 100);
-        assert!(accept(&home.0, ID, &ask(&phone_key(1)), 100, || Owner::You)["error"].is_object());
+        assert!(
+            accept(&home.0, ID, &ask(&phone_key(1)), 100, || whose(Owner::You))["error"]
+                .is_object()
+        );
         assert_eq!(home.keys(), "");
     }
 
@@ -857,11 +974,17 @@ mod tests {
     fn a_phone_of_someone_elses_is_refused_and_an_unanswered_question_is_not() {
         let home = Home::open("owner", "", 100);
         assert!(
-            accept(&home.0, ID, &ask(&phone_key(1)), 1, || Owner::Someone)["error"].is_object()
+            accept(&home.0, ID, &ask(&phone_key(1)), 1, || whose(
+                Owner::Someone
+            ))["error"]
+                .is_object()
         );
         assert_eq!(home.keys(), "");
         assert!(
-            accept(&home.0, ID, &ask(&phone_key(1)), 1, || Owner::Unknown)["result"].is_object()
+            accept(&home.0, ID, &ask(&phone_key(1)), 1, || whose(
+                Owner::Unknown
+            ))["result"]
+                .is_object()
         );
     }
 
@@ -872,7 +995,7 @@ mod tests {
             &format!("{}\n", phone_line(&phone_key(1), "astrolabe-old")),
             100,
         );
-        accept(&home.0, ID, &ask(&phone_key(1)), 1, || Owner::You);
+        accept(&home.0, ID, &ask(&phone_key(1)), 1, || whose(Owner::You));
         assert_eq!(
             home.keys(),
             format!(
@@ -904,16 +1027,19 @@ mod tests {
         }
         let home = Home::open("bad-key", "", 100);
         assert!(
-            accept(&home.0, ID, &ask("x\nssh-rsa AAAA"), 1, || Owner::You)["error"].is_object()
+            accept(&home.0, ID, &ask("x\nssh-rsa AAAA"), 1, || whose(
+                Owner::You
+            ))["error"]
+                .is_object()
         );
-        assert!(accept(&home.0, ID, "not json", 1, || Owner::You)["error"].is_object());
+        assert!(accept(&home.0, ID, "not json", 1, || whose(Owner::You))["error"].is_object());
         assert!(
             accept(
                 &home.0,
                 ID,
                 &ask(&phone_key(1)).replace("add_phone", "hello"),
                 1,
-                || Owner::You
+                || whose(Owner::You)
             )["error"]
                 .is_object()
         );
@@ -1028,6 +1154,10 @@ mod tests {
             read_tailnet(&status("Running", false)).unwrap().host,
             "100.100.1.2"
         );
+        // The phone refuses a name outside ts.net.
+        let own_domain = status("Running", true).replace("example.ts.net", "mesh.example.com");
+        assert_eq!(read_tailnet(&own_domain).unwrap().host, "100.100.1.2");
+        assert_eq!(read_tailnet("").err(), Some(Why::TailscaleOff));
         assert_eq!(
             read_tailnet(&status("Stopped", true)).err(),
             Some(Why::TailscaleOff)
@@ -1047,9 +1177,14 @@ mod tests {
         assert_eq!(read_owner(&phone(8, Value::Null), &mac), Owner::Someone);
         assert_eq!(
             read_owner(&phone(8, json!(["tag:phone"])), &mac),
-            Owner::Unknown
+            Owner::Tagged
         );
         assert_eq!(read_owner(&Value::Null, &mac), Owner::Unknown);
+        let nobodys = json!({ "Self": { "UserID": 9, "Tags": ["tag:mac"] } });
+        assert_eq!(read_owner(&phone(8, Value::Null), &nobodys), Owner::Unknown);
+        let named = json!({ "Node": { "Name": "iphone-15.example.ts.net." } });
+        assert_eq!(read_name(&named).as_deref(), Some("iphone-15"));
+        assert_eq!(read_name(&Value::Null), None);
     }
 
     #[test]

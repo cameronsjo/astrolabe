@@ -52,7 +52,8 @@ export default class AddPhone extends View {
   init(_props, cx) {
     this.rows = null;
     this.ends = 0;
-    this.added = null;
+    this.added = null; // the phone that came in: { name, key }
+    this.gone = false; // it was taken out again
     this.handle = cx.focus_handle();
     this.handle.focus();
     commands(cx);
@@ -62,8 +63,13 @@ export default class AddPhone extends View {
         const out = await go.exec("astrolabe-ctl", ["phone", "code"]);
         const said = answer(out);
         // A helper from before this window prints how to use it, and no JSON.
-        if (!said) throw failure("Astrolabe's helper on this Mac is older than this window. Quit Astrolabe and open it again.", out.stderr);
-        if (!said.ok && !BLOCKED[said.why]) throw failure("The code couldn't be made.", said.details);
+        if (!said || (!said.ok && !BLOCKED[said.why])) {
+          // Out of the way of what went wrong: the setting it last waited for is on by now.
+          this.makes.value = undefined;
+          this.makes.at = null;
+          if (said) throw failure("The code couldn't be made.", said.details);
+          throw failure("Astrolabe's helper on this Mac is older than this window. Quit Astrolabe and open it again.", out.stderr);
+        }
         if (said.ok) {
           this.rows = qr(said.code);
           this.ends = Date.now() + said.seconds * 1000;
@@ -76,11 +82,24 @@ export default class AddPhone extends View {
     this.waits = load({
       id: "phone-wait", doing: "Waiting for your phone", limit: 330_000, failed: "This window lost track of the code. Show a new one.",
       run: async (go, id) => {
-        const said = answer(await go.exec("astrolabe-ctl", ["phone", "wait", id]));
-        this.rows = null;
+        // The code is good while this runs, so closing the window ends it. A dead one never stays on screen.
+        const mine = this.rows;
+        let said = null;
+        try {
+          said = answer(await go.exec("astrolabe-ctl", ["phone", "wait", id]));
+        } finally {
+          if (this.rows === mine) this.rows = null;
+        }
         if (!said) throw failure("This window lost track of the code. Show a new one.");
-        if (said.ok) this.added = said.added;
+        if (said.ok) this.added = { name: said.added.replace(/^astrolabe-/, ""), key: said.key };
         return said;
+      },
+    });
+    this.forgets = action({
+      id: "phone-forget", label: "Not yours? Take it out", doing: "Taking it out", limit: 10_000, stopped: "Nothing was changed.", failed: "It couldn't be taken out.",
+      run: async (go, key) => {
+        if (!answer(await go.exec("astrolabe-ctl", ["phone", "forget", key]))?.ok) throw failure("It couldn't be taken out.");
+        this.gone = true;
       },
     });
     this.opens = action({
@@ -119,11 +138,18 @@ export default class AddPhone extends View {
 
   // What the window holds now: { title, body }.
   now(t) {
-    if (this.added !== null) {
+    if (this.gone) {
+      return { title: "That phone is out", body: v_flex().gap(16).items_start()
+        .child(div().max_w(460).line_height("20px").text_color(t.muted).child(`${this.added.name} can't sign in to this Mac again. If it wasn't yours, restart this Mac to end anything it left open.`))
+        .child(plain(t, "phone-done", "Close", () => this.close())) };
+    }
+    if (this.added) {
       return { title: "Your phone is in", body: v_flex().gap(16).items_start()
         .child(h_flex().gap(12).items_center().child(svg(CHECK).size(24).flex_none().text_color(t.ansi2))
-          .child(div().min_w(0).line_height("20px").child(`It can reach the agents on ${this.makes.value?.mac || "this Mac"} from anywhere, with Face ID each time.`)))
-        .child(plain(t, "phone-done", "Close", () => this.close())) };
+          .child(div().min_w(0).line_height("20px").child(`${this.added.name} can reach the agents on ${this.makes.value?.mac || "this Mac"} from anywhere, with Face ID each time.`)))
+        .child(h_flex().gap(12)
+          .child(plain(t, "phone-done", "Close", () => this.close()))
+          .child(this.forgets.view(t, { args: [this.added.key] }))) };
     }
     const off = this.blocked();
     if (off) {
