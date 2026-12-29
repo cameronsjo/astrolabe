@@ -57,6 +57,8 @@ struct Case {
     /// Extra stdin lines the child reads before printing its frames, so a test can change
     /// relay state first and then release the child with a line of its own.
     read_extra: usize,
+    /// Lists Claude's questions as forms, as a relay beside an app with the card does.
+    questions: bool,
     /// Warm Pi pool case: the relay keeps a warm child, and the session has a session file.
     warm: Option<Warm>,
 }
@@ -81,6 +83,7 @@ impl Case {
             prompt: "hi".into(),
             stall_secs: 0,
             read_extra: 0,
+            questions: false,
             warm: None,
         }
     }
@@ -96,6 +99,7 @@ impl Case {
             prompt: "hi".into(),
             stall_secs: 0,
             read_extra: 0,
+            questions: false,
             warm: None,
         }
     }
@@ -209,6 +213,7 @@ impl Live {
         })
         .unwrap();
         let state = handles.state;
+        state.lock().unwrap().question_cards = case.questions;
         if case.warm.is_some() {
             // A Terminal -> Rich UI handoff of a Pi session: the relay knows its session file.
             let session_file = cwd_dir.join("session.jsonl");
@@ -813,6 +818,123 @@ async fn child_exit_records_child_exit_and_writes_nothing() {
     assert!(live.answers().is_empty());
     assert!(live.pending_ids().is_empty());
     assert_eq!(live.state_json()["pendingCount"], 0);
+    live.finish().await;
+}
+
+fn question_case() -> Case {
+    Case {
+        frames: fixture_lines("claude-ask-user-question.jsonl"),
+        questions: true,
+        ..Case::claude("serve")
+    }
+}
+
+fn answer(id: &str, answers: Value) -> OperatorRequest {
+    OperatorRequest::AnswerForm {
+        id: id.into(),
+        value: serde_json::json!({ "answers": answers }),
+    }
+}
+
+impl Live {
+    async fn wait_for_form(&self) -> Value {
+        wait_until(|| self.state_json()["forms"].as_array().is_some_and(|f| f.len() == 1)).await;
+        self.state_json()["forms"][0].clone()
+    }
+}
+
+#[tokio::test]
+async fn a_question_is_listed_with_its_choices_and_the_answer_reaches_claude() {
+    let live = Live::start("ask", question_case()).await;
+    let form = live.wait_for_form().await;
+    let snap = live.state_json();
+    assert_eq!(snap["needsYou"], serde_json::json!([]), "not an approval too");
+    assert_eq!(snap["sessions"]["cc-1"]["state"], "blocked");
+    assert_eq!(form["inputKind"], "question");
+    assert_eq!(form["title"], "Where should the notes live?");
+    assert_eq!(form["questions"][0]["header"], "Storage");
+    assert_eq!(form["questions"][0]["multiSelect"], false);
+    assert_eq!(form["questions"][0]["options"][1]["label"], "In a database");
+    assert!(form["remainingAwakeMs"].as_u64().is_some_and(|ms| ms > 3_000_000));
+    assert!(form["cwd"].is_string());
+    let id = form["id"].as_str().unwrap();
+
+    // Refused, and still waiting: other words, an unlisted choice, or an Approve.
+    for (bad, code) in [
+        (serde_json::json!([{ "question": "Another?", "choices": ["In a database"] }]), "stale_card"),
+        (serde_json::json!([{ "question": "Where should the notes live?", "choices": ["allow"] }]), "stale_card"),
+        (serde_json::json!([{ "question": "Where should the notes live?", "text": "a\u{202e}b" }]), "bad_reason"),
+    ] {
+        let resp = live.op(answer(id, bad)).await;
+        assert_eq!(resp.code.as_deref(), Some(code), "{resp:?}");
+    }
+    let resp = live.approve(id, "allow").await;
+    assert!(!resp.ok, "{resp:?}");
+    assert_eq!(live.refused_events().len(), 4);
+    assert!(live.answers().is_empty());
+
+    let picked = serde_json::json!([{ "question": "Where should the notes live?", "choices": ["In a database"] }]);
+    let resp = live.op(answer(id, picked.clone())).await;
+    assert!(resp.ok, "{resp:?}");
+    wait_until(|| live.answers().len() == 1).await;
+    let mut input = fixture_lines("claude-ask-user-question.jsonl")[0]["request"]["input"].clone();
+    input["answers"] = serde_json::json!({ "Where should the notes live?": "In a database" });
+    let sent = &live.answers()[0]["response"];
+    assert_eq!(sent["request_id"], fixture_lines("claude-ask-user-question.jsonl")[0]["request_id"]);
+    assert_eq!(sent["response"], serde_json::json!({ "behavior": "allow", "updatedInput": input }));
+    assert_eq!(live.resolved_events()[0]["decision"], "allow");
+    assert_eq!(live.state_json()["forms"], serde_json::json!([]));
+
+    // Once answered, a second click finds nothing.
+    let resp = live.op(answer(id, picked)).await;
+    assert_eq!(resp.code.as_deref(), Some("gone"));
+    live.finish().await;
+}
+
+#[tokio::test]
+async fn a_skipped_or_expired_question_tells_claude_to_use_its_judgment() {
+    for (name, ttl) in [("ask-skip", None), ("ask-late", Some(Duration::from_millis(80)))] {
+        let live = Live::start(name, Case { ttl, ..question_case() }).await;
+        if ttl.is_none() {
+            let form = live.wait_for_form().await;
+            let id = form["id"].as_str().unwrap().to_string();
+            let resp = live.op(OperatorRequest::Deny { id, reason: None }).await;
+            assert!(resp.ok, "{resp:?}");
+        }
+        wait_until(|| live.answers().len() == 1).await;
+        let sent = live.answers()[0]["response"]["response"].clone();
+        assert_eq!(sent["behavior"], "deny", "{name}");
+        assert_eq!(sent["message"], astrolabe_relay::questions::NO_ANSWER_MESSAGE);
+        live.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn an_answer_needs_the_app_and_a_question() {
+    // Another program can't answer for the person.
+    let case = Case { policy: ApproverPolicy::exact_for_tests(vec!["/usr/bin/true".into()]), ..question_case() };
+    let live = Live::start("ask-peer", case).await;
+    let form = live.wait_for_form().await;
+    let picked = serde_json::json!([{ "question": "Where should the notes live?", "choices": ["In a database"] }]);
+    let resp = live.op(answer(form["id"].as_str().unwrap(), picked)).await;
+    assert_eq!(resp.code.as_deref(), Some("not_allowed"));
+    assert!(live.answers().is_empty());
+    live.finish().await;
+
+    // An approval is not a question: an answer never allows it.
+    let live = Live::start("ask-appr", Case::claude("serve")).await;
+    let ids = live.wait_for_pending(1).await;
+    let resp = live.op(answer(&ids[0], serde_json::json!([]))).await;
+    assert_eq!(resp.code.as_deref(), Some("stale_card"));
+    assert_eq!(live.pending_ids(), ids);
+    live.finish().await;
+
+    // With no card in the app, a question is an approval that can be turned down.
+    let live = Live::start("ask-off", Case { questions: false, ..question_case() }).await;
+    let ids = live.wait_for_pending(1).await;
+    assert_eq!(live.state_json()["needsYou"][0]["title"], "Allow AskUserQuestion?");
+    let resp = live.op(OperatorRequest::Deny { id: ids[0].clone(), reason: None }).await;
+    assert!(resp.ok, "{resp:?}");
     live.finish().await;
 }
 

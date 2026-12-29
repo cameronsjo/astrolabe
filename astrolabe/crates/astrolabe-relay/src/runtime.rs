@@ -929,6 +929,9 @@ impl LineProcessor {
                     rpc_id,
                     explicit_allow,
                 );
+                if self.harness == HarnessKind::ClaudeCode {
+                    binding.questions = crate::questions::claude_questions(&frame).unwrap_or_default();
+                }
                 // Counted from here, as close to Pi's own clock start as the relay sees.
                 binding.harness_deadline = crate::approvals::harness_deadline(
                     std::time::Instant::now(),
