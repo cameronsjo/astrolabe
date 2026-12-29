@@ -952,6 +952,7 @@ async fn an_answer_needs_the_app_and_a_question() {
     assert_eq!(live.state_json()["needsYou"][0]["title"], "Allow AskUserQuestion?");
     let resp = live.approve(&ids[0], "allow").await;
     assert!(resp.ok, "{resp:?}");
+    wait_until(|| live.answers().len() == 1).await;
     let sent = &live.answers()[0]["response"]["response"]["updatedInput"];
     assert!(sent["questions"].is_array() && sent["answers"].is_null(), "{sent}");
     live.finish().await;
@@ -975,6 +976,7 @@ async fn a_question_ends_with_its_session_or_when_claude_withdraws_it() {
     let form = live.wait_for_form().await;
     let id = form["id"].as_str().unwrap().to_string();
     assert!(live.op(OperatorRequest::Deny { id, reason: Some("stop here".into()) }).await.ok);
+    wait_until(|| live.answers().len() == 1).await;
     let sent = live.answers()[0]["response"]["response"]["message"].clone();
     assert_eq!(sent, "The person did not answer. They said: stop here");
     live.finish().await;
