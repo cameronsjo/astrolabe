@@ -1803,3 +1803,15 @@ Added 2026-12-28 (Cameron picked it from three drawings). The rail numbered ever
 ## A tab with only a mod pane has that pane's name
 
 - It read "Terminal". The tab row now shows the pane's name (the first pane's when there are several); a name you gave the tab stays. `modName` in `astrolabe-tabs/marks.js`. Diff and Files have a `title` for it in their `mod.json`.
+
+## Astrolabe as the Mac's web browser (`FORK(web-links)`)
+
+Added 2026-12-29. Apple gives the passkey entitlement (`com.apple.developer.web-browser.public-key-credential`) only to an app that acts as a web browser: its `Info.plist` names http and https, and it offers an address field, search or bookmarks when it opens. The app had neither.
+
+- **Declared.** `fork-mac-build.yml` adds `CFBundleURLTypes` (http, https) where it gives the everyday build its identity, and fails when they aren't there; `scripts/browser-daily` adds the same to a local build. The dev bundle and upstream's `scripts/package` don't, so "Herdr Dev" is never offered as a browser. macOS then lists Astrolabe under Default web browser; nothing changes until a person picks it.
+- **Opened.** `src/browser/web_links.rs` takes the links macOS sends (http and https only, 20 waiting at most) and `fork_open_web_links` opens each as a tab. One that starts the app waits up to 20 s for the tabs. It uses `browser.open`, never the link rules: with Astrolabe as the default browser, a rule that says "the default web browser" would hand the link back for ever. For the same reason, with Astrolabe picked, "Open in your default browser" opens another tab here.
+- **No space open.** `browser.open` with place `tab` makes a space named Web, where it used to refuse.
+- **On Home.** `webfield.js` in `astrolabe-asks` is the address and search field, over what needs you. Its rules are the browser bar's (`address.js`, a copy held equal by a test): a pasted key or code is held, and searched only on a click. It shows on macOS alone, so ui-smoke, which runs on Linux, doesn't draw it.
+- Not done: Home is on the astrolabe layout, and a new install still starts on upstream's `main` layout, which has no address field at launch.
+- Seams: `src/main.rs` (one call around `application()`), `src/browser/mod.rs`, `src/window/fork_browser.rs`.
+- Pins: `scripts/fork/web-links.test.ts`, `web_links.rs`, `a_link_from_macos_waits_for_the_tabs_and_opens_one` (runs in the macOS job), `home_has_the_address_field_on_a_mac`.
