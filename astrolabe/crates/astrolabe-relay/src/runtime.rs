@@ -1,7 +1,7 @@
 use crate::acp;
 use crate::adapters::{
     claude_stream_args, claude_tool_input, normalize_claude_frame, normalize_pi_frame,
-    pi_dialog_timeout_ms, pi_rpc_args,
+    pi_dialog_timeout_ms, pi_rpc_args, unshown_form_reply,
 };
 use crate::approvals::ApprovalBinding;
 use crate::codex_app;
@@ -935,6 +935,19 @@ impl LineProcessor {
                     );
                 }
                 continue;
+            }
+            if let Some((reply, notice)) = unshown_form_reply(&ev) {
+                if self
+                    .stdin_tx
+                    .send(QueuedLine::fire_and_forget(reply.to_string()))
+                    .is_err()
+                {
+                    crate::relay_log!(
+                        "[astrolabe-relay] session writer closed; form decline dropped. SessionId: {}",
+                        self.sid
+                    );
+                }
+                ev = notice;
             }
             if let RelayEvent::SessionState { status, .. } = &ev {
                 let _ = self.notice_tx.send(RuntimeNotice::State {
@@ -2774,6 +2787,40 @@ mod from_state_dir_tests {
                 notice_rx.try_recv(),
                 Ok(RuntimeNotice::Approval { .. })
             ));
+        }
+    }
+
+    #[test]
+    fn a_form_nobody_can_fill_in_is_answered_and_noted() {
+        let dialog = |method: &str| json!({ "type": "extension_ui_request", "id": "d-1", "method": method, "title": "Branch\u{202e} name?" });
+        let cancelled = json!({ "type": "extension_ui_response", "id": "d-1", "cancelled": true });
+        let elicitation = json!({
+            "type": "control_request",
+            "request_id": "e-1",
+            "request": { "subtype": "elicitation", "mcp_server_name": "tracker", "message": "Which project?", "requested_schema": { "type": "object" } }
+        });
+        let declined = json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": "e-1", "response": { "action": "decline" } }
+        });
+        for (harness, sid, frame, reply, asked) in [
+            (HarnessKind::Pi, "pi-in", dialog("input"), &cancelled, "Branch name?"),
+            (HarnessKind::Pi, "pi-ed", dialog("editor"), &cancelled, "Branch name?"),
+            (HarnessKind::ClaudeCode, "cc-el", elicitation, &declined, "Which project?"),
+        ] {
+            let events_tx = EventBus::new(16);
+            let mut ev_rx = events_tx.subscribe(sid);
+            let (mut proc, mut stdin_rx, mut notice_rx) = rpc_processor(harness, sid, events_tx);
+            proc.handle_line(&frame.to_string());
+            let sent: Value = serde_json::from_str(&stdin_rx.try_recv().unwrap().line).unwrap();
+            assert_eq!(&sent, reply);
+            assert!(stdin_rx.try_recv().is_err(), "answered once");
+            assert!(notice_rx.try_recv().is_err(), "nothing queues");
+            assert!(matches!(
+                &ev_rx.try_recv().unwrap().event,
+                RelayEvent::SystemNotice { subtype, detail: Some(d), .. } if subtype == "form_declined" && d == asked
+            ));
+            assert!(ev_rx.try_recv().is_err(), "no form event nobody can answer");
         }
     }
 

@@ -2,7 +2,8 @@ use astrolabe_protocol::{
     ApprovalKind, ApprovalOption, ApprovalProvenance, ApprovalScope, HarnessKind, HookRun, ModelInfo,
     RelayEvent, SessionMode, SessionStatus, SlashCommandInfo, TodoItem,
 };
-use serde_json::Value;
+use crate::approvals::claude_control_response;
+use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 
@@ -139,6 +140,36 @@ pub fn pi_dialog_timeout_ms(frame: &Value) -> Option<u64> {
         return None;
     }
     frame.get("timeout").and_then(Value::as_u64).filter(|t| *t > 0)
+}
+
+/// The answer to a form no client can fill in yet, and the chat line that says so: Pi's
+/// `input` and `editor` dialogs are cancelled, a Claude MCP elicitation is declined. Without
+/// it the agent waits on a prompt nobody sees. `None` for any other event.
+pub fn unshown_form_reply(event: &RelayEvent) -> Option<(Value, RelayEvent)> {
+    let RelayEvent::FormRequest { id, session_id, harness, title, .. } = event else {
+        return None;
+    };
+    let (reply, message) = match harness {
+        HarnessKind::Pi => (
+            json!({ "type": "extension_ui_response", "id": id, "cancelled": true }),
+            "An extension asked you to type something. Astrolabe can't show that yet, so it was told there's no answer.",
+        ),
+        HarnessKind::ClaudeCode => (
+            claude_control_response(id, json!({ "action": "decline" })),
+            "A connector asked you to fill in a form. Astrolabe can't show that yet, so it was turned down.",
+        ),
+        // Both answer their own elicitations (`unhandled_request_reply`) and raise no form.
+        HarnessKind::Codex | HarnessKind::Acp => return None,
+    };
+    let asked = astrolabe_protocol::last_lines(title).join("\n");
+    let notice = RelayEvent::SystemNotice {
+        session_id: session_id.clone(),
+        subtype: "form_declined".into(),
+        message: message.into(),
+        detail: (!asked.is_empty()).then_some(asked),
+        hook: None,
+    };
+    Some((reply, notice))
 }
 
 /// Empty-file guard (Workaround #3): Pi mints a fresh `sessionId` if `--session <path>` has no
@@ -439,7 +470,7 @@ pub fn normalize_pi_frame(
                         },
                     });
                 }
-                "input" => out.push(RelayEvent::FormRequest {
+                "input" | "editor" => out.push(RelayEvent::FormRequest {
                     id,
                     session_id: session_id.into(),
                     harness: HarnessKind::Pi,

@@ -269,7 +269,7 @@ pub fn deny_reason_delivered(binding: &ApprovalBinding) -> bool {
     binding.harness == HarnessKind::ClaudeCode
 }
 
-fn claude_control_response(request_id: &str, response: Value) -> Value {
+pub(crate) fn claude_control_response(request_id: &str, response: Value) -> Value {
     json!({
         "type": "control_response",
         "response": {
