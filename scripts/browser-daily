@@ -281,15 +281,6 @@ case "${1:-}" in
         # id keeps them apart from the dev app's (CEF keeps them per app home).
         echo "giving it its own bundle id ($daily_id), signed ad hoc"
         run /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $daily_id" "$daily/Contents/Info.plist"
-        # FORK(web-links): web links, as fork-mac-build.yml adds them to a published build.
-        run /usr/libexec/PlistBuddy \
-          -c "Add :CFBundleURLTypes array" \
-          -c "Add :CFBundleURLTypes:0 dict" \
-          -c "Add :CFBundleURLTypes:0:CFBundleTypeRole string Viewer" \
-          -c "Add :CFBundleURLTypes:0:CFBundleURLName string Web address" \
-          -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" \
-          -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string http" \
-          -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:1 string https" "$daily/Contents/Info.plist"
         run codesign --force --deep --sign - --preserve-metadata=entitlements "$daily"
         now="ad hoc"
       fi

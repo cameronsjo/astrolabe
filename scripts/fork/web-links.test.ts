@@ -1,5 +1,5 @@
 // FORK(web-links): the address field on Home (astrolabe-asks/webfield.js), its copy of the browser
-// bar's rules (address.js), and the schemes both builds of the everyday app declare.
+// bar's rules (address.js), and the schemes the published app declares.
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as A from "../../defaults/mods/astrolabe-asks/address.js";
@@ -82,9 +82,9 @@ test("web links: no field where the app has no browser pane", async () => {
   expect((await field("macos")).draw()).not.toBeNull();
 });
 
-test("web links: a published build and a local one declare the same schemes", async () => {
-  const adds = (text: string) => [...text.matchAll(/-c "(Add :CFBundleURLTypes[^"]*)"/g)].map((m) => m[1]);
-  const [published, local] = [adds(await read(".github/workflows/fork-mac-build.yml")), adds(await read("scripts/browser-daily"))];
-  expect(published.filter((l) => l.includes("URLSchemes:"))).toEqual(["Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string http", "Add :CFBundleURLTypes:0:CFBundleURLSchemes:1 string https"]);
-  expect(local).toEqual(published);
+test("web links: a published build declares http and https, and checks that it does", async () => {
+  const text = await read(".github/workflows/fork-mac-build.yml");
+  const adds = [...text.matchAll(/-c "(Add :CFBundleURLTypes[^"]*)"/g)].map((m) => m[1]);
+  expect(adds.filter((l) => l.includes("URLSchemes:"))).toEqual(["Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string http", "Add :CFBundleURLTypes:0:CFBundleURLSchemes:1 string https"]);
+  expect(text).toContain(`[[ $got == '["http","https"]' ]]`);
 });
