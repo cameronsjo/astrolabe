@@ -238,7 +238,7 @@ Personal layouts can also use the shipped `spaces`, `agents`, `tabs`,
 on every start. Use settings.json for look (fonts, sizes, theme, colors,
 sounds), where the layout leaves them unset. Herdr (main) has no look of
 its own, so your settings decide it; Herdr 98 and Terminals bring their own
-look. The theme picker overrides any layout. To change a shipped layout's
+look. A new install opens on `astrolabe`, whose first screen is Home; the layout last shown is kept after that. The theme picker overrides any layout. To change a shipped layout's
 look beyond that, or its structure/code, clone it and edit the clone:
 
 ```sh

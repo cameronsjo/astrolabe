@@ -73,7 +73,7 @@ The install commands in upstream's README install upstream's app, not this one.
 2. Get the fork's build, one of two ways:
    - **Download it.** Each merge to `master` publishes a signed, notarized build as a `browser-<sha>` prerelease. On a Mac with no checkout, install it once into `~/Applications`; it then updates itself ([details](docs/browser-dev.md#another-mac-no-checkout)).
    - **Build it.** Run `just bootstrap` once: it installs what the build needs (the `vendor/ghostty` submodule, CI's Rust and Zig, `just`) through rustup, mise and Homebrew, and prints the command for anything it can't install. Then run `just browser-build --webkit --release`, then `bash scripts/browser-daily on` to make it your everyday app ([details](docs/browser-dev.md#as-your-everyday-herdr)).
-3. Switch to the Astrolabe layout: `cmd-shift-l` cycles layouts.
+3. A new install opens on Home, in the Astrolabe layout. If you have opened upstream's Herdr on this Mac, your last layout stays: `cmd-shift-l` cycles layouts.
 4. For the look in the screenshots, pick the `astrolabe-dark` and `astrolabe-light` themes in Settings. A new install starts in the Artificer theme.
 
 The Astrolabe relay (the background service behind the Chat pane and approvals) lives in [`astrolabe/`](astrolabe/), with its own build steps in its README. The released app carries it and installs it itself.

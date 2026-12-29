@@ -88,3 +88,20 @@ test("web links: a published build declares http and https, and checks that it d
   expect(adds.filter((l) => l.includes("URLSchemes:"))).toEqual(["Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string http", "Add :CFBundleURLTypes:0:CFBundleURLSchemes:1 string https"]);
   expect(text).toContain(`[[ $got == '["http","https"]' ]]`);
 });
+
+test("web links: the welcome leaves Home in front, and makes a space on a layout without one", async () => {
+  const source = await read("defaults/frame/welcome/main.js");
+  const find = source.match(/^function find\(node, id\) \{[\s\S]*?\n\}/m)![0];
+  const start = source.match(/\n  start\(\) \{([\s\S]*?)\n  \}/)![1];
+  const ran = async (name: string, spaces: unknown[] = []) => {
+    const layout = JSON.parse(await read(`defaults/layouts/${name}.json`));
+    const runs: string[] = [];
+    const done: string[] = [];
+    new Function("spaces", "layout", "run", `${find}; return function () {${start}\n};`)(() => spaces, () => layout, (n: string) => runs.push(n)).call({ done: (o: string) => done.push(o) });
+    expect(done).toEqual(["finished"]);
+    return runs;
+  };
+  expect(await ran("astrolabe")).toEqual([]);
+  expect(await ran("main")).toEqual(["space.new"]);
+  expect(await ran("main", [{}])).toEqual([]);
+});
