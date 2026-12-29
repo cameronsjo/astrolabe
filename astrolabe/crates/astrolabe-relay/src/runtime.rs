@@ -936,7 +936,7 @@ impl LineProcessor {
                 }
                 continue;
             }
-            if let Some((reply, notice)) = unshown_form_reply(&ev) {
+            if let Some((reply, notice)) = unshown_form_reply(&ev, &frame) {
                 if self
                     .stdin_tx
                     .send(QueuedLine::fire_and_forget(reply.to_string()))
@@ -2799,14 +2799,20 @@ mod from_state_dir_tests {
             "request_id": "e-1",
             "request": { "subtype": "elicitation", "mcp_server_name": "tracker", "message": "Which project?", "requested_schema": { "type": "object" } }
         });
+        let sign_in = json!({
+            "type": "control_request",
+            "request_id": "e-1",
+            "request": { "subtype": "elicitation", "mcp_server_name": "tracker", "message": "Sign in first", "mode": "url", "url": "https://example.com/in" }
+        });
         let declined = json!({
             "type": "control_response",
             "response": { "subtype": "success", "request_id": "e-1", "response": { "action": "decline" } }
         });
-        for (harness, sid, frame, reply, asked) in [
-            (HarnessKind::Pi, "pi-in", dialog("input"), &cancelled, "Branch name?"),
-            (HarnessKind::Pi, "pi-ed", dialog("editor"), &cancelled, "Branch name?"),
-            (HarnessKind::ClaudeCode, "cc-el", elicitation, &declined, "Which project?"),
+        for (harness, sid, frame, reply, said, asked) in [
+            (HarnessKind::Pi, "pi-in", dialog("input"), &cancelled, "An extension asked you to type", "Branch name?"),
+            (HarnessKind::Pi, "pi-ed", dialog("editor"), &cancelled, "An extension asked you to type", "Branch name?"),
+            (HarnessKind::ClaudeCode, "cc-el", elicitation, &declined, "The connector tracker asked you to fill in a form.", "Which project?"),
+            (HarnessKind::ClaudeCode, "cc-url", sign_in, &declined, "The connector tracker asked you to open a web page.", "Sign in first"),
         ] {
             let events_tx = EventBus::new(16);
             let mut ev_rx = events_tx.subscribe(sid);
@@ -2818,7 +2824,8 @@ mod from_state_dir_tests {
             assert!(notice_rx.try_recv().is_err(), "nothing queues");
             assert!(matches!(
                 &ev_rx.try_recv().unwrap().event,
-                RelayEvent::SystemNotice { subtype, detail: Some(d), .. } if subtype == "form_declined" && d == asked
+                RelayEvent::SystemNotice { subtype, message, detail: Some(d), .. }
+                    if subtype == "form_declined" && message.starts_with(said) && d == asked
             ));
             assert!(ev_rx.try_recv().is_err(), "no form event nobody can answer");
         }
