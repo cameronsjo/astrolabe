@@ -131,7 +131,7 @@ if [[ -z $only ]]; then
   # written twice (macOS and Linux); a loop's step counts once here and more than once in n.
   written=$(grep -cE '^ *step [a-z"]' "$0")
   ((n >= written - 1)) || { failed=$((failed + 1)); printf 'steps\tonly %s of %s ran\t\n' "$n" "$written" >>"$out/steps.tsv"; echo "ui-smoke: only $n of $written steps ran" >&2; }
-  ((n <= 150)) || { echo "ui-smoke: at most 150 steps (the PR comment lists them all)" >&2; exit 1; }
+  ((n <= 200)) || { echo "ui-smoke: at most 200 steps (the PR comment lists them all)" >&2; exit 1; }
   echo "ui-smoke: $n steps in $parts parts, $failed problems; shots in $out"
   ((failed == 0)) || exit 1
   exit 0
