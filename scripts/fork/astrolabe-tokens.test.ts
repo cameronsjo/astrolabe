@@ -15,7 +15,10 @@ import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 const mods = new URL("../../defaults/mods/", import.meta.url);
 
 // The mods moved onto the tokens so far. Every astrolabe-* mod joins as it moves.
-const MIGRATED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-doc", "astrolabe-menu", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-status", "astrolabe-toast", "astrolabe-trouble", "astrolabe-agents", "astrolabe-tabs", "astrolabe-cost", "astrolabe-queue", "astrolabe-diff", "astrolabe-timeline", "astrolabe-tab-batch", "astrolabe-studio", "astrolabe-guide", "astrolabe-folio", "browser-profiles", "browser-prototype", "browser-zoom", "astrolabe-range", "astrolabe-xray", "decisions", "move-pane", "astrolabe-starter"];
+const MIGRATED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-doc", "astrolabe-menu", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-status", "astrolabe-toast", "astrolabe-trouble", "astrolabe-agents", "astrolabe-tabs", "astrolabe-cost", "astrolabe-queue", "astrolabe-diff", "astrolabe-timeline", "astrolabe-tab-batch", "astrolabe-studio", "astrolabe-guide", "astrolabe-folio", "browser-profiles", "browser-prototype", "browser-zoom", "astrolabe-range", "astrolabe-xray", "decisions", "move-pane", "astrolabe-starter", "astrolabe-phone"];
+
+// Made of the kit (`from "astrolabe"`), so they carry no copy of tokens.js.
+const KIT = ["astrolabe-starter", "astrolabe-phone"];
 
 // Files that are byte-for-byte copies of another mod's file, checked by that file's own test.
 // astrolabe-agents/fork.js is agents/fork.js byte for byte, and the main layout draws that one.
@@ -58,7 +61,7 @@ test("tokens: a migrated mod draws text sizes and radii only from the tokens", a
         for (const hit of line.matchAll(/\.(transition|spring)\(\s*"\w+"\s*,\s*(\{[^}]*duration:\s*)?[0-9]/g)) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
       });
     }
-    if (uses && m !== "astrolabe-starter") expect(await readFile(new URL(`${m}/tokens.js`, mods), "utf8").catch(() => null), `${m} uses tokens but has no tokens.js`).not.toBeNull();
+    if (uses && !KIT.includes(m)) expect(await readFile(new URL(`${m}/tokens.js`, mods), "utf8").catch(() => null), `${m} uses tokens but has no tokens.js`).not.toBeNull();
   }
   expect(bad).toEqual([]);
 });
@@ -139,7 +142,7 @@ test("tokens: the state recipe: lift and sink for quiet controls, dim for filled
 });
 
 // Spacing moves onto the 4 px grid a few mods at a time (polish pass, item 7); every mod joins.
-const SPACED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-menu", "astrolabe-toast", "astrolabe-status", "astrolabe-timeline", "astrolabe-trouble", "astrolabe-queue", "astrolabe-tabs", "astrolabe-needs-you", "astrolabe-cost", "astrolabe-diff", "astrolabe-agents", "astrolabe-tab-batch", "astrolabe-studio", "astrolabe-guide", "astrolabe-folio", "browser-profiles", "browser-zoom", "astrolabe-range", "astrolabe-xray", "decisions", "move-pane", "astrolabe-starter"];
+const SPACED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-menu", "astrolabe-toast", "astrolabe-status", "astrolabe-timeline", "astrolabe-trouble", "astrolabe-queue", "astrolabe-tabs", "astrolabe-needs-you", "astrolabe-cost", "astrolabe-diff", "astrolabe-agents", "astrolabe-tab-batch", "astrolabe-studio", "astrolabe-guide", "astrolabe-folio", "browser-profiles", "browser-zoom", "astrolabe-range", "astrolabe-xray", "decisions", "move-pane", "astrolabe-starter", "astrolabe-phone"];
 
 test("tokens: a spaced mod pads, spaces and gaps only on the grid", async () => {
   const SPACE = new Function(`${TOKENS_BODY}; return SPACE;`)();

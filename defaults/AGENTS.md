@@ -1512,6 +1512,12 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   typed thought to an inbox, a task list or a new note (places in
   `<app home>/astrolabe/capture.json`, else beside it), or starts a new agent with it ("Hand
   to an agent", `astrolabe-projects.capture`). Focus goes back to the pane it was opened from.
+<!-- FORK(astrolabe-phone): letting a phone in, in one block. -->
+- "Add your phone" in the palette, and in the sidebar's machines menu (`mod.open:astrolabe-phone`), shows a
+  code. The Astrolabe app on an iPhone scans it, and the phone can then reach this Mac's agents over
+  Tailscale. The code works once, for five minutes. It needs Tailscale and Remote Login on, and says so when
+  one is off. To take a phone out again, delete its `astrolabe-…` line from `~/.ssh/authorized_keys`. The
+  code is a key while it is open: don't run `astrolabe-ctl phone` for the person or read the code back to them.
 <!-- FORK(arrange): arranging a tab's panes, in one block. -->
 - `tab.arrange {id?, how: "side-by-side"}` puts every pane of a tab (default: the shown one)
   in one row, equal widths, in their current order; a tab with a stacked group is refused.

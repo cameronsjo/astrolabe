@@ -1816,3 +1816,14 @@ Added 2026-12-29. Apple gives the passkey entitlement (`com.apple.developer.web-
 - **First launch.** An app home with no saved layout starts on `astrolabe` (`first_layout` in `src/window/fork_home.rs`), where upstream starts on `main`, so a new install's first screen is Home with its address field (Cameron's choice, 2026-12-29). A saved layout stays, so nobody's window changes, and a Mac where upstream's Herdr has run keeps the layout it showed. The welcome's last button makes a space only on a layout with no Home, or its terminal would cover Home. The escape hatch still goes to `main`.
 - Seams: `src/main.rs` (one call around `application()`), `src/browser/mod.rs`, `src/window/fork_browser.rs`, `src/window.rs` (`load_initial_layout`, one line), `defaults/frame/welcome/main.js` (`start`, one line).
 - Pins: `scripts/fork/web-links.test.ts`, `web_links.rs`, `a_link_from_macos_waits_for_the_tabs_and_opens_one` (runs in the macOS job), `home_has_the_address_field_on_a_mac`, `a_new_install_opens_on_the_layout_with_home`.
+
+## Add your phone (`FORK(astrolabe-phone)`)
+
+Added 2026-12-29. Letting the phone app in to a Mac took a command to copy across, an address to type and a fingerprint to compare. Now a window shows a code, and the phone scans it.
+
+- **How it works** (`astrolabe/crates/astrolabe-ctl/src/phone.rs`): `astrolabe-ctl phone code` lists a throwaway SSH key in `~/.ssh/authorized_keys` and puts its private half in the code, with the account, the Mac's tailnet name and the Mac's own host key. sshd runs one command for that key, `phone accept`, which swaps it for the public key the phone made for itself. `phone wait` tells the window, and the code is good only while it runs, so closing the window ends it. `phone forget` takes a phone out again. Nothing new listens on the network: it is the Remote Login the phone uses every day after.
+- **Rejected:** a small listener on the tailnet that takes the phone's key. It would be a second way in to guard, could meet the firewall's prompt, and would prove nothing about the path the phone then uses.
+- **What a code is worth to someone else:** it works once, for five minutes, from a tailnet address, and only to add a phone. A phone signed in to Tailscale as someone else is refused.
+- **Where it is:** the palette, and the sidebar's machines menu (`sheet-side/menus.js`, one line).
+- `qr.js` draws the code, so there is no new dependency.
+- Pins: `phone.rs`'s tests, `scripts/fork/astrolabe-phone.test.ts`. ui-smoke: `phone-code`.
