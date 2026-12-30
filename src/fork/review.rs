@@ -133,6 +133,7 @@ pub enum State {
 
 impl State {
     /// Only an open item takes an answer.
+    #[allow(dead_code)]
     pub fn answerable(self) -> bool {
         self == State::Open
     }

@@ -38,6 +38,7 @@ Upstream files the fork changes that can't carry a `FORK(` comment. A sync resol
 - `api/herdr.d.ts`: upstream's mod API lock (since 2026-11-30), regenerated from the fork's `defaults/herdr.d.ts` by `scripts/fork/sync-upstream` (what `just api-update` writes), so it carries the fork's declarations. `api/released/` stays upstream's: the fork's additions are additive, which `scripts/api-lock.test.ts` checks.
 - `tsconfig.json` (JSONC): maps `"astrolabe/*"` specifiers to `./defaults/shared/*` (`FORK(shared-js)`).
 - `defaults/mods/files/mod.json` (JSON): `title`, which names a tab that holds only Files.
+- `defaults/mods/park-pane/mod.json` (JSON): drops the legacy 1x1 popup overlay in favor of background `park-pane.park` command palette registration.
 - `defaults/mods/astrolabe-menu/mod.json` (JSON): fork-only mod overlay height (`502` px) fitting the longest pane menu: a kept sub-agent's terminal with a Chat to flip to.
 - `assets/icons/Herdr.icns`, `assets/icons/herdr-app.ico`, `assets/icons/herdr-ui-icon-clean.png`, `assets/icons/herdr-ui-icon-clean.svg` (binary or generated): the app icon is the Astrolabe mark, not Herdr's ram (§ App icon). On a sync that changes any of them, keep the fork's.
 

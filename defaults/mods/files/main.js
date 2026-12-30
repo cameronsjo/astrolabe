@@ -1,7 +1,8 @@
 // A lazy file browser for the focused pane's folder, with bounded read-only previews.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { copyId, copyShown, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr"; // FORK(poll-scope)
+// FORK(poll-scope)
+import { copyId, copyShown, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
 // FORK(files-look): the pane under a theme with the look's colors.
 import { filesLook, ways } from "./fileslook.js";
 // FORK(files-wait): what it says while it reads, and when it can't.
