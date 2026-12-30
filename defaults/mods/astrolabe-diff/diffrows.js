@@ -5,10 +5,10 @@ import { div } from "gpui-kit";
 import { ScrollHandle, VirtualListScrollHandle } from "gpui-base";
 import { run } from "herdr";
 import { githubUrl, visible } from "./review.js";
-import { Find, WIDE } from "./find.js";
-import { Filter } from "./rowfilter.js";
-import { LINE, copy, copyPaths, item, open, rows } from "./rowkeys.js";
-import { note, places } from "./rowplaces.js"; // FORK(row-picks)
+import { Find, WIDE } from "astrolabe/find.js";
+import { Filter } from "astrolabe/rowfilter.js";
+import { LINE, copy, copyPaths, item, open, rows } from "astrolabe/rowkeys.js";
+import { note, places } from "astrolabe/rowplaces.js"; // FORK(row-picks)
 
 const FILE = "file:";
 const PR = "pr";

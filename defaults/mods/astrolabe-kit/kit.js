@@ -6,11 +6,11 @@
 // Sizes are the designed ones. The app scales text and corners, and swaps in the title font, by the person's settings as
 // it draws, so pass `TEXT.body` on as it is and don't work out a width or height from it.
 
-export * from "./tokens.js"; // sizes, spacing, corners, motion, hover and press, `quiet` for an empty pane
-export * from "./parts.js"; // the look's colors, project hues, status marks, step lines
-export * from "./actions.js"; // buttons that work, stop, fail and try again; a pane's loading; its commands
-export * from "./toolbar.js"; // the two rows at a pane's top
-export * from "./rowkeys.js"; // a list's right-click menu and keys
-export * from "./rowfilter.js"; // type to filter a list
-export * from "./find.js"; // ⌘F in text
-export * from "./times.js"; // "4m", "2h ago", "Dec 3"
+export * from "astrolabe/tokens.js"; // sizes, spacing, corners, motion, hover and press, `quiet` for an empty pane
+export * from "astrolabe/parts.js"; // the look's colors, project hues, status marks, step lines
+export * from "astrolabe/actions.js"; // buttons that work, stop, fail and try again; a pane's loading; its commands
+export * from "astrolabe/toolbar.js"; // the two rows at a pane's top
+export * from "astrolabe/rowkeys.js"; // a list's right-click menu and keys
+export * from "astrolabe/rowfilter.js"; // type to filter a list
+export * from "astrolabe/find.js"; // ⌘F in text
+export * from "astrolabe/times.js"; // "4m", "2h ago", "Dec 3"

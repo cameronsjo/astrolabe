@@ -2,7 +2,7 @@
 // where its hours sit, and where the pace leads. Pure, so scripts/fork/astrolabe-cost.test.ts runs it
 // on plain values.
 
-import { WINDOW_MS, clock, percent, runsOutAt } from "./cost.js";
+import { WINDOW_MS, clock, percent, runsOutAt } from "astrolabe/cost.js";
 
 // Too early in a window its pace says nothing: a first big question reads as running out.
 const EARLY = 0.1;

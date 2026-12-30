@@ -6,7 +6,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { browsers, closeOverlay, props, run, theme } from "herdr";
-import { TEXT, RADIUS, STATE, liftText, sink } from "./tokens.js";
+import { TEXT, RADIUS, STATE, liftText, sink } from "astrolabe/tokens.js";
 
 export const SIZES = [["fit", "Fit"], ["phone", "Phone"], ["tablet", "Tablet"]];
 const LEAST = 25, MOST = 500; // src/browser/emulate.rs

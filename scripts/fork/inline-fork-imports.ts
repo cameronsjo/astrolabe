@@ -10,16 +10,23 @@
 // stripped like main.js's and resolve to the same parameters.
 import { readFile } from "node:fs/promises";
 
-const RELATIVE_IMPORT = /^import (?:\* as (\w+)|\{([^}]*)\}|(\w+)) from "\.\/([\w./-]+\.js)";[^\n]*\n/gm;
+const SHARED_DIR = new URL("../../defaults/shared/", import.meta.url);
+const LOCAL_OR_SHARED_IMPORT = /^import (?:\* as (\w+)|\{([^}]*)\}|(\w+)) from "(?:\.\/([\w./-]+\.js)|astrolabe\/([\w./-]+?)(?:\.js)?)";[^\n]*\n/gm;
 const ANY_RELATIVE_IMPORT = /^import (?:[^\n]* from )?"\.\.?\//m;
 const NAMED_EXPORT = /^export (?:async )?(?:const|let|function\*?|class) (\w+)/gm;
 
 type Import = { line: string; ns?: string; named?: string; def?: string; url: URL };
 
 function importsOf(source: string, dir: URL, file: string): Import[] {
-  const found = [...source.matchAll(RELATIVE_IMPORT)].map(([line, ns, named, def, path]) => ({ line, ns, named, def, url: new URL(path, dir) }));
-  const left = source.replace(RELATIVE_IMPORT, "");
-  if (ANY_RELATIVE_IMPORT.test(left)) throw new Error(`${file} has a local import form scripts/fork/inline-fork-imports.ts cannot carry (only \`* as x\`, \`{ a, b as c }\` or a default name, from a \`./\` path; no side-effect or \`../\` import)`);
+  const found = [...source.matchAll(LOCAL_OR_SHARED_IMPORT)].map(([line, ns, named, def, relPath, sharedName]) => ({
+    line,
+    ns,
+    named,
+    def,
+    url: relPath ? new URL(relPath, dir) : new URL(`${sharedName}.js`, SHARED_DIR),
+  }));
+  const left = source.replace(LOCAL_OR_SHARED_IMPORT, "");
+  if (ANY_RELATIVE_IMPORT.test(left)) throw new Error(`${file} has a local import form scripts/fork/inline-fork-imports.ts cannot carry (only \`* as x\`, \`{ a, b as c }\` or a default name, from a \`./\` or \`astrolabe/\` path; no side-effect or \`../\` import)`);
   return found;
 }
 
@@ -54,7 +61,7 @@ export async function inlineForkImports(main: string, dir: URL): Promise<string>
       throw new Error(`${url.pathname} has an export form scripts/fork/inline-fork-imports.ts cannot carry (only export const|let|function|class and export default)`);
     }
     const body = raw
-      .replace(RELATIVE_IMPORT, "")
+      .replace(LOCAL_OR_SHARED_IMPORT, "")
       .replace(/^import .*;[^\n]*\n/gm, "")
       .replace(/^export default /m, "const __default = ")
       .replace(/^export /gm, "");
@@ -72,7 +79,7 @@ export async function inlineForkImports(main: string, dir: URL): Promise<string>
   // The prelude goes where the first local import was, so main.js's package
   // imports above it are still stripped by the caller's own regex.
   let placed = false;
-  return main.replace(RELATIVE_IMPORT, () => {
+  return main.replace(LOCAL_OR_SHARED_IMPORT, () => {
     if (placed) return "";
     placed = true;
     return prelude + bindings;

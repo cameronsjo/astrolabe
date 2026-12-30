@@ -41,6 +41,10 @@ export interface StoppableExec extends Promise<ExecResult | null> {
 /** This copy's number: every pane or popup showing the mod has its own. Copies share one runtime, so a
  *  `const` or `let` outside the class is the same one in each; key what belongs to one copy by this. */
 export function copyId(): number;
+/** Whether this copy is currently shown on screen (false while its tab or stack child is hidden). */
+export function copyShown(): boolean;
+/** Whether `pid` currently has any live child processes, or null when unsupported or unreadable. */
+export function hasChildProcesses(pid: number): boolean | null;
 
 // FORK(mermaid): a Mermaid diagram drawn natively.
 /** Draws Mermaid diagram text (up to 16 KiB, 200 lines, 8 `&` per line, 300 shapes, 80 links, 4 KiB of labels and 64 block columns) as an SVG document, one at a time, off the UI thread.

@@ -9,11 +9,11 @@
 import { Background, PathBuilder, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, home, layout, panes, run, shared, spaces, terminals } from "herdr";
-import { MASCOT, STARS, dotOf, finishedWords, markOf, parseLast, skySteps } from "./firstopen.js";
-import { TEXT, RADIUS, tall, lift, brighten, sink, dimMore, dim } from "./tokens.js";
-import { LEDGER_KEY, pace, sessionToday, spentToday } from "./cost.js";
+import { MASCOT, STARS, dotOf, finishedWords, markOf, parseLast, skySteps } from "astrolabe/firstopen.js";
+import { TEXT, RADIUS, tall, lift, brighten, sink, dimMore, dim } from "astrolabe/tokens.js";
+import { LEDGER_KEY, pace, sessionToday, spentToday } from "astrolabe/cost.js";
 import { cards, needsWords, span, stats } from "./home.js";
-import { look } from "./parts.js";
+import { look } from "astrolabe/parts.js";
 import { homeLook } from "./homelook.js";
 import { complete } from "./rows.js";
 

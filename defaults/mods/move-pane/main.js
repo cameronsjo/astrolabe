@@ -35,7 +35,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { run, props, closeOverlay, notify, theme, panes, spaces, focused, exec, checking, home } from "herdr";
-import { TEXT, RADIUS, lift, sink } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink } from "astrolabe/tokens.js";
 
 // Ranking (this machine only): which tab belongs with the pane, from folders alone.
 // One shell per distinct folder prints $HOME, the real path, and git's common dir
@@ -97,6 +97,8 @@ const LATE_MS = 10000;
 const POLL_MS = 80;
 
 async function waitFor(cx, ok, ms = STEP_MS) {
+  if (ok()) return true;
+  await Promise.resolve();
   for (let left = ms; left > 0; left -= POLL_MS) {
     if (ok()) return true;
     await cx.sleep(POLL_MS);

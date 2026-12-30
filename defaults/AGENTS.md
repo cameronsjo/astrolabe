@@ -1473,7 +1473,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   "mod.open:smart-move"`, which moves at once when exactly one tab is the same repo. It parks
   the terminal and keeps it where it lands; a stuck one comes back with
   `herdr-app do terminal.keep --terminal <t> --place tab`.
-- Park a pane: `"cmd-w": "mod.open:park-pane"` takes the focused terminal's pane away while it
+- Park a pane: `"cmd-w": "park-pane.park"` (or `"mod.open:park-pane"`) takes the focused terminal's pane away while it
   keeps running (the toast's Undo keeps it again; a mod or browser pane just closes, and so does a
   shell nobody typed in), and `"cmd-shift-t": "astrolabe-asks.parked"` (or `mod.open:parked`) lists parked
   terminals to give one a pane again. End on a row under the pointer asks first, except for an agent

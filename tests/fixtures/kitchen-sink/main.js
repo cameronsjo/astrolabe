@@ -110,6 +110,8 @@ import {
   mermaidSvg, // FORK(mermaid)
   execStoppable, // FORK(exec-stop)
   copyId, // FORK(astrolabe-actions)
+  copyShown, // FORK(poll-scope)
+  hasChildProcesses, // FORK(proc-children)
   browserAddress, // FORK(browser)
   monoFonts, // FORK(font-picker)
   addFont, // FORK(custom-look)
@@ -518,6 +520,8 @@ export default class KitchenSink extends View {
     this.watch.cancel();
     execStoppable("sleep", ["30"], { timeout: 5000 }).cancel(); // FORK(exec-stop)
     copyId(); // FORK(astrolabe-actions)
+    copyShown(); // FORK(poll-scope)
+    hasChildProcesses(1); // FORK(proc-children)
     browserAddress("b1"); // FORK(browser)
     addFont("/fixture/Mine.ttf"); // FORK(custom-look)
 

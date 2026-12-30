@@ -2,7 +2,7 @@
 // (`browser.open_link`, which `$BROWSER` runs), opens in a browser pane when its host is listed.
 // "pass" hands it to the usual opener, the default web browser.
 import { appHome, browsers, panes, readTextFile, run } from "herdr";
-import { linkSettings, route } from "./rules.js";
+import { linkSettings, route } from "astrolabe/rules.js";
 
 async function person() {
   try {

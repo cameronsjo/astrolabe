@@ -1,13 +1,13 @@
 // A lazy file browser for the focused pane's folder, with bounded read-only previews.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { copyId, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
+import { copyId, copyShown, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr"; // FORK(poll-scope)
 // FORK(files-look): the pane under a theme with the look's colors.
 import { filesLook, ways } from "./fileslook.js";
 // FORK(files-wait): what it says while it reads, and when it can't.
 import { folderNote, openNote, settled } from "./reading.js";
 // FORK(astrolabe-actions): Tab and ⌘. reach the pane
-import { commands } from "./actions.js";
+import { commands } from "astrolabe/actions.js";
 // FORK(text-menu): and the keys and the menu of its rows
 import { fileKeys, openMarkdown, openReader, openText, withFrontMatter } from "./filerows.js";
 
@@ -108,7 +108,8 @@ export default class Files extends View {
   }
 
   refreshIfDue(cx) {
-    const active = window()?.active !== false, context = this.context;
+    const shown = typeof copyShown !== "function" || copyShown(); // FORK(poll-scope): skip background polling on hidden tabs; catch up when shown again
+    const active = window()?.active !== false && shown, context = this.context;
     const refocused = active && this.windowActive === false;
     this.windowActive = active;
     if (!context) return;

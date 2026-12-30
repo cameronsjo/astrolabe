@@ -17,11 +17,11 @@ import {
   parseReplay, parseSessions, plural, spokenAt, subline, tally, tape, verdictOf, withCall, words,
 } from "./range.js";
 import { REPLAY_PY } from "./replay.js";
-import { action, commands, failure, load, plain, reach } from "./actions.js";
-import { copy, open, rows } from "./rowkeys.js";
-import { headRow, paneName, segments, toolButton, toolRow } from "./toolbar.js";
-import { ago } from "./times.js";
-import { TEXT, RADIUS, lift, sink, quiet, widthFits } from "./tokens.js";
+import { action, commands, failure, load, plain, reach } from "astrolabe/actions.js";
+import { copy, open, rows } from "astrolabe/rowkeys.js";
+import { headRow, paneName, segments, toolButton, toolRow } from "astrolabe/toolbar.js";
+import { ago } from "astrolabe/times.js";
+import { TEXT, RADIUS, lift, sink, quiet, widthFits } from "astrolabe/tokens.js";
 
 const CUTS = Object.freeze({ beside: 760, chips: 480 });
 const ABSOLUTE = /^\//;

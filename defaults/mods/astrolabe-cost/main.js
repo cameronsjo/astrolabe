@@ -17,13 +17,13 @@ import { agents, checking, focused, nextCommand, notify, panes, props, run, setS
 import {
   DASH, LEDGER_KEY, LINE_KEY, PACE_WARN, WINDOW_MS, advance, clock, contextOf, dailyLine, money, pace, paceStep, percent,
   runsOutAt, sameLedger, sessionToday, spentToday, spentYesterday,
-} from "./cost.js";
-import { commands } from "./actions.js";
+} from "astrolabe/cost.js";
+import { commands } from "astrolabe/actions.js";
 import { COST_CUTS, costLook, costPad, quietRow } from "./costlook.js";
 import { BY, HISTORY_KEY, PROGRESS_MS, RANGES, SCAN_MS, SCAN_SOON_MS, SCAN_START_MS, historyNote, historyRow, missingNote, readingNote, transcripts } from "./history.js";
-import { look } from "./parts.js";
-import { headRow, paneName } from "./toolbar.js";
-import { TEXT, RADIUS, lift, sink, widthFits } from "./tokens.js";
+import { look } from "astrolabe/parts.js";
+import { headRow, paneName } from "astrolabe/toolbar.js";
+import { TEXT, RADIUS, lift, sink, widthFits } from "astrolabe/tokens.js";
 
 export const PANE_NAME = "Usage";
 // Spend and pace move slowly; the background copy is never drawn, so it polls.

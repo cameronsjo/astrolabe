@@ -8,7 +8,7 @@
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { run, shared, layout } from "herdr";
-import { TEXT, RADIUS, liftText, sink } from "./tokens.js";
+import { TEXT, RADIUS, liftText, sink } from "astrolabe/tokens.js";
 
 // The chip's words, or null when nothing is held. A copy of astrolabe-agents/held.js
 // heldLabel (mods can't import across folders); scripts/fork/held-close.test.ts pins them equal.

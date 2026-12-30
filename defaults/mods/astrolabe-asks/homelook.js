@@ -5,8 +5,8 @@
 
 import { Background, PathBuilder, div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { TEXT, RADIUS, tall, brighten, dim, dimMore, lift, sink } from "./tokens.js";
-import { HEADLINE, look, spaceHue, star, statusMark, stepLine } from "./parts.js";
+import { TEXT, RADIUS, tall, brighten, dim, dimMore, lift, sink } from "astrolabe/tokens.js";
+import { HEADLINE, look, spaceHue, star, statusMark, stepLine } from "astrolabe/parts.js";
 import { NAME_W, STARS, doing, headline, place, split } from "./constellations.js";
 
 const ART = "mods/astrolabe-asks";

@@ -216,7 +216,7 @@ impl Staged {
         std::fs::create_dir_all(&path).unwrap();
         let staged = Self(path);
         crate::fork::kit::install(&staged.0.join("mods")); // FORK(mod-kit): mods here import this copy's kit
-        for (folder, files) in [("mods", DEFAULT_MODS), ("frame", FRAME_MODS)] {
+        for (folder, files) in [("mods", DEFAULT_MODS), ("frame", FRAME_MODS), ("shared", SHARED_MODS)] { // FORK(shared-js)
             for (name, bytes) in files {
                 let path = staged.0.join(folder).join(name);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -368,6 +368,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.cancellable_async_function("execStoppable", HostValue::Null, |_| Ok(std::future::pending::<herdr_shell::HostResult>())); // FORK(exec-stop)
     module = module.function("browserAddress", |_| Ok(HostValue::Null)); // FORK(browser)
     module = module.function("copyId", |_| Ok(HostValue::Number(1.))); // FORK(copy-id)
+    module = module.function("copyShown", |_| Ok(HostValue::Bool(true))); // FORK(poll-scope)
+    module = module.function("hasChildProcesses", |_| Ok(HostValue::Null)); // FORK(proc-children)
     module = module.async_function("reviewItems", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
     module = module.async_function("reviewFile", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
     module = module.async_function("reviewAnswer", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)

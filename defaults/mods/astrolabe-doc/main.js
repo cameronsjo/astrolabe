@@ -9,7 +9,7 @@
 // (review.js).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popover, ScrollHandle } from "gpui-base";
-import { props, home, appHome, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared, spaces } from "herdr";
+import { props, copyShown, home, appHome, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared, spaces } from "herdr";
 import {
   outline, sameHeading, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, placeTab, dropTab, journalsOf, withJournal, forReading,
@@ -25,12 +25,12 @@ import { MODELS, MODEL_KEY, keptPicks, modelOf, parseKept, parsePicks, picksArgv
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
 import { Marks, OtherTabs } from "./marks.js";
 import { Picker } from "./picker.js";
-import { HEADLINE, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
+import { HEADLINE, look, spaceHue } from "astrolabe/parts.js"; // FORK(astrolabe-parts)
 import { Review } from "./review.js";
-import { Find } from "./find.js";
-import { action, actions, commands, failure, plain, pulse, waiting } from "./actions.js";
-import { headRow, segments, toolButton, toolRow, topTab } from "./toolbar.js";
-import { TEXT, RADIUS, lift, brighten, sink, dim, dimMore, STATE, quiet, reaches, widthClass } from "./tokens.js";
+import { Find } from "astrolabe/find.js";
+import { action, actions, commands, failure, plain, pulse, waiting } from "astrolabe/actions.js";
+import { headRow, segments, toolButton, toolRow, topTab } from "astrolabe/toolbar.js";
+import { TEXT, RADIUS, lift, brighten, sink, dim, dimMore, STATE, quiet, reaches, widthClass } from "astrolabe/tokens.js";
 
 const LIMIT = 400000;
 const cutOff = (text) => (text.length > LIMIT ? text.slice(0, LIMIT) + "\n\n… (file truncated)" : text);
@@ -158,6 +158,7 @@ export default class Doc extends View {
     // While a local folder watch is active, only run the fallback file read every 6th tick (60 s).
     this.pollTicks = 0;
     cx.timer.every(this.on ? 5000 : 10000, (cx) => {
+      if (typeof copyShown === "function" && !copyShown()) return;
       this.pollTicks = (this.pollTicks + 1) % 6;
       if (this.file && !isEpub(this.file) && !isPdf(this.file) && (this.on || !this.watching || this.pollTicks === 0)) this.load(cx);
       this.findJournal(cx);

@@ -405,8 +405,15 @@ impl TerminalView {
     }
 
     /// Waits for pane layout before replay, bounded so an unpainted view still attaches.
+    #[allow(dead_code)]
     pub fn attach_with_mode(core: Arc<Core>, address: String, size_hint: (u16, u16), resumed: bool, cx: &mut Context<Self>) -> Self {
-        let attach_deadline = cx.background_executor().now() + Duration::from_millis(100);
+        Self::attach_for_slot(core, address, size_hint, resumed, true, cx) // FORK(event-wakeup)
+    }
+
+    /// FORK(event-wakeup): skips the 100 ms `fit_ready` attach wait for unfocused tabs (`!displayed`).
+    pub fn attach_for_slot(core: Arc<Core>, address: String, size_hint: (u16, u16), resumed: bool, displayed: bool, cx: &mut Context<Self>) -> Self {
+        let now = cx.background_executor().now();
+        let attach_deadline = if displayed { now + Duration::from_millis(100) } else { now };
         let mut view = TerminalView {
             address: address.clone(),
             title: address.clone(),
@@ -436,7 +443,7 @@ impl TerminalView {
                 leads: None,
                 core: core.clone(),
                 channel: None,
-                attach_ready: false,
+                attach_ready: !displayed,
                 fit_ready: None,
                 cell: size(px(9.0), px(18.0)),
                 scale: 1.0,

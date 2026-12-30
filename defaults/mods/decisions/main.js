@@ -29,7 +29,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView } from "gpui-base";
 import { props, readTextFile, writeTextFile, reviewFile, reviewAnswer, nextCommand, theme, settings, mermaidSvg, run } from "herdr";
-import { TEXT, RADIUS, STATE, reaches, lift, liftText, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, STATE, reaches, lift, liftText, sink, dim, dimMore } from "astrolabe/tokens.js";
 import { Slate, parseSlate, parseDir, reviewItemOf, clean, OTHER_ID, OTHER_LABEL, TIE_ID } from "./slate.js";
 import { cardParts, quotePreview, mermaidBlocks, forView, linkRefs, openableLink, svgDataUrl, diagramColors, outline, headingsAsBold, MAX_DIAGRAMS } from "./card-text.js";
 

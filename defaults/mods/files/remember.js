@@ -7,7 +7,7 @@
 //   tree, since how much is in sight changes with the pane.
 
 import { props, readTextFile, setShared, shared } from "herdr";
-import { tall } from "./tokens.js";
+import { tall } from "astrolabe/tokens.js";
 
 const KEY = "files.places";
 const PLACES = 40, FOLDERS = 100; // folders kept, and open ones in each

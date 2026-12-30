@@ -3,8 +3,8 @@
 // for its own look and for fileslook.js.
 
 import { div } from "gpui-kit";
-import { CLOCK, action, failure, plain, pulse, waiting } from "./actions.js";
-import { TEXT } from "./tokens.js";
+import { CLOCK, action, failure, plain, pulse, waiting } from "astrolabe/actions.js";
+import { TEXT } from "astrolabe/tokens.js";
 
 function state(view) {
   const s = view.reading ??= {

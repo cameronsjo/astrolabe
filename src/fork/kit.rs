@@ -36,6 +36,9 @@ thread_local! {
 
 pub fn install(mods: &Path) {
     herdr_shell::fork_kit::set("astrolabe", &mods.join(FOLDER), "kit.js");
+    if let Some(app_home) = mods.parent() {
+        herdr_shell::fork_kit::set_shared("astrolabe/", &app_home.join("shared"));
+    }
 }
 
 /// Whether the mod uses the shared part `file`: it has a copy, or imports it from the kit.
@@ -64,9 +67,23 @@ fn read(dir: &Path) -> u8 {
         .fold(0, |bits, source| bits | parts_in(&source))
 }
 
-/// The parts one file's `import { … } from "astrolabe"` names.
+/// The parts one file's `import { … } from "astrolabe"` or `import … from "astrolabe/<part>"` names.
 fn parts_in(source: &str) -> u8 {
     let mut bits = 0;
+    for line in source.lines() {
+        let code = line.split("//").next().unwrap_or("").trim();
+        if !code.starts_with("import ") && !code.starts_with("import{") && !code.starts_with("import*") {
+            continue;
+        }
+        for (bit, (file, _)) in PARTS.iter().enumerate() {
+            let stem = file.strip_suffix(".js").unwrap_or(file);
+            for spec in [format!("astrolabe/{file}"), format!("astrolabe/{stem}")] {
+                if code.contains(&format!("\"{spec}\"")) || code.contains(&format!("'{spec}'")) {
+                    bits |= 1 << bit;
+                }
+            }
+        }
+    }
     for (at, _) in source.match_indices("astrolabe") {
         // Read backwards from the module's name, so that how the import is laid out doesn't matter.
         let quoted = |quote: char| source[..at].ends_with(quote) && source[at + "astrolabe".len()..].starts_with(quote);
@@ -116,6 +133,7 @@ mod tests {
         assert!(used("const name = \"astrolabe\"; const { rows } = {};").is_empty());
         assert!(used("import { TEXT, lift } from \"astrolabe\";").is_empty(), "sizes alone ask nothing of the app");
         assert!(used("// import { rows } from \"astrolabe\";\nimport { rows } from \"./mine.js\";\nimport { rows } from \"astrolabe-other\";").is_empty());
+        assert_eq!(used("import { commands } from \"astrolabe/actions.js\";\nimport { Filter } from 'astrolabe/rowfilter';\n// import { Find } from \"astrolabe/find.js\";"), ["actions.js", "rowfilter.js"]);
     }
 
     #[test]

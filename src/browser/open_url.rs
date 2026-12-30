@@ -27,18 +27,11 @@ fn is_web(url: &str) -> bool {
 /// `herdr-app open-url <url>`: 0 when the window took the link, else what `open` answers.
 #[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
 pub fn main(args: &[String]) -> i32 {
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     if let Some(url) = web_link(args) {
-        // `do` in its own process: it finds the calling terminal, and its answer is JSON nobody asked for.
-        let asked = std::env::current_exe().and_then(|exe| {
-            Command::new(exe)
-                .args(["do", "browser.open_link", &serde_json::json!({ "url": url }).to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-        });
-        if asked.is_ok_and(|s| s.success()) {
+        // FORK(cli-perf): ask the window in-process without printing its JSON reply.
+        let do_args = ["do".to_owned(), "browser.open_link".to_owned(), serde_json::json!({ "url": url }).to_string()];
+        if crate::control::client_quiet(&do_args) == 0 {
             return 0;
         }
     }

@@ -5,7 +5,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { run, shared } from "herdr";
-import { badge, profilesOf } from "./badge.js";
+import { badge, profilesOf } from "astrolabe/badge.js";
 
 const NAME_MAX = 24; // profiles.rs NAME_MAX
 const DOUBLE_CLICK_MS = 500;

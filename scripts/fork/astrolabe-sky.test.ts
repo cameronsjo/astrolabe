@@ -4,17 +4,19 @@ import { fileURLToPath } from "node:url";
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as D from "../../defaults/mods/astrolabe-asks/constellations.js";
-import { quarters } from "../../defaults/mods/astrolabe-projects/draw.js";
+import { quarters } from "../../defaults/shared/draw.js";
 
 const mods = new URL("../../defaults/mods/", import.meta.url);
+const shared = new URL("../../defaults/shared/", import.meta.url);
 const star = (key: string, status = "working") => ({ key, name: key, status, needs: status === "blocked", click: null });
 const many = (n: number, status = "working") => Array.from({ length: n }, (_v, i) => star(`a${String(i).padStart(2, "0")}`, status));
 
-test("draw: the copies of Home's shared files are the same bytes", async () => {
-  expect(await readFile(new URL("astrolabe-asks/firstopen.js", mods), "utf8")).toBe(await readFile(new URL("astrolabe-projects/firstopen.js", mods), "utf8"));
-  const [ours, ...copies] = await Promise.all(["astrolabe-projects", "astrolabe-asks", "astrolabe-cost", "astrolabe-timeline"].map((m) => readFile(new URL(`${m}/draw.js`, mods), "utf8")));
-  for (const copy of copies) expect(copy).toBe(ours);
+test("draw: Home's shared firstopen.js and draw.js live in defaults/shared with no per-mod copies", async () => {
+  for (const m of ["astrolabe-asks", "astrolabe-projects"]) expect(await readFile(new URL(`${m}/firstopen.js`, mods), "utf8").catch(() => null)).toBeNull();
+  for (const m of ["astrolabe-projects", "astrolabe-asks", "astrolabe-cost", "astrolabe-timeline"]) expect(await readFile(new URL(`${m}/draw.js`, mods), "utf8").catch(() => null)).toBeNull();
+  const ours = await readFile(new URL("draw.js", shared), "utf8");
   expect(ours).not.toMatch(/\bimport\b/);
+  expect((await readFile(new URL("firstopen.js", shared), "utf8")).length).toBeGreaterThan(0);
 });
 
 test("draw: an arc is drawn a quarter circle at a time at most", () => {
@@ -112,7 +114,8 @@ function kit() {
 const { el, path } = kit();
 const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
 const read = (f: string) => readFile(new URL(`astrolabe-asks/${f}`, mods), "utf8");
-const source = strip(await read("tokens.js")) + strip(await read("parts.js")).replace(/const (star|mix) = /g, "var $1 = ") + strip(await read("homelook.js"));
+const readShared = (f: string) => readFile(new URL(f, shared), "utf8");
+const source = strip(await readShared("tokens.js")) + strip(await readShared("parts.js")).replace(/const (star|mix) = /g, "var $1 = ") + strip(await read("homelook.js"));
 const { homeLook } = new Function("div", "h_flex", "v_flex", "image", "svg", "shared", "PathBuilder", "Background", ...Object.keys(D), `${source}\nreturn { homeLook };`)(
   () => el("div"), () => el("div"), () => el("div"), (p: string) => el(p), (p: string) => el(p), () => null, { fill: path, stroke: path }, { linear_gradient: () => "gradient" }, ...Object.values(D));
 (globalThis as any).window = { ...(globalThis as any).window, paint_path: () => el("path") };

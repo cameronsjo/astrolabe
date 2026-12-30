@@ -197,7 +197,7 @@ mod tests {
     /// The designed sizes here are the ones the mods draw with.
     #[test]
     fn the_title_size_is_the_mods_headline() {
-        let parts = include_str!("../../defaults/mods/astrolabe-agents/parts.js");
+        let parts = include_str!("../../defaults/shared/parts.js");
         let face = herdr_shell::fork_custom_look::TITLE_FACE;
         assert!(parts.contains(&format!("export const HEADLINE = {{ face: \"{face}\", size: {TITLE_SIZE},")));
     }

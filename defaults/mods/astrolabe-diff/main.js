@@ -5,14 +5,14 @@
 // The diff drawing started from upstream's changes mod; its commit box is gone.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
-import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
+import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props, copyShown } from "herdr";
 import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, ownerFolders, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, shortBranch, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blanks, untab, SETTLED } from "./review.js";
-import { action, actions, commands, failure, plain, pulse, waiting } from "./actions.js";
-import { TEXT, RADIUS, lift, sink, quiet, reaches } from "./tokens.js";
-import { headRow, paneName, segments, toolRow } from "./toolbar.js";
+import { action, actions, commands, failure, plain, pulse, waiting } from "astrolabe/actions.js";
+import { TEXT, RADIUS, lift, sink, quiet, reaches } from "astrolabe/tokens.js";
+import { headRow, paneName, segments, toolRow } from "astrolabe/toolbar.js";
 import { checkWords, diffLook, noteBox } from "./difflook.js";
 import { diffKeys, fileClick, filePicked, fileRow, lineText, prRow, sideways, startRows } from "./diffrows.js";
-import { look, spaceHue } from "./parts.js";
+import { look, spaceHue } from "astrolabe/parts.js";
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
 const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
@@ -86,7 +86,7 @@ export default class Diff extends View {
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     if (typeof props()?.file === "string") this.open = props().file; // the file to start on, from the repo's root
     this.load(cx);
-    cx.timer.every(15000, (cx) => { if (window()?.active !== false && !this.loading && !this.busy) this.load(cx, false, { poll: true }); });
+    cx.timer.every(15000, (cx) => { if (window()?.active !== false && (typeof copyShown !== "function" || copyShown()) && !this.loading && !this.busy) this.load(cx, false, { poll: true }); });
     // Merge's second click is good for five seconds; then the button reads Merge again.
     // Send stays off until the agent has been idle for SETTLED; this redraws when that passes.
     cx.timer.every(1000, (cx) => {

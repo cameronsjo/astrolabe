@@ -19,7 +19,11 @@ async function lookModule(env: Record<string, unknown>) {
 }
 // diffrows.js on rowkeys.js, on the same stand-ins too.
 async function rowsModule(env: Record<string, unknown>) {
-  const [find, filter, keys, spots, own] = await Promise.all(["find.js", "rowfilter.js", "rowkeys.js", "rowplaces.js", "diffrows.js"].map(async (f) => inlineTokens(await readFile(new URL(f, dir), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "")));
+  const sharedDir = new URL("../../defaults/shared/", import.meta.url);
+  const [find, filter, keys, spots, own] = await Promise.all([
+    ...["find.js", "rowfilter.js", "rowkeys.js", "rowplaces.js"].map(async (f) => inlineTokens(await readFile(new URL(f, sharedDir), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "")),
+    inlineTokens(await readFile(new URL("diffrows.js", dir), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, ""),
+  ]);
   // The pane is the focused one.
   const all: Record<string, unknown> = { ...env, focused: () => ({ pane: "own", tab: "t" }), panes: () => [{ pane: "own", tab: "t", focused: true, mod: "astrolabe-diff", terminal: null }, { pane: "term", tab: "t", terminal: "t1" }, { pane: "chat", tab: "t", mod: "astrolabe-session", terminal: null }], rowSpot: env.div, svg: env.div, copyId: () => 1, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ y: 0 }), content_size: () => ({ height: 100 }) }) }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
   return new Function(...Object.keys(all), `const { Find, WIDE } = (() => { ${find}; return { Find, WIDE }; })();\nconst { Filter } = (() => { ${filter}; return { Filter }; })();\n${keys}\nconst { note, places } = (() => { ${spots}; return { note, places }; })();\n${own}; return { diffKeys, fileClick, filePicked, fileRow, lineText, prRow, sideways, startRows };`)(...Object.values(all));
@@ -184,19 +188,19 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   const pure = code(await readFile(new URL("review.js", dir), "utf8"));
   expect(pure).not.toMatch(/\bimport\b/);
   const imports = main.match(/^\s*import\b[^;]*;/gm) ?? [];
-  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./review.js", "./actions.js", "./tokens.js", "./toolbar.js", "./difflook.js", "./diffrows.js", "./parts.js"]);
+  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./review.js", "astrolabe/actions.js", "astrolabe/tokens.js", "astrolabe/toolbar.js", "./difflook.js", "./diffrows.js", "astrolabe/parts.js"]);
   // The look's drawing has no powers of its own: no host module, no command, no program.
   const drawn = code(await readFile(new URL("difflook.js", dir), "utf8"));
-  expect((drawn.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "./tokens.js", "./stops.js"]);
+  expect((drawn.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "astrolabe/tokens.js", "./stops.js"]);
   expect(drawn).not.toMatch(/\bimport\s*\(|\b(?:run|exec|hc|fetch)\(/);
   // A row's menu and keys open a file beside, and nothing else.
   const rows = code(await readFile(new URL("diffrows.js", dir), "utf8"));
-  expect((rows.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.trim())).toEqual(['import { div } from "gpui-kit";', 'import { ScrollHandle, VirtualListScrollHandle } from "gpui-base";', 'import { run } from "herdr";', 'import { githubUrl, visible } from "./review.js";', 'import { Find, WIDE } from "./find.js";', 'import { Filter } from "./rowfilter.js";', 'import { LINE, copy, copyPaths, item, open, rows } from "./rowkeys.js";', 'import { note, places } from "./rowplaces.js";']);
+  expect((rows.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.trim())).toEqual(['import { div } from "gpui-kit";', 'import { ScrollHandle, VirtualListScrollHandle } from "gpui-base";', 'import { run } from "herdr";', 'import { githubUrl, visible } from "./review.js";', 'import { Find, WIDE } from "astrolabe/find.js";', 'import { Filter } from "astrolabe/rowfilter.js";', 'import { LINE, copy, copyPaths, item, open, rows } from "astrolabe/rowkeys.js";', 'import { note, places } from "astrolabe/rowplaces.js";']);
   expect([...rows.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1])).toEqual(["pane.split", "browser.open"]);
   expect(rows).not.toMatch(/\bimport\s*\(|\b(?:exec|hc|send|fetch|merge)\(/);
   expect(code(await readFile(new URL("stops.js", dir), "utf8"))).not.toMatch(/\bimport\b/);
   const herdr = imports[2].match(/\{([^}]*)\}/)![1].split(",").map((s) => s.trim());
-  expect(herdr).toEqual(["agents", "panes", "focused", "exec", "hc", "run", "shared", "setShared", "theme", "settings", "window", "props"]);
+  expect(herdr).toEqual(["agents", "panes", "focused", "exec", "hc", "run", "shared", "setShared", "theme", "settings", "window", "props", "copyShown"]);
   expect(main).not.toMatch(/\bimport\s*\(|\bopenOverlay\b|\bwriteTextFile\b|\breadTextFile\b|\bfetch\(/);
   // The one command: a PR page in a browser pane. (The space colors are a value it reads.)
   for (const [, , c] of main.replace('shared("space.colors")', "").matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(c).toBe("browser.open");

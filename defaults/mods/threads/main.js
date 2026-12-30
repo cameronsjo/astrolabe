@@ -15,7 +15,7 @@
 // Runs in the background, with no block of its own (src/window/fork_mods.rs).
 
 import { View, div } from "gpui-kit";
-import { terminals, agents, spaces, exec, hc, home, appHome, readTextFile, notify, checking, nextCommand } from "herdr";
+import { terminals, agents, spaces, exec, hc, home, appHome, readTextFile, writeTextFile, notify, checking, nextCommand } from "herdr";
 
 const EVERY = 30 * 1000;
 // The first look waits for the app to settle (and stays out of the window tests' clock).
@@ -132,6 +132,7 @@ export default class Threads extends View {
   init(_props, cx) {
     if (checking()) return;
     this.repos = new Map();
+    this.agyIds = new Map();
     this.rulesText = null;
     this.rules = [];
     this.reported = null;
@@ -191,17 +192,31 @@ export default class Threads extends View {
   }
 
   // Re-reads the rules when the file's text changed; reports each bad regex once per edit.
+  // Migrates legacy `~/.config/herdr-app/threads.rules` into `<app home>/threads.rules` when absent.
   async loadRules() {
     const path = trim(appHome()) + "/threads.rules";
     let source = null;
+    let sourcePath = path;
     try { source = await readTextFile(path); } catch { source = null; }
+    if (source == null) {
+      const legacy = trim(home()) + "/.config/herdr-app/threads.rules";
+      if (legacy !== path) {
+        try { source = await readTextFile(legacy); } catch { source = null; }
+        if (source != null) {
+          sourcePath = legacy;
+          if (!checking() && typeof writeTextFile === "function") {
+            try { await writeTextFile(path, source, null); sourcePath = path; } catch {}
+          }
+        }
+      }
+    }
     if (source === this.rulesText) return;
     this.rulesText = source;
     const { rules, bad } = parseRules(source);
     this.rules = rules;
     if (bad.length) {
       const body = bad.map((b) => b.thread + ": " + b.source + " (" + b.why + ")").join("\n");
-      console.log("threads: rules in " + path + " that are not valid regexes, skipped: " + body);
+      console.log("threads: rules in " + sourcePath + " that are not valid regexes, skipped: " + body);
       notify({ title: "Threads", body: "Rules skipped, not valid regexes:\n" + body, level: "warning" });
     }
   }
@@ -232,12 +247,18 @@ export default class Threads extends View {
     return repo;
   }
 
-  async agyTitle(pid) {
+  async agyTitle(address, pid) {
     if (!/^\d+$/.test(String(pid ?? ""))) return "";
+    this.agyIds ??= new Map();
+    const key = `${address ?? ""}:${pid}`;
+    let id = this.agyIds.get(key);
     try {
-      const l = await exec("lsof", ["-p", String(pid)], { timeout: TIMEOUT });
-      const id = agyId(l.stdout);
-      if (!id) return "";
+      if (!id) {
+        const l = await exec("lsof", ["-p", String(pid)], { timeout: TIMEOUT });
+        id = agyId(l.stdout);
+        if (!id) return "";
+        this.agyIds.set(key, id);
+      }
       const r = await exec(SQLITE, ["-readonly", trim(home()) + "/" + AGY_DB, agySql(id)], { timeout: TIMEOUT });
       return r.code === 0 ? r.stdout.trim() : "";
     } catch {
@@ -263,7 +284,18 @@ export default class Threads extends View {
     await this.loadRules();
     const now = Date.now();
     const done = [];
-    for (const t of local(terminals(), agents(), spaces())) {
+    const live = local(terminals(), agents(), spaces());
+    if (this.agyIds?.size) {
+      const byAddress = new Map(live.map((t) => [t.address, t]));
+      for (const key of [...this.agyIds.keys()]) {
+        const sep = key.lastIndexOf(":");
+        const addr = sep >= 0 ? key.slice(0, sep) : key;
+        const pid = sep >= 0 ? key.slice(sep + 1) : "";
+        const t = byAddress.get(addr);
+        if (!t || (t.foreground?.pid != null && String(t.foreground.pid) !== pid)) this.agyIds.delete(key);
+      }
+    }
+    for (const t of live) {
       try {
         const fg = await this.foreground(t);
         if (fg === null) continue;
@@ -271,7 +303,7 @@ export default class Threads extends View {
         const seen = {
           title: t.title, where: t.labels?.where, cwd,
           repo: await this.repoOf(cwd, now),
-          agyTitle: fg.name === "agy" ? await this.agyTitle(fg.pid) : "",
+          agyTitle: fg.name === "agy" ? await this.agyTitle(t.address, fg.pid) : "",
         };
         for (const [key, value] of plan(t.labels ?? {}, seen, this.rules, relabel)) {
           if (!dry) {

@@ -21,7 +21,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { props, run, openOverlay, layout, panes, terminals, spaces, browsers, shared, settings } from "herdr";
 import BrowserBar from "./browser.js";
-import { look, namedSteps, needsPill, spaceHue, statusMark, stepLine } from "./parts.js";
+import { look, namedSteps, needsPill, spaceHue, statusMark, stepLine } from "astrolabe/parts.js";
 
 // A browser pane has no terminal. A mod pane has none either; it never shows the bar.
 export function browserBar(p, cx) {

@@ -21,10 +21,10 @@ import {
   agentName, blocker, configPath, digestFile, parseConfig, parseRecap,
   readAnswer, readRecord, recapFiles, recapFolder, recapPlan, sessionOf, sourceOf, terminalOf, utcOffsetMinutes, wantsDigest, withoutImages, writerOf,
 } from "./timeline.js";
-import { actions, commands, failure } from "./actions.js";
+import { actions, commands, failure } from "astrolabe/actions.js";
 import { recapBar, recapPage, tabBar } from "./recaplook.js";
-import { headRow, paneName, toolRow } from "./toolbar.js";
-import { TEXT } from "./tokens.js";
+import { headRow, paneName, toolRow } from "astrolabe/toolbar.js";
+import { TEXT } from "astrolabe/tokens.js";
 
 // A command of your own may take minutes: the model may read the whole session.
 const RECAP_TIMEOUT = 600000;

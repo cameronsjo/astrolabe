@@ -6,7 +6,7 @@ import { layout, window } from "herdr";
 
 import { MONO } from "./ui.js";
 import { profilesPage } from "./fork-profiles.js"; // FORK(browser-profiles)
-import { DEFAULTS, entry, linkSettings, route } from "./fork-link-rules.js";
+import { DEFAULTS, entry, linkSettings, route } from "astrolabe/rules.js";
 
 const LISTS = {
   inside: { title: "Open in Astrolabe", about: "Dev servers and sites you work in.", add: "Add host…" },

@@ -75,6 +75,8 @@ browser-webkit = [
 # builds ignore it). Goes with an engine feature:
 # `scripts/browser-dev-bundle [--webkit] --dev-agent-access`.
 dev-agent-access = ["browser-pane"]
+# FORK(win98-gate): opt-in embedding of the 1.50 MB win98 mod assets.
+win98 = []
 
 # CEF starts its renderer, GPU and network processes from this helper; a
 # bundle names its copies "Herdr Helper*" (scripts/browser-dev-bundle).
@@ -166,6 +168,10 @@ gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 # object-returning functions (longbridge/quickjs-jit#38, HERDR:).
 [patch."https://github.com/longbridge/quickjs-jit"]
 quickjs-jit-runtime = { path = "vendor/quickjs-jit-runtime" }
+
+# FORK(cli-perf): strip release symbols to shrink the binary (~11.2 MB) and speed CLI dyld load.
+[profile.release]
+strip = "symbols"
 
 # With --target (CI builds Intel Macs on Apple Silicon), stripping a macOS
 # proc-macro loses what rustc loads from it: "can't find crate". Build-time

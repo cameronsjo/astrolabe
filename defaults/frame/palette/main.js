@@ -148,13 +148,12 @@ function entryId(name, args) {
 }
 
 // Every entry for the state we're in now.
-function entries(mods = []) {
+function entries(mods = [], shown = layouts()) { // FORK(layout-cache)
   const known = new Map(commands().map((c) => [c.name, c]));
   const mac = win()?.platform === "macos";
   const list = NAMED.filter(([n]) => known.has(n))
     .filter(([n]) => !(mac && n.startsWith("window.")))
     .map(([name, args, group, title, words]) => ({ name, args, group, title, words }));
-  const shown = layouts();
   for (const l of shown) {
     const t = { main: "Herdr", terminals: "Terminals", win98: "Herdr 98" }[l] ?? l.charAt(0).toUpperCase() + l.slice(1);
     list.push({ name: "layout.switch", args: { name: l }, group: "Layout", title: `Layout: ${t}`, words: `look ${l}` });
@@ -291,6 +290,7 @@ export default class Palette extends View {
     this.scroll = 0;
     this.recent = JSON.parse(localStorage.getItem("recent") ?? "[]");
     this.handle = cx.focus_handle();
+    this.shownLayouts = layouts(); // FORK(layout-cache): read once on palette open instead of per render frame
     this.mods = [];
     cx.spawn(async (cx) => {
       const mods = await modPalettes(appHome());
@@ -323,7 +323,7 @@ export default class Palette extends View {
 
   // The rows to show: grouped when empty, ranked while typing.
   rows() {
-    const all = fork.entries(entries(this.mods), this.query, this.recent); // FORK(palette)
+    const all = fork.entries(entries(this.mods, this.shownLayouts ?? layouts()), this.query, this.recent); // FORK(palette)
     if (tidy.on()) return tidy.rows(this, all, fuzzy); // FORK(palette-tidy)
     const q = this.query.trim().toLowerCase().replace(/\s+/g, "");
     if (!q) {

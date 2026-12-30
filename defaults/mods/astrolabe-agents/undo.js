@@ -4,7 +4,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { TEXT, RADIUS, tall, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, tall, dim, dimMore } from "astrolabe/tokens.js";
 
 export const UNDO_KEY = "astrolabe.undo";
 const UNDO_FOR = 600_000;

@@ -13,7 +13,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, panes } from "herdr";
-import { TEXT, RADIUS, lift, sink } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink } from "astrolabe/tokens.js";
 
 function items(p) {
   p = p ?? {};
