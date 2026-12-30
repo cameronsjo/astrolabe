@@ -419,6 +419,24 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         });
     }
 
+    // FORK(poll-scope)
+    {
+        let state = state.clone();
+        module = module.function("copyShown", move |_| {
+            state.borrow_mut().called.insert("copyShown".into());
+            Ok(HostValue::Bool(true))
+        });
+    }
+
+    // FORK(proc-children)
+    {
+        let state = state.clone();
+        module = module.function("hasChildProcesses", move |_| {
+            state.borrow_mut().called.insert("hasChildProcesses".into());
+            Ok(HostValue::Null)
+        });
+    }
+
     // FORK(exec-stop)
     {
         let state = state.clone();
