@@ -368,6 +368,17 @@ jobs:
             || /usr/libexec/PlistBuddy -c "Add :CFBundleName string Astrolabe" "$plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Astrolabe" "$plist" 2>/dev/null \
             || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Astrolabe" "$plist"
+          # FORK(web-links): the app opens web links, so it can be picked as the Mac's web browser.
+          /usr/libexec/PlistBuddy \
+            -c "Add :CFBundleURLTypes array" \
+            -c "Add :CFBundleURLTypes:0 dict" \
+            -c "Add :CFBundleURLTypes:0:CFBundleTypeRole string Viewer" \
+            -c "Add :CFBundleURLTypes:0:CFBundleURLName string Web address" \
+            -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" \
+            -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string http" \
+            -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:1 string https" "$plist"
+          got=$(plutil -extract CFBundleURLTypes json -o - "$plist" | jq -c '[.[].CFBundleURLSchemes[]]')
+          [[ $got == '["http","https"]' ]] || { echo "::error::Info.plist names the schemes $got, not http and https"; exit 1; }
       - name: Sign
         id: sign
         env:
