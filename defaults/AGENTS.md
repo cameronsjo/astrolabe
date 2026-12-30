@@ -238,7 +238,7 @@ Personal layouts can also use the shipped `spaces`, `agents`, `tabs`,
 on every start. Use settings.json for look (fonts, sizes, theme, colors,
 sounds), where the layout leaves them unset. Herdr (main) has no look of
 its own, so your settings decide it; Herdr 98 and Terminals bring their own
-look. The theme picker overrides any layout. To change a shipped layout's
+look. A new install opens on `astrolabe`, whose first screen is Home; the layout last shown is kept after that. The theme picker overrides any layout. To change a shipped layout's
 look beyond that, or its structure/code, clone it and edit the clone:
 
 ```sh
@@ -1377,7 +1377,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   the focus moves or `astrolabe-projects.main` lets go; the focus it waits on is the one at the
   background copy's next look, within half a second). Home is a tab at the start of the tab row: `astrolabe-projects.home_close`
   (its ✕, and `tab.close` from its key while Home is in front) takes it off the row and shows the tabs, `astrolabe-projects.home`
-  brings it back, and with no other tab open it stays. `astrolabe-projects.open:<name>` opens project `<name>` from the projects file (its space, or
+  brings it back, and with no other tab open it stays. On macOS its address field opens an address, or searches plain words, in a new tab. `astrolabe-projects.open:<name>` opens project `<name>` from the projects file (its space, or
   a new one in its folder; a shell, nothing starts): the sidebar's row for a project with no space.
   `astrolabe-projects.other` picks a folder to open, and `astrolabe-projects.reopen` opens a shell in the last session's folder: Home's two links.
   `astrolabe-projects.remove:<name>` removes project `<name>` from the projects file (the row's

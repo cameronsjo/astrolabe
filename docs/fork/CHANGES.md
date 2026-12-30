@@ -28,6 +28,7 @@ Upstream files the fork changes that can't carry a `FORK(` comment. A sync resol
 - `defaults/keys.macos.json` (JSON): the `browser` key section (`cmd-=`, `cmd-+`, `cmd--`, `cmd-0`, `cmd-shift-c`, `cmd-f`, `cmd-p`, `cmd-shift-m`, `cmd-t`, `cmd-w`, `cmd-shift-t`, `ctrl-tab`, `ctrl-shift-tab`).
 - `Cargo.lock`, `THIRD-PARTY-NOTICES`: regenerated (`cargo metadata`, `bun scripts/notices.ts`).
 - `Cargo.lock` and `THIRD-PARTY-NOTICES` (2026-12-10): `p521` 0.14.1, `ecdsa` 0.17.1, `elliptic-curve` 0.14.3, for RUSTSEC-2026-0662 (P-521 ECDSA nonce reuse on long prehashes; `cargo-deny` fails on 0.14.0). Pulled in by upstream's `llrt_crypto`, which backs the mod runtime's `crypto` module, so mod code can reach P-521 signing. After a sync takes upstream's lock, re-run `cargo update -p p521 --precise 0.14.1` and `just notices` until upstream's lock has it; drop this line then.
+- `Cargo.lock`, `scripts/gpui-base.Cargo.lock` and `THIRD-PARTY-NOTICES` (2026-12-29): `zbus` and `zbus_macros` 5.19.2, `zvariant` 5.15.2, `zvariant_utils` 4.2.1, for RUSTSEC-2026-0740 and RUSTSEC-2026-0741 (Linux only; `cargo-deny` checks both locks and fails on older ones). After a sync takes upstream's locks, set these versions again in both (`cargo update` for the first also moves unrelated `windows-sys` entries; leave those out), then `just notices`, until upstream's locks have them; drop this line then.
 - `docs/commands.md`: generated from `src/commands.rs` (`bun scripts/docs.ts`).
 - `defaults/keys.macos.json` and `defaults/keys.json` (JSON): `global` `cmd-alt-t` / `ctrl-alt-shift-t` → `held.reopen` (`FORK(held-close)`).
 - `defaults/keys.macos.json` (JSON): `global` `cmd-alt-1` to `cmd-alt-9` → `scene.show:1` to `:9` (`FORK(scenes)`), and `cmd-e` → `astrolabe-say.talk` (`FORK(say)`).
@@ -1803,3 +1804,15 @@ Added 2026-12-28 (Cameron picked it from three drawings). The rail numbered ever
 ## A tab with only a mod pane has that pane's name
 
 - It read "Terminal". The tab row now shows the pane's name (the first pane's when there are several); a name you gave the tab stays. `modName` in `astrolabe-tabs/marks.js`. Diff and Files have a `title` for it in their `mod.json`.
+
+## Astrolabe as the Mac's web browser (`FORK(web-links)`)
+
+Added 2026-12-29. Apple gives the passkey entitlement (`com.apple.developer.web-browser.public-key-credential`) only to an app that acts as a web browser: its `Info.plist` names http and https, and it offers an address field, search or bookmarks when it opens. The app had neither.
+
+- **Declared.** `fork-mac-build.yml` adds `CFBundleURLTypes` (http, https) where it gives the everyday build its identity, and fails when they aren't there. No local build declares them: not the dev bundle, not upstream's `scripts/package`, and not a build `scripts/browser-daily` signs ad hoc. macOS then lists Astrolabe under Default web browser; nothing changes until a person picks it.
+- **Opened.** `src/browser/web_links.rs` takes the links macOS sends (http and https only, 20 waiting at most) and `fork_open_web_links` opens each as a tab. One that starts the app waits up to 20 s for the tabs. It uses `browser.open`, never the link rules: with Astrolabe as the default browser, a rule that says "the default web browser" would hand the link back for ever. For the same reason, with Astrolabe picked, "Open in your default browser" opens another tab here.
+- **No space open.** `browser.open` with place `tab` makes a space named Web, where it used to refuse.
+- **On Home.** `webfield.js` in `astrolabe-asks` is the address and search field, over what needs you. Its rules are the browser bar's (`address.js`, a copy held equal by a test): a pasted key or code is held, and searched only on a click. It shows on macOS alone, so ui-smoke, which runs on Linux, doesn't draw it.
+- **First launch.** An app home with no saved layout starts on `astrolabe` (`first_layout` in `src/window/fork_home.rs`), where upstream starts on `main`, so a new install's first screen is Home with its address field (Cameron's choice, 2026-12-29). A saved layout stays, so nobody's window changes, and a Mac where upstream's Herdr has run keeps the layout it showed. The welcome's last button makes a space only on a layout with no Home, or its terminal would cover Home. The escape hatch still goes to `main`.
+- Seams: `src/main.rs` (one call around `application()`), `src/browser/mod.rs`, `src/window/fork_browser.rs`, `src/window.rs` (`load_initial_layout`, one line), `defaults/frame/welcome/main.js` (`start`, one line).
+- Pins: `scripts/fork/web-links.test.ts`, `web_links.rs`, `a_link_from_macos_waits_for_the_tabs_and_opens_one` (runs in the macOS job), `home_has_the_address_field_on_a_mac`, `a_new_install_opens_on_the_layout_with_home`.

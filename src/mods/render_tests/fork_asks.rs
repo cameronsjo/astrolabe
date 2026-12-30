@@ -145,6 +145,28 @@ fn home_lists_what_needs_you_then_what_can_wait_then_parked(cx: &mut TestAppCont
     }
 }
 
+/// FORK(web-links): Home has the address and search field over what needs you, only where the app
+/// has a browser pane (macOS). Drawing it opens nothing.
+#[gpui::test]
+fn home_has_the_address_field_on_a_mac(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    fn on_a_mac(values: &mut BTreeMap<String, Value>) {
+        values.get_mut("window").unwrap()["platform"] = json!("macos");
+    }
+    let themes: [(fn(&mut BTreeMap<String, Value>), fn(&mut BTreeMap<String, Value>)); 2] = [
+        (astrolabe_look, |v| { astrolabe_look(v); on_a_mac(v) }),
+        (astrolabe_layout, |v| { astrolabe_layout(v); on_a_mac(v) }),
+    ];
+    for (linux, mac) in themes {
+        let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "home" }), 268, &format!("{ROWS} {RELAY}"), mac);
+        let order = ["home-needs", "home-web", "asks-apr-apr_1"].map(|want| tree.find(want).unwrap_or_else(|| panic!("missing {want}: {tree}")));
+        assert!(order.is_sorted(), "{order:?}: {tree}");
+        assert!(effects.is_empty(), "{effects:?}");
+        let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "home" }), 268, &format!("{ROWS} {RELAY}"), linux);
+        assert!(!tree.contains("home-web"), "{tree}");
+    }
+}
+
 /// The sidebar row: the count, the changes while away, all clear, and the rail's count.
 #[gpui::test]
 fn the_row_counts_the_asks(cx: &mut TestAppContext) {

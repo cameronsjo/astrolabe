@@ -11,6 +11,10 @@ use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 /// FORK(browser-tabs): the pages a browser pane holds.
 mod pages;
 
+/// FORK(web-links): how long a link waits for the tabs at launch (20 s), and between looks.
+const LAYOUT_LOOKS: usize = 200;
+const LAYOUT_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// The height of an agent browser's header (`AppWindow::agent_bar`).
 const AGENT_HEADER: f32 = 26.0;
 
@@ -440,6 +444,29 @@ impl AppWindow {
                 }
             }));
         }
+        self.fork_open_web_links(window, cx);
+    }
+
+    /// FORK(web-links): opens each link macOS hands the app as a tab, in front.
+    fn fork_open_web_links(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let links = crate::browser::web_links::arrivals();
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            while let Ok(url) = links.recv().await {
+                // The link that started the app is here before the tabs are. After the wait it
+                // opens or says why it can't, as any command does.
+                for _ in 0..LAYOUT_LOOKS {
+                    match this.update(cx, |this, _| this.require_document(None).is_ok()) {
+                        Ok(true) => break,
+                        Ok(false) => cx.background_executor().timer(LAYOUT_LOOK).await,
+                        Err(_) => return,
+                    }
+                }
+                let open = mods::Request::Run { name: "browser.open".into(), args: json!({ "url": url, "place": "tab" }) };
+                if this.update_in(cx, |this, window, cx| this.handle(open, window, cx)).is_err() {
+                    return;
+                }
+            }
+        }));
     }
 
     /// keys.json loaded: the key monitor's bindings follow.
@@ -1274,7 +1301,13 @@ impl AppWindow {
             }
             "tab" => {
                 let space = target.as_deref().and_then(|p| self.model.space_of(p)).or_else(|| self.model.active_space()).map(|s| s.id.clone());
-                let space = space.ok_or("no space yet: make one first (space.new)")?;
+                // FORK(web-links): with no space open the page gets its own, as a person's new tab does.
+                let Some(space) = space else {
+                    self.require_document(None)?;
+                    let (space, tab, new) = (self.model.fresh_id_on("sp", None), self.model.fresh_id_on("tb", None), self.model.fresh_id_on("p", None));
+                    self.model.add_space(&space, "Web", &mods::home().to_string_lossy(), Tab::with_pane(&tab, "", block(&new)));
+                    return Ok(json!({ "browser": browser, "pane": new, "tab": tab, "space": space, "url": url }));
+                };
                 let machine = self.machine_of(&space);
                 self.require_document(machine.as_deref())?;
                 let (tab, new) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
@@ -1946,6 +1979,34 @@ mod tests {
     use crate::browser::block;
     use crate::layout::Content;
     use serde_json::json;
+
+    #[test]
+    fn a_link_from_macos_waits_for_the_tabs_and_opens_one() {
+        crate::window::fork_mods::tests::in_own_process("window::fork_browser::tests", "web_link_opens_a_tab");
+    }
+
+    #[gpui::test]
+    fn web_link_opens_a_tab(cx: &mut gpui::TestAppContext) {
+        if !crate::window::fork_mods::tests::running_alone("web_link_opens_a_tab") || !crate::browser::AVAILABLE {
+            return;
+        }
+        let (view, cx) = crate::window::tests::open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        let pages = |this: &super::AppWindow| this.model.tabs().flat_map(|t| t.root.walk()).filter(|n| crate::browser::block::BrowserNode::browser(*n).is_some()).count();
+        view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = false);
+        crate::browser::web_links::send("about:blank");
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert_eq!(pages(this), 0, "the tabs aren't here yet");
+            this.documents.entry(String::new()).or_default().available = true;
+        });
+        cx.executor().advance_clock(super::LAYOUT_LOOK);
+        cx.run_until_parked();
+        // No space was open: the page has its own. The next link goes there too.
+        view.update(cx, |this, _| assert_eq!((pages(this), this.model.active_space().map(|s| s.name.as_str())), (1, Some("Web"))));
+        crate::browser::web_links::send("about:blank");
+        cx.run_until_parked();
+        view.update(cx, |this, _| assert_eq!((pages(this), this.model.spaces.len()), (2, 1)));
+    }
 
     #[test]
     fn only_a_browser_pane_on_the_astrolabe_layout_has_two_header_rows() {
