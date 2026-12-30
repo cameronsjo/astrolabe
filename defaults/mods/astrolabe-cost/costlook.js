@@ -5,11 +5,11 @@
 
 import { Background, PathBuilder, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { DASH, PACE_WARN, clock, money, percent } from "./cost.js";
-import { mix, polar, strokes } from "./draw.js";
-import { HEADLINE, look, spaceHue, star } from "./parts.js";
-import { plain } from "./actions.js";
-import { TEXT, RADIUS, corner, lift, sink, tall, widthFits } from "./tokens.js";
+import { DASH, PACE_WARN, clock, money, percent } from "astrolabe/cost.js";
+import { mix, polar, strokes } from "astrolabe/draw.js";
+import { HEADLINE, look, spaceHue, star } from "astrolabe/parts.js";
+import { plain } from "astrolabe/actions.js";
+import { TEXT, RADIUS, corner, lift, sink, tall, widthFits } from "astrolabe/tokens.js";
 import { hourMarks, windowOf, windowWords } from "./window.js";
 
 const { arc } = strokes(PathBuilder);

@@ -5,7 +5,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar } from "gpui-base";
-import { TEXT, RADIUS, brighten, dimMore, lift, tall, sink } from "./tokens.js";
+import { TEXT, RADIUS, brighten, dimMore, lift, tall, sink } from "astrolabe/tokens.js";
 import { STOP_W, stopsOf } from "./stops.js";
 
 const NAV_W = 200, NAV_MIN = 120, NAV_H = 132;

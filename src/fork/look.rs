@@ -234,7 +234,7 @@ mod tests {
 
     #[test]
     fn project_colors_match_the_mods() {
-        let js = include_str!("../../defaults/mods/astrolabe-agents/parts.js");
+        let js = include_str!("../../defaults/shared/parts.js");
         let line = js.lines().find(|l| l.starts_with("const PROJECT_TOKENS = ")).expect("parts.js names the project colors");
         let quoted: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
         assert_eq!(quoted, PROJECT_TOKENS);

@@ -3,7 +3,7 @@ import { test, expect } from "bun:test";
 import { readFile, readdir } from "node:fs/promises";
 
 const mods = new URL("../../defaults/mods/", import.meta.url);
-const canonical = await readFile(new URL("files/rowfilter.js", mods), "utf8");
+const canonical = await readFile(new URL("../shared/rowfilter.js", mods), "utf8");
 const bare = (text: string) => text.replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
 let safe = true, run: (...a: any[]) => Promise<any>;
 const { gitFiles, parseFiles, plain, search, SHOWN } = new Function("exec", "READ", "safeConfig", `${bare(await readFile(new URL("files/everyfile.js", mods), "utf8"))}; return { gitFiles, parseFiles, plain, search, SHOWN };`)((...a: any[]) => run(...a), ["-r"], async () => safe);
@@ -20,18 +20,18 @@ function world(on: any = {}) {
   return { timers, go: (pane: string | null) => { at = pane; }, filter, list, cx, log, box, letter, find: () => filter.hear(`find:${now}`, cx), type: (s: string) => { box.text = s; fired.change(null, cx); }, enter: () => fired.submit({}, cx), run: () => timers.splice(0).forEach((f) => f(cx)) };
 }
 
-test("filter: every copy is the same bytes, and its mod uses all of it", async () => {
-  let copies = 0;
+test("filter: shared rowfilter.js has no per-mod duplicates, and every mod importing it uses all of it", async () => {
+  let users = 0;
   for (const m of await readdir(mods)) {
     const copy = await readFile(new URL(`${m}/rowfilter.js`, mods), "utf8").catch(() => null);
-    if (copy === null) continue;
-    expect(copy, `${m}/rowfilter.js`).toBe(canonical);
+    expect(copy, `${m}/rowfilter.js`).toBeNull();
     if (m === "astrolabe-kit") continue; // hands it on (astrolabe-kit.test.ts)
-    copies++;
-    const all = await Promise.all((await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "rowfilter.js").map((f) => readFile(new URL(`${m}/${f}`, mods), "utf8")));
+    const all = await Promise.all((await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js")).map((f) => readFile(new URL(`${m}/${f}`, mods), "utf8")));
+    if (!all.some((s) => /from "astrolabe\/rowfilter(?:\.js)?"/.test(s))) continue;
+    users++;
     for (const call of ["hear", "keep", "settle", "bar", "area", "none"]) expect(all.some((s) => new RegExp(`filter\\.${call}\\(`).test(s)), `${m} never calls filter.${call}`).toBe(true);
   }
-  expect(copies).toBe(3);
+  expect(users).toBe(3);
 });
 
 test("filter: letters typed before the box has the keyboard are all kept", () => {

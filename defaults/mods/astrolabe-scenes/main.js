@@ -12,7 +12,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { checking, closeOverlay, nextCommand, notify, openOverlay, props, run, shared, theme, window } from "herdr";
-import { TEXT, RADIUS, rise, riseSoon, lift, liftText, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, rise, riseSoon, lift, liftText, sink, dim, dimMore } from "astrolabe/tokens.js";
 import { PICTURE, STAY, boxes, offLine, over, read } from "./scenes.js";
 
 const NOW = "astrolabe.scenes.now";

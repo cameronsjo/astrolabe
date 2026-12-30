@@ -9,7 +9,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { TEXT, RADIUS, tall, lift, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, tall, lift, sink, dim, dimMore } from "astrolabe/tokens.js";
 
 // A fork build by the name What's new gives it (frame/whatsnew/fork.js versionLabel):
 // 0.1.22-fork-000124 is "Astrolabe build 124"; an upstream version stays as it is. Mods can't

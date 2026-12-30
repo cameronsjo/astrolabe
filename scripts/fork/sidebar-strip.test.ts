@@ -11,9 +11,12 @@ async function strip() {
   return new Function(`${source}; return { STRIP_W, marked, doing, summary, listed, brief };`)() as any;
 }
 
-test("the three copies of card.js are one file", async () => {
-  const own = await read("astrolabe-agents/card.js");
-  for (const m of ["astrolabe-asks", "sheet-side"]) expect(`${m}: ${(await read(`${m}/card.js`)) === own}`).toBe(`${m}: true`);
+test("astrolabe-agents, astrolabe-asks and sheet-side share defaults/shared/card.js", async () => {
+  expect((await read("../shared/card.js")).length).toBeGreaterThan(0);
+  for (const [m, f] of [["astrolabe-agents", "strip.js"], ["astrolabe-asks", "main.js"], ["sheet-side", "strip-fork.js"]] as const) {
+    expect(await read(`${m}/card.js`).catch(() => null)).toBeNull();
+    expect(await read(`${m}/${f}`)).toContain('from "astrolabe/card.js"');
+  }
 });
 
 test("an idle agent has no mark of its own, unless it is the one shown", async () => {
@@ -64,7 +67,7 @@ test("everything that folds the Astrolabe sidebar runs one command, and other la
   expect(await readFile(new URL("../../src/window/fork_sidebar.rs", import.meta.url), "utf8")).toContain('then_some("astrolabe-agents.fold")');
   const source = (await read("sheet-side/strip-fork.js")).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
   const ran: string[] = [];
-  const hasStrip = new Function(`${(await read("sheet-side/card.js")).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "")}; return hasStrip;`)() as any;
+  const hasStrip = new Function(`${(await read("../shared/card.js")).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "")}; return hasStrip;`)() as any;
   const agents = { type: "block", content: { mod: "astrolabe-agents" } };
   let layout: any = { terminal_menu: "astrolabe-menu", children: [{ id: "sidebar", children: [agents] }] };
   const { foldFor, stripFoot } = new Function("layout", "run", "hasStrip", `${source}; return { foldFor, stripFoot };`)(

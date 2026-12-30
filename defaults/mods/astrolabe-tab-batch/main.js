@@ -12,7 +12,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, notify, theme, spaces, agents, shared, setShared, checking, window, panes } from "herdr";
-import { TEXT, RADIUS, lift, sink } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink } from "astrolabe/tokens.js";
 
 // astrolabe-agents/tree.js PICKS_KEY (a mod can't import another mod's code).
 const PICKS_KEY = "astrolabe.picked";

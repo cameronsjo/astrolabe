@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 
 // tokens.js imports `shared` from the app's "herdr" module, which bun can't resolve: load its
 // body with that line stripped (and no `shared`, so calm() reads false).
-const TOKENS_SRC = readFileSync(new URL("../../defaults/mods/astrolabe-asks/tokens.js", import.meta.url), "utf8");
+const TOKENS_SRC = readFileSync(new URL("../../defaults/shared/tokens.js", import.meta.url), "utf8");
 const TOKENS_BODY = TOKENS_SRC.replace(/^import [^\n]*\n/gm, "").replace(/^export /gm, "");
 const { TEXT, RADIUS, WIDTH, reaches, widthFits, widthClass, MOTION, RISE_PX, rise, fade, riseSoon, PRESS, STATE, lift, liftText, brighten, sink, dim, dimMore } = new Function(`${TOKENS_BODY}; return { TEXT, RADIUS, WIDTH, reaches, widthFits, widthClass, MOTION, RISE_PX, rise, fade, riseSoon, PRESS, STATE, lift, liftText, brighten, sink, dim, dimMore };`)();
 import { inlineTokens } from "./astrolabe-tokens-inline.ts";
@@ -15,21 +15,20 @@ import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 const mods = new URL("../../defaults/mods/", import.meta.url);
 
 // The mods moved onto the tokens so far. Every astrolabe-* mod joins as it moves.
-const MIGRATED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-doc", "astrolabe-menu", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-status", "astrolabe-toast", "astrolabe-trouble", "astrolabe-agents", "astrolabe-tabs", "astrolabe-cost", "astrolabe-queue", "astrolabe-diff", "astrolabe-timeline", "astrolabe-tab-batch", "astrolabe-studio", "astrolabe-guide", "astrolabe-folio", "browser-profiles", "browser-prototype", "browser-zoom", "astrolabe-range", "astrolabe-xray", "decisions", "move-pane", "astrolabe-starter"];
+const MIGRATED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-doc", "astrolabe-menu", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-toast", "astrolabe-trouble", "astrolabe-agents", "astrolabe-tabs", "astrolabe-cost", "astrolabe-queue", "astrolabe-diff", "astrolabe-timeline", "astrolabe-tab-batch", "astrolabe-studio", "astrolabe-guide", "astrolabe-folio", "browser-profiles", "browser-prototype", "browser-zoom", "astrolabe-range", "astrolabe-xray", "decisions", "move-pane", "astrolabe-starter", "astrolabe-phone"];
 
 // Files that are byte-for-byte copies of another mod's file, checked by that file's own test.
 // astrolabe-agents/fork.js is agents/fork.js byte for byte, and the main layout draws that one.
 const COPIES = new Set(["cost.js", "tokens.js", "astrolabe-agents/fork.js"]);
 
-test("tokens: the set is the design's, and every copy is the same bytes", async () => {
+test("tokens: the set is the design's, and shared tokens.js has no per-mod duplicate copies", async () => {
   expect(TEXT).toEqual({ title: 18, body: 13, meta: 12, mono: 12, display: 32, wordmark: 64 });
   expect(RADIUS).toEqual({ mark: 2, control: 6, card: 9, pill: 999 });
   expect(MOTION).toEqual({ quick: 120, base: 180, slow: 240 });
   expect(RISE_PX).toBe(4);
-  const canonical = await readFile(new URL("astrolabe-asks/tokens.js", mods), "utf8");
-  for (const m of await readdir(mods)) { // sheet-pane has one too, for its copy of parts.js
+  for (const m of await readdir(mods)) {
     const copy = await readFile(new URL(`${m}/tokens.js`, mods), "utf8").catch(() => null);
-    if (copy !== null) expect(copy, `${m}/tokens.js`).toBe(canonical);
+    expect(copy, `${m}/tokens.js should use astrolabe/tokens.js`).toBeNull();
   }
 });
 
@@ -42,8 +41,8 @@ test("tokens: a migrated mod draws text sizes and radii only from the tokens", a
       const src = await readFile(new URL(`${m}/${f}`, mods), "utf8");
       if (/\b(TEXT|RADIUS|MOTION|STATE)\.|\b(rise|fade|riseSoon|calm|lift|liftText|brighten)\(|\.(active|hover)\((sink|dim|dimMore)\)/.test(src)) {
         uses = true;
-        // Every file that names a token imports it, in the one form test loaders can inline.
-        expect(src, `${m}/${f} uses tokens without importing them`).toMatch(/^import \{ [\w, ]+ \} from "(\.\/tokens\.js|astrolabe)";$/m);
+        // Every file that names a token imports it, in the shared form test loaders can inline.
+        expect(src, `${m}/${f} uses tokens without importing them`).toMatch(/^import \{ [\w, ]+ \} from "(astrolabe\/tokens(?:\.js)?|astrolabe)";$/m);
       }
       src.split("\n").forEach((line, i) => {
         // A number literal, or a bare size variable defaulted to one, in a size or a radius.
@@ -58,7 +57,6 @@ test("tokens: a migrated mod draws text sizes and radii only from the tokens", a
         for (const hit of line.matchAll(/\.(transition|spring)\(\s*"\w+"\s*,\s*(\{[^}]*duration:\s*)?[0-9]/g)) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
       });
     }
-    if (uses && m !== "astrolabe-starter") expect(await readFile(new URL(`${m}/tokens.js`, mods), "utf8").catch(() => null), `${m} uses tokens but has no tokens.js`).not.toBeNull();
   }
   expect(bad).toEqual([]);
 });
@@ -139,7 +137,7 @@ test("tokens: the state recipe: lift and sink for quiet controls, dim for filled
 });
 
 // Spacing moves onto the 4 px grid a few mods at a time (polish pass, item 7); every mod joins.
-const SPACED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-menu", "astrolabe-toast", "astrolabe-status", "astrolabe-timeline", "astrolabe-trouble", "astrolabe-queue", "astrolabe-tabs", "astrolabe-needs-you", "astrolabe-cost", "astrolabe-diff", "astrolabe-agents", "astrolabe-tab-batch", "astrolabe-studio", "astrolabe-guide", "astrolabe-folio", "browser-profiles", "browser-zoom", "astrolabe-range", "astrolabe-xray", "decisions", "move-pane", "astrolabe-starter"];
+const SPACED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-menu", "astrolabe-toast", "astrolabe-timeline", "astrolabe-trouble", "astrolabe-queue", "astrolabe-tabs", "astrolabe-needs-you", "astrolabe-cost", "astrolabe-diff", "astrolabe-agents", "astrolabe-tab-batch", "astrolabe-studio", "astrolabe-guide", "astrolabe-folio", "browser-profiles", "browser-zoom", "astrolabe-range", "astrolabe-xray", "decisions", "move-pane", "astrolabe-starter", "astrolabe-phone"];
 
 test("tokens: a spaced mod pads, spaces and gaps only on the grid", async () => {
   const SPACE = new Function(`${TOKENS_BODY}; return SPACE;`)();

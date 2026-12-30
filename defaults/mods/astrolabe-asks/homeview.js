@@ -9,13 +9,14 @@
 import { Background, PathBuilder, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, home, layout, panes, run, shared, spaces, terminals } from "herdr";
-import { MASCOT, STARS, dotOf, finishedWords, markOf, parseLast, skySteps } from "./firstopen.js";
-import { TEXT, RADIUS, tall, lift, brighten, sink, dimMore, dim } from "./tokens.js";
-import { LEDGER_KEY, pace, sessionToday, spentToday } from "./cost.js";
+import { MASCOT, STARS, dotOf, finishedWords, markOf, parseLast, skySteps } from "astrolabe/firstopen.js";
+import { TEXT, RADIUS, tall, lift, brighten, sink, dimMore, dim } from "astrolabe/tokens.js";
+import { LEDGER_KEY, pace, sessionToday, spentToday } from "astrolabe/cost.js";
 import { cards, needsWords, span, stats } from "./home.js";
-import { look } from "./parts.js";
+import { look } from "astrolabe/parts.js";
 import { homeLook } from "./homelook.js";
 import { complete } from "./rows.js";
+import { WebField } from "./webfield.js"; // FORK(web-links)
 
 const KEY = "astrolabe.projects";
 const LAST = "astrolabe.lastSession";
@@ -45,6 +46,7 @@ export class HomeView {
   constructor(view) {
     this.view = view;
     this.hovered = null; // the project under the pointer
+    this.web = new WebField();
   }
 
   // The lists, and what the heading says over them: `n` things are stopped on you, or `unsure`, why
@@ -69,7 +71,7 @@ export class HomeView {
     const go = (c) => { if (!c) return; run(c.command, c.args ?? {}); run("astrolabe-projects.main", {}); };
     return homeLook(t, {
       width: view.width - side, height: view.height - 46, list: cardsIn, stats, message,
-      needs, scroll: this.view.rowsAt, focus: this.view.tray.handle, onKey: (e, cx) => this.view.tray.key(e, cx),
+      needs, web: this.web.draw(t), scroll: this.view.rowsAt, focus: this.view.tray.handle, onKey: (e, cx) => this.view.tray.key(e, cx),
       steps: shared("astrolabe.steps"), colors: shared("space.colors"),
       waits: (address) => (since.get(address) > 0 ? span(now - since.get(address)) : ""),
       last: last?.name && last.folder && !list.some((c) => c.last) ? { name: clip(last.name, 40), program: clip(last.program, 40), ago: finishedWords(last.at, now), folder: clip(last.folder, 200) } : null,
@@ -234,6 +236,7 @@ export class HomeView {
             );
         })()
       : null;
+    const web = this.web.draw(t);
     return v_flex()
       .id("first-open")
       .relative()
@@ -256,7 +259,7 @@ export class HomeView {
           // Two children over the lists, as homelook.js has: HOME_ABOVE (tray.js).
           // The space on top is the first one's own, so scrolling to it shows that too.
           .child(head.flex_none().pt(48))
-          .child(div().flex_none().h(16))
+          .child(web ? div().flex_none().pt(16).pb(8).max_w(760).child(web) : div().flex_none().h(16))
           .children(needs.els.map((el) => el.w_full().max_w(760)))
           .child(
             v_flex()

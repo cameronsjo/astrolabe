@@ -7,8 +7,8 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { browsers, closeOverlay, props, run, shared, theme } from "herdr";
-import { badge, profilesOf } from "./badge.js";
-import { TEXT, RADIUS, lift, liftText, sink } from "./tokens.js";
+import { badge, profilesOf } from "astrolabe/badge.js";
+import { TEXT, RADIUS, lift, liftText, sink } from "astrolabe/tokens.js";
 
 export const NAME_MAX = 24; // profiles.rs NAME_MAX
 

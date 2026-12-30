@@ -238,7 +238,7 @@ Personal layouts can also use the shipped `spaces`, `agents`, `tabs`,
 on every start. Use settings.json for look (fonts, sizes, theme, colors,
 sounds), where the layout leaves them unset. Herdr (main) has no look of
 its own, so your settings decide it; Herdr 98 and Terminals bring their own
-look. The theme picker overrides any layout. To change a shipped layout's
+look. A new install opens on `astrolabe`, whose first screen is Home; the layout last shown is kept after that. The theme picker overrides any layout. To change a shipped layout's
 look beyond that, or its structure/code, clone it and edit the clone:
 
 ```sh
@@ -1377,7 +1377,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   the focus moves or `astrolabe-projects.main` lets go; the focus it waits on is the one at the
   background copy's next look, within half a second). Home is a tab at the start of the tab row: `astrolabe-projects.home_close`
   (its ✕, and `tab.close` from its key while Home is in front) takes it off the row and shows the tabs, `astrolabe-projects.home`
-  brings it back, and with no other tab open it stays. `astrolabe-projects.open:<name>` opens project `<name>` from the projects file (its space, or
+  brings it back, and with no other tab open it stays. On macOS its address field opens an address, or searches plain words, in a new tab. `astrolabe-projects.open:<name>` opens project `<name>` from the projects file (its space, or
   a new one in its folder; a shell, nothing starts): the sidebar's row for a project with no space.
   `astrolabe-projects.other` picks a folder to open, and `astrolabe-projects.reopen` opens a shell in the last session's folder: Home's two links.
   `astrolabe-projects.remove:<name>` removes project `<name>` from the projects file (the row's
@@ -1473,7 +1473,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   "mod.open:smart-move"`, which moves at once when exactly one tab is the same repo. It parks
   the terminal and keeps it where it lands; a stuck one comes back with
   `herdr-app do terminal.keep --terminal <t> --place tab`.
-- Park a pane: `"cmd-w": "mod.open:park-pane"` takes the focused terminal's pane away while it
+- Park a pane: `"cmd-w": "park-pane.park"` (or `"mod.open:park-pane"`) takes the focused terminal's pane away while it
   keeps running (the toast's Undo keeps it again; a mod or browser pane just closes, and so does a
   shell nobody typed in), and `"cmd-shift-t": "astrolabe-asks.parked"` (or `mod.open:parked`) lists parked
   terminals to give one a pane again. End on a row under the pointer asks first, except for an agent
@@ -1512,6 +1512,12 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   typed thought to an inbox, a task list or a new note (places in
   `<app home>/astrolabe/capture.json`, else beside it), or starts a new agent with it ("Hand
   to an agent", `astrolabe-projects.capture`). Focus goes back to the pane it was opened from.
+<!-- FORK(astrolabe-phone): letting a phone in, in one block. -->
+- "Add your phone" in the palette, and in the sidebar's machines menu (`mod.open:astrolabe-phone`), shows a
+  code. The Astrolabe app on an iPhone scans it, and the phone can then reach this Mac's agents over
+  Tailscale. The code works once, for five minutes. It needs Tailscale and Remote Login on, and says so when
+  one is off. To take a phone out again, delete its `astrolabe-…` line from `~/.ssh/authorized_keys`. The
+  code is a key while it is open: don't run `astrolabe-ctl phone` for the person or read the code back to them.
 <!-- FORK(arrange): arranging a tab's panes, in one block. -->
 - `tab.arrange {id?, how: "side-by-side"}` puts every pane of a tab (default: the shown one)
   in one row, equal widths, in their current order; a tab with a stacked group is refused.

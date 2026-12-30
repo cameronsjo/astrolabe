@@ -2,11 +2,11 @@
 
 import { ScrollHandle, TextView } from "gpui-base";
 import { exec, focused, notify, run, shared, window } from "herdr";
-import { Find } from "./find.js";
-import { Filter } from "./rowfilter.js";
+import { Find } from "astrolabe/find.js";
+import { Filter } from "astrolabe/rowfilter.js";
 import { look } from "./everyfile.js";
-import { LINE, copy, copyPaths, item, open, rows } from "./rowkeys.js";
-import { places } from "./rowplaces.js"; // FORK(row-picks)
+import { LINE, copy, copyPaths, item, open, rows } from "astrolabe/rowkeys.js";
+import { places } from "astrolabe/rowplaces.js"; // FORK(row-picks)
 import { remember } from "./remember.js"; // FORK(files-remember)
 
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;

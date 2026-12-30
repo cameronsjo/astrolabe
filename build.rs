@@ -9,12 +9,15 @@
 
 use std::path::Path;
 
-fn walk(dir: &Path, base: &Path, root: &Path, out: &mut Vec<String>) {
+fn walk(dir: &Path, base: &Path, root: &Path, skip_win98: bool, out: &mut Vec<String>) {
     let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
     entries.sort();
     for p in entries {
+        if skip_win98 && p.strip_prefix(root).ok() == Some(Path::new("win98")) { // FORK(win98-gate): skip 1.5 MB win98 mod unless feature "win98" is enabled
+            continue;
+        }
         if p.is_dir() {
-            walk(&p, base, root, out);
+            walk(&p, base, root, skip_win98, out);
         } else {
             let path = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
             println!("cargo:rerun-if-changed={path}");
@@ -28,7 +31,13 @@ fn embed(base: &Path, folder: &str, name: &str, file: &str) {
     println!("cargo:rerun-if-changed={folder}");
     let mut lines = Vec::new();
     let root = base.join(folder);
-    walk(&root, base, &root, &mut lines);
+    let skip_win98 = folder == "defaults/mods" && std::env::var_os("CARGO_FEATURE_WIN98").is_none(); // FORK(win98-gate)
+    if folder == "defaults/mods" {
+        println!("cargo:rerun-if-env-changed=CARGO_FEATURE_WIN98"); // FORK(win98-gate)
+    }
+    if root.exists() { // FORK(shared-js)
+        walk(&root, base, &root, skip_win98, &mut lines);
+    }
     let code = format!("pub const {name}: &[(&str, &[u8])] = &[\n{}\n];\n", lines.join("\n"));
     std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join(file), code).unwrap();
 }
@@ -60,6 +69,7 @@ fn main() {
     embed(&base, "defaults/mods", "DEFAULT_MODS", "default_mods.rs");
     embed(&base, "defaults/icons", "DEFAULT_ICONS", "default_icons.rs");
     embed(&base, "defaults/frame", "FRAME_MODS", "frame_mods.rs");
+    embed(&base, "defaults/shared", "SHARED_MODS", "shared_mods.rs"); // FORK(shared-js): shared QuickJS helpers
 
     // Windows takes the window, taskbar and Start menu icon from the program file.
     #[cfg(windows)]

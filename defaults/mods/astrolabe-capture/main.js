@@ -15,8 +15,8 @@ import { View, div } from "gpui-kit";
 import { h_flex, v_flex, TextareaState, Textarea } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, focused, home, notify, panes, props, readTextFile, run, setShared, shared, theme, window, writeTextFile } from "herdr";
 import { APPEND, DESTINATIONS, HANDOFF_KEY, NEW, agentLabel, clip, entryOf, expandHome, noteOf, settingsOf, targetOf, thoughtCheck, thoughtOf, withoutEnter } from "./capture.js";
-import { action, commands, failure, plain, span } from "./actions.js";
-import { TEXT, RADIUS, rise, riseSoon, brighten, dimMore } from "./tokens.js";
+import { action, commands, failure, plain, span } from "astrolabe/actions.js";
+import { TEXT, RADIUS, rise, riseSoon, brighten, dimMore } from "astrolabe/tokens.js";
 
 // What was typed when the box closed without filing it: { text, dest, at, maybe }. `maybe`: where it
 // may already be, when a write never answered. Shared values are kept on disk, so a restart keeps it.

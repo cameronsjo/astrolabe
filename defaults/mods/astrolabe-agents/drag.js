@@ -7,7 +7,7 @@
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { notify, panes, run, setShared, settings, shared, spaces } from "herdr";
-import { TEXT, RADIUS, tall } from "./tokens.js";
+import { TEXT, RADIUS, tall } from "astrolabe/tokens.js";
 import { UNDO_KEY, undoRecord } from "./undo.js";
 
 const START_PX = 5; // a press that moves less is a click

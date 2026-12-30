@@ -12,7 +12,7 @@ import { readFileOf, parseRead, withRead, readText, previousRead, compare, chang
 import { ROWS_MAX, TINT } from "./changed.js";
 import { changeRows } from "./marks.js";
 import { icon, spot } from "./icons.js";
-import { TEXT, RADIUS, STATE, brighten, lift, liftText, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, STATE, brighten, lift, liftText, sink, dim, dimMore } from "astrolabe/tokens.js";
 
 // How often the item's state is read: as often as Needs you reads it.
 const POLL_MS = 4000;

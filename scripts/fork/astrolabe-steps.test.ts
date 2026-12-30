@@ -3,7 +3,7 @@ import { test, expect } from "bun:test";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tasksDir, parseStep, readSteps, pollSteps } from "../../defaults/mods/astrolabe-agents/steps.js";
+import { tasksDir, sessionTasksDir, parseStep, readSteps, pollSteps } from "../../defaults/mods/astrolabe-agents/steps.js";
 
 const SESSION = "0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718";
 const task = (subject: string, status: string, extra = {}) => JSON.stringify({ id: "1", subject, description: "", status, blocks: [], blockedBy: [], ...extra });
@@ -76,4 +76,22 @@ test("steps: another program in a terminal Claude Code used has none, and one br
   const terminals = [{ address: "a", labels: { transcript_path: transcript } }];
   expect(await pollSteps([{ address: "a", status: "working", app: "codex" }], terminals, undefined, new Map(), io)).toBeNull();
   expect(await pollSteps([{ address: "a", status: "working", app: "claude-code" }], terminals, undefined, new Map(), io)).toEqual({ a: [{ name: "Find", state: "done" }, { name: "Push", state: "todo" }] });
+});
+
+test("steps: falls back to tasks/session-<first8hex> when the full-UUID tasks directory is absent", async () => {
+  const upper = "0B1C2D3E-4F50-4A61-8B72-C3D4E5F60718";
+  const transcript = `/h/.claude/projects/-work-alpha/${upper}.jsonl`;
+  const dir = tasksDir(transcript)!;
+  expect(sessionTasksDir(dir)).toBe("/h/.claude/tasks/session-0b1c2d3e");
+  const root = await fs.mkdtemp(join(tmpdir(), "steps-short-"));
+  const at = (p: string) => join(root, ...p.split("/"));
+  const shortDir = sessionTasksDir(dir)!;
+  await fs.mkdir(at(shortDir), { recursive: true });
+  await fs.writeFile(join(at(shortDir), "1.json"), task("Audit", "completed"));
+  await fs.writeFile(join(at(shortDir), "2.json"), task("Ship", "in_progress"));
+  const io = { readdir: (p: string) => fs.readdir(at(p)), readFile: (p: string) => fs.readFile(at(p), "utf8") } as any;
+  const terminals = [{ address: "a", labels: { transcript_path: transcript } }];
+  expect(await pollSteps([{ address: "a", status: "working", app: "claude-code" }], terminals, undefined, new Map(), io)).toEqual({
+    a: [{ name: "Audit", state: "done" }, { name: "Ship", state: "now" }],
+  });
 });

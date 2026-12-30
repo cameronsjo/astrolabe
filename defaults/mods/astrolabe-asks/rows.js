@@ -9,7 +9,7 @@
 // the tab bar, the Dock badge and the sidebar draw, is the same sum over the same lists.
 // forgectl's own blocked-worker rows are left out: the agents list already names those.
 
-import { age, ago } from "./times.js";
+import { age, ago } from "astrolabe/times.js";
 
 // What a row of each forgectl kind becomes.
 const KINDS = {
@@ -402,12 +402,6 @@ export function forgectlError(r) {
   return clean(typeof said === "string" ? said : raw, 240);
 }
 
-// forgectl 0.72 and older have no `desk status --script`: the call exits 2 on the unknown flag, so
-// the detail reads the item again without it and draws all but the script.
-export function noScriptFlag(r) {
-  return r?.code !== 0 && /unknown flag: --script\b/.test(forgectlError(r));
-}
-
 // The detail's failure, as { title, said, desk }: what happened, forgectl's own words, and whether
 // opening the desk could help. `r`: exec's result, or null when forgectl did not start or answer.
 export function readFailure(r) {
@@ -420,7 +414,7 @@ export function readFailure(r) {
 
 // `forgectl desk status NAME --json --script` as the detail draws it, or null when it is not
 // one item. `worker`: the attention row's worker, a label only. `partial`: the answer has no
-// `script` key at all, as an older forgectl's (noScriptFlag) doesn't.
+// `script` key at all.
 export function scriptView(detail, worker, name = detail?.item?.name) {
   const item = detail?.item;
   if (!item || typeof item !== "object" || !DESK_NAME.test(String(item.name ?? "")) || item.name !== name) return null;

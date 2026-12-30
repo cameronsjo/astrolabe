@@ -160,9 +160,11 @@ test.skipIf(process.platform === "win32")("picker: the newest Folio pieces have 
   expect([join(shelf, "piece-1.md"), "/x/Astrolabe/folio/./a.md", "/x/astrolabe//folio/a.md", "/x/astrolabe/y/../folio/a.md", "/r/folio/a.md", null].map(onShelf)).toEqual([true, true, true, true, false, false]);
 });
 
-test("doc: a Folio piece is untrusted however it was opened, and the shelf's rules are Folio's own bytes", async () => {
+test("doc: a Folio piece is untrusted however it was opened, and the shelf's rules share defaults/shared/folio.js", async () => {
   const main = await readFile(new URL("main.js", dir), "utf8");
   expect(main).toContain("get untrusted() { return this.wary || onShelf(this.file); }");
   expect(main).not.toMatch(/this\.untrusted = /);
-  for (const f of ["folio.js", "folio.svg"]) expect(await readFile(new URL(f, dir), "utf8")).toBe(await readFile(new URL(`../astrolabe-folio/${f}`, dir), "utf8"));
+  expect(await readFile(new URL("picker.js", dir), "utf8")).toContain('from "astrolabe/folio.js"');
+  expect(await readFile(new URL("../astrolabe-folio/main.js", dir), "utf8")).toContain('from "astrolabe/folio.js"');
+  expect(await readFile(new URL("folio.svg", dir), "utf8")).toBe(await readFile(new URL("../astrolabe-folio/folio.svg", dir), "utf8"));
 });

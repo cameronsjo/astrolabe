@@ -7,8 +7,8 @@
 
 import { PathBuilder, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { TEXT, RADIUS, STATE, dim, dimMore, lift, liftText, sink } from "./tokens.js";
-import { look, star } from "./parts.js";
+import { TEXT, RADIUS, STATE, dim, dimMore, lift, liftText, sink } from "astrolabe/tokens.js";
+import { look, star } from "astrolabe/parts.js";
 import { FAMILIES, PARTS, partOf, stateLabel, tidy, twoLines } from "./board.js";
 import { ENDS, LINES, ROUTES, STATES, VERBS, wireLook } from "./core-board.js";
 import { lit } from "./live.js";

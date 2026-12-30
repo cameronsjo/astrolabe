@@ -4,15 +4,15 @@
 // the right, then the cost chip (CAM-2386). Home stands first, as a tab with a ✕ (screens.js). On the space's tabs: a ✕ that asks first when something is running. No +, done dot, spinner, panel buttons or Needs you button: those stay in upstream's sheet-tabs for the main layout.
 import { View, div, svg, Background, PathBuilder } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, browsers, run, notify, openOverlay, theme, window, shared, setShared, layout, layoutOptions, settings, terminals, exec, hc } from "herdr";
-import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
+import { spaces, panes, browsers, run, notify, openOverlay, theme, window, shared, setShared, layout, layoutOptions, settings, terminals, exec, hc, hasChildProcesses } from "herdr";
+import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "astrolabe/sidebar.js";
 import { ICON_WIDTH, chipShown, costAction, costPane, lastTerminals, litToggles, lonePane, shownToggles, toggleAction } from "./toggles.js";
 import { agentMarks, modName } from "./marks.js";
-import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "./cost.js";
-import { TEXT, RADIUS, lift, liftText, sink } from "./tokens.js";
-import { dash, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
+import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "astrolabe/cost.js";
+import { TEXT, RADIUS, lift, liftText, sink } from "astrolabe/tokens.js";
+import { dash, look, spaceHue } from "astrolabe/parts.js"; // FORK(astrolabe-parts)
 import { running } from "./idle.js";
-import { idleTerminal, unused } from "./blank.js"; // FORK(blank-shell)
+import { idleTerminal, unused } from "astrolabe/blank.js"; // FORK(blank-shell)
 import { SCREEN_ICON_WIDTH, SCREEN_WIDTH, screenTabs } from "./screens.js";
 
 
@@ -50,9 +50,10 @@ async function closeIdle(tab) {
   const only = () => { const own = panes().filter((p) => p.tab === tab); return own.length === 1 ? own[0].terminal : null; };
   const id = only(), t = idleTerminal(terminals(), id);
   if (!t) return void run("tab.close", { id: tab });
+  const fastKids = typeof hasChildProcesses === "function" ? hasChildProcesses(t.pid) : null;
   const [read, ps] = await Promise.all([
     hc(["read", id, "--lines", "2000"]).catch(() => null),
-    exec("ps", ["-axo", "ppid="]).catch(() => null), // raw-exec: reads one list and answers at once
+    typeof fastKids === "boolean" ? { code: 0, stdout: fastKids ? ` ${t.pid}\n` : "" } : exec("ps", ["-axo", "ppid="]).catch(() => null), // raw-exec: fallback when native child-pid probe is unavailable
   ]);
   // The read took a moment: something may have started there, or the tab may have gone.
   if (!panes().some((p) => p.tab === tab)) return;

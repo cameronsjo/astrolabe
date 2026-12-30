@@ -8,12 +8,12 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, home, window as appWindow, writeTextFile } from "herdr";
-import { action, failure, reach } from "./actions.js";
+import { action, failure, reach } from "astrolabe/actions.js";
 import { agentOf, sendRefusal, upFrom } from "./doc.js";
 import { NOTES_MAX, NOTE_MAX, visible } from "./plan.js";
 import { LONG_WORDS, notesFile, notesMessage, notesText, pointedOut, spoken, withChange } from "./proof.js";
 import { Review } from "./review.js";
-import { TEXT, RADIUS, lift, liftText, sink } from "./tokens.js";
+import { TEXT, RADIUS, lift, liftText, sink } from "astrolabe/tokens.js";
 
 // The nearest notes/inbox from the draft's folder up, stopping at the top of its project or vault.
 const FIND_INBOX = 'for d in "$@"; do if [ -d "$d/notes/inbox" ]; then printf "%s" "$d"; exit 0; fi; if [ -e "$d/.git" ] || [ -d "$d/.obsidian" ]; then exit 0; fi; done';

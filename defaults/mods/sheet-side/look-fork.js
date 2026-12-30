@@ -5,8 +5,8 @@
 
 import { div, image, svg } from "gpui-kit";
 import { layout, run } from "herdr";
-import { look } from "./parts.js";
-import { RADIUS, dim, dimMore, liftText, sink } from "./tokens.js";
+import { look } from "astrolabe/parts.js";
+import { RADIUS, dim, dimMore, liftText, sink } from "astrolabe/tokens.js";
 
 export function homeMark(t) {
   if (!look(t) || layout()?.terminal_menu !== "astrolabe-menu") return null;

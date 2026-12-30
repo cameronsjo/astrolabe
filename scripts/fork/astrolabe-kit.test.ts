@@ -5,27 +5,30 @@ import { test, expect } from "bun:test";
 import { readFile, readdir } from "node:fs/promises";
 
 const mods = new URL("../../defaults/mods/", import.meta.url);
+const shared = new URL("../../defaults/shared/", import.meta.url);
 const read = (file: string) => readFile(new URL(file, mods), "utf8");
+const readShared = (file: string) => readFile(new URL(file, shared), "utf8");
 const exported = (source: string) => [...source.matchAll(/^export (?:async )?(?:const|function|class) (\w+)/gm)].map((m) => m[1]);
+const KIT_PARTS = ["actions.js", "find.js", "parts.js", "rowfilter.js", "rowkeys.js", "times.js", "tokens.js", "toolbar.js"];
 
-test("kit: it hands on every file beside it, and no two export the same name", async () => {
-  const files = (await readdir(new URL("astrolabe-kit/", mods))).filter((f) => f !== "kit.js").sort();
+test("kit: it hands on every public shared part, carries no duplicate files, and no two export the same name", async () => {
+  expect(await readdir(new URL("astrolabe-kit/", mods))).toEqual(["kit.js"]);
   const kit = await read("astrolabe-kit/kit.js");
-  expect([...kit.matchAll(/^export \* from "\.\/([^"]+)";/gm)].map((m) => m[1]).sort()).toEqual(files);
+  expect([...kit.matchAll(/^export \* from "astrolabe\/([^"]+)";/gm)].map((m) => m[1]).sort()).toEqual(KIT_PARTS);
   // With `export *` a name in two files is in neither.
-  const names = (await Promise.all(files.map(async (f) => exported(await read(`astrolabe-kit/${f}`))))).flat();
+  const names = (await Promise.all(KIT_PARTS.map(async (f) => exported(await readShared(f))))).flat();
   expect(names.filter((n, i) => names.indexOf(n) !== i)).toEqual([]);
 });
 
-test("kit: each file is the one the panes carry", async () => {
-  const from: Record<string, string> = { "tokens.js": "astrolabe-asks", "parts.js": "astrolabe-agents", "actions.js": "astrolabe-guide", "toolbar.js": "astrolabe-doc", "rowkeys.js": "astrolabe-guide", "rowfilter.js": "files", "find.js": "astrolabe-doc", "times.js": "astrolabe-asks" };
-  for (const f of (await readdir(new URL("astrolabe-kit/", mods))).filter((f) => f !== "kit.js")) expect(await read(`astrolabe-kit/${f}`), f).toBe(await read(`${from[f]}/${f}`));
+test("kit: each re-exported part lives in defaults/shared with no per-mod duplicate", async () => {
+  for (const f of KIT_PARTS) {
+    expect((await readShared(f)).length, f).toBeGreaterThan(0);
+  }
 });
 
 test("kit: astrolabe.d.ts names what it exports, no more and no less", async () => {
   const types = await readFile(new URL("../astrolabe.d.ts", mods), "utf8");
-  const files = (await readdir(new URL("astrolabe-kit/", mods))).filter((f) => f !== "kit.js");
-  const names = (await Promise.all(files.map(async (f) => exported(await read(`astrolabe-kit/${f}`))))).flat();
+  const names = (await Promise.all(KIT_PARTS.map(async (f) => exported(await readShared(f))))).flat();
   expect(exported(types).sort()).toEqual(names.sort());
 });
 
@@ -34,7 +37,7 @@ test("kit: the app knows the names that need its side", async () => {
   const parts = [...rust.matchAll(/\("(\w+\.js)", &\[([^\]]+)\]\)/g)];
   expect(parts.length).toBe(5);
   for (const [, file, names] of parts) {
-    const has = exported(await read(`astrolabe-kit/${file}`));
+    const has = exported(await readShared(file));
     for (const name of names.matchAll(/"(\w+)"/g)) expect(has, file).toContain(name[1]);
   }
 });

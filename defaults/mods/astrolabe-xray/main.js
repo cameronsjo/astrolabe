@@ -16,10 +16,10 @@ import {
   readReword, rewordInput, shown, standing, stateOf, tooLong, unseen, unsettle, visible, waiting, withEdit,
 } from "./xray.js";
 import { SCAN_PY } from "./scan.js";
-import { action, actions, commands, failure, load, plain, reach } from "./actions.js";
-import { copy, open, rows } from "./rowkeys.js";
-import { headRow, paneName, segments, toolButton, toolRow } from "./toolbar.js";
-import { TEXT, RADIUS, lift, sink, quiet, widthFits } from "./tokens.js";
+import { action, actions, commands, failure, load, plain, reach } from "astrolabe/actions.js";
+import { copy, open, rows } from "astrolabe/rowkeys.js";
+import { headRow, paneName, segments, toolButton, toolRow } from "astrolabe/toolbar.js";
+import { TEXT, RADIUS, lift, sink, quiet, widthFits } from "astrolabe/tokens.js";
 
 const CUTS = Object.freeze({ beside: 720 });
 const ABSOLUTE = /^\//;

@@ -14,11 +14,25 @@ use crate::dependencies::MaterializedDependency;
 
 thread_local! {
     static KIT: RefCell<Option<(String, PathBuf, String)>> = const { RefCell::new(None) };
+    static SHARED: RefCell<Option<(String, PathBuf)>> = const { RefCell::new(None) };
 }
 
 /// Lets every application loaded on this thread from now on import `name`, which is `entry` in `root`.
 pub fn set(name: &str, root: &Path, entry: &str) {
     KIT.set(Some((name.to_owned(), root.to_path_buf(), entry.to_owned())));
+}
+
+/// Lets every application loaded on this thread import `<prefix><helper>` from `root/<helper>.js`.
+pub fn set_shared(prefix: &str, root: &Path) {
+    SHARED.set(Some((prefix.to_owned(), root.to_path_buf())));
+}
+
+/// Canonical `(prefix, root)` for shared QuickJS helper modules (`SharedJsModules`).
+pub(crate) fn shared() -> Option<(String, PathBuf)> {
+    SHARED.with_borrow(|slot| {
+        let (prefix, root) = slot.as_ref()?;
+        Some((prefix.clone(), root.canonicalize().ok()?))
+    })
 }
 
 /// Adds the kit to an application's packages. One of its own with that name stays.
@@ -66,5 +80,40 @@ mod tests {
         write(root, "kit/part.js", "export { word } from '../secret.js'; export const state = {};");
         assert!(read("a").contains("resolves outside"), "the kit's own imports stay in its folder: {}", read("a"));
         assert!(!root.join("a/node_modules").exists(), "nothing is written into the application");
+    }
+
+    #[test]
+    fn shared_js_modules_isolate_per_app_evaluation_and_track_hot_reload_sources() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        write(root, "shared/tokens.js", "export const BODY = 13;");
+        write(
+            root,
+            "shared/actions.js",
+            "import { BODY } from './tokens.js'; export const state = { count: 0 }; export const bump = () => `${BODY}:${++state.count}`;",
+        );
+        const APP: &str = "import { bump } from 'astrolabe/actions.js'; import { BODY } from 'astrolabe/tokens'; throw new Error(`got ${bump()}/${BODY}`);";
+        write(root, "mod-a/main.js", APP);
+        write(root, "mod-b/main.js", APP);
+
+        let runtime = ShellRuntime::new_isolated().unwrap();
+        set_shared("astrolabe/", &root.join("shared"));
+
+        let run = |dir: &str| runtime.load_app(&root.join(dir), "main.js").err().unwrap().to_string();
+        let a1 = run("mod-a");
+        let b1 = run("mod-b");
+        assert!(a1.contains("got 13:1/13"), "mod-a isolated evaluation: {a1}");
+        assert!(b1.contains("got 13:1/13"), "mod-b gets its own module evaluation (no cross-mod state bleed): {b1}");
+
+        // Hot-reload: editing transitive shared/tokens.js invalidates source cache and reloads new values.
+        write(root, "shared/tokens.js", "export const BODY = 15;");
+        let a2 = run("mod-a");
+        assert!(a2.contains("got 15:1/15"), "shared module edit seen on reload: {a2}");
+
+        // Traversal outside shared/ is rejected.
+        write(root, "outside.js", "export const x = 1;");
+        write(root, "mod-escape/main.js", "import { x } from 'astrolabe/../outside.js';");
+        let esc = run("mod-escape");
+        assert!(esc.contains("resolves outside"), "traversal blocked: {esc}");
     }
 }

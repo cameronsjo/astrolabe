@@ -4,7 +4,7 @@
 
 import { div, svg } from "gpui-kit";
 import { exec, notify, openOverlay, copyId, panes, run, setShared, shared, spaces } from "herdr";
-import { RADIUS, liftText, sink } from "./tokens.js";
+import { RADIUS, liftText, sink } from "astrolabe/tokens.js";
 import { UNDO_KEY, undoRecord } from "./undo.js";
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;

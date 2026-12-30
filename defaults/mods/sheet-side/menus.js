@@ -120,6 +120,7 @@ export class SidebarMenu {
         { label: "Add a machine", icon: "plus", separated: true, action: () => { close(); run("mod.open", { name: "machine-add" }); } },
         { label: "Manage machines", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
       ]),
+      { label: "Add your phone…", icon: "plus", action: () => { close(); run("mod.open", { name: "astrolabe-phone" }); } }, // FORK(astrolabe-phone)
     ], [...next.keys()]); // FORK(astrolabe-machines)
   }
 
