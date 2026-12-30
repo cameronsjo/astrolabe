@@ -99,7 +99,7 @@ fn asks(file: Result<Option<Vec<u8>>, String>) -> Value {
                 ("approval", cut(item["title"].as_str().unwrap_or("")))
             };
             all.push(json!({
-                "id": cut(id),
+                "id": id,
                 "kind": kind,
                 "title": title,
                 "about": about(item),
@@ -107,7 +107,12 @@ fn asks(file: Result<Option<Vec<u8>>, String>) -> Value {
             }));
         }
     }
-    all.truncate(MOST);
+    if all.len() > MOST {
+        // One more row says how many aren't here, so a long list can't hide what is at its end.
+        let rest = all.len() - MOST;
+        all.truncate(MOST);
+        all.push(json!({ "id": "more", "kind": "more", "title": format!("{rest} more waiting"), "about": "", "folder": "" }));
+    }
     json!({ "readable": true, "asks": all })
 }
 
@@ -126,7 +131,12 @@ fn form(item: &Value) -> (&'static str, String) {
 
 /// An agent wrote these words. The phone cleans them for display; this only keeps them short.
 fn cut(text: &str) -> String {
-    text.chars().take(TEXT_MAX).collect()
+    let mut short: String = text.chars().take(TEXT_MAX).collect();
+    if short.len() < text.len() {
+        short.pop();
+        short.push('…');
+    }
+    short
 }
 
 #[cfg(test)]
@@ -184,7 +194,9 @@ mod tests {
             .map(|n| json!({ "id": format!("a{n}"), "title": "é".repeat(5000) }))
             .collect();
         let said = read(json!({ "needsYou": many }));
-        assert_eq!(said["asks"].as_array().unwrap().len(), MOST);
+        assert_eq!(said["asks"].as_array().unwrap().len(), MOST + 1);
+        assert_eq!(said["asks"][MOST]["title"], "150 more waiting");
+        assert!(said["asks"][0]["title"].as_str().unwrap().ends_with('…'));
         assert_eq!(
             said["asks"][0]["title"].as_str().unwrap().chars().count(),
             TEXT_MAX
