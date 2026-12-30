@@ -1,7 +1,7 @@
 {
   "place": "none",
-  "title": "Cost and limits",
+  "title": "Usage",
   "commands": [
-    { "command": "astrolabe-cost.open", "title": "Astrolabe: Open Cost and limits", "words": "astrolabe cost spend limits rate pace context usage" }
+    { "command": "astrolabe-cost.open", "title": "Astrolabe: Open Usage", "words": "astrolabe cost spend limits rate pace context usage" }
   ]
 }

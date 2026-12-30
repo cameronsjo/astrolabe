@@ -5,12 +5,14 @@
 // space…" opens this mod again as a dialog (props { part: "move", tabs, name }). Both move the whole tabs,
 // panes and running agents with them, to a space on the same machine (tab.move_to_space). Rename
 // hands the tab to the sidebar, which edits the name in its row (astrolabe-agents.rename:<tab>).
+// "End…" at the sidebar's foot opens it as a third dialog (props { part: "end", tabs, name, names }), which says
+// what stops before anything does.
 // Once it acts, the tabs it acted on leave the picks (shared PICKS_KEY).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, notify, theme, spaces, agents, shared, setShared, checking, window } from "herdr";
-import { TEXT, RADIUS, lift, sink } from "./tokens.js";
+import { run, props, closeOverlay, openOverlay, notify, theme, spaces, agents, shared, setShared, checking, window, panes } from "herdr";
+import { TEXT, RADIUS, lift, sink } from "astrolabe/tokens.js";
 
 // astrolabe-agents/tree.js PICKS_KEY (a mod can't import another mod's code).
 const PICKS_KEY = "astrolabe.picked";
@@ -22,6 +24,7 @@ const ARM_MIN_MS = 300; // and not sooner: a double-click or a bounce isn't a se
 const MENU_LIST_H = 412; // the popup's most (mod.json) less its header and padding
 // Modal: a click beside the dialog would close it, and closing cancels a move part way.
 export const DIALOG = { width: 460, height: 400, modal: true };
+export const END_DIALOG = { width: 400, height: 260, modal: true };
 
 async function waitFor(cx, ok, ms = STEP_MS) {
   for (let left = ms; left > 0; left -= POLL_MS) {
@@ -72,33 +75,61 @@ export function dismissable(batch, ags) {
 
 const agentsOf = (batch, ags) => (ags ?? []).filter((a) => batch.some((b) => b.id === a?.tab));
 
-// The menu: { label, icon, act, note, rule, danger, more }. An item that can't run isn't listed (the
+// What closing the batch takes along: its agents, and the spaces it leaves with no tab (tab.close
+// closes such a space).
+export function endsOf(batch, sps, ags) {
+  return {
+    agents: agentsOf(batch, ags),
+    emptied: (sps ?? []).filter((s) => (s.tabs ?? []).length > 0 && s.tabs.every((c) => batch.some((b) => b.id === c.id))),
+  };
+}
+
+// How long a close can be undone, as the app says (0: it can't).
+const holdSeconds = () => Number(shared("fork.held")?.hold_s) || 0;
+
+// The End dialog's words: { title, body, keep, end }. pns: panes(), for the terminals no agent is in.
+// holdS: holdSeconds().
+export function endWords(batch, sps, ags, name = null, pns = [], holdS = 0) {
+  const { agents: inside, emptied } = endsOf(batch, sps, ags);
+  const one = batch.length === 1;
+  const working = inside.filter((a) => a.status === "working").length;
+  const plain = (pns ?? []).filter((p) => p?.terminal && batch.some((b) => b.id === p.tab) && !inside.some((a) => a.address === p.terminal)).length;
+  const shells = plain ? `${plural(plain, inside.length ? "other terminal" : "terminal")} ${plain === 1 ? "closes" : "close"}.` : "";
+  const stops = !inside.length ? (shells || `Nothing is running in ${one ? "it" : "them"}.`)
+    : `${plural(inside.length, "agent")} ${inside.length === 1 ? "stops" : "stop"}.${working ? ` ${working === inside.length ? (working === 1 ? "It is" : "All are") : working === 1 ? "1 is" : `${working} are`} still working.` : ""}${shells ? ` ${shells}` : ""}`;
+  const shut = emptied.length ? ` ${emptied.length > 2 ? `${emptied.length} projects` : emptied.map((s) => s.name || "Untitled").join(" and ")} ${emptied.length === 1 ? "has" : "have"} nothing left and ${emptied.length === 1 ? "closes" : "close"} too.` : "";
+  // The app holds closed tabs for a while (settings.json hold_close_s), but only this computer's.
+  const undo = holdS > 0 && batch.every((b) => !b.machine) ? ` You can undo this for ${holdS < 60 ? `${holdS} s` : `${Math.floor(holdS / 60)} min`}.` : "";
+  return { title: one ? `End ${name ?? batch[0].name}?` : `End ${plural(batch.length, "tab")}?`, body: `${stops}${shut}${undo}`, keep: one ? "Keep it" : "Keep them", end: one ? "End it" : "End them" };
+}
+
+// The menu: { label, act, note, rule, danger, more }. An item that can't run isn't listed (the
 // popup is as tall as its items). `rule`: a line above it; `more`: it opens a list in this popup.
 // picked: the batch is the sidebar's picks; pane: a lone agent's row has a pane menu too; mac: the
 // ⌘ key's name fits.
 export function menuItems(batch, sps, ags, { picked = false, pane = false, mac = false } = {}) {
   if (!batch.length) return [];
   const one = batch.length === 1;
-  const inside = agentsOf(batch, ags);
+  const { agents: inside, emptied: shut } = endsOf(batch, sps, ags);
+  const emptied = shut.length; // closing a space's last tab closes the space: say so
   const pinned = inside.length > 0 && inside.every((a) => a.pinned === true);
   const errs = dismissable(batch, ags).length;
-  // Closing a space's last tab closes the space (tab.close does): say so.
-  const emptied = (sps ?? []).filter((s) => (s.tabs ?? []).length > 0 && s.tabs.every((c) => batch.some((b) => b.id === c.id))).length;
   const ends = [inside.length ? plural(inside.length, "agent") : "", emptied ? plural(emptied, "space") : ""].filter(Boolean).join(", ");
   return [
-    one && { label: "Rename…", icon: "square-pen", act: "rename" },
+    one && { label: "Rename…", act: "rename" },
     inside.length > 0 && (pinned
-      ? { label: one ? "Unpin" : "Unpin all", icon: "pin-off", act: "unpin" }
-      : { label: one ? "Pin to top" : "Pin all to top", icon: "pin", act: "pin" }),
+      ? { label: one ? "Unpin" : "Unpin all", act: "unpin" }
+      : { label: one ? "Pin to top" : "Pin all to top", act: "pin" }),
     picked
-      ? { label: "Clear picks", icon: "minus", act: "unpick" }
-      : { label: "Pick", icon: "check", act: "pick", note: mac ? "⌘-click" : null },
-    { label: "Move to new space…", icon: "folder-plus", act: "move-new", rule: true },
-    targetsOf(batch, sps).length > 0 && { label: "Move to space", icon: "layers", act: "move-space", more: true },
-    { label: "Put away", icon: "archive", act: "settle", note: inside.length ? "still running" : null, rule: true },
-    errs > 0 && { label: errs === 1 ? "Dismiss error" : "Dismiss errors", icon: "circle-check", act: "dismiss", note: errs > 1 ? String(errs) : null },
-    one && pane && { label: "Pane actions…", icon: "terminal", act: "pane" },
-    { label: one ? "Close tab…" : `Close ${plural(batch.length, "tab")}…`, icon: "x", act: "close", note: ends ? `ends ${ends}` : null, rule: true, danger: true },
+      ? { label: "Clear picks", act: "unpick" }
+      : { label: "Pick", act: "pick", note: mac ? "⌘-click" : null },
+    one && { label: "Copy name", act: "copy-name", note: mac ? "⌘C" : "Ctrl C" },
+    { label: "Move to new space…", act: "move-new", rule: true },
+    targetsOf(batch, sps).length > 0 && { label: "Move to space", act: "move-space", more: true },
+    { label: "Put away", act: "settle", note: inside.length ? "still running" : null, rule: true },
+    errs > 0 && { label: errs === 1 ? "Dismiss error" : "Dismiss errors", act: "dismiss", note: errs > 1 ? String(errs) : null },
+    one && pane && { label: "Pane actions…", act: "pane" },
+    { label: one ? "Close tab…" : `Close ${plural(batch.length, "tab")}…`, act: "close", note: ends ? `ends ${ends}` : null, rule: true, danger: true },
   ].filter(Boolean);
 }
 
@@ -110,7 +141,8 @@ export function actCommands(act, batch, ags) {
     const pinned = act === "pin";
     return agentsOf(batch, ags).filter((a) => (a.pinned === true) !== pinned).map((a) => ["terminal.pin", { terminal: a.address, pinned }]);
   }
-  if (act === "close") return batch.map((b) => ["tab.close", { id: b.id, confirmed: true }]);
+  // One command, so the tabs are held together and one Undo brings them all back.
+  if (act === "close") return batch.length ? [["tab.end", { ids: batch.map((b) => b.id) }]] : [];
   return [];
 }
 
@@ -156,11 +188,12 @@ export async function moveTabs(cx, batch, target, wait = waitFor) {
 export default class TabBatch extends View {
   init(_props, cx) {
     const p = props() ?? {};
-    this.part = p.part === "move" ? "move" : "menu";
+    this.part = p.part === "move" || p.part === "end" ? p.part : "menu";
     this.ids = Array.isArray(p.tabs) ? p.tabs : [];
     this.handle = cx.focus_handle();
     this.busy = false;
     this.pane = p.pane && typeof p.pane === "object" ? p.pane : null;
+    this.names = Array.isArray(p.names) ? p.names : []; // what each tab's row reads, in the tabs' order
     this.name = typeof p.name === "string" && p.name ? p.name : null; // what a lone tab's row reads
     // The menu's row, or the dialog's: 0 is New space, then each target space.
     this.at = 0;
@@ -174,6 +207,7 @@ export default class TabBatch extends View {
       if (!checking()) cx.timer.after(400, () => this.input.focus());
     } else {
       this.handle.focus();
+      this.opened = Date.now();
       // An armed Close turns back after ARM_MS.
       this.armed = 0;
       cx.timer?.every?.(500, (cx) => { if (this.armed && Date.now() - this.armed >= ARM_MS) { this.armed = 0; cx.notify(); } });
@@ -229,6 +263,11 @@ export default class TabBatch extends View {
       run(`astrolabe-agents.rename:${this.ids[0]}`, {});
       return;
     }
+    if (item.act === "copy-name") {
+      const [tab] = this.batch();
+      if (tab) cx.write_to_clipboard((this.name ?? tab.name).replace(/[\p{Cc}\u200b\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu, ""));
+      return this.leave();
+    }
     if (item.act === "pick" || item.act === "unpick") {
       const picks = batchOf(shared(PICKS_KEY), spaces(), []);
       const mine = this.batch();
@@ -268,7 +307,7 @@ export default class TabBatch extends View {
   items() {
     const batch = this.batch();
     if (this.listing) {
-      return [{ label: "Move to space", icon: "chevron-left", act: "back" }, ...targetsOf(batch, spaces()).map((s, i) => ({ label: s.name || "Untitled", icon: "layers", act: "move-to", id: s.id, note: plural((s.tabs ?? []).length, "tab"), rule: i === 0 }))];
+      return [{ label: "Move to space", act: "back" }, ...targetsOf(batch, spaces()).map((s, i) => ({ label: s.name || "Untitled", act: "move-to", id: s.id, note: plural((s.tabs ?? []).length, "tab"), rule: i === 0 }))];
     }
     const picks = shared(PICKS_KEY);
     const picked = Array.isArray(picks) && batch.length > 0 && batch.every((b) => picks.includes(b.id));
@@ -335,6 +374,10 @@ export default class TabBatch extends View {
           if (e.is_held) return; // a held key would arm and close in one press
           this.pickMenu(list[this.at], cx);
         }
+        else if (e.key === "c" && (e.modifiers?.platform || e.modifiers?.control)) {
+          cx.stop_propagation?.();
+          this.pickMenu(list.find((it) => it.act === "copy-name"), cx);
+        }
         else if (e.key === "right" && list[this.at]?.more) this.pickMenu(list[this.at], cx);
         else if (e.key === "left" && this.listing && !this.busy) this.back(cx);
         else if (e.key === "escape") {
@@ -373,11 +416,45 @@ export default class TabBatch extends View {
               if ((e?.click_count ?? 1) > 1) return;
               this.pickMenu(it, cx);
             })
-            .child(svg(`mods/workspace-chrome/${it.icon}.svg`).size(14).flex_none().text_color(it.danger ? t.blocked : t.muted))
+            .when(it.act === "back", (el) => el.child(svg("mods/workspace-chrome/chevron-left.svg").size(11).flex_none().text_color(t.dim)))
             .child(div().flex_1().truncate().child(hot ? "Press again to close" : this.busy && it.act === "back" ? "Moving…" : it.label))
             .when(Boolean(it.note), (el) => el.child(div().flex_none().text_color(it.danger ? t.blocked : t.dim).child(it.note)))
             .when(it.more === true, (el) => el.child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim))));
       })));
+  }
+
+  // Ends the dialog's tabs. A press sooner than ARM_MIN_MS is the second click of the one that opened it.
+  end() {
+    if (Date.now() - this.opened < ARM_MIN_MS) return;
+    for (const [name, args] of actCommands("close", this.batch(), agents())) run(name, args);
+    this.unpick(this.ids);
+    this.leave();
+  }
+
+  // What a tab's row in the sidebar reads.
+  read(b) {
+    return this.names[this.ids.indexOf(b.id)] || b.name;
+  }
+
+  renderEnd(t) {
+    const batch = this.batch();
+    const words = batch.length ? endWords(batch, spaces(), agents(), this.name ?? this.read(batch[0]), panes(), holdSeconds()) : null;
+    const button = (id, label, press) => h_flex().id(id).h(32).px(12).items_center().rounded(RADIUS.control).border_1().border_color(t.border).font_medium().cursor_pointer().hover(lift(t)).active(sink).on_click(press).child(label);
+    return v_flex().id("tab-batch-end").track_focus(this.handle).size_full().min_h(0).p(16).gap(8).bg(t.popover).text_size(TEXT.body)
+      .on_key_down((e, cx) => {
+        if (e.key !== "escape") return; // Enter ends nothing: that takes the button
+        this.leave();
+        cx.stop_propagation?.();
+      })
+      .child(div().flex_none().truncate().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(words?.title ?? "Those tabs have closed"))
+      .when(Boolean(words), (el) => el
+        .child(div().flex_none().max_h(80).overflow_hidden().line_height("20px").text_color(t.muted).child(words.body))
+        // Two or more are named, so a pick that a scroll hides is still seen here.
+        .when(batch.length > 1, (all) => all.child(v_flex().id("tab-batch-names").flex_1().min_h(0).overflow_y_scrollbar().children(batch.map((b) => div().h(24).flex_none().truncate().text_color(t.foreground).child(this.read(b)))))))
+      .when(batch.length < 2, (el) => el.child(div().flex_1()))
+      .child(h_flex().flex_none().gap(8).justify_end()
+        .child(button("end-keep", words?.keep ?? "Close", () => this.leave()).text_color(t.foreground))
+        .when(Boolean(words), (el) => el.child(button("end-them", words.end, () => this.end()).text_color(t.blocked))));
   }
 
   renderMove(t) {
@@ -421,7 +498,7 @@ export default class TabBatch extends View {
       .when(!this.busy && !batch.length, (el) => el.child(div().px(12).text_color(t.dim).child("Those tabs have closed.")))
       .when(!this.busy && batch.length > 0, (el) => el
         .child(row(0).text_color(t.foreground)
-          .child(svg("mods/workspace-chrome/folder-plus.svg").size(14).flex_none().text_color(t.accent))
+          .child(svg("mods/workspace-chrome/folder-plus.svg").size(14).flex_none().text_color(t.dim))
           .child(div().flex_1().child("New space"))
           .when(this.at === 0, (r) => r.child(kbd("↵"))))
         .child(h_flex().h(32).flex_none().ml(42) // grid-exempt: 4 + 12 + 14 + 12 puts the box under the New space label
@@ -444,6 +521,6 @@ export default class TabBatch extends View {
 
   render() {
     const t = theme();
-    return this.part === "move" ? this.renderMove(t) : this.renderMenu(t);
+    return this.part === "move" ? this.renderMove(t) : this.part === "end" ? this.renderEnd(t) : this.renderMenu(t);
   }
 }

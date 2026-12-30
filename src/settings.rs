@@ -966,7 +966,8 @@ pub fn set(s: Settings) -> bool {
         // have new colors under the same name.
         let (p, mut colors) = palette(&s.theme).unwrap_or_else(|_| (GRAPHITE.clone(), BTreeMap::new()));
         colors.extend(s.colors.clone());
-        let theme = resolve(&p, &colors);
+        let mut theme = resolve(&p, &colors);
+        crate::fork::custom_look::sky(&mut theme); // FORK(custom-look)
         if *c.borrow().0 == s && *c.borrow().1 == theme {
             return false;
         }
@@ -1056,8 +1057,11 @@ pub fn load_home_fonts(cx: &mut gpui::App) -> bool {
     if new.is_empty() {
         return false;
     }
-    if let Err(e) = cx.text_system().add_fonts(new) {
-        tracing::warn!("fonts in {} not loaded: {e:#}", home.display());
+    // FORK(custom-look): one at a time, so a broken file doesn't take the fonts after it with it.
+    for font in new {
+        if let Err(e) = cx.text_system().add_fonts(vec![font]) {
+            tracing::warn!("a font in {} not loaded: {e:#}", home.display());
+        }
     }
     FONTS_ADDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     note_fonts(cx.text_system().all_font_names());
@@ -1094,7 +1098,7 @@ pub const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/Geist-Italic.ttf"),
     include_bytes!("../assets/fonts/Geist-SemiBoldItalic.ttf"),
     include_bytes!("../assets/fonts/Geist-BoldItalic.ttf"),
-    include_bytes!("../assets/fonts/BodoniModa-Display.ttf"), // FORK(astrolabe-home): the headline and the dial's number
+    include_bytes!("../assets/fonts/Marcellus-Regular.ttf"), // FORK(astrolabe-home): the headline and the Usage pane's number
     include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Italic-Variable.ttf"),
     SYMBOLS_FONT_FILE,

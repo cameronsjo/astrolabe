@@ -10,13 +10,25 @@ mod floats;
 mod fork_arrange; // FORK(arrange): arranging a tab's panes side by side
 mod fork_agent_toasts; // FORK(agent-toasts): one toast per agent
 mod fork_desktop_notices; // FORK(desktop-notices): agents that need you, as system notices
+mod fork_held; // FORK(held-close): undo for closing a space or tab
 mod fork_attention; // FORK(attention): the attention queue's part of the window
 mod fork_browser; // FORK(browser): the browser pane's part of the window
 mod fork_mods; // FORK(background-mods): fork mods with no block of their own
 mod fork_notify; // FORK(app-notify): system notifications posted from the CLI
 mod fork_pane_title; // FORK(mod-pane-title): manifest title fallback & per-copy setPaneTitle
 pub(crate) mod fork_session; // FORK(astrolabe-session): flipping a pane between terminal and native session view
+mod fork_filter; // FORK(filter): typing filters a pane's list
+mod fork_fill; // FORK(fill-tab): the button that makes a pane fill its tab
+mod fork_find; // FORK(find): ⌘F in a pane that shows text
+mod fork_home; // FORK(astrolabe-home): ⌘W closes Home, not the tab behind it
+mod fork_rows; // FORK(text-menu): the rows of a pane: their menu and keys
+mod fork_sidebar; // FORK(sidebar-strip): ⌘B folds the Astrolabe sidebar to its strip
 mod fork_stop; // FORK(astrolabe-actions): ⌘. stops the focused pane's work
+mod fork_text_menu; // FORK(text-menu): the right-click menu over text you can read
+pub(crate) use fork_rows::go_to_terminal; // FORK(text-menu)
+pub(crate) use fork_text_menu::{pressed_find, text_pressed}; // FORK(text-menu)
+mod fork_say; // FORK(say): the microphone behind the bar you talk to
+mod fork_scenes; // FORK(scenes): saved arrangements of a tab's panes, one per number key
 mod fork_spaces; // FORK(spaces): moving a tab to another space, merging spaces
 mod fork_toasts; // FORK(toasts): where the toast stack hangs
 mod fork_update_line; // FORK(update-line): "Updated to" in the layout's sidebar
@@ -203,10 +215,31 @@ fn layout_path(name: &str) -> PathBuf {
     file(&format!("layouts/{name}.json"))
 }
 
+static LAYOUT_NAMES_CACHE: std::sync::Mutex<Option<(PathBuf, Vec<String>)>> = std::sync::Mutex::new(None); // FORK(layout-cache)
+
+pub(crate) fn invalidate_layout_names() { // FORK(layout-cache)
+    if let Ok(mut guard) = LAYOUT_NAMES_CACHE.lock() {
+        *guard = None;
+    }
+}
+
+thread_local! {
+    static VIEW_SAVE_DUE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) }; // FORK(view-prune)
+    #[cfg(test)]
+    static VIEW_SAVE_DEBOUNCE_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Layout names on disk, in order: main first, then the rest alphabetically.
 /// A layout whose mods are gone (Zen after the update) isn't offered;
 /// `layout.switch {name}` still reaches it.
 pub(crate) fn layout_names() -> Vec<String> {
+    let dir = mods::app_dir();
+    if let Ok(guard) = LAYOUT_NAMES_CACHE.lock()
+        && let Some((cached_dir, cached)) = guard.as_ref()
+        && *cached_dir == dir
+    {
+        return cached.clone();
+    }
     let mut names: Vec<String> = std::fs::read_dir(file("layouts"))
         .into_iter()
         .flatten()
@@ -215,6 +248,9 @@ pub(crate) fn layout_names() -> Vec<String> {
         .filter(|n| missing_mods(n).is_empty())
         .collect();
     names.sort_by_key(|n| (n != "main", n.clone()));
+    if let Ok(mut guard) = LAYOUT_NAMES_CACHE.lock() {
+        *guard = Some((dir, names.clone()));
+    }
     names
 }
 
@@ -293,6 +329,7 @@ fn install_layouts() {
     for (name, text) in LAYOUT_PREVIEWS {
         let _ = std::fs::write(file(&format!("layouts/{name}")), text);
     }
+    invalidate_layout_names(); // FORK(layout-cache)
 }
 
 fn clone_destination(home: &std::path::Path, source: &str, requested: Option<String>, last_good: &Value) -> std::io::Result<String> {
@@ -347,6 +384,8 @@ fn clone_layout(home: &std::path::Path, name: &str, to: &str) -> std::io::Result
         } else {
             let _ = std::fs::remove_file(clicks);
         }
+    } else {
+        invalidate_layout_names(); // FORK(layout-cache)
     }
     result
 }
@@ -510,6 +549,12 @@ struct TerminalLaunch {
     size: Option<(u16, u16)>,
 }
 
+struct FreshLaunch<'a> {
+    pane: String,
+    address: &'a str,
+    size: Option<(u16, u16)>,
+}
+
 #[derive(Default, PartialEq)]
 struct LaunchView {
     space: Option<String>,
@@ -538,6 +583,7 @@ pub struct AppWindow {
     /// looked at in place of its parent. Not saved; the pane keeps its own.
     swapped: HashMap<String, String>,
     float_drag: Option<floats::FloatDrag>,
+    float_select: Option<floats::FloatSelection>,
     pane_drag: Option<pane_drag::PaneDrag>,
     pane_grip_hover: Option<String>,
     /// Each pane's top row the grip sits centered in: its top header, else a strip.
@@ -692,6 +738,7 @@ impl AppWindow {
             agent_focused: None,
             swapped: HashMap::new(),
             float_drag: None,
+            float_select: None,
             pane_drag: None,
             pane_grip_hover: None,
             pane_grip_rows: RefCell::default(),
@@ -851,6 +898,10 @@ impl AppWindow {
         }
         w.fork_spawn_events(window, cx); // FORK(browser)
         w.fork_tab_keys(window, cx); // FORK(astrolabe-actions)
+        w.fork_row_keys(window, cx); // FORK(text-menu)
+        w.fork_find_key(window, cx); // FORK(find)
+        w.fork_filter_keys(window, cx); // FORK(filter)
+        crate::fork::atmosphere::observe_window(window, cx); // FORK(atmosphere)
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while let Ok(req) = requests.recv().await {
                 let req = match req {
@@ -898,7 +949,9 @@ impl AppWindow {
             let mut subscribed_generation = u64::MAX;
             let mut event_lines = crate::hc::EventLines::default();
             let mut known_machines = Value::Null;
-            let (mut tick, mut relist) = (0u64, false);
+            let mut relist = false;
+            let mut pending_event: Option<crate::hc::Stream> = None; // FORK(event-wakeup)
+            let mut next_machines_at = Instant::now(); // FORK(event-wakeup)
             loop {
                 let Ok((core, generation)) = this.update(cx, |this, _| {
                     (this.core.clone(), this.core_generation)
@@ -919,7 +972,9 @@ impl AppWindow {
                         event_lines = crate::hc::EventLines::new(&snapshot);
                         (channel, events)
                     });
-                    (tick, relist) = (0, true);
+                    relist = true;
+                    pending_event = None;
+                    next_machines_at = Instant::now();
                     if this.update_in(cx, |this, window, cx| {
                         if generation != this.core_generation { return; }
                         this.documents.entry(String::new()).or_default().connection(true, None, None);
@@ -927,8 +982,12 @@ impl AppWindow {
                         this.sync(window, cx);
                     }).is_err() { break; }
                 }
-                let ask_machines = tick.is_multiple_of(5);
-                tick += 1;
+                let now = Instant::now();
+                let ask_machines = now >= next_machines_at;
+                if ask_machines {
+                    next_machines_at = now + Duration::from_millis(2500);
+                }
+                let first_event = pending_event.take();
                 let relisting = std::mem::take(&mut relist);
                 let (sub, machines, refresh, listed, lines, machine_names) = cx.background_executor().spawn(async move {
                     // The local stream forwards remote doc events too.
@@ -941,7 +1000,7 @@ impl AppWindow {
                     }
                     let mut closed = false;
                     if let Some((channel, events)) = &sub {
-                        while let Ok(event) = events.try_recv() {
+                        for event in first_event.into_iter().chain(std::iter::from_fn(|| events.try_recv().ok())) {
                             if let crate::hc::Stream::Data(bytes) = event {
                                 let pushed = event_lines.push(&bytes);
                                 refresh |= pushed.docs;
@@ -983,7 +1042,22 @@ impl AppWindow {
                     this.fit_hidden_tabs(window, cx);
                     this.flush_documents(refresh, window, cx);
                 }).is_err() { break; }
-                cx.background_executor().timer(Duration::from_millis(500)).await;
+                // FORK(event-wakeup): wake immediately on core stream events instead of a fixed 500 ms timer.
+                if let Some((_, events)) = &subscription {
+                    let events = events.clone();
+                    let wait = next_machines_at.saturating_duration_since(Instant::now());
+                    let timer = cx.background_executor().timer(wait);
+                    let mut recv = std::pin::pin!(events.recv());
+                    let mut timer = std::pin::pin!(timer);
+                    pending_event = std::future::poll_fn(|cx| {
+                        if let std::task::Poll::Ready(item) = recv.as_mut().poll(cx) {
+                            return std::task::Poll::Ready(Some(item.unwrap_or(crate::hc::Stream::Lost)));
+                        }
+                        timer.as_mut().poll(cx).map(|()| None)
+                    }).await;
+                } else {
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                }
             }
         }));
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
@@ -1041,6 +1115,7 @@ impl AppWindow {
             w.update_success = crate::update_notes::changed();
         }
         fork_update_line::publish(w.update_success); // FORK(update-line)
+        crate::fork::astrolabe::publish_acp_presets(); // FORK(astrolabe): installed ACP presets for the palette
         crate::telemetry::window_open();
         w
     }
@@ -1089,6 +1164,7 @@ impl AppWindow {
 
     /// Tells the updater which core this is and who owns it (off the UI thread).
     fn note_core(core: &Arc<Core>) {
+        crate::control::note_core(&core.hello); // FORK(cli-perf)
         let core = core.clone();
         std::thread::spawn(move || {
             if let Ok(s) = core.call("server.status", json!({})) {
@@ -1195,7 +1271,8 @@ impl AppWindow {
         if !problems.is_empty() {
             self.report_layout(&problems.join("; "));
         }
-        if settings::set(s) {
+        let looked = crate::fork::custom_look::apply(cx); // FORK(custom-look)
+        if settings::set(s) || looked {
             for term in self.terms.values() {
                 term.view.read(cx).refresh_theme();
             }
@@ -1275,7 +1352,8 @@ impl AppWindow {
     }
 
     fn load_initial_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, Vec<String>)> {
-        let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists());
+        let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned));
+        let name = name.or_else(fork_home::first_layout).filter(|n| layout_path(n).exists()); // FORK(web-links)
         // A layout whose mods are gone starts on Herdr's instead of a wall of errors.
         let gone = name.as_deref().map(missing_mods).unwrap_or_default();
         self.load_layout(if gone.is_empty() { name.as_deref().unwrap_or("main") } else { "main" });
@@ -1384,6 +1462,7 @@ impl AppWindow {
         };
         self.save();
         self.float_drag = None;
+        self.float_select = None;
         self.pane_drag = None;
         self.float_anims.clear();
         self.float_reveal.clear();
@@ -1499,6 +1578,27 @@ impl AppWindow {
     }
 
     fn save_view(&mut self) {
+        // FORK(view-prune): coalesce bursts of view.json writes across a 500 ms quiet window.
+        #[cfg(test)]
+        let debounce = VIEW_SAVE_DEBOUNCE_TEST.with(|f| f.get());
+        #[cfg(not(test))]
+        let debounce = true;
+        if debounce {
+            VIEW_SAVE_DUE.with(|due| due.set(Some(Instant::now() + Duration::from_millis(500))));
+            return;
+        }
+        self.save_view_now();
+    }
+
+    fn flush_due_view_save(&mut self, now: Instant) { // FORK(view-prune)
+        if VIEW_SAVE_DUE.with(|due| due.get().is_some_and(|at| now >= at)) {
+            VIEW_SAVE_DUE.with(|due| due.set(None));
+            self.save_view_now();
+        }
+    }
+
+    fn save_view_now(&mut self) {
+        VIEW_SAVE_DUE.with(|due| due.set(None));
         let mut view = crate::mirror::View::capture(&self.model);
         if let Some(saved) = &self.initial_view {
             view.preserve_unloaded(saved, |machine| self.documents.get(machine.unwrap_or("")).is_some_and(|s| s.document.is_some()));
@@ -1507,6 +1607,21 @@ impl AppWindow {
         if self.documents.values().any(|s| s.document.is_some()) && view != self.written_view && write_atomic(&file("view.json"), &view) {
             self.written_view = view;
         }
+    }
+
+    /// FORK(view-prune): prune historical `model.agents` records for exited terminals on loaded, connected machines.
+    fn prune_stale_agents(&mut self) {
+        if !self.listed_once {
+            return;
+        }
+        let in_panes: HashSet<String> = self.model.all_addresses().into_iter().collect();
+        self.model.agents.retain(|addr, _| {
+            if self.live.contains_key(addr) || in_panes.contains(addr) {
+                return true;
+            }
+            let machine = addr.split_once('/').map_or("", |(m, _)| m);
+            !self.documents.get(machine).is_some_and(|s| s.document.is_some() && s.available)
+        });
     }
 
     /// What installing layouts kept of the person's own, as toasts.
@@ -1846,6 +1961,10 @@ impl AppWindow {
 
     /// Creates what's visible, drops what isn't, publishes state, saves, focuses.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_with_launch(None, window, cx);
+    }
+
+    fn sync_with_launch(&mut self, launch: Option<FreshLaunch<'_>>, window: &mut Window, cx: &mut Context<Self>) {
         // A close command and the last shell exiting both reach here before focus is published.
         if let Some((opened, opener)) = &self.tab_opener
             && !self.model.active_tab().is_some_and(|tab| tab.id == *opened)
@@ -1857,6 +1976,7 @@ impl AppWindow {
             }
             self.tab_opener = None;
         }
+        self.fork_scenes_settle(); // FORK(scenes): a pane the keyboard went to is on screen
         self.enroll_link_handlers();
         if self.option_projection_dirty {
             let look = self.shown_chrome().look.clone();
@@ -1907,9 +2027,10 @@ impl AppWindow {
             }
             let rec = self.live.get(&address);
             let dim = |k: &str, d: u64| rec.and_then(|r| r.get(k)).and_then(Value::as_u64).unwrap_or(d) as u16;
-            let size_hint = (dim("cols", 120), dim("rows", 40));
+            let fresh = launch.as_ref().filter(|l| l.pane == id && l.address == address);
+            let size_hint = fresh.and_then(|l| l.size).unwrap_or_else(|| (dim("cols", 120), dim("rows", 40)));
             let view = cx.new(|cx| {
-                let mut view = TerminalView::attach(self.core.clone(), address.clone(), size_hint, cx);
+                let mut view = TerminalView::attach_for_slot(self.core.clone(), address.clone(), size_hint, fresh.is_none(), displayed.contains(&id) || fresh.is_some(), cx); // FORK(event-wakeup)
                 if !displayed.contains(&id) {
                     view.blur();
                 }
@@ -1929,7 +2050,8 @@ impl AppWindow {
                 TerminalEvent::SelectionChanged => this.publish_selection(&addr, window, cx),
                 TerminalEvent::Ended => this.terminal_ended(&block, window, cx),
                 TerminalEvent::ContextMenu(at) => {
-                    this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr }), Some(*at), window, cx)
+                    this.fork.pressed_terminal = Some(block.clone()); // FORK(text-menu)
+                    this.open_menu("pane", this.fork_terminal_target(&block, &addr, cx), Some(*at), window, cx) // FORK(text-menu): text, mouse
                 }
                 TerminalEvent::Notice { title, body } => this.error_notice(title, body, window, cx),
             });
@@ -2085,7 +2207,8 @@ impl AppWindow {
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone());
         // FORK(astrolabe): the open review modal is drawn over every overlay, so it gets the keyboard back first.
-        let dialog = crate::fork::astrolabe_modal::focus_in(window.window_handle().window_id()).or(dialog);
+        let here = window.window_handle().window_id();
+        let dialog = crate::fork::text_menu::focus_in(here).or_else(|| crate::fork::astrolabe_modal::focus_in(here)).or(dialog); // FORK(text-menu)
         // A dialog whose mod already focused something inside it (its input) keeps that:
         // handing the keyboard to the frame would leave typing with nowhere to go.
         if dialog.as_ref().is_some_and(|d| d.contains_focused(window, cx)) {
@@ -2363,6 +2486,7 @@ impl AppWindow {
         let mut changed = mods::publish_machines(Value::Array(machines));
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
+        self.fork_mark_hidden(&mut panes); // FORK(scenes): `hidden` on a pane that is off screen
         changed |= mods::publish_panes(Value::Array(panes));
         changed |= mods::publish_browsers(Value::Array(self.fork.browsers.list(focused_pane.as_deref()))); // FORK(browser)
         changed |= mods::publish_focused(focused.unwrap_or(Value::Null));
@@ -2501,7 +2625,7 @@ impl AppWindow {
             let result = crate::mirror_sync::round_timeout(&self.core, work, deadline.saturating_duration_since(Instant::now()));
             self.documents_updated(None, vec![result], window, cx);
         }
-        self.save_view();
+        self.save_view_now(); // FORK(view-prune): flush any pending debounced view.json write on quit
     }
 
     fn documents_updated(&mut self, machines: Option<Value>, results: Vec<(String, crate::mirror_sync::Outcome)>, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -2723,6 +2847,7 @@ impl AppWindow {
         self.fork_claim_terminals(cx); // FORK(browser): agent-browser finds the app holding a terminal
         self.fork_attention_tick(cx); // FORK(attention)
         self.fork_harness_tick(window, cx); // FORK(harness-alerts): programs' own notices fold into agent toasts
+        self.fork_held_tick(cx); // FORK(held-close): holds past their deadline end
         changed |= self.share_seen(cx);
         // Changes already made before Herdr started aren't news.
         if self.listed_once {
@@ -2738,6 +2863,9 @@ impl AppWindow {
             self.tell_term(&t.view, &t.address, cx);
         }
         self.listed_once = true;
+        if listed {
+            self.prune_stale_agents(); // FORK(view-prune)
+        }
         if changed {
             self.sync(window, cx);
         } else if listed {
@@ -2887,6 +3015,17 @@ impl AppWindow {
     /// Reads each terminal's live folder, and its repo and branch for mods.
     fn track_folders(&mut self, cx: &mut Context<Self>) {
         let home = mods::home().to_string_lossy().into_owned();
+        // FORK(poll-scope): only active-space terminals run the 60 s fallback git poll; cwd/busy transitions still fire everywhere.
+        let mut active_addrs: HashSet<String> = self
+            .model
+            .active_space()
+            .into_iter()
+            .flat_map(|s| s.tabs.iter())
+            .flat_map(|t| crate::model::addresses(&t.root))
+            .collect();
+        if self.shows_agent() {
+            active_addrs.extend(self.shown_agent());
+        }
         let mut todo: HashMap<(Option<String>, String), Vec<String>> = HashMap::new();
         let mut moved = false;
         for (addr, rec) in &self.live {
@@ -2902,7 +3041,7 @@ impl AppWindow {
             let Some(cwd) = cwd else { continue };
             let busy = busy(rec);
             let last = self.folders_checked.get_mut(addr);
-            if recheck(last.as_deref(), &cwd, busy, self.window_active) {
+            if recheck(last.as_deref(), &cwd, busy, self.window_active && active_addrs.contains(addr)) {
                 moved |= self.cwds.get(addr) != Some(&cwd);
                 self.cwds.insert(addr.clone(), cwd.clone());
                 let repo = last.as_ref().is_none_or(|l| l.cwd != cwd || l.repo); // until git says otherwise
@@ -3043,7 +3182,7 @@ impl AppWindow {
             .is_some_and(|id| self.pending_launches.contains(id))
     }
 
-    fn start_launch(&mut self, launch: TerminalLaunch, name: &str, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_launch(&mut self, launch: TerminalLaunch, name: &str, retry_root: bool, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
         self.track_launch_view();
         if launch.focus {
             self.navigation_revision += 1;
@@ -3063,7 +3202,7 @@ impl AppWindow {
                 "herdr.seen": "0",
                 "herdr.launch": launch.pane,
             });
-            let result = run_following_folder(launch.cwd.clone(), launch.follow, on, |cwd| {
+            let result = run_launch_folder(launch.cwd.clone(), launch.follow, on, retry_root, |cwd| {
                 let run = |argv, cwd| core.run(argv, cwd, labels.clone(), on, launch.size, display.clone());
                 match run(argv.to_vec(), cwd.clone()) {
                     // A machine without sh may have PowerShell instead.
@@ -3082,7 +3221,8 @@ impl AppWindow {
             let (launch, result) = job.await;
             let result = this.update_in(cx, |this, window, cx| {
                 this.pending_launches.remove(&launch.pane);
-                let result = result.and_then(|(address, cwd)| {
+                let result = result.and_then(|(address, cwd, recovered)| {
+                    let fresh = FreshLaunch { pane: launch.pane.clone(), address: &address, size: launch.size };
                     let committed = if generation != this.core_generation || this.draining {
                         Err("the core connection changed during launch".into())
                     } else {
@@ -3091,8 +3231,15 @@ impl AppWindow {
                     };
                     match committed {
                         Ok(value) => {
-                            this.sync(window, cx);
+                            this.sync_with_launch(Some(fresh), window, cx);
                             this.flush_documents(false, window, cx);
+                            if recovered {
+                                let spec = json!({"kind":"toast", "notification":{
+                                    "title":"Remote space opened in /", "level":"warning",
+                                    "body":"Permission was denied when starting the shell in the default folder."
+                                }});
+                                this.open_overlay(mods::new_overlay_id(), spec, window, cx);
+                            }
                             Ok(value)
                         }
                         Err(error) => {
@@ -3673,7 +3820,8 @@ impl AppWindow {
                 if let Err(error) = self.require_document(launch.machine.as_deref()) {
                     return json!({"error": error});
                 }
-                self.start_launch(launch, name, reply.take(), window, cx);
+                let retry_root = remote_space_shell(name, &args, person);
+                self.start_launch(launch, name, retry_root, reply.take(), window, cx);
                 return json!({"ok": true});
             }
             Ok(None) => {}
@@ -3788,11 +3936,13 @@ impl AppWindow {
                     if !person {
                         return self.fail("space.close ends its terminals: pass confirmed: true");
                     }
-                    let panes: usize = p.tabs.iter().map(|c| c.root.panes().len()).sum();
-                    let detail = format!("{} \u{2014} {} tabs, {} terminals", self.model.space_name(p, &home()), p.tabs.len(), panes);
-                    self.confirm("Close space?", &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
+                    let terminals: usize = p.tabs.iter().map(|c| c.root.terminals().len()).sum();
+                    let (title, detail) = crate::fork::confirm_words::close_space(&self.model.space_name(p, &home()), p.tabs.len(), terminals); // FORK(confirm-words)
+                    crate::fork::held_close::asked(&id, model::now_ms()); // FORK(held-close): this dialog's answer is the person's
+                    self.confirm(&title, &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
                     return;
                 }
+                if self.fork_hold_space(&id, person, window, cx) { return self.sync(window, cx); } // FORK(held-close)
                 let addrs = self.model.remove_space(&id);
                 self.close_terminals(addrs, cx);
             }
@@ -3840,6 +3990,7 @@ impl AppWindow {
                     args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
                     return self.dispatch("space.close", &args, person, reply, window, cx);
                 }
+                if self.fork_hold_tab(&id, a, person, window, cx) { return self.sync(window, cx); } // FORK(held-close)
                 let (addrs, _) = self.model.remove_tab(&id);
                 self.close_terminals(addrs, cx);
             }
@@ -3925,7 +4076,10 @@ impl AppWindow {
                 self.model.remove_pane(&pane);
                 self.close_terminals(addr.into_iter().collect(), cx);
             }
+            "terminal.put_path" => self.fork_put_path(a, person, window, cx), // FORK(text-menu)
+            "pane.menu" => self.fork_pane_menu(a, person, window, cx), // FORK(text-menu)
             "pane.stop" => self.fork_stop(person, window, cx), // FORK(astrolabe-actions)
+            "pane.atmosphere" => return self.answer(crate::fork::atmosphere::run_command(a, self.default_placement_pane(), &self.model, window, cx)), // FORK(atmosphere)
             "pane.zoom" => {
                 if let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) {
                     self.model.toggle_zoom(&pane);
@@ -4081,13 +4235,22 @@ impl AppWindow {
                 return;
             }
             "terminal.search" => {
-                let Some(t) = self.focused_terminal(window, cx) else { return self.fail("no focused terminal to search") };
-                t.view.update(cx, |view, cx| view.open_search(window, cx));
+                // FORK(text-menu): the terminal named, else the focused one.
+                match self.fork_terminal_for(name, a, person, window, cx) {
+                    Ok(Some(view)) => view.update(cx, |view, cx| view.open_search(window, cx)),
+                    Ok(None) if person && self.fork_find(window, cx) => {} // FORK(find): the focused pane's own
+                    Ok(None) => self.fail("no focused terminal to search"),
+                    Err(error) => self.fail(error),
+                }
                 return;
             }
             "terminal.copy" | "terminal.paste" | "terminal.paste_image" => {
-                if let Some(t) = self.focused_terminal(window, cx) {
-                    t.view.update(cx, |v, cx| match name {
+                let view = match self.fork_terminal_for(name, a, person, window, cx) { // FORK(text-menu)
+                    Ok(view) => view,
+                    Err(error) => return self.fail(error),
+                };
+                if let Some(view) = view {
+                    view.update(cx, |v, cx| match name {
                         "terminal.paste" => v.paste(cx),
                         "terminal.paste_image" => v.paste_image(cx),
                         // A command, not a key: copy and leave the selection.
@@ -4099,12 +4262,16 @@ impl AppWindow {
             n if n.starts_with("browser.") => if self.fork_dispatch(n, a, person, reply, window, cx) { return }, // FORK(browser)
             "tab.move_to_space" | "space.merge" => self.fork_spaces(name, a, active_ctx, cx), // FORK(spaces)
             "tab.arrange" => self.fork_arrange(a, active_ctx, cx), // FORK(arrange)
+            "scene.show" | "scene.keep" | "scene.new" | "scene.back" | "scene.name" | "scene.remove" => self.fork_scenes(name, a, person, window, cx), // FORK(scenes)
+            "voice.listen" => self.fork_say(a, person, cx), // FORK(say)
             "agent.dismiss" => self.fork_dismiss(a, window, cx), // FORK(attention)
             "session.flip" => self.fork_session_flip(a, window, cx), // FORK(astrolabe-session)
             "session.start" => self.fork_session_start(a, person, window, cx), // FORK(astrolabe-session)
+            "held.reopen" => self.fork_held_reopen(a, person, window, cx), // FORK(held-close)
+            "tab.end" => self.fork_end_tabs(a, person, window, cx), // FORK(held-close)
             "terminal.select_all" => {
                 let view = match Self::owned(a, "terminal") {
-                    Some(address) => self.shown_terminal_view(&address, window, cx),
+                    Some(_) => self.fork_terminal_for(name, a, person, window, cx).and_then(|view| view.ok_or_else(|| "no such terminal".into())), // FORK(text-menu)
                     None => self.focused_terminal(window, cx).map(|t| t.view.clone()).ok_or_else(|| "no focused terminal to select".into()),
                 };
                 match view {
@@ -4197,6 +4364,7 @@ impl AppWindow {
                 if let Err(e) = mods::clone_mod(name, &to) {
                     return self.fail(format!("cannot clone mod: {e}"));
                 }
+                invalidate_layout_names(); // FORK(layout-cache)
                 self.sync_folders(window, cx);
             }
             "layout.set" if shipped_layouts().contains(&self.layout_name.as_str()) => {
@@ -4225,6 +4393,7 @@ impl AppWindow {
                     if !write_atomic(&layout_path(&self.layout_name), &text) {
                         return self.fail(format!("cannot write layouts/{}.json", self.layout_name));
                     }
+                    invalidate_layout_names(); // FORK(layout-cache)
                     if text != self.written_layout {
                         self.failed_link_enrollments.clear();
                     }
@@ -4281,6 +4450,7 @@ impl AppWindow {
                 if !write_atomic(&layout_path(&name), text) {
                     return self.fail(format!("cannot write layouts/{name}.json"));
                 }
+                invalidate_layout_names(); // FORK(layout-cache)
                 let _ = std::fs::remove_file(state_path(&name));
                 if name == self.layout_name {
                     self.load_layout(&name);
@@ -4295,6 +4465,21 @@ impl AppWindow {
             }
             "mod.open" => {
                 let name = Self::arg(a, "name").unwrap_or_default();
+                // FORK(move): folded 1x1 popup trampolines route directly so existing keys.json bindings need no overlay.
+                match name {
+                    "park-pane" => return self.run("park-pane.park", json!({}), window, cx),
+                    "parked" => return self.run("astrolabe-asks.parked", json!({}), window, cx),
+                    "smart-move" => {
+                        let id = "mod-move-pane".to_owned();
+                        if self.overlays.iter().any(|o| o.id == id) {
+                            self.close_overlay(&id, window, cx);
+                        } else {
+                            self.open_overlay(id, json!({ "mod": "move-pane", "kind": "dialog", "width": 520, "height": 420, "props": { "go": { "kind": "smart" } } }), window, cx);
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
                 let Some(f) = self.view_mod(name) else { return self.fail(format!("no mod folder {name:?}")) };
                 let mut spec = mod_overlay(&f.dir);
                 spec["mod"] = json!(name);
@@ -4606,8 +4791,9 @@ impl AppWindow {
     // ---- overlays ----------------------------------------------------------
 
     fn confirm(&mut self, title: &str, detail: &str, command: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = json!({ "mod": "confirm", "kind": "dialog", "width": 380,
+        let mut spec = json!({ "mod": "confirm", "kind": "dialog", "width": 380,
             "props": { "title": title, "detail": detail, "command": { "name": command, "args": args } } });
+        crate::fork::confirm_words::buttons(&mut spec); // FORK(confirm-words)
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
@@ -4996,7 +5182,7 @@ impl AppWindow {
                 json!({ "id": p.id, "name": m.space_name(p, &home()), "folder": p.folder, "machine": p.machine, "active": m.active.as_deref() == Some(&p.id), "tabs": tabs })
             })
             .collect();
-        self.fork_status_world(json!({ "spaces": spaces, "recent": m.recent })) // FORK(browser)
+        self.fork_held_world(self.fork_status_world(json!({ "spaces": spaces, "recent": m.recent }))) // FORK(browser, held-close)
     }
 
     // ---- mods on disk ----------------------------------------------------
@@ -5035,6 +5221,7 @@ impl AppWindow {
         self.polls += 1;
         if self.polls.is_multiple_of(25) {
             self.observe();
+            crate::fork::astrolabe::publish_acp_presets(); // FORK(astrolabe): refresh installed ACP presets
         }
         if self.file_events.is_none() || self.polls.is_multiple_of(25) {
             self.reload_config(window, cx);
@@ -5042,6 +5229,8 @@ impl AppWindow {
             self.sync_folders(window, cx);
         }
         let now = Instant::now();
+        self.flush_due_view_save(now); // FORK(view-prune)
+        self.hold_toasts(now, window.viewport_size()); // FORK(toasts): one not drawn yet doesn't time out
         let expired: Vec<String> = self.overlays.iter().filter(|o| o.expires.is_some_and(|e| e <= now)).map(|o| o.id.clone()).collect();
         for id in expired {
             self.close_overlay(&id, window, cx);
@@ -5081,6 +5270,9 @@ impl AppWindow {
         if changed.iter().any(|p| top(p) == "themes") {
             self.apply_look(window, cx);
         }
+        if changed.iter().any(|p| matches!(top(p).as_str(), "layouts" | "mods")) {
+            invalidate_layout_names(); // FORK(layout-cache)
+        }
         if changed.iter().any(|p| top(p) == "layouts") {
             self.check_layout_file(window, cx);
         }
@@ -5089,6 +5281,7 @@ impl AppWindow {
         if changed.iter().any(|p| p.parent() == Some(std::path::Path::new("layouts"))) {
             crate::macos::refresh_menus(cx);
         }
+        let shared_changed = changed.iter().any(|p| top(p) == "shared"); // FORK(shared-js)
         let changed_mods: BTreeSet<String> = changed.iter().filter_map(|p| crate::files::mod_of(p)).collect();
         let edited: BTreeSet<String> = changed_mods.into_iter().filter(|name| {
             let Some(folder) = self.folders.get(name) else { return true };
@@ -5096,6 +5289,11 @@ impl AppWindow {
             // An incomplete scan cannot prove that the source is unchanged.
             stamp.is_none() || self.mod_stamps.borrow_mut().insert(name.clone(), stamp.clone()).as_ref() != Some(&stamp)
         }).collect();
+        let edited = if shared_changed { // FORK(shared-js): editing `<app home>/shared/*.js` reloads mounted mod copies
+            edited.into_iter().chain(self.copies.values().map(|c| c.inst.name.clone())).collect()
+        } else {
+            edited
+        };
         self.fork_mods_edited(&edited); // FORK(browser): an edited browser-prototype stops drawing over pages
         if edited.is_empty() {
             return;
@@ -5412,7 +5610,7 @@ impl AppWindow {
         let group = SharedString::from(format!("pane-{}", n.id));
         let mut el = div().size_full().relative().flex().flex_col().overflow_hidden().group(group.clone());
         if let Some(r) = f.radius {
-            el = el.rounded(settings::z(r));
+            el = el.rounded(settings::z(crate::fork::custom_look::corner(r))); // FORK(custom-look): corner
         }
         if let Some(bg) = &f.background {
             el = paint(el, bg);
@@ -5476,8 +5674,8 @@ impl AppWindow {
             body = body.child(veil_layer(v));
         }
         if let Some(head) = self.fork_chromeless_header(n, cx) { return finish(el.child(head).child(body)); } // FORK(browser): slim native header for chromeless panes
-        let Some(h) = &f.header else { return finish(el.child(body)) };
-        let mut head = div().flex_none().h(settings::z(pane_size::header_height(h))).w_full().flex();
+        let Some(h) = f.header.as_ref().filter(|_| !self.fork_own_head(n.content())) else { return finish(el.child(body)) }; // FORK(astrolabe-toolbar): a mod that draws its own
+        let mut head = div().flex_none().h(settings::z(self.fork_head_height(n.content(), pane_size::header_height(h)))).w_full().flex(); // FORK(browser-tabs): room for a browser pane's two rows
         if h.program_background && f.radius.unwrap_or(0.) == 0. && n.radius.unwrap_or(0.) == 0.
             && let Some(term) = self.pane_term(&n.id)
         {
@@ -5551,6 +5749,7 @@ impl AppWindow {
             Kind::Block { content } => {
                 let inner = self.render_block(n, content, focused, scope, rendered_dividers, cx);
                 if n.is_pane() {
+                    let inner = crate::fork::atmosphere::wrap_pane(&n.id, inner); // FORK(atmosphere)
                     match frame {
                         Some(f) => el.child(self.frame_pane(n, f, focused.contains(&n.id), inner, scope, cx)),
                         None => el.child(match scope.pane_cover() {
@@ -5608,6 +5807,7 @@ impl AppWindow {
         };
         let row = self.fork_grip_row(n.content(), frame.and_then(|f| f.style.header.as_ref()).filter(|h| !h.bottom() && !h.hover()).map(pane_size::header_height)); // FORK(browser): chromeless strip height for pane_grip
         let el = el.children(self.render_floats(n, cx)).children(self.pane_grip(&n.id, row, cx));
+        let el = el.children(self.fork_fill_button(&n.id, row, cx)); // FORK(fill-tab)
         match own_cover {
             Some(cover) => cover.wrap(el),
             None => el.into_any_element(),
@@ -5675,7 +5875,7 @@ impl AppWindow {
                             );
                         let surface = c("surface");
                         let opacity = settings::get().terminal_opacity;
-                        let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
+                        let radius = settings::z(crate::fork::custom_look::corner(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default())); // FORK(custom-look): corner
                         div().size_full().flex().items_center().justify_center().bg(surface.opacity(opacity)).rounded(radius)
                             .child(div().w_full().max_w(settings::z(420.0)).min_w_0()
                                 .flex().flex_col().items_center().gap(settings::z(8.0))
@@ -5705,8 +5905,9 @@ impl AppWindow {
         // keyboard is its own (an editor, a board), like a terminal's.
         let in_pane = self.model.tab_of(slot).is_some();
         match self.copies.get(slot) {
-            Some(Copy { root: Some(root), inst, .. }) => div()
+            Some(Copy { root: Some(root), inst, id, .. }) => div()
                 .size_full()
+                .child(fork_text_menu::note_press(*id)) // FORK(text-menu)
                 .key_context({
                     // The block lets `render` see which mod holds the keyboard.
                     let mut context = key_context("Mod", "mod", &inst.name);
@@ -5939,6 +6140,7 @@ impl AppWindow {
         let inset = settings::z(16.0);
         let gap = settings::z(8.0);
         for o in &self.overlays {
+            if self.toast_waits(o, viewport) { continue } // FORK(toasts): none over the open command palette
             let id = o.id.clone();
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
@@ -5956,7 +6158,7 @@ impl AppWindow {
                 .when(o.layout.is_none() && o.kind.modal_keys(), |d| d.key_context("Overlay"))
                 .when(sized(o.size.width), |d| d.w(w))
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
-                .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(8.0)).shadow_lg())
+                .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(crate::fork::custom_look::corner(8.0))).shadow_lg()) // FORK(custom-look): corner
                 .overflow_hidden()
                 .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
                 .when(fit_toast, |d| {
@@ -6412,13 +6614,54 @@ fn reconnect_wait(distro: Option<&str>, failures: u32) -> (Duration, Option<Stri
     }
 }
 
+// Use the original arguments: agent_argv can discard an empty command or task.
+fn remote_space_shell(name: &str, args: &Value, person: bool) -> bool {
+    person && name == "space.new" && AppWindow::focus(args) == Some(true)
+        && AppWindow::arg(args, "machine").is_some_and(|m| !m.is_empty())
+        && ["folder", "argv", "task"].iter().all(|key| args[*key].is_null())
+}
+
+/// Only the default cwd (also reached after an inherited folder fails) can fall back to /.
+fn run_launch_folder(folder: String, follow: bool, on: Option<&str>, retry_root: bool, mut run: impl FnMut(Option<String>) -> anyhow::Result<String>) -> anyhow::Result<(String, String, bool)> {
+    let mut recovered = false;
+    let retry_root = retry_root && follow && on.is_some();
+    let (address, folder) = run_following_folder(folder, follow, on, retry_root, |cwd| {
+        let default = cwd.is_none();
+        match run(cwd) {
+            Err(e) if retry_root && default && denied_default_folder(&e) => {
+                let address = run(Some("/".into())).map_err(|retry| retry.context(format!("{e:#}; retry in / failed")))?;
+                recovered = true;
+                Ok(address)
+            }
+            result => result,
+        }
+    })?;
+    Ok((address, if recovered { "/".into() } else { folder }, recovered))
+}
+
+fn denied_default_folder(error: &anyhow::Error) -> bool {
+    let Some(rpc) = error.downcast_ref::<crate::hc::RpcError>() else { return false };
+    if rpc.kind() != Some("spawn_failed") || !rpc.0["message"].as_str().is_some_and(|m| m.ends_with("Permission denied (os error 13)")) {
+        return false;
+    }
+    !launch_timed_out(error, true)
+}
+
+fn launch_timed_out(error: &anyhow::Error, retry_root: bool) -> bool {
+    let detail = format!("{error:#}");
+    // Preserve the existing holder-only check for other launches.
+    if !retry_root { return detail.contains("the holder did not answer"); }
+    let detail = detail.to_ascii_lowercase();
+    ["the holder did not answer", "timed out", "timeout"].iter().any(|s| detail.contains(*s))
+}
+
 /// A failed implicit folder gets one retry in the machine's home, without local probes.
-fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, mut run: impl FnMut(Option<String>) -> anyhow::Result<String>) -> anyhow::Result<(String, String)> {
+fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, retry_root: bool, mut run: impl FnMut(Option<String>) -> anyhow::Result<String>) -> anyhow::Result<(String, String)> {
     let result = run(Some(folder.clone()).filter(|f| !f.is_empty()));
     let address = match result {
         // A missing folder and a missing program both report spawn_failed. The holder's
         // timeout may still create a terminal, so never retry that ambiguous outcome.
-        Err(e) if follow && !folder.is_empty() && crate::hc::error_kind(&e) == Some("spawn_failed") && !format!("{e:#}").contains("the holder did not answer") => {
+        Err(e) if follow && !folder.is_empty() && crate::hc::error_kind(&e) == Some("spawn_failed") && !launch_timed_out(&e, retry_root) => {
             folder = if on.is_some() { String::new() } else { home() };
             run(Some(folder.clone()).filter(|f| !f.is_empty()))?
         }
@@ -6706,7 +6949,7 @@ fn apply_look(el: Div, n: &Node, focused: bool) -> Div {
         el = el.border(settings::z(line.width)).border_color(c(&line.color));
     }
     if let Some(r) = n.radius {
-        el = el.rounded(settings::z(r));
+        el = el.rounded(settings::z(crate::fork::custom_look::corner(r))); // FORK(custom-look): corner
     }
     if n.padding.is_some() {
         let (y, x) = pane_size::padding(n);
@@ -6746,7 +6989,7 @@ impl Render for AppWindow {
         let _timed = crate::bench::timed(&crate::bench::WINDOW_US);
         crate::bench::frame_start();
         crate::terminal::next_frame();
-        window.set_rem_size(px(settings::ui_font_size()));
+        window.set_rem_size(px(settings::ui_font_size() * herdr_shell::fork_custom_look::text_scale())); // FORK(custom-look): text_scale
         // A terminal the person clicked into becomes the focused pane.
         let clicked = self
             .terms
@@ -6781,6 +7024,7 @@ impl Render for AppWindow {
         }
         self.publish_focused_selection(window, cx);
         self.tick_floats(window);
+        crate::fork::atmosphere::tick_window(window, &self.model); // FORK(atmosphere)
         self.apply_titlebar(window);
         self.apply_blur(window);
         if mods::publish_window(self.window_json(window)) {
@@ -6820,7 +7064,7 @@ impl Render for AppWindow {
             .font_family(settings::get().ui_font_family.clone())
             .on_action(cx.listener(|this, a: &ShellAction, w, cx| {
                 #[cfg(any(target_os = "macos", test))]
-                if matches!(a.id(), "terminal.copy" | "terminal.paste")
+                if matches!(a.id(), "terminal.copy" | "terminal.paste" | "terminal.select_all") // FORK(text-menu): select_all
                     && crate::macos::dispatch_edit(a, this.terms.values().any(|t| t.view.read(cx).owns_keyboard_focus(w, cx)), w, cx) {
                     return;
                 }
@@ -6854,6 +7098,7 @@ impl Render for AppWindow {
                     }
                 }
             }))
+            .capture_key_up(|ev, _, _| crate::fork::text_menu::key_up(ev)) // FORK(row-picks): the Return that opened something is let go
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
                     if this.pane_drag.is_some() {
@@ -6890,7 +7135,7 @@ impl Render for AppWindow {
             .children(win_tracker)
             .child(pane_drag)
             .children(self.fork.browsers.frame_end()) // FORK(browser)
-            .children(self.fork_astrolabe_layer(window, cx)) // FORK(astrolabe): the approval modal, above every mod layer
+            .children(self.fork_astrolabe_layer(window, cx)) // FORK(astrolabe): the approval modal and the text menu, above every mod layer
             .child(crate::bench::frame_end())
     }
 }
@@ -7092,33 +7337,105 @@ mod tests {
     }
 
     #[test]
+    fn remote_new_space_recovers_from_denied_default_folder() {
+        for initial in ["", "/inherited"] {
+            let mut folders = Vec::new();
+            let result = super::run_launch_folder(initial.into(), true, Some("remote"), true, |folder| {
+                folders.push(folder.clone());
+                if folder.as_deref() == Some("/") { return Ok("remote/t1".into()); }
+                let message = if folder.is_some() { "invalid directory" } else { "cannot start /bin/bash: Permission denied (os error 13)" };
+                Err(anyhow::Error::new(crate::hc::RpcError(serde_json::json!({"message":message,"data":{"kind":"spawn_failed","hint":"Check the working directory"}}))))
+            }).unwrap();
+            let mut expected = Vec::new();
+            if !initial.is_empty() { expected.push(Some(initial.to_owned())); }
+            expected.extend([None, Some("/".into())]);
+            assert_eq!(folders, expected);
+            assert_eq!(result, ("remote/t1".into(), "/".into(), true));
+        }
+    }
+
+    #[test]
+    fn only_a_persons_focused_remote_space_shell_can_retry_in_root() {
+        use serde_json::json;
+        let args = json!({"machine":"remote"});
+        assert!(super::remote_space_shell("space.new", &args, true));
+        assert!(!super::remote_space_shell("space.new", &args, false));
+        for name in ["tab.new", "terminal.open", "pane.split"] {
+            assert!(!super::remote_space_shell(name, &args, true));
+        }
+        for extra in [json!({"machine":""}), json!({"focus":false}), json!({"folder":""}), json!({"folder":"/chosen"}),
+                      json!({"argv":[]}), json!({"argv":["agent"]}), json!({"task":"work"})] {
+            let mut request = args.clone();
+            request.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            assert!(!super::remote_space_shell("space.new", &request, true), "{request}");
+        }
+    }
+
+    #[test]
+    fn remote_space_inherited_timeout_does_not_retry_in_home() {
+        for message in ["spawn timed out", "Timeout starting shell", "the holder did not answer"] {
+            let mut folders = Vec::new();
+            let result = super::run_launch_folder("/inherited".into(), true, Some("remote"), true, |folder| {
+                folders.push(folder);
+                Err(anyhow::Error::new(crate::hc::RpcError(serde_json::json!({"message":message,"data":{"kind":"spawn_failed"}}))))
+            });
+            assert!(result.is_err());
+            assert_eq!(folders, [Some("/inherited".to_owned())], "{message}");
+        }
+    }
+
+    #[test]
+    fn remote_space_root_retry_is_definite_and_final() {
+        let denied = "cannot start /bin/bash: Permission denied (os error 13)";
+        let failed = |kind: &str, message: &str| anyhow::Error::new(crate::hc::RpcError(serde_json::json!({"message":message,"data":{"kind":kind}})));
+        for error in [anyhow::anyhow!("lost the core"), failed("transport", denied), failed("spawn_failed", "Access is denied (os error 5)"),
+                      failed("spawn_failed", &format!("the holder did not answer: {denied}")), failed("spawn_failed", &format!("timeout: {denied}"))] {
+            let mut calls = 0;
+            let mut error = Some(error);
+            assert!(super::run_launch_folder(String::new(), true, Some("remote"), true, |_| {
+                calls += 1;
+                Err(error.take().unwrap())
+            }).is_err());
+            assert_eq!(calls, 1);
+        }
+        let mut calls = 0;
+        let error = super::run_launch_folder(String::new(), true, Some("remote"), true, |cwd| {
+            calls += 1;
+            Err(failed("spawn_failed", if cwd.is_none() { denied } else { "root unavailable" }))
+        }).unwrap_err();
+        assert_eq!(calls, 2);
+        let detail = format!("{error:#}");
+        assert!(detail.contains(denied) && detail.contains("root unavailable"));
+    }
+
+    #[test]
     fn terminal_folders_retry_only_definite_spawn_failures_in_home() {
         let failed = |message| anyhow::Error::new(crate::hc::RpcError(serde_json::json!({"message": message, "data": {"kind": "spawn_failed"}})));
         let mut folders = Vec::new();
-        let result = super::run_following_folder("deleted".into(), true, None, |folder| {
+        let result = super::run_following_folder("deleted".into(), true, None, false, |folder| {
             folders.push(folder.clone());
             if folder.as_deref() == Some("deleted") { Err(failed("invalid directory")) } else { Ok("t2".into()) }
         }).unwrap();
         assert_eq!(folders, vec![Some("deleted".into()), Some(super::home())]);
         assert_eq!(result, ("t2".into(), super::home()));
-        let result = super::run_following_folder("/remote/deleted".into(), true, Some("remote"), |folder| {
+        let result = super::run_following_folder("/remote/deleted".into(), true, Some("remote"), false, |folder| {
             if folder.is_some() { Err(failed("invalid directory")) } else { Ok("remote/t2".into()) }
         }).unwrap();
         assert_eq!(result, ("remote/t2".into(), String::new()));
         for (follow, folder, message) in [(false, "explicit", "invalid directory"), (true, "", "invalid directory"), (true, "inherited", "the holder did not answer")] {
             let mut calls = 0;
-            assert!(super::run_following_folder(folder.into(), follow, None, |_| { calls += 1; Err(failed(message)) }).is_err());
+            assert!(super::run_following_folder(folder.into(), follow, None, false, |_| { calls += 1; Err(failed(message)) }).is_err());
             assert_eq!(calls, 1);
         }
         let mut calls = 0;
-        assert!(super::run_following_folder("inherited".into(), true, None, |_| { calls += 1; Err(anyhow::anyhow!("lost the core")) }).is_err());
+        assert!(super::run_following_folder("inherited".into(), true, None, false, |_| { calls += 1; Err(anyhow::anyhow!("lost the core")) }).is_err());
         assert_eq!(calls, 1);
         let mut calls = 0;
-        let result = super::run_following_folder("existing".into(), true, None, |_| { calls += 1; Ok("t1".into()) }).unwrap();
+        let result = super::run_following_folder("existing".into(), true, None, false, |_| { calls += 1; Ok("t1".into()) }).unwrap();
         assert_eq!(calls, 1);
         assert_eq!(result, ("t1".into(), "existing".into()));
         let mut calls = 0;
-        let error = super::run_following_folder("deleted".into(), true, None, |_| { calls += 1; Err(failed(if calls == 1 { "first" } else { "second" })) }).unwrap_err();
+        let error = super::run_following_folder("deleted".into(), true, None, false, |_| { calls += 1; Err(failed(if calls == 1 { "first" } else { "second" })) }).unwrap_err();
         assert_eq!(calls, 2);
         assert!(error.to_string().contains("second"));
     }
@@ -9562,6 +9879,77 @@ export default class TestSettings extends Settings {
     }
 
     #[test]
+    fn only_the_launching_view_claims_terminal_size_once() {
+        in_own_process("launch_attach_size");
+    }
+
+    #[gpui::test]
+    fn launch_attach_size(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("launch_attach_size") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({"id":"test","type":"row","children":[]}));
+        let (send, requests) = std::sync::mpsc::channel();
+        let mut channel = 0;
+        let mut addresses = ["t1", "t2"].into_iter();
+        let mut core = crate::hc::with_test_rpc(move |request| {
+            Some(Ok(match request["method"].as_str() {
+                Some("terminal.run") => json!({"address":addresses.next().unwrap()}),
+                Some("terminal.attach") => {
+                    send.send(request["params"].clone()).unwrap();
+                    channel += 1;
+                    json!({"channel":channel,"size_control":true})
+                }
+                _ => json!({}),
+            }))
+        });
+        std::sync::Arc::get_mut(&mut core).unwrap().hello = json!({"features":["size_control"]});
+        let pane = view.update_in(cx, |this, window, cx| {
+            this.core = core;
+            this.documents.entry(String::new()).or_default().available = true;
+            let mut launch = this.prepare_space("one", None, None, None, None, None, true, window);
+            launch.size = Some((93, 27));
+            let pane = launch.pane.clone();
+            this.start_launch(launch, "space.new", false, None, window, cx);
+            pane
+        });
+        cx.run_until_parked();
+        assert!(requests.try_recv().is_err());
+        view.update_in(cx, |this, _, cx| {
+            this.terms[&pane].view.read(cx).fit(107, 32, gpui::size(gpui::px(8.), gpui::px(18.)), 1.);
+        });
+        cx.run_until_parked();
+        let first = requests.try_recv().unwrap();
+        assert_eq!(first["resumed"], false);
+        assert_eq!(first["cols"], 107);
+        assert_eq!(first["rows"], 32);
+        view.update_in(cx, |this, _, cx| {
+            this.terms[&pane].view.update(cx, |v, cx| v.reattach(this.core.clone(), cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(requests.try_recv().unwrap()["resumed"], true);
+
+        // The same sync restores an old pane and creates an unpainted tab.
+        view.update_in(cx, |this, window, cx| {
+            this.terms.remove(&pane);
+            this.live.insert("t1".into(), json!({"labels":{"herdr.launch":pane},"cols":85,"rows":25}));
+            let mut launch = this.prepare_tab(None, "two", None, None, None, false, window).unwrap();
+            launch.size = Some((93, 27));
+            this.start_launch(launch, "tab.new", false, None, window, cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        let attached: Vec<_> = requests.try_iter().collect();
+        assert_eq!(attached.len(), 2);
+        for (address, resumed, cols, rows) in [("t1", true, 85, 25), ("t2", false, 93, 27)] {
+            let request = attached.iter().find(|r| r["terminal"] == address).unwrap();
+            assert_eq!(request["resumed"], resumed);
+            assert_eq!(request["cols"], cols);
+            assert_eq!(request["rows"], rows);
+        }
+    }
+
+    #[test]
     fn terminal_launch_completes_without_holding_up_the_window() {
         in_own_process("delayed_terminal_launch");
     }
@@ -10003,9 +10391,10 @@ export default class Probe extends View {
         assert!(!has_keys(cx, "pa"), "the click on the floating button left the keyboard there");
 
         // Carrying the block is not typing: dropping it gives the keyboard back to the pane.
-        cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
+        // A drag that starts on the input selects its text instead, so carry the bare block.
+        cx.simulate_mouse_down(blank, gpui::MouseButton::Left, Default::default());
         settle(cx);
-        let away = gpui::point(at.x, at.y - gpui::px(80.0));
+        let away = gpui::point(blank.x, blank.y - gpui::px(80.0));
         cx.simulate_mouse_move(away, Some(gpui::MouseButton::Left), Default::default());
         settle(cx);
         cx.simulate_mouse_up(away, gpui::MouseButton::Left, Default::default());
@@ -11967,5 +12356,83 @@ export default class Picker extends View { render() { return div().child("picker
             let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
             assert!(r["error"].as_str().is_some_and(|e| e.contains("focus")), "{r}");
         }
+    }
+
+    #[test]
+    fn round2_perf_prunes_stale_agents_debounces_view_save_and_caches_layout_names() {
+        in_own_process("window_round2_perf_prunes_stale_agents_debounces_view_save_and_caches_layout_names");
+    }
+
+    #[gpui::test]
+    fn window_round2_perf_prunes_stale_agents_debounces_view_save_and_caches_layout_names(cx: &mut gpui::TestAppContext) {
+        use super::{Duration, Instant, VIEW_SAVE_DEBOUNCE_TEST, VIEW_SAVE_DUE, file, invalidate_layout_names, layout_names, layout_path, shipped_layout};
+        use serde_json::json;
+        if !running_alone("window_round2_perf_prunes_stale_agents_debounces_view_save_and_caches_layout_names") {
+            return;
+        }
+        let layout = json!({
+            "id": "root",
+            "type": "block",
+            "content": { "tab": "active" }
+        });
+        let (view, cx) = open_window(
+            cx,
+            "perf-mod",
+            "import { View, div } from \"gpui-kit\"; export default class M extends View { render() { return div(); } }",
+            layout,
+        );
+
+        // 1. layout_names() memoizes disk reads and invalidates when layouts change.
+        let initial_layouts = layout_names();
+        assert!(initial_layouts.contains(&"main".to_owned()), "{initial_layouts:?}");
+        let extra = layout_path("round2-extra");
+        std::fs::write(&extra, shipped_layout("main")).unwrap();
+        assert_eq!(layout_names(), initial_layouts, "cached layout_names skips disk read before invalidation");
+        invalidate_layout_names();
+        let refreshed = layout_names();
+        assert!(refreshed.contains(&"round2-extra".to_owned()), "{refreshed:?}");
+        std::fs::remove_file(&extra).unwrap();
+        invalidate_layout_names();
+        assert_eq!(layout_names(), initial_layouts);
+
+        // 2. prune_stale_agents drops dead historical terminals on loaded machines while keeping live, in-pane, and unloaded-machine entries.
+        view.update_in(cx, |this, _, _| {
+            this.listed_once = true;
+            this.documents.entry(String::new()).or_default().available = true;
+            this.documents.entry(String::new()).or_default().document = Some(crate::mirror::Document::capture(&this.model, None));
+            let mut remote = crate::mirror_sync::Slot::default();
+            remote.available = false;
+            this.documents.insert("m5".into(), remote);
+
+            this.live.insert("t_live_parked".into(), json!({ "address": "t_live_parked" }));
+            this.model.add_space("s_test", "work", "/work", crate::model::Tab::new("tb_test", "task", "p_test", "t_in_pane"));
+            for addr in ["t_dead_old", "t_live_parked", "t_in_pane", "m5/t_remote_unloaded"] {
+                this.model.set_word(addr, Some("idle".into()), Some("claude-code".into()), true);
+            }
+            this.prune_stale_agents();
+            assert!(!this.model.agents.contains_key("t_dead_old"), "stale local agent must be pruned");
+            assert!(this.model.agents.contains_key("t_live_parked"), "live parked agent must stay");
+            assert!(this.model.agents.contains_key("t_in_pane"), "in-pane agent must stay");
+            assert!(this.model.agents.contains_key("m5/t_remote_unloaded"), "unloaded remote machine agent must stay");
+        });
+
+        // 3. save_view() coalesces rapid mutations across the 500 ms debounce window and flushes once due.
+        let view_path = file("view.json");
+        let _ = std::fs::remove_file(&view_path);
+        VIEW_SAVE_DEBOUNCE_TEST.with(|f| f.set(true));
+        VIEW_SAVE_DUE.with(|due| due.set(None));
+        view.update_in(cx, |this, _, _| {
+            this.written_view.clear();
+            for i in 0..5 {
+                this.model.set_word("t_in_pane", Some(if i % 2 == 0 { "working" } else { "idle" }.into()), None, true);
+                this.save_view();
+            }
+            assert!(!view_path.exists(), "debounced save_view must not write synchronously during burst");
+            this.flush_due_view_save(Instant::now() + Duration::from_millis(100));
+            assert!(!view_path.exists(), "must not flush before 500 ms quiet window");
+            this.flush_due_view_save(Instant::now() + Duration::from_millis(600));
+        });
+        VIEW_SAVE_DEBOUNCE_TEST.with(|f| f.set(false));
+        assert!(view_path.exists(), "view.json must flush once the 500 ms quiet window elapses");
     }
 }

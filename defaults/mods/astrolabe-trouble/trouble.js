@@ -1,6 +1,6 @@
 // FORK(astrolabe-trouble): when something breaks, say what happened, what is safe, and the
 // next step (Linear CAM-2391). Pure: no herdr import, so scripts/fork-mods.test.ts runs every
-// function here on plain fixtures. main.js feeds it agents(), panes() and machines().
+// function here on plain fixtures. main.js feeds it agents(), panes(), terminals() and machines().
 //
 // Shared "astrolabe.trouble", published by the background copy:
 //   { crashed: { [pane]: Crash }, offline: [machine name], at }
@@ -11,19 +11,34 @@
 const LIVE = new Set(["working", "blocked"]);
 
 // What the background copy remembers of each pane's agent, from one look at agents().
-function snapshot(a, pane) {
+function snapshot(a, pane, process) {
   return {
     pane: a.pane,
     terminal: a.address,
     name: a.pane_name || pane?.name || null,
     app: a.app ?? null,
     program: a.program?.name ?? null,
+    key: a.program?.key ?? null,
     space: a.space ?? null,
     tab: a.tab ?? null,
     cwd: pane?.cwd ?? null,
     status: a.status,
+    process,
   };
 }
+
+// The process in front in a terminal, as one string: the same pid with the same command line is the
+// same program, still running. The command line matters because the app's wrapper turns into a shell
+// under the pid it had. Null when the core doesn't say.
+function inFront(t) {
+  const f = t?.foreground;
+  return Number.isInteger(f?.pid) && Array.isArray(f.argv) && f.argv.length ? JSON.stringify([f.pid, f.argv]) : null;
+}
+
+// Whether a program that reports a status is a coding agent. One the program table doesn't list gets
+// the table's stand-in key: forgectl's Desk, say, which reports only while something waits on you and
+// takes its report back when nothing does, or when you quit it.
+const isAgent = (was) => was.key !== "agent";
 
 // One look. `memory`: the last look's agents by pane; `crashed`: the crashes still shown.
 // → { memory, crashed, changed }: changed is true when `crashed` differs from the one given.
@@ -34,23 +49,28 @@ function snapshot(a, pane) {
 // agents: a remote one vanishes when its machine goes away, which is the offline state, not a
 // crash. A crash clears when an agent reports in that pane again, when the pane closes, or when
 // its terminal changes.
-export function track(memory, crashed, agents, panes, now) {
+//
+// Not a crash: a program that took its report back and still runs (`terminals`: the same process is in
+// front at the second look), and a program that is no coding agent (isAgent).
+export function track(memory, crashed, agents, panes, terminals, now) {
   const byPane = new Map((Array.isArray(panes) ? panes : []).map((p) => [p.pane, p]));
+  const front = new Map((Array.isArray(terminals) ? terminals : []).map((t) => [t?.address, inFront(t)]));
   const next = {};
   const out = { ...crashed };
   let changed = false;
   for (const a of Array.isArray(agents) ? agents : []) {
     if (!a?.pane || typeof a.address !== "string") continue;
-    next[a.pane] = snapshot(a, byPane.get(a.pane));
+    next[a.pane] = snapshot(a, byPane.get(a.pane), front.get(a.address) ?? null);
     if (out[a.pane]) { delete out[a.pane]; changed = true; }
   }
   for (const [pane, was] of Object.entries(memory ?? {})) {
     if (next[pane]) continue;
     const p = byPane.get(pane);
     if (!p || p.terminal !== was.terminal || was.terminal.includes("/")) continue;
-    if (!LIVE.has(was.status)) continue;
+    if (!LIVE.has(was.status) || !isAgent(was)) continue;
     if (!was.missing) { next[pane] = { ...was, missing: 1 }; continue; }
-    const { missing: _, ...rest } = was;
+    if (was.process && front.get(was.terminal) === was.process) continue;
+    const { missing: _, process: _process, key: _key, ...rest } = was;
     out[pane] = { ...rest, cwd: p.cwd ?? was.cwd, at: now };
     changed = true;
   }

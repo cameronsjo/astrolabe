@@ -10,14 +10,16 @@
 // Cmd and scroll zooms; double-click an empty spot for a part, or a part or wire to name it. With Shift, a click
 // picks one more and a drag picks all in the frame.
 // Keys: arrows move what is picked, with Shift by a quarter cell; Tab goes to the next, Enter names it, Delete,
-// Cmd-Z, Shift-Cmd-Z, Cmd-A for all, and Cmd-C, X, V and D for parts, also from Cadence Studio's own page.
+// T tidies the board or what is picked, Cmd-Z, Shift-Cmd-Z, Cmd-A for all, and Cmd-C, X, V and D for parts, also from Cadence Studio's own page.
 import { View, div } from "gpui-kit";
 import { Input, InputState, v_flex } from "gpui-base";
 import { agents, appHome, checking, exec, focused, hc, home, props, readTextFile, run, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { TEXT, RADIUS, quiet } from "./tokens.js";
-import { look, spaceHue } from "./parts.js";
-import { FINE, LIMITS, addLink, addPart, arrange, boardId, boardText, copyParts, freeCell, isBox, isId, moveAll, newBoard, partOf, pasteParts, remove, resize, setBoard, setKind, setLink, setNode, tidy, unplaced, within } from "./board.js";
-import { CELL, PART, STEP, ZOOM, bendBy, cellAt, dropAt, fit, hit, inside, knobsOf, onWay, placeOf, reveal, snap, wires, zoomAt } from "./plan.js";
+import { TEXT, RADIUS, WIDTH, quiet, reaches } from "astrolabe/tokens.js";
+import { look, spaceHue } from "astrolabe/parts.js";
+import { addLink, addPart, boardId, boardText, boxed, copyParts, newBoard, partOf, pasteParts, refusal, remove, resize, setBoard, setKind, setLink, setNode, sized, tidy, unplaced } from "./board.js";
+import * as core from "./core-board.js";
+import { FINE, LIMITS, freeCell, isBox, isId, within } from "./core-board.js";
+import { CELL, PART, STEP, ZOOM, bendBy, cellAt, dropAt, fit, hit, inside, knobsOf, onWay, placeOf, reveal, snap, tidied, wires, zoomAt } from "./plan.js";
 import { OpenBoard, listBoards } from "./files.js";
 import { boardList, boardLook, head, hintCard, hintColor, hintId, hintPlaces, lineOf, liveCard, manyCard, noteBar, partCard, partsFor, picker, tray, wireCard } from "./boardlook.js";
 import { besideAgent, agentAt, readHints, sameAgent, sendRefusal, sendText, takeHint, withoutHints } from "./suggest.js";
@@ -153,7 +155,7 @@ export default class Studio extends View {
     if (whole) return;
     // One that stays broken is worth saying.
     cx.spawn(async (cx) => {
-      await cx.timer.after(4000);
+      await cx.sleep(4000);
       if (this.open !== open || this.hintText !== text) return;
       this.said = { text: `The suggestions in ${open.file}.suggest.json can't be read: it isn't valid JSON.`, error: true };
       cx.notify();
@@ -274,7 +276,7 @@ export default class Studio extends View {
         run("tab.new", { ...(space ? { space } : {}), ...(this.folder0 ? { folder: this.folder0 } : {}), name, argv: ["claude"], task: startText(open.path, open.file, id), focus: false });
         let made = null, on = null;
         for (let i = 0; i < 40 && !made; i++) {
-          await cx.timer.after(500);
+          await cx.sleep(500);
           // One with a place already is another pane's, or put itself here.
           on = new Map(terminals().map((x) => [x.address, x.labels?.[LABEL]]));
           made = agents().find((a) => !before.has(a.address) && a.tab_name === name && (!space || a.space === space) && [undefined, "", place(open.file, id)].includes(on.get(a.address)));
@@ -406,9 +408,17 @@ export default class Studio extends View {
 
   // ---- edits ----
 
+  // An edit that may be refused: { board } or { error }. What can't be seen on the board is said.
+  place(made, cx, box = false) {
+    const why = refusal(made, box);
+    if (why || this.said?.refused) { this.said = why && { text: why, error: false, refused: true }; cx.notify(); }
+    if (made.board) this.edit(made.board, cx);
+  }
+
   edit(board, cx) {
     // The view stays put under an edit, even one that was following the whole board.
     this.view = this.now();
+    if (this.said?.refused) this.said = null;
     const done = this.open.edit(board);
     cx.notify();
     return done;
@@ -433,6 +443,7 @@ export default class Studio extends View {
   undo(cx, redo = false) {
     this.commitName();
     this.view = this.now();
+    if (this.said?.refused) this.said = null;
     if (this.menu !== "boards") this.menu = null; // what a new part would follow may go
     if (redo ? this.open?.redo() : this.open?.undo()) cx.notify();
   }
@@ -557,10 +568,13 @@ export default class Studio extends View {
   // How far the parts a drag holds go, in quarter cells: a box takes them all by whole cells.
   step(g, { dx, dy }) { return snap(g.node, dx, dy, g.roots.some((id) => isBox(this.node(id)))); }
 
+  // The size a box is pulled to by its corner.
+  grown(g, n, { dx, dy }) { return [g.id, (n.w ?? 1) + dx / CELL.w, (n.h ?? 1) + dy / CELL.h]; }
+
   // The board as a drag of a box's corner or a wire would leave it.
   tried(g, { bx, by, dx, dy }) {
     const n = this.node(g.id);
-    if (g.type === "grip" && n) return resize(this.board, g.id, (n.w ?? 1) + dx / CELL.w, (n.h ?? 1) + dy / CELL.h);
+    if (g.type === "grip" && n) return resize(this.board, ...this.grown(g, n, { dx, dy }));
     if (g.type === "bend") return setLink(this.board, g.id, { bend: bendBy(g.wire, dx, dy, LIMITS.bend) || undefined });
     const to = g.type === "end" ? dropAt(this.board, bx, by) : null, link = to && this.link(g.id);
     if (!link || to === link.from || to === link.to) return this.board;
@@ -634,12 +648,15 @@ export default class Studio extends View {
     if (!g.moved) { if (g.type !== "frame") this.pick(g.id); cx.notify(); return; }
     const pulled = this.pulled(g), { bx, by } = pulled;
     if (g.type === "part" || g.type === "box") {
-      this.edit(moveAll(this.board, g.roots, ...this.step(g, pulled)), cx);
+      this.place(core.moveAll(this.board, g.roots, ...this.step(g, pulled)), cx, g.roots.some((id) => isBox(this.node(id))));
       if (g.roots.length === 1) this.pick(g.id);
     } else if (g.type === "frame") {
       const ids = this.picks();
       this.pickAll([...new Set([...ids, ...inside(this.board, [g.at.bx, g.at.by], [bx, by])])]);
-    } else if (["grip", "bend", "end"].includes(g.type)) {
+    } else if (g.type === "grip") {
+      const n = this.node(g.id);
+      if (n) this.place(sized(this.board, ...this.grown(g, n, pulled)), cx, true);
+    } else if (["bend", "end"].includes(g.type)) {
       this.edit(this.tried(g, pulled), cx);
     } else if (g.type === "port") {
       const to = dropAt(this.board, bx, by);
@@ -678,6 +695,33 @@ export default class Studio extends View {
     cx.notify();
   }
 
+  // The picked nodes one cell along, or a quarter. A box that would cut across another there goes on until it
+  // doesn't, so the arrows take it in and out of a larger one.
+  walk([x, y], fine, cx) {
+    const ids = this.picks(), box = ids.some((id) => isBox(this.node(id))), by = fine && !box ? 1 : FINE;
+    let made = core.moveAll(this.board, ids, x * by, y * by);
+    const first = made;
+    for (let n = 2; first.error === "partial-overlap" && made.error && n <= LIMITS.span * 2; n++) made = core.moveAll(this.board, ids, x * by * n, y * by * n);
+    this.place(made.board ? made : first, cx, box);
+  }
+
+  // What Tidy acts on: several picked parts, or a picked box that holds some; null is the whole board.
+  untidy() {
+    const ids = this.picks();
+    return ids.length > 1 || (ids.length && within(this.board, ids[0]).length) ? ids : null;
+  }
+
+  tidyUp(cx) {
+    this.commitName();
+    const ids = this.untidy(), { width, height } = this.stage(), made = tidied(this.board, ids, width, height);
+    const say = (text) => { this.said = { text, error: false, refused: true }; cx.notify(); };
+    if (made.error === "apart") return say("No two of these sit together in one box, so there is nothing to tidy.");
+    if (made.error) return say(ids ? "There is no room here to tidy these, so nothing changed." : "This board can't be tidied, so nothing changed.");
+    if (made.board === this.board) return say("Already tidy.");
+    this.edit(made.board, cx);
+    if (!ids) this.view = null; // a new picture of the whole board, so all of it shows
+  }
+
   key(e, cx) {
     if (!this.board) return;
     const fine = e.keystroke.startsWith("shift-") && !this.live, step = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[fine ? e.keystroke.slice(6) : e.keystroke], picked = this.node(this.sel), { width, height } = this.stage();
@@ -687,8 +731,9 @@ export default class Studio extends View {
     else if (e.keystroke === "cmd-shift-z" || e.keystroke === "ctrl-shift-z") this.undo(cx, true);
     else if (e.keystroke === "escape") { if (this.gesture) this.gesture = null; else if (this.menu) this.menu = null; else this.pick(null); }
     else if (e.keystroke === "backspace" || e.keystroke === "delete") this.removePicked(cx);
+    else if (e.keystroke === "t") { if (!this.gesture) this.tidyUp(cx); } // what is held would jump
     else if (e.keystroke === "enter" && this.name && this.name.kind !== "board") this.name.input.focus();
-    else if (step && picked && !this.live) { const ids = this.picks(), by = fine && !ids.some((id) => isBox(this.node(id))) ? 1 : FINE; this.edit(moveAll(this.board, ids, step[0] * by, step[1] * by), cx); show(picked.id); }
+    else if (step && picked && !this.live) { this.walk(step, fine, cx); show(picked.id); }
     else if (/^(cmd|ctrl)-[acdvx]$/.test(e.keystroke)) {
       const does = e.keystroke.at(-1);
       if (does === "a") this.pickAll(this.board.nodes.filter((n) => placeOf(n)).map((n) => n.id));
@@ -750,31 +795,31 @@ export default class Studio extends View {
     return lost ? { text: `${lost} ${lost === 1 ? "part has" : "parts have"} no place on the board and can't be shown.`, error: false, actions: [] } : null;
   }
 
-  card(t, width, hue, crew) {
-    if (this.live) return this.liveCard(t, width, crew);
+  card(t, roomy, hue, crew) {
+    if (this.live) return this.liveCard(t, roomy, crew);
     const node = this.node(this.sel), link = node ? null : this.link(this.sel), ids = this.picks();
     const draw = (change, cx) => { this.commitName(); this.edit(setLink(this.board, link.id, change), cx); };
-    const act = { remove: (cx) => this.removePicked(cx), copy: (cx) => this.duplicate(cx), arrange: (how, cx) => this.edit(arrange(this.board, ids, how), cx),
+    const act = { remove: (cx) => this.removePicked(cx), copy: (cx) => this.duplicate(cx), arrange: (how, cx) => this.place(core.arrange(this.board, ids, how), cx, ids.some((id) => isBox(this.node(id)))),
       state: (state, cx) => { this.commitName(); this.edit(ids.reduce((board, id) => setNode(board, id, { state }), this.board), cx); }, verb: (verb, cx) => draw({ verb }, cx),
       // The usual way isn't written down; a line that is already the wire's own goes back to it.
       line: (line, cx) => draw({ line: line === link.line || line === lineOf({ verb: link.verb }) ? undefined : line }, cx), ends: (ends, cx) => draw({ ends: ends === "end" ? undefined : ends }, cx),
       route: (route, cx) => draw({ route: route === "curved" ? undefined : route }, cx), unbend: (cx) => draw({ bend: undefined }, cx),
       flip: (cx) => { if (!this.board.links.some((l) => l.from === link.to && l.to === link.from)) draw({ from: link.to, to: link.from }, cx); },
       next: (cx) => this.offer("flow", { from: node.id }, cx), change: (cx) => this.offer(partOf(node.kind, this.extra).family, { change: node.id }, cx),
-      box: (cx) => { this.commitName(); this.edit(isBox(node) ? resize(this.board, node.id, 1, 1) : resize(this.board, node.id, 3, 2), cx); } };
-    if (ids.length > 1) return manyCard(t, { board: this.board, nodes: ids.map((id) => this.node(id)), width, act });
-    if (node && this.name?.id === node.id) return partCard(t, { board: this.board, node, isBox: isBox(node), width, extra: this.extra, input: this.field(t, this.name.input, "studio-name"), act });
-    if (link && this.name?.id === link.id) return wireCard(t, { link, width, input: this.field(t, this.name.input, "studio-words"), act });
+      box: (cx) => { this.commitName(); this.place(isBox(node) ? sized(this.board, node.id, 1, 1) : boxed(this.board, node.id), cx, true); } };
+    if (ids.length > 1) return manyCard(t, { board: this.board, nodes: ids.map((id) => this.node(id)), roomy, act });
+    if (node && this.name?.id === node.id) return partCard(t, { board: this.board, node, isBox: isBox(node), roomy, extra: this.extra, input: this.field(t, this.name.input, "studio-name"), act });
+    if (link && this.name?.id === link.id) return wireCard(t, { link, roomy, input: this.field(t, this.name.input, "studio-words"), act });
     const hint = this.hint(this.sel) ?? this.hints[0];
-    return hint ? hintCard(t, { hint, more: this.hints.length - 1, color: hintColor(t, hue), width, extra: this.extra, act: { keep: (cx) => this.answer(hint, true, cx), drop: (cx) => this.answer(hint, false, cx) } }) : null;
+    return hint ? hintCard(t, { hint, more: this.hints.length - 1, color: hintColor(t, hue), roomy, extra: this.extra, act: { keep: (cx) => this.answer(hint, true, cx), drop: (cx) => this.answer(hint, false, cx) } }) : null;
   }
 
   // The picked part's card while live, else the one that waits for you.
-  liveCard(t, width, crew) {
+  liveCard(t, roomy, crew) {
     const id = this.node(this.sel) ? this.sel : [...crew].find(([, list]) => list[0].state === "waiting")?.[0], node = this.node(id);
     if (!node) return null;
     const here = crew.get(id) ?? [], open = this.open;
-    return liveCard(t, { node, here, ways: ways(this.board, id), others: others(this.near(), here, focused()?.space), starting: this.starting?.file === open.file && this.starting.id === id, width, extra: this.extra, hueOf: this.hueOf(t),
+    return liveCard(t, { node, here, ways: ways(this.board, id), others: others(this.near(), here, focused()?.space), starting: this.starting?.file === open.file && this.starting.id === id, roomy, extra: this.extra, hueOf: this.hueOf(t),
       act: { open: (who) => run("pane.focus", { terminal: who.terminal }), leave: (who, cx) => this.bring(who, null, cx), bring: (who, cx) => this.bring(who, id, cx),
         go: (who, way, cx) => this.bring(who, way.id, cx, (cx) => { if (this.open === open && this.node(id) && this.node(way.id)) { this.edit(moved(this.board, id, way), cx); if (this.live && (this.sel === id || !this.sel)) this.sel = way.id; } }) } });
   }
@@ -800,14 +845,16 @@ export default class Studio extends View {
 
   render(_cx) {
     const t = theme(), z = this.zoomed(), board = this.board, { width, height } = this.stage();
+    const roomy = reaches(width, WIDTH.medium, this.roomy);
+    if (this.size) this.roomy = roomy; // a guess before the first layout is no answer to hold to
     const place = focused()?.space, hue = spaceHue(t, place, shared("space.colors")) ?? look(t)?.hues[0] ?? t.accent;
     const g = this.gesture, view = this.now(), agent = board && this.beside(), crew = board && this.live ? this.crew() : null;
     const root = v_flex().id("astrolabe-studio").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body);
     const title = board ? tidy(board.board.title, LIMITS.title) || this.open.file : this.open?.file ?? "Studio";
-    root.child(head(t, { title, open: this.menu === "boards", undo: !this.live && (this.open?.past.length ?? 0) > 0, fit: board ? this.view !== null : null,
-      start: crew && this.startButton(crew, width < 560),
-      send: board && agent ? { label: this.sending ? "Sending…" : this.live && width < 560 ? "Send" : `Send to ${agent.brand}`, busy: this.sending, onClick: (cx) => this.send(cx) } : null,
-      live: this.live, narrow: width < 560, onLive: (on, cx) => this.setLive(on, cx), onBoards: (cx) => this.toggleBoards(cx), onUndo: (cx) => this.undo(cx), onFit: (cx) => { this.view = null; cx.notify(); } }));
+    root.child(head(t, { title, open: this.menu === "boards", undo: !this.live && (this.open?.past.length ?? 0) > 0, tidy: board && !this.live && board.nodes.length > 1 ? (this.untidy() ? "Tidy these" : "Tidy up") : null, fit: board ? this.view !== null : null,
+      start: crew && this.startButton(crew, !roomy),
+      send: board && agent ? { label: this.sending ? "Sending…" : this.live && !roomy ? "Send" : `Send to ${agent.brand}`, busy: this.sending, onClick: (cx) => this.send(cx) } : null,
+      live: this.live, narrow: !roomy, onLive: (on, cx) => this.setLive(on, cx), onBoards: (cx) => this.toggleBoards(cx), onUndo: (cx) => this.undo(cx), onTidy: (cx) => this.tidyUp(cx), onFit: (cx) => { this.view = null; cx.notify(); } }));
     const stage = div().id("studio-stage").relative().flex_1().min_h(0).w_full().overflow_hidden()
       .on_size_change((size, cx) => { this.size = { width: size.width / z, height: size.height / z }; cx.notify(); });
     if (!board) {
@@ -817,7 +864,7 @@ export default class Studio extends View {
     const pulled = g?.moved ? this.pulled(g) : null, by = pulled && g.ids ? this.step(g, pulled) : null;
     // What is held draws where it will land.
     const shift = by && { ids: g.ids, dx: by[0] * STEP.x, dy: by[1] * STEP.y }, shown = pulled ? this.tried(g, pulled) : board;
-    const drawn = wires(shown, shift), lines = by ? this.lines(g, shift) : {};
+    const drawn = wires(shown, shift, board), lines = by ? this.lines(g, shift) : {};
     const surface = div().id("studio-board").absolute().top(0).left(0).size_full().track_focus(this.keys)
       .on_key_down((e, cx) => this.key(e, cx)).on_mouse_down("left", (e, cx) => this.down(e, cx)).on_mouse_down("right", (e, cx) => this.downRight(e, cx)).on_mouse_move((e, cx) => this.over(e, cx))
       .on_window_mouse_move((e, cx) => this.drag(e, cx)).on_window_mouse_up("left", (_e, cx) => this.up(cx))
@@ -825,14 +872,14 @@ export default class Studio extends View {
       .children(boardLook(t, { board: shown, view, drawn, shift, width, height, sel: this.sel, picks: new Set(this.picks()), hovered: this.hovered, extra: this.extra, hue, hints: this.live ? [] : this.hints, live: crew, hueOf: this.hueOf(t),
         handles: g?.moved ? new Set() : this.handles(),
         lines, frame: pulled && g.type === "frame" ? [[g.at.bx * view.s + view.x, g.at.by * view.s + view.y], [g.to.x, g.to.y]] : null, pull: pulled && this.pulling(g, view) }));
-    const picking = this.menu && this.menu !== "boards", note = this.note(), card = this.menu || g?.moved ? null : this.card(t, width, hue, crew);
+    const picking = this.menu && this.menu !== "boards", note = this.note(), card = this.menu || g?.moved ? null : this.card(t, roomy, hue, crew);
     return root.child(stage.child(surface)
       .when(board.nodes.length === 0 && !this.menu && !this.live, (el) => el.child(div().absolute().top(0).left(0).size_full().flex().flex_col().items_center().justify_center().pb(48).text_color(t.dim).child("Pick a part below, or double-click where it should go.")))
       .children(card ? [card] : [])
       .children(picking ? [picker(t, { width, height, input: this.field(t, this.find, "studio-find"), parts: this.choices(), onPart: (p, cx) => this.add(p, cx) })] : [])
-      .children(this.live ? [] : [tray(t, { width, open: picking ? this.menu.family : null, families: new Set(["construct", "work", "needs", "flow", ...this.extra.map((p) => p.family)]),
+      .children(this.live ? [] : [tray(t, { roomy, open: picking ? this.menu.family : null, families: new Set(["construct", "work", "needs", "flow", ...this.extra.map((p) => p.family)]),
         onFamily: (id, cx) => { if (picking && this.menu.family === id) { this.menu = null; cx.notify(); } else this.offer(id, picking ? { from: this.menu.from, at: this.menu.at, change: this.menu.change } : { from: this.node(this.sel) ? this.sel : null }, cx); } })])
-      .children(note ? [noteBar(t, note)] : [])
+      .children(note ? [noteBar(t, note, card && roomy ? width - 288 : 440)] : [])
       .when(this.menu === "boards", (el) => el.child(this.list(t, height))));
   }
 

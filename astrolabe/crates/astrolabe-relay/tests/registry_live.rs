@@ -213,6 +213,7 @@ fn new_session(harness: HarnessKind, folder: &Path) -> relay::NewSession {
         permission_mode: None,
         preset: None,
         worktree: false,
+        allow_folder: None,
     }
 }
 
@@ -416,7 +417,14 @@ async fn session_new_refuses_bad_requests_without_registering() {
         .await
         .unwrap_err();
     assert!(err.message.contains("not inside an allowed root"), "{err}");
-    assert_eq!(err.code, ErrorCode::StartRefused);
+    assert_eq!(err.code, ErrorCode::FolderNotAllowed);
+    assert_eq!(err.data, Some(serde_json::json!({ "folder": outside })));
+    // Allowing some other folder allows nothing.
+    let mut elsewhere = new_session(HarnessKind::Pi, &outside);
+    elsewhere.allow_folder = Some(dir.display().to_string());
+    let err = relay::session_new(&state, elsewhere).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::FolderNotAllowed);
+    assert!(!dir.join("allowed-folders.json").exists());
     let _ = fs::remove_dir_all(&outside);
 
     // A folder another user can write.
@@ -483,6 +491,32 @@ async fn operator_session_ops_refuse_an_invalid_session_id_escaped() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A folder outside the roots starts once the person allows it, and is asked about only once:
+/// the next start, and a relay started later, take it without `allow_folder`.
+#[tokio::test]
+async fn a_folder_allowed_in_the_app_starts_and_stays_allowed() {
+    let dir = scratch("new-allow");
+    let outside = scratch("new-allow-outside");
+    let harness = fake_harness(&dir, &[]);
+    let state = start(&dir, &harness);
+    let refused = relay::session_new(&state, new_session(HarnessKind::Pi, &outside))
+        .await
+        .unwrap_err();
+    let named = refused.data.unwrap()["folder"].as_str().unwrap().to_owned();
+    let mut allowed = new_session(HarnessKind::Pi, &outside);
+    allowed.allow_folder = Some(named);
+    let data = relay::session_new(&state, allowed).await.unwrap();
+    assert_eq!(data["cwd"], serde_json::json!(outside));
+    relay::session_new(&state, new_session(HarnessKind::Pi, &outside)).await.unwrap();
+    relay::shutdown(&state).await;
+    drop(state);
+    let state = start(&dir, &harness);
+    relay::session_new(&state, new_session(HarnessKind::Pi, &outside)).await.unwrap();
+    relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&outside);
+}
+
 /// `session_new` over `operator.sock` is gated like Approve: only the exact herdr-app GUI
 /// executable may start a session. `astrolabe-ctl`, any other executable, and an
 /// unidentified peer (always the case off macOS) are refused by name, with nothing registered.
@@ -502,6 +536,7 @@ async fn session_new_on_the_operator_socket_is_gated_like_approve() {
         permission_mode: None,
         preset: None,
         worktree: false,
+        allow_folder: None,
     };
     let refused = [
         Ok(PeerIdentity {
@@ -585,6 +620,41 @@ async fn a_child_that_exits_on_its_own_is_respawned_by_the_next_prompt() {
     let log = dir.join("stdin.log");
     wait_until(|| fs::read_to_string(&log).unwrap().contains("second prompt")).await;
     assert_ne!(session_state(&state), Some(SessionState::Exited));
+    relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A mode and an effort picked while no child runs are what the next child starts with.
+#[tokio::test]
+async fn settings_picked_between_children_reach_the_next_one() {
+    let dir = scratch("settings");
+    let harness = fake_harness(&dir, &[]);
+    let args = dir.join("args.log");
+    let recording = format!("#!/bin/bash\nprintf '%s\\n' \"$*\" >> '{}'", args.display());
+    let wrapper = fs::read_to_string(&harness).unwrap().replace("#!/bin/bash", &recording);
+    fs::write(&harness, wrapper).unwrap();
+    let state = start(&dir, &harness);
+    let started = || fs::read_to_string(&args).unwrap_or_default();
+
+    relay::handle_client_command(&state, prompt("cc-1")).await;
+    wait_until(|| !started().is_empty()).await;
+    let runtime = Arc::clone(&state.lock().unwrap().runtime);
+    let live = || runtime.lock().unwrap().is_live("cc-1");
+    runtime.lock().unwrap().kill_session("cc-1");
+    wait_until(|| !live()).await;
+    let session_id = || "cc-1".to_string();
+    relay::handle_client_command(&state, ClientCommand::SetPermissionMode { session_id: session_id(), mode: "acceptEdits".into() }).await;
+    relay::handle_client_command(&state, ClientCommand::SetEffort { session_id: session_id(), effort: "high".into() }).await;
+    assert!(!live(), "picking a setting starts nothing");
+    let mut heard = state.lock().unwrap().events_tx.subscribe("cc-1");
+    relay::handle_client_command(&state, ClientCommand::SetEffort { session_id: session_id(), effort: "turbo".into() }).await;
+    let said = serde_json::to_string(&heard.try_recv().unwrap().event).unwrap();
+    assert!(said.contains("\"high\"") && !said.contains("turbo"), "the effort that is kept, not the refused one: {said}");
+
+    relay::handle_client_command(&state, prompt("cc-1")).await;
+    wait_until(|| started().lines().count() == 2).await;
+    let second = started().lines().last().unwrap().to_owned();
+    assert!(second.contains("--permission-mode acceptEdits") && second.contains("--effort high"), "{second}");
     relay::shutdown(&state).await;
     let _ = fs::remove_dir_all(&dir);
 }
@@ -853,6 +923,73 @@ async fn a_claude_child_gets_claude_config_dir_from_relay_config_only() {
     }
 }
 
+/// A harness wrapper that appends its arguments to `<dir>/launches` before running the fake
+/// harness, so a test can count every process the relay starts.
+fn counting_harness(dir: &Path) -> PathBuf {
+    let inner = fake_harness(dir, &[]);
+    let wrapper = dir.join("counting-harness.sh");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/bash\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            dir.join("launches").display(),
+            inner.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    wrapper
+}
+
+fn launches(dir: &Path) -> usize {
+    fs::read_to_string(dir.join("launches"))
+        .map(|s| s.lines().count())
+        .unwrap_or(0)
+}
+
+/// A relay with no Pi session in its registry starts no warm `pi --mode rpc`: the pool turns
+/// on at the first Pi spawn, and a relay whose registry has a Pi row warms one at start.
+#[tokio::test]
+async fn the_warm_pi_pool_waits_for_a_pi_session() {
+    let dir = scratch("warm-lazy");
+    let harness = counting_harness(&dir);
+    let rows = serde_json::json!({"version": 1, "sessions": [
+        {"sessionId": "cc-only", "harness": "claude-code", "cwd": dir, "state": "idle",
+         "mode": "ui", "createdAtMs": 1},
+    ]});
+    fs::write(dir.join("sessions.json"), rows.to_string()).unwrap();
+    let state = start_with(&dir, &harness, None, true);
+    let warm_pid = |state: &SharedRelay| {
+        let rt = Arc::clone(&state.lock().unwrap().runtime);
+        rt.lock().unwrap().pool().warm_pid()
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        warm_pid(&state),
+        None,
+        "a warm Pi was kept with no Pi session"
+    );
+    assert_eq!(
+        launches(&dir),
+        0,
+        "a process was started with no Pi session"
+    );
+
+    // The first Pi spawn runs cold and turns the pool on.
+    relay::handle_client_command(&state, prompt("pi-lazy")).await;
+    wait_until(|| warm_pid(&state).is_some()).await;
+    assert_eq!(launches(&dir), 2, "one cold Pi child and one warm Pi");
+    relay::shutdown(&state).await;
+
+    // The registry now has a Pi row, so the next relay warms one at start.
+    fs::remove_file(dir.join("launches")).unwrap();
+    let state = start_with(&dir, &harness, None, true);
+    wait_until(|| warm_pid(&state).is_some()).await;
+    assert_eq!(launches(&dir), 1);
+    relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A Pi registry row with a stray permission mode is refused on the warm path too: the warm
 /// pool is on and the row has a session file, so without the check the warm process would
 /// take the session.
@@ -1077,6 +1214,53 @@ async fn a_report_before_session_new_marks_spawned_stands() {
         Some(SessionState::Working),
         "session_new's spawned mark overwrote the child's own report"
     );
+    relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A child's turn-end report that lands as soon as its prompt is written stands: the prompt
+/// is recorded `Working` in the same state-lock hold as the write, so the report comes after
+/// it. Before, `Working` was recorded after the lock was let go (and after the topic save),
+/// and a fast turn's `Idle` landing in between left a finished session `Working`. Covers a
+/// prompt that spawns the child and one sent to a live child.
+#[tokio::test]
+async fn a_turn_end_right_after_the_prompt_write_stands() {
+    let dir = scratch("prompt-race");
+    let harness = fake_harness(&dir, &[]);
+    let state = start(&dir, &harness);
+    let barrier = PreSpawnBarrier::default();
+    state.lock().unwrap().post_prompt_barrier = Some(barrier.clone());
+    let state_of =
+        |state: &SharedRelay| state.lock().unwrap().sessions.get("cc-1").map(|s| s.state);
+
+    for round in ["spawns the child", "goes to the live child"] {
+        let st = Arc::clone(&state);
+        let sending =
+            tokio::spawn(async move { relay::handle_client_command(&st, prompt("cc-1")).await });
+        barrier.reached.notified().await;
+        let (generation, notices) = {
+            let rt = Arc::clone(&state.lock().unwrap().runtime);
+            let rt = rt.lock().unwrap();
+            assert!(rt.is_live("cc-1"), "{round}: no child");
+            (rt.generation_of("cc-1").unwrap(), rt.notice_sender())
+        };
+        // The turn ends before the prompt's command returns.
+        notices
+            .send(RuntimeNotice::State {
+                session_id: "cc-1".into(),
+                generation,
+                state: SessionState::Idle,
+            })
+            .unwrap();
+        wait_until(|| state_of(&state) == Some(SessionState::Idle)).await;
+        barrier.release.notify_one();
+        sending.await.unwrap();
+        assert_eq!(
+            state_of(&state),
+            Some(SessionState::Idle),
+            "{round}: the prompt's Working overwrote the turn's end"
+        );
+    }
     relay::shutdown(&state).await;
     let _ = fs::remove_dir_all(&dir);
 }

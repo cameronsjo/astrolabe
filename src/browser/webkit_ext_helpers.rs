@@ -278,6 +278,71 @@ pub fn parse_extension_action_args(args: &Value) -> Result<ExtensionActionReques
     Ok(ExtensionActionRequest { extension })
 }
 
+/// Holds page loads while extensions start. Each of `expect`'s extensions ends
+/// with one `one_done`; `give_up` stops waiting for the rest.
+pub struct StartGate<T> {
+    starting: usize,
+    held: Vec<T>,
+}
+
+impl<T> Default for StartGate<T> {
+    fn default() -> Self {
+        Self { starting: 0, held: Vec::new() }
+    }
+}
+
+impl<T> StartGate<T> {
+    pub fn expect(&mut self, extensions: usize) {
+        self.starting = extensions;
+    }
+
+    /// Keeps `load` for later, or hands it back when there is nothing to wait for.
+    pub fn hold(&mut self, load: T) -> Option<T> {
+        if self.starting == 0 {
+            return Some(load);
+        }
+        self.held.push(load);
+        None
+    }
+
+    /// One extension's start is over. After the last one: the held loads, in order.
+    pub fn one_done(&mut self) -> Option<Vec<T>> {
+        if self.starting == 0 {
+            return None; // gave up already
+        }
+        self.starting -= 1;
+        (self.starting == 0).then(|| std::mem::take(&mut self.held))
+    }
+
+    /// The held loads, or None when nothing was still starting.
+    pub fn give_up(&mut self) -> Option<Vec<T>> {
+        (std::mem::take(&mut self.starting) > 0).then(|| std::mem::take(&mut self.held))
+    }
+}
+
+/// The extension tab id of sign-in window `popup`. Herdr's own page ids are `b`
+/// and a number.
+pub fn popup_tab_id(popup: u64) -> String {
+    format!("popup:{popup}")
+}
+
+/// The sign-in window `popup_tab_id` named, if it is one.
+pub fn popup_of_tab(id: &str) -> Option<u64> {
+    id.strip_prefix("popup:")?.parse().ok()
+}
+
+/// The active tab once the active one closes or a sign-in window goes behind:
+/// the page that was active `before` the sign-in window, else the newest page.
+/// Never a sign-in window: a website opens those, also from a page that is
+/// itself out of sight.
+pub fn next_active_tab(before: Option<&str>, order: &[String]) -> Option<String> {
+    order
+        .iter()
+        .find(|id| before == Some(id.as_str()))
+        .or_else(|| order.iter().rev().find(|id| popup_of_tab(id).is_none()))
+        .cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,6 +496,46 @@ mod tests {
         );
         assert!(parse_extension_action_args(&json!({ "extension": 123 })).is_err());
         assert!(parse_extension_action_args(&json!({ "extension": true })).is_err());
+    }
+
+    #[test]
+    fn page_loads_wait_for_the_last_extension_and_keep_their_order() {
+        let mut gate = StartGate::default();
+        assert_eq!(gate.hold(0), Some(0), "no extensions: nothing waits");
+        gate.expect(2);
+        assert_eq!((gate.hold(1), gate.hold(2)), (None, None));
+        assert_eq!(gate.one_done(), None);
+        assert_eq!(gate.hold(3), None);
+        assert_eq!(gate.one_done(), Some(vec![1, 2, 3]));
+        assert_eq!(gate.hold(4), Some(4), "started: later pages load at once");
+        assert_eq!(gate.give_up(), None, "the time limit finds nothing to do");
+    }
+
+    #[test]
+    fn page_loads_stop_waiting_at_the_time_limit() {
+        let mut gate = StartGate::default();
+        gate.expect(1);
+        assert_eq!(gate.hold(1), None);
+        assert_eq!(gate.give_up(), Some(vec![1]));
+        assert_eq!(gate.hold(2), Some(2));
+        assert_eq!(gate.one_done(), None, "a late start releases nothing twice");
+    }
+
+    #[test]
+    fn a_popups_tab_id_names_only_popups() {
+        assert_eq!(popup_of_tab(&popup_tab_id(7)), Some(7));
+        assert_eq!(popup_of_tab("b7"), None);
+        assert_eq!(popup_of_tab("popup:x"), None);
+    }
+
+    #[test]
+    fn a_popup_gives_the_active_tab_back_to_the_page_before_it() {
+        let order = ["b1", "b2", "popup:1"].map(str::to_owned);
+        // b2 opened it, but the person was in b1.
+        assert_eq!(next_active_tab(Some("b1"), &order).as_deref(), Some("b1"));
+        assert_eq!(next_active_tab(Some("closed"), &order).as_deref(), Some("b2"));
+        assert_eq!(next_active_tab(None, &order).as_deref(), Some("b2"), "never a popup");
+        assert_eq!(next_active_tab(None, &["popup:1".to_owned()]), None);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // FORK(spend): the words and numbers of the Cost pane's history (#443). Pure: no herdr
 // import, so bun tests it without a host. The sums come from the spend ledger (src/fork/spend.rs).
-import { DASH, money } from "./cost.js";
+import { DASH, money } from "astrolabe/cost.js";
 
 // Shared: bumped by the background copy when the ledger gained a turn.
 export const HISTORY_KEY = "astrolabe.cost.history";

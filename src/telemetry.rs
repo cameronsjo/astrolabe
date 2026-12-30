@@ -81,7 +81,7 @@ fn dir() -> PathBuf {
 /// Why it's off for this run, whatever the setting says.
 fn env_off() -> Option<&'static str> {
     static OFF: OnceLock<Option<&'static str>> = OnceLock::new();
-    *OFF.get_or_init(read_env_off)
+    crate::fork::no_telemetry::OFF.or_else(|| *OFF.get_or_init(read_env_off)) // FORK(no-telemetry): always off
 }
 
 fn read_env_off() -> Option<&'static str> {
@@ -99,6 +99,7 @@ fn read_env_off() -> Option<&'static str> {
 
 /// Where reports go, if this build sends at all.
 fn endpoint() -> Option<String> {
+    if crate::fork::no_telemetry::OFF.is_some() { return None; } // FORK(no-telemetry): nowhere to send
     match std::env::var("HERDR_TELEMETRY_URL").ok().filter(|u| !u.is_empty()) {
         Some(url) => Some(url),
         None => option_env!("HERDR_APP_RELEASE").map(|_| ENDPOINT.to_owned()),

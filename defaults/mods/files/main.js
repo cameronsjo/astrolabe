@@ -1,14 +1,16 @@
 // A lazy file browser for the focused pane's folder, with bounded read-only previews.
 import { View, div, svg } from "gpui-kit";
-// FORK(markdown): TextView (the next line) and run (the line after); above, not on the line, so upstream tests that strip import lines still match.
-import { v_flex, h_flex, Editor, EditorState, TextView } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run } from "herdr";
+import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
+// FORK(poll-scope)
+import { copyId, copyShown, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
 // FORK(files-look): the pane under a theme with the look's colors.
-import { filesLook } from "./fileslook.js";
+import { filesLook, ways } from "./fileslook.js";
 // FORK(files-wait): what it says while it reads, and when it can't.
 import { folderNote, openNote, settled } from "./reading.js";
 // FORK(astrolabe-actions): Tab and ⌘. reach the pane
-import { commands } from "./actions.js";
+import { commands } from "astrolabe/actions.js";
+// FORK(text-menu): and the keys and the menu of its rows
+import { fileKeys, openMarkdown, openReader, openText, withFrontMatter } from "./filerows.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -54,12 +56,17 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
   return null;
 }
 
+const kept = new Map(); // FORK(text-menu): copy -> its last place
 function location() {
   const pin = props(); if (typeof pin?.folder === "string") return { cwd: pin.folder, on: pin.on ?? null }; // FORK(astrolabe-tabs): a pane a tab-row toggle opened stays on its folder, in every space
   const space = spaces().find(s => s.active), f = focused();
   const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
   const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
-  return { cwd: pane?.cwd || f?.cwd || space?.folder, on, space: space?.id };
+  // FORK(text-menu): a press on a row focuses this pane, which has no folder of its own. The list stays, or its menu would be about another folder.
+  const last = kept.get(copyId()); if (pane?.mod === "files" && last?.space === space?.id && last) return last;
+  const place = { cwd: pane?.cwd || f?.cwd || space?.folder, on, space: space?.id };
+  kept.set(copyId(), place);
+  return place;
 }
 const key = () => JSON.stringify(location());
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
@@ -94,7 +101,7 @@ async function directory(path, on) {
 
 export default class Files extends View {
   init(_props, cx) {
-    commands(cx); // FORK(astrolabe-actions)
+    commands(cx, fileKeys(this, cx, ways)); // FORK(astrolabe-actions), FORK(text-menu)
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);
@@ -102,7 +109,8 @@ export default class Files extends View {
   }
 
   refreshIfDue(cx) {
-    const active = window()?.active !== false, context = this.context;
+    const shown = typeof copyShown !== "function" || copyShown(); // FORK(poll-scope): skip background polling on hidden tabs; catch up when shown again
+    const active = window()?.active !== false && shown, context = this.context;
     const refocused = active && this.windowActive === false;
     this.windowActive = active;
     if (!context) return;
@@ -154,7 +162,7 @@ export default class Files extends View {
         this.saved.set(this.context.key, { folders: this.folders, file: this.file });
         this.context.watch?.pending?.cancel();
       }
-      const saved = this.saved.get(next);
+      const saved = this.recall?.(cwd, on, cx) ?? this.saved.get(next); // FORK(files-remember): this place's own, also after a restart
       this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
       this.pending = new Set(); this.marks = {}; this.show(null); this.error = null; this.limited = false;
       this.loading = false;
@@ -186,6 +194,7 @@ export default class Files extends View {
         const dirtyAtListing = context.dirtyAt;
         for (const path of ["", ...this.folders]) {
           if (!this.current(context)) return;
+          if (this.gone?.(path)) continue; // FORK(files-remember)
           await this.loadFolder(path, context);
         }
         const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
@@ -253,7 +262,7 @@ export default class Files extends View {
         if (text === null) { this.fileError = "This file is no longer available"; return; }
         if (text.includes("\0")) { this.fileError = "Binary file · no text preview"; return; }
         // FORK(markdown): .md files preview rendered; the markdown mod opens them beside the terminal.
-        if (MARKDOWN.test(path)) { this.markdown = text.length > 400000 ? text.slice(0, 400000) + "\n\n… (file truncated)" : text; return; }
+        if (MARKDOWN.test(path)) { this.markdown = withFrontMatter(text.length > 400000 ? text.slice(0, 400000) + "\n\n… (file truncated)" : text); return; }
         const t = theme(), ext = path.includes(".") ? path.split(".").pop() : "txt";
         this.code = EditorState.new({ language: LANG[ext] ?? ext, readonly: true,
           value: text.length > 400000 ? text.slice(0, 400000) + "\n… (file truncated)" : text,
@@ -268,7 +277,7 @@ export default class Files extends View {
     for (const entry of this.entries.get(prefix) ?? []) {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)];
-      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover))
+      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).drag_paths([under(this.root, path)], { on: this.on ?? null }) // FORK(drag-files)
         .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.show(path, cx))
         .child(entry.dir ? svg(`mods/files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
         .child(svg(`mods/files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))
@@ -295,13 +304,13 @@ export default class Files extends View {
         .when(Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).on_click((_e, cx) => { this.show(null); cx.notify(); }).child("←")))
         .child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
         .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim).child(this.file ?? this.root?.split(/[\\/]/).pop() ?? ""))
-        // FORK(markdown): open the previewed file in a markdown pane beside the terminal (a new tab when a layout terminal, which can't split, is focused).
-        .when(this.markdown != null, el => el.child(div().id("files-open-markdown").px(6).rounded(5).cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover)).on_click(() => { const md = { file: `${this.root}/${this.file}`, on: this.on }; focused()?.pane === null ? run("tab.new", { mod: "markdown", props: md }) : run("pane.split", { direction: "right", mod: "markdown", props: md }); }).child("Open"))))
+        // FORK(markdown): open the previewed file in Doc (the markdown mod on a layout without it) beside the terminal (a new tab when a layout terminal, which can't split, is focused).
+        .when(this.markdown != null, el => el.child(div().id("files-open-markdown").px(6).rounded(5).cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover)).on_click(() => { openReader(`${this.root}/${this.file}`, this.on); }).child("Open"))))
       .when(!this.file, el => el.child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children([folderNote(this, t, cx)].filter(Boolean)).children(this.rows("", 0, [], t)) // FORK(files-wait)
         .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
-      .when(Boolean(this.file), el => el.child(this.markdown != null ? div().flex_1().min_h(0).p(12).child(TextView.markdown("files-markdown", this.markdown).scrollable(true).selectable(true).size_full()) /* FORK(markdown) */
+      .when(Boolean(this.file), el => el.child(this.markdown != null ? openText(this, div().flex_1().min_h(0).p(12).child(openMarkdown(this, t)), t, cx) /* FORK(markdown), FORK(find) */
         : this.code
-        ? Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)
+        ? openText(this, v_flex().flex_1().min_h(0).child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)), t, cx) // FORK(find)
         : openNote(this, t, cx))); // FORK(files-wait)
   }
 }

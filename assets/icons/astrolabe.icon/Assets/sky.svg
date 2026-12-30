@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs><radialGradient id="g1" gradientUnits="userSpaceOnUse" cx="512.0" cy="512.0" r="620.0"><stop offset="0.000" stop-color="#8a6bd1" stop-opacity="0.42"/><stop offset="0.500" stop-color="#8a6bd1" stop-opacity="0.147"/><stop offset="1.000" stop-color="#8a6bd1" stop-opacity="0"/></radialGradient><radialGradient id="g2" gradientUnits="userSpaceOnUse" cx="512.0" cy="512.0" r="152.5"><stop offset="0.000" stop-color="#ffe6a6" stop-opacity="0.85"/><stop offset="0.350" stop-color="#ffcf72" stop-opacity="0.35"/><stop offset="1.000" stop-color="#ffcf72" stop-opacity="0"/></radialGradient></defs>
+<rect width="1024" height="1024" fill="url(#g1)"/>
+<circle cx="140" cy="190" r="4.2" fill="#fff" fill-opacity=".72"/>
+<circle cx="214" cy="118" r="3.0" fill="#fff" fill-opacity=".72"/>
+<circle cx="330" cy="150" r="2.5" fill="#fff" fill-opacity=".72"/>
+<circle cx="842" cy="160" r="4.0" fill="#fff" fill-opacity=".72"/>
+<circle cx="900" cy="300" r="2.8" fill="#fff" fill-opacity=".72"/>
+<circle cx="760" cy="96" r="2.8" fill="#fff" fill-opacity=".72"/>
+<circle cx="118" cy="420" r="2.8" fill="#fff" fill-opacity=".72"/>
+<circle cx="930" cy="520" r="3.8" fill="#fff" fill-opacity=".72"/>
+<circle cx="90" cy="640" r="3.5" fill="#fff" fill-opacity=".72"/>
+<circle cx="170" cy="820" r="3.0" fill="#fff" fill-opacity=".72"/>
+<circle cx="880" cy="760" r="3.0" fill="#fff" fill-opacity=".72"/>
+<circle cx="300" cy="900" r="2.5" fill="#fff" fill-opacity=".72"/>
+<circle cx="800" cy="900" r="3.8" fill="#fff" fill-opacity=".72"/>
+<circle cx="640" cy="70" r="3.2" fill="#fff" fill-opacity=".72"/>
+<circle cx="440" cy="84" r="2.5" fill="#fff" fill-opacity=".72"/>
+<circle cx="950" cy="420" r="2.2" fill="#fff" fill-opacity=".72"/>
+<circle cx="70" cy="300" r="2.5" fill="#fff" fill-opacity=".72"/>
+<circle cx="512" cy="512" r="152.5" fill="url(#g2)"/>
+</svg>

@@ -11,7 +11,8 @@ import { answerFields, canAnswer, reviewStrip, isWaiting, visible, cut, noteFate
 import { readFileOf, parseRead, withRead, readText, previousRead, compare, changeLines, newerPlan, TEXT_MAX } from "./versions.js";
 import { ROWS_MAX, TINT } from "./changed.js";
 import { changeRows } from "./marks.js";
-import { TEXT, RADIUS, STATE, brighten, liftText, sink, dim, dimMore } from "./tokens.js";
+import { icon, spot } from "./icons.js";
+import { TEXT, RADIUS, STATE, brighten, lift, liftText, sink, dim, dimMore } from "astrolabe/tokens.js";
 
 // How often the item's state is read: as often as Needs you reads it.
 const POLL_MS = 4000;
@@ -316,7 +317,7 @@ export class Review {
     const s = reviewStrip(this.state, { minutes: this.shownMinutes, notes: this.sent, choice: this.choice, changes: this.diff ? (this.diff.tooBig ? "many" : this.diff.changes) : null });
     if (!s) return null;
     const color = { wait: t.accent, sent: t.done, ended: t.dim }[s.level];
-    const act = (id, text, go) => div().id(id).flex_none().px(8).py(2).rounded(RADIUS.control).font_medium().text_color(t.accent).cursor_pointer()
+    const act = (id, text, go) => div().id(id).flex_none().px(8).py(2).rounded(RADIUS.control).font_medium().text_color(t.foreground).cursor_pointer()
       .hover(liftText(t)).active(sink).on_click((_e, cx) => { go(cx); cx.notify(); }).child(text);
     return h_flex().id("doc-review").h(32).flex_none().px(this.view.layout === "narrow" ? 12 : 16).gap(8).items_center().text_size(TEXT.meta)
       .bg(s.level === "ended" ? t.surface : color + "1f")
@@ -358,8 +359,8 @@ export class Review {
         .child(`“${n.quote.replace(/\s+/g, " ")}”`)))
       .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).tooltip(n.text).child(n.text))
       .when(Boolean(n.gone), (el) => el.child(div().flex_none().text_color(t.dim).tooltip("The words you quoted aren't in this version").child("from the last version")))
-      .when(open, (el) => el.child(div().id(`doc-note-drop-${i}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer().tooltip("Remove this note")
-        .hover(liftText(t)).active(sink).on_click((_e, cx) => this.remove(i, cx)).child("✕")));
+      .when(open, (el) => el.child(spot(div().id(`doc-note-drop-${i}`)).tooltip("Remove this note")
+        .hover(lift(t)).active(sink).on_click((_e, cx) => this.remove(i, cx)).child(icon(t, "close", 12))));
   }
 
   noteList(t, open, notes = this.notes) {
@@ -400,11 +401,11 @@ export class Review {
     return box([
       ...(this.notes.length ? [this.noteList(t, true)] : []),
       h_flex().gap(4).items_center().child(say(quote ? `Note on “${cut(quote, 60)}${cut(quote, 60) === quote ? "" : "…"}”` : `Note on the whole ${plan ? "plan" : "document"} · select text to pin it`).id("doc-note-on").min_w(0).truncate())
-        .when(Boolean(quote), (el) => el.child(div().id("doc-note-unpin").flex_none().px(4).rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.dim).cursor_pointer().tooltip("Note on the whole text instead")
-          .hover(liftText(t)).active(sink).on_click((_e, cx) => this.unpin(cx)).child("✕"))),
+        .when(Boolean(quote), (el) => el.child(spot(div().id("doc-note-unpin")).tooltip("Note on the whole text instead")
+          .hover(lift(t)).active(sink).on_click((_e, cx) => this.unpin(cx)).child(icon(t, "close", 12)))),
       h_flex().h(36).pl(10).pr(4).gap(8).items_center().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.surface)
         .child(Input.new(this.input).flex_1().text_size(TEXT.body).text_color(t.foreground))
-        .when(this.typed() !== null, (el) => el.child(div().id("doc-note-add").flex_none().px(8).py(4).rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.accent).cursor_pointer()
+        .when(this.typed() !== null, (el) => el.child(div().id("doc-note-add").flex_none().px(8).py(4).rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.foreground).cursor_pointer()
           .tooltip("Enter").hover(liftText(t)).active(sink).on_click((_e, cx) => this.add(cx)).child("Add note"))),
       h_flex().gap(8).items_center()
         .when(narrow, (el) => el.child(back.flex_1().justify_center()).child(approve.flex_1()))

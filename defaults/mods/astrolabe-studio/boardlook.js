@@ -7,11 +7,12 @@
 
 import { PathBuilder, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { TEXT, RADIUS, STATE, dim, dimMore, lift, liftText, sink } from "./tokens.js";
-import { look, star } from "./parts.js";
-import { ENDS, FAMILIES, LINES, PARTS, ROUTES, STATES, VERBS, partOf, stateLabel, tidy, twoLines, wireLook } from "./board.js";
+import { TEXT, RADIUS, STATE, dim, dimMore, lift, liftText, sink } from "astrolabe/tokens.js";
+import { look, star } from "astrolabe/parts.js";
+import { FAMILIES, PARTS, partOf, stateLabel, tidy, twoLines } from "./board.js";
+import { ENDS, LINES, ROUTES, STATES, VERBS, wireLook } from "./core-board.js";
 import { lit } from "./live.js";
-import { BOX_HEAD, CELL, PART, bounds, knobsOf, placeOf, route } from "./plan.js";
+import { BOX_HEAD, CELL, PART, bounds, knobsOf, placeOf, waysOf } from "./plan.js";
 
 const ART = "mods/astrolabe-studio/icons";
 const WIRE = { "hands-to": { width: 4 }, calls: { width: 3, dash: [9, 8] }, blocks: { width: 4, dash: [4, 7] }, "waits-for": { width: 3, dash: [14, 6, 3, 6] } };
@@ -21,8 +22,6 @@ const verbOf = (link) => (typeof link.verb === "string" && Object.hasOwn(WIRE, l
 const LONG = 2000; // a dashed wire longer than this on the screen draws solid: dashes cost by the length
 const MANY = 300; // and past this many wires on the screen, only short ones are dashed
 const DOTS = 300; // the side of dots.svg, a 25 px grid
-// Below these widths the tray drops its words, and the card sits over it instead of at the side.
-const WORDS = 560, SIDE = 560;
 const TRAY = 66;
 
 const at = (el, x, y) => el.absolute().left(x).top(y);
@@ -145,11 +144,11 @@ function part(t, n, p, { board, view, picks, hovered, extra, hue, live, hueOf },
 export const hintColor = (t, hue) => { const hues = look(t)?.hues; return hues ? (hues[1] === hue ? hues[2] : hues[1]) : t.accent; };
 export const hintId = (id) => `hint:${id}`;
 export function hintPlaces(board, hints) {
-  const node = (id) => board.nodes.find((n) => n.id === id);
+  const node = (id) => board.nodes.find((n) => n.id === id), stands = (id) => { const n = node(id); return Boolean(n && placeOf(n)); };
   return hints.flatMap((hint) => {
-    if (hint.wire) { const [a, b] = [placeOf(node(hint.wire.from) ?? {}), placeOf(node(hint.wire.to) ?? {})]; return a && b ? [{ hint, ways: [route(a, b, { between: true })] }] : []; }
-    const p = placeOf(hint.at), [a, b] = (hint.between ?? []).map((id) => placeOf(node(id) ?? {}));
-    return [{ hint, p, ways: [a && route(a, p), b && route(p, b)].filter(Boolean) }];
+    if (hint.wire) { const { from, to } = hint.wire; return stands(from) && stands(to) ? [{ hint, ways: waysOf(board, [{ from, to }]) }] : []; }
+    const p = placeOf(hint.at), [a, b] = hint.between ?? [];
+    return [{ hint, p, ways: waysOf(board, [...(stands(a) ? [{ from: a, to: p }] : []), ...(stands(b) ? [{ from: p, to: b }] : [])]) }];
   });
 }
 function ghosts(t, held, boxes) {
@@ -229,15 +228,14 @@ const button = (t, id, label, onClick, { solid = false, quiet = false } = {}) =>
 const chip = (t, id, label, on, onClick) => div().id(id).flex_none().h(28).px(12).flex().items_center().rounded(RADIUS.pill).border(1).border_color(on ? t.foreground : t.border).text_size(TEXT.meta).text_color(on ? t.foreground : t.dim).cursor_pointer()
   .hover(liftText(t)).active(sink).on_click((_e, cx) => onClick(cx)).child(label);
 
-// The families along the foot; one press opens its parts.
-export function tray(t, { width, open, onFamily, families }) {
-  const words = width >= WORDS;
+// The families along the foot; one press opens its parts. roomy: with the words beside the marks.
+export function tray(t, { roomy, open, onFamily, families }) {
   return at(div(), 0, 0).size_full().flex().items_end().justify_center().pb(12)
     .child(h_flex().id("studio-tray").occlude().p(4).gap(2).rounded(RADIUS.card).bg(t.chrome).border(1).border_color(t.border)
       .children(FAMILIES.filter((f) => families.has(f[0])).map(([id, label]) => h_flex().id(`studio-family-${id}`).h(32).px(12).gap(8).items_center().rounded(RADIUS.control).text_size(TEXT.body).font_medium().cursor_pointer().tooltip(`${label} parts`)
         .when(open === id, (el) => el.bg(t.raised).text_color(t.foreground)).when(open !== id, (el) => el.text_color(t.dim).hover(liftText(t)).active(sink))
         .on_click((_e, cx) => onFamily(id, cx))
-        .child(svg(`${ART}/family-${id}.svg`).size(18).flex_none()).when(words, (el) => el.child(label)))));
+        .child(svg(`${ART}/family-${id}.svg`).size(18).flex_none()).when(roomy, (el) => el.child(label)))));
 }
 
 // The parts of a family, or those whose name holds what was typed.
@@ -257,16 +255,17 @@ export function picker(t, { width, height, input, parts, onPart }) {
         .child(div().text_size(TEXT.meta).text_center().child(p.label))) : [div().p(12).text_color(t.dim).child("No part by that name.")]));
 }
 
-const cardFrame = (t, width) => (width >= SIDE ? panel(t, v_flex()).right(12).top(12).w(252) : panel(t, v_flex()).left(12).right(12).bottom(TRAY)).p(12).gap(12);
+// roomy: at the side of the board; without the room, over the tray.
+const cardFrame = (t, roomy) => (roomy ? panel(t, v_flex()).right(12).top(12).w(252) : panel(t, v_flex()).left(12).right(12).bottom(TRAY)).p(12).gap(12);
 
 const chips = (kids) => div().flex().flex_row().flex_wrap().gap(4).children(kids);
 const group = (t, words, kids) => v_flex().gap(4).child(div().text_size(TEXT.meta).text_color(t.dim).child(words)).child(chips(kids));
 const statesOf = (board) => [...STATES, ...board.statuses.slice(0, 12).filter((s) => !STATES.some((v) => v[0] === s.id)).map((s) => [s.id, tidy(s.label, 40) || s.id])];
 
 // The picked part: its name, how it stands, and what to do with it.
-export function partCard(t, { board, node, isBox, width, extra, input, act }) {
+export function partCard(t, { board, node, isBox, roomy, extra, input, act }) {
   const kind = partOf(node.kind, extra), note = tidy(node.note, 280);
-  return cardFrame(t, width).id("studio-card")
+  return cardFrame(t, roomy).id("studio-card")
     .child(h_flex().gap(8).items_center().text_size(TEXT.body).font_semibold().child(svg(kind.icon).size(28).flex_none().text_color(t.foreground)).child(div().flex_1().min_w(0).truncate().child(kind.label)).child(button(t, "studio-change", "Change", act.change, { quiet: true })))
     .child(input)
     .when(Boolean(note), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(note)))
@@ -276,8 +275,8 @@ export function partCard(t, { board, node, isBox, width, extra, input, act }) {
 }
 
 // Several picked parts: what can be done to all of them at once.
-export function manyCard(t, { board, nodes, width, act }) {
-  return cardFrame(t, width).id("studio-card")
+export function manyCard(t, { board, nodes, roomy, act }) {
+  return cardFrame(t, roomy).id("studio-card")
     .child(div().text_size(TEXT.body).font_semibold().child(`${nodes.length} parts picked`))
     .child(group(t, "Line them up", [["row", "In a row"], ["column", "In a column"], ...(nodes.length > 2 ? [["across", "Space across"], ["down", "Space down"]] : [])].map(([how, label]) => button(t, `studio-line-${how}`, label, (cx) => act.arrange(how, cx)))))
     .child(group(t, "Status for all of them", statesOf(board).map(([id, label]) => chip(t, `studio-state-${id}`, label, nodes.every((n) => n.state === id), (cx) => act.state(id, cx)))))
@@ -286,12 +285,12 @@ export function manyCard(t, { board, nodes, width, act }) {
 
 // A part while the board is live: who is on it and what they need, or who could come.
 //   here: crewOf's list. ways: where the work can go from here. others: agents to bring.
-export function liveCard(t, { node, here, ways, others, starting, width, extra, hueOf, act }) {
+export function liveCard(t, { node, here, ways, others, starting, roomy, extra, hueOf, act }) {
   const [first] = here, waits = first?.state === "waiting", kind = partOf(node.kind, extra), gold = look(t);
   const says = first ? (waits ? first.why : first.state === "running" ? "Working." : "Stopped, ready for a message.") : starting ? "Claude is starting here." : "Nobody here yet.";
   const row = (kids) => div().flex().flex_row().flex_wrap().gap(4).children(kids);
   const answer = button(t, "studio-open", waits ? "Answer it" : "Open its terminal", () => act.open(first), { solid: waits });
-  return cardFrame(t, width).id("studio-card").when(waits, (el) => el.border_color(needs(t)))
+  return cardFrame(t, roomy).id("studio-card").when(waits, (el) => el.border_color(needs(t)))
     .child(h_flex().gap(8).items_center().text_size(TEXT.body).font_semibold().child(svg(kind.icon).size(28).flex_none().text_color(waits ? needs(t) : first ? hueOf(first.space) : t.foreground)).child(div().min_w(0).truncate().child(tidy(node.label, 120) || kind.label)))
     .child(v_flex().gap(2).text_size(TEXT.meta)
       .when(Boolean(first), (el) => el.child(div().truncate().font_medium().text_color(hueOf(first?.space)).child(first?.name ?? "")))
@@ -304,19 +303,19 @@ export function liveCard(t, { node, here, ways, others, starting, width, extra, 
 }
 
 // What the agent suggests, to keep or not. `more`: how many wait after it.
-export function hintCard(t, { hint, more, color, width, extra, act }) {
-  return cardFrame(t, width).id("studio-card").border_color(color)
+export function hintCard(t, { hint, more, color, roomy, extra, act }) {
+  return cardFrame(t, roomy).id("studio-card").border_color(color)
     .child(h_flex().gap(8).items_center().text_size(TEXT.body).font_semibold()
       .when(Boolean(hint.part), (el) => el.child(svg(partOf(hint.part.kind, extra).icon).size(28).flex_none().text_color(color))).child(div().min_w(0).child(hint.title)))
     .when(Boolean(hint.why), (el) => el.child(div().text_size(TEXT.meta).line_height("18px").text_color(t.dim).child(hint.why)))
-    .child(h_flex().gap(4).items_center().child(button(t, "studio-keep", "Keep it", act.keep, { solid: true })).child(button(t, "studio-drop", "No thanks", act.drop))
+    .child(h_flex().gap(4).items_center().child(button(t, "studio-keep", "Add it", act.keep, { solid: true })).child(button(t, "studio-drop", "Skip it", act.drop))
       .when(more > 0, (el) => el.child(div().px(8).text_size(TEXT.meta).text_color(t.dim).child(`${more} more`))));
 }
 
 // The picked wire: what it does, its words and how it is drawn.
-export function wireCard(t, { link, width, input, act }) {
+export function wireCard(t, { link, roomy, input, act }) {
   const how = wireLook(link), line = lineOf(link);
-  return cardFrame(t, width).id("studio-card")
+  return cardFrame(t, roomy).id("studio-card")
     .child(group(t, "What this wire does", VERBS.map(([id, label]) => chip(t, `studio-verb-${id}`, label, (link.verb ?? "hands-to") === id, (cx) => act.verb(id, cx)))))
     .child(input)
     .child(group(t, "Line", LINES.map(([id, label]) => chip(t, `studio-line-${id}`, label, line === id, (cx) => act.line(id, cx)))))
@@ -326,8 +325,9 @@ export function wireCard(t, { link, width, input, act }) {
 }
 
 // The head: which board, and what acts on all of it.
+//   tidy: what Tidy says, null while there is nothing to tidy.
 //   send: null without an agent, else { label, busy, onClick }. start: the same, while live and a part is free.
-export function head(t, { title, open, undo, fit, start, send, live, narrow, onBoards, onUndo, onFit, onLive }) {
+export function head(t, { title, open, undo, tidy: tidyLabel, fit, start, send, live, narrow, onBoards, onUndo, onTidy, onFit, onLive }) {
   const quiet = (id, label, onClick, on = true) => div().id(id).flex_none().h(28).px(8).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta).font_semibold().text_color(t.dim)
     .when(on, (el) => el.cursor_pointer().hover(liftText(t)).active(sink).on_click((_e, cx) => onClick(cx))).when(!on, (el) => el.opacity(STATE.disabled)).child(label);
   return h_flex().id("studio-head").flex_none().h(44).px(8).gap(4).items_center().border_b(1).border_color(t.border)
@@ -339,6 +339,7 @@ export function head(t, { title, open, undo, fit, start, send, live, narrow, onB
         .on_click((_e, cx) => onLive(on, cx)).child(label)))))
     .child(div().flex_1())
     .when(fit !== null && !live && !(narrow && !undo), (el) => el.child(quiet("studio-undo", "Undo", onUndo, undo)))
+    .when(Boolean(tidyLabel), (el) => el.child(quiet("studio-tidy", narrow ? "Tidy" : tidyLabel, onTidy)))
     .when(fit !== null && !(narrow && !fit), (el) => el.child(quiet("studio-fit", "Fit", onFit, fit)))
     .when(Boolean(start), (el) => el.child(start.busy ? button(t, "studio-start", start.label, () => {}).opacity(STATE.disabled) : button(t, "studio-start", start.label, start.onClick)))
     .when(Boolean(send), (el) => el.child(send.busy ? button(t, "studio-send", send.label, () => {}, { solid: true }).opacity(STATE.disabled) : button(t, "studio-send", send.label, send.onClick, { solid: true })));
@@ -359,6 +360,7 @@ export function boardList(t, { boards, file, archived, input, height, act }) {
 
 // One line over the board: a failed save, a board that changed elsewhere.
 //   note: { text, error, actions: [{ id, label, onClick }] }.
-export const noteBar = (t, note) => panel(t, h_flex()).id("studio-note").left(12).top(12).max_w(440).px(12).py(8).gap(8).items_center().flex_wrap().text_size(TEXT.meta)
+// `most`: how wide it may be, so it ends before the card at the right.
+export const noteBar = (t, note, most = 440) => panel(t, h_flex()).id("studio-note").left(12).top(12).max_w(Math.min(440, most)).px(12).py(8).gap(8).items_center().flex_wrap().text_size(TEXT.meta)
   .when(note.error, (el) => el.child(div().size(6).flex_none().rounded(RADIUS.pill).bg(t.blocked)))
   .child(div().min_w(0).child(note.text)).children(note.actions.map((a) => button(t, `studio-note-${a.id}`, a.label, a.onClick)));

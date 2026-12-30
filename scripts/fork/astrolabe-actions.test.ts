@@ -81,11 +81,11 @@ function world() {
 }
 const SPEC = { id: "r", label: "Recap", doing: "Recapping", done: "Recapped", limit: 600_000, stopped: "Nothing was saved." };
 
-test("actions: every copy is the same bytes, and the file reaches only the two ways to run a command", async () => {
-  const canonical = await readFile(new URL("astrolabe-guide/actions.js", mods), "utf8");
+test("actions: shared actions.js has no per-mod duplicates, and the file reaches only the two ways to run a command", async () => {
+  const canonical = await readFile(new URL("../shared/actions.js", mods), "utf8");
   for (const m of await readdir(mods)) {
     const copy = await readFile(new URL(`${m}/actions.js`, mods), "utf8").catch(() => null);
-    if (copy !== null) expect(copy, `${m}/actions.js`).toBe(canonical);
+    expect(copy, `${m}/actions.js should use astrolabe/actions.js`).toBeNull();
   }
   expect(canonical.match(/^import [^\n]*$/gm)!.slice(0, 2)).toEqual(['import { div, svg } from "gpui-kit";', 'import { copyId, exec, execStoppable, nextCommand, settings } from "herdr";']);
 });
@@ -309,14 +309,14 @@ test("load: the first answer fills the pane, and a failed refresh keeps the old 
   w.calls[2].reject(new Error("offline"));
   await w.settle();
   expect([l.pane(T), l.value]).toEqual([null, "rows"]);
-  expect(words(l.stale(T))).toEqual(["From 2 min ago. Couldn't refresh.", "Try again", "Details"]);
+  expect(words(l.stale(T))).toEqual(["From 2m ago. Couldn't refresh.", "Try again", "Details"]);
   // Try again shows that it runs, and can be stopped.
   await w.press(l.stale(T), "q-again");
-  expect(words(l.stale(T))).toEqual(["From 2 min ago."]);
+  expect(words(l.stale(T))).toEqual(["From 2m ago."]);
   await w.pass(300);
   expect(words(l.stale(T))).toEqual(["Refreshing", "Stop"]);
   await w.press(l.stale(T), "q-stop");
-  expect(words(l.stale(T))).toEqual(["From 2 min ago. Stopped refreshing.", "Try again"]);
+  expect(words(l.stale(T))).toEqual(["From 2m ago. Stopped refreshing.", "Try again"]);
 });
 
 test("load: a failure stays through the pane's own next read, and Try again meanwhile shows that one", async () => {
@@ -375,7 +375,7 @@ test("astrolabe-timeline: Tab reaches the tab that isn't shown, and only that on
   const w = world(), picked: string[] = [];
   const source = await readFile(new URL("astrolabe-timeline/recaplook.js", mods), "utf8");
   const body = /export (function tabBar[^]*?\n})\n/.exec(source)![1];
-  const tabBar = new Function("h_flex", "div", "svg", "reach", "lift", "sink", "TEXT", "STAR", "LIST", `${body}\nreturn tabBar;`)(el, el, el, w.reach, () => null, null, { title: 1 }, "", "");
+  const tabBar = new Function("h_flex", "svg", "reach", "headRow", "topTab", "STAR", "LIST", `${body}\nreturn tabBar;`)(el, el, w.reach, (_t: any, id: string) => el().id(id), (_t: any, id: string) => el().id(id), "", "");
   const draw = async (tab: string) => { const e = tabBar(T, { tab, state: "", pick: (id: string) => picked.push(id) }); await w.settle(); return flat(e.node); };
   w.commands(w.cx);
   await draw("timeline");
@@ -387,6 +387,23 @@ test("astrolabe-timeline: Tab reaches the tab that isn't shown, and only that on
   ringed[0].click({}, w.cx);
   expect(picked).toEqual(["recap"]);
   expect(ids({ node: (await draw("recap")).at(0) })).toEqual(["timeline-tab-timeline"]);
+});
+
+test("astrolabe-timeline: Recap's row offers the full recap once there is one, and only while none is running", async () => {
+  const source = await readFile(new URL("astrolabe-timeline/recaplook.js", mods), "utf8");
+  const body = /export (function recapBar[^]*?\n})\n/.exec(source)![1];
+  const built: string[] = [];
+  const w = world(), row = (_t: any, id: string) => el().id(id);
+  const recapBar = new Function("div", "reach", "toolRow", "toolButton", `${body}\nreturn recapBar;`)(el, (e: any, t: any, id: string, ...rest: any[]) => { built.push(id); return w.reach(e, t, id, ...rest); }, row, row);
+  let opened = 0;
+  const full = recapBar(T, { since: "3 more asked since", button: () => { built.push("Update"); return el().child("Update"); }, openFull: () => opened++ });
+  expect(words(full)).toEqual(["3 more asked since", "Full recap", "Update"]);
+  expect(built).toEqual(["timeline-recap-open", "Update"]); // the order Tab goes in
+  flat(full.node).find((n) => n?.id === "timeline-recap-open").click({}, w.cx);
+  expect(opened).toBe(1);
+  expect(words(recapBar(T, { since: "5 asked so far", button: () => null, openFull: null }))).toEqual(["5 asked so far"]);
+  const main = await readFile(new URL("astrolabe-timeline/main.js", mods), "utf8");
+  expect(main).toContain("openFull: this.record && !recap.busy() ?");
 });
 
 test("actions: Tab moves one ring over the buttons of the pane it was pressed in", async () => {

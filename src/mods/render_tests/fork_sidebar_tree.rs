@@ -14,13 +14,19 @@ use super::*;
 /// Other (folded by hand, s2): tab `queue` holds a blocked agent (`o1`, asking
 /// permission) and an idle one (`o2`), tab `kept` a pinned one (`p1`).
 /// `d1` has a blocked helper `h1` and a working helper `h2`, neither with a
-/// pane; `z1` is a live terminal no pane shows. All three are parked.
+/// pane; `z1` is a live terminal no pane shows. All three are parked, which Home lists.
 fn tree_scene(cx: &mut TestAppContext, outside: &str, width: u32) -> String {
     tree_scene_in(cx, outside, width, None)
 }
 
 /// [`tree_scene`], with `window` (JSON) in place of the fixture's Linux window.
 fn tree_scene_in(cx: &mut TestAppContext, outside: &str, width: u32, window: Option<Value>) -> String {
+    let (staged, values) = tree_fixture(outside, width, window);
+    describe_with_values(cx, &staged, "", values, None).unwrap()
+}
+
+/// The scene's mod folder and what the app tells it.
+fn tree_fixture(outside: &str, width: u32, window: Option<Value>) -> (Staged, BTreeMap<String, Value>) {
     let staged = Staged::new();
     std::fs::write(
         staged.0.join("main.js"),
@@ -81,7 +87,7 @@ fn tree_scene_in(cx: &mut TestAppContext, outside: &str, width: u32, window: Opt
     if let Some(window) = window {
         values.insert("window".into(), window);
     }
-    describe_with_values(cx, &staged, "", values, None).unwrap()
+    (staged, values)
 }
 
 /// The index of `needle` in `tree`, or a panic naming it.
@@ -126,14 +132,14 @@ fn the_sidebar_tree_draws_projects_tab_groups_and_agents(cx: &mut TestAppContext
     // The lone agent reads its tab's name, with its task line and warm cache timer.
     assert!(node(&tree, "with-task-d1").contains("\"Docs\""), "{tree}");
     assert!(tree.contains("fix the login test"), "{tree}");
-    assert!(node(&tree, "with-task-d1").contains("\u{23f1}"), "{tree}");
+    assert!(node(&tree, "with-task-d1").contains("cached "), "{tree}");
     // The blocked agent in the folded project: its reason in words, then the Needs you chip (CAM-2610).
     assert!(node(&tree, "ag-o1").contains("\"Approval\""), "{tree}");
     assert!(node(&tree, "needs-o1").contains("\"Needs you\""), "{tree}");
     // The working helper folds into a count; the blocked one keeps its own row.
     assert!(tree.contains("fold-d1") && !tree.contains("sub-h2"), "{tree}");
-    // Parked: h1, h2 and z1.
-    assert!(node(&tree, "parked-row").contains("\"3\""), "{tree}");
+    // What is parked lists on Home, not here.
+    assert!(!tree.contains("parked-row"), "{tree}");
     // A pinned row carries the pin mark (Cameron, 2026-12-09); no pin button (CAM-2610), no + button, no sort button.
     assert!(node(&tree, "ag-p1").contains("pin.svg") && !node(&tree, "ag-o1").contains("pin.svg"), "{tree}");
     for gone in ["pin-", "plus.svg", "ag-sort", "sec-"] {
@@ -144,6 +150,58 @@ fn the_sidebar_tree_draws_projects_tab_groups_and_agents(cx: &mut TestAppContext
     assert!(tree.contains("fold-proj-s1") && tree.contains("fold-proj-s2"), "{tree}");
     // No outside agent: no Elsewhere.
     assert!(!tree.contains("outside-agents"), "{tree}");
+}
+
+/// FORK(terminal-rows): a plain shell in a tab of its own has one row: under the agent that opened it, or
+/// under Terminals when that agent has no row. One beside an agent stands under it too.
+#[gpui::test]
+fn a_plain_terminal_stands_under_its_agent_or_under_terminals(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let (staged, mut values) = tree_fixture("[]", 268, None);
+    let zsh = json!({"key":"shell","name":"zsh","icon":null,"tint":true,"agent":false,"shell":true});
+    for terminal in values.get_mut("terminals").unwrap().as_array_mut().unwrap() {
+        if terminal["address"] == "z1" {
+            terminal["program"] = zsh.clone();
+            terminal["parent"] = json!("c1"); // the agent that opened it
+        }
+    }
+    values.get_mut("panes").unwrap().as_array_mut().unwrap().push(json!({"pane":"p-z1","terminal":"z1","tab":"empty","title":"zsh","cwd":"/fixture/work/api","branch":null,"status":null,"app":null,"program":zsh,"focused":false,"zoomed":false}));
+    let mut beside = values["terminals"].as_array().unwrap().iter().find(|x| x["address"] == "z1").unwrap().clone();
+    beside["address"] = json!("z2");
+    beside["parent"] = json!(null);
+    beside["argv"] = json!(["bun", "dev"]);
+    beside["program"] = json!(null);
+    values.get_mut("terminals").unwrap().as_array_mut().unwrap().push(beside);
+    let c1_tab = values["agents"].as_array().unwrap().iter().find(|a| a["address"] == "c1").unwrap()["tab"].clone();
+    values.get_mut("panes").unwrap().as_array_mut().unwrap().push(json!({"pane":"p-z2","terminal":"z2","tab":c1_tab.clone(),"title":"bun","cwd":"/fixture/work","branch":null,"status":null,"app":null,"program":null,"focused":false,"zoomed":false}));
+    let nested = describe_with_values(cx, &staged, "", values.clone(), None).unwrap();
+    assert!(at(&nested, "ag-c1") < at(&nested, "term-empty") && at(&nested, "term-empty") < at(&nested, "beside-z2"), "{nested}");
+    assert!(node(&nested, "terms-c1").contains("\"2\"") && node(&nested, "beside-z2").contains("bun dev") && node(&nested, "beside-z2").lines().next().unwrap().contains(".pl[Number(32.0)]"), "{nested}");
+    assert!(node(&nested, "ag-list").contains("\"term-empty\"") && !nested.contains("run-terminals") && !nested.contains("sub-z"), "{nested}");
+
+    // The tab's only agent, crashed, keeps its row and its terminals.
+    let mut crashed = values.clone();
+    crashed.get_mut("agents").unwrap().as_array_mut().unwrap().retain(|a| a["tab"] != c1_tab);
+    // `outside` is spliced into the scene's script, so this sets the shared trouble after it.
+    let trouble = json!({"crashed":{"c1":{"pane":"p-c1","terminal":"c1","space":"s1","tab":c1_tab,"name":"c1"}}});
+    let (troubled, _) = tree_fixture(&format!("[]); setShared('astrolabe.trouble', {trouble}"), 268, None);
+    let kept = describe_with_values(cx, &troubled, "", crashed, None).unwrap();
+    assert!(at(&kept, "ag-c1") < at(&kept, "term-empty") && at(&kept, "term-empty") < at(&kept, "beside-z2"), "{kept}");
+
+    // Its agent gone, the tab's row is at the sidebar's foot.
+    for terminal in values.get_mut("terminals").unwrap().as_array_mut().unwrap() {
+        if terminal["address"] == "z1" {
+            terminal["parent"] = json!("gone");
+        }
+    }
+    let tree = describe_with_values(cx, &staged, "", values, None).unwrap();
+    assert!(at(&tree, "ag-o1") < at(&tree, "run-terminals") && at(&tree, "run-terminals") < at(&tree, "term-empty"), "{tree}");
+    // Their list stands beside the scrolling tree, not in it, so a long one never hides it.
+    assert!(node(&tree, "id[Str(\"terminals\")").contains("\"term-empty\"") && !node(&tree, "ag-list").contains("\"term-empty\""), "{tree}");
+    let row = node(&tree, "term-empty");
+    assert!(row.contains("\"Empty\"") && row.contains("Work · ~/work/api"), "{row}");
+    // Not a name row under its project, nor a helper with no parent.
+    assert!(!tree.contains("grp-empty") && !tree.contains("fold-c1") && !tree.contains("sub-z1") && !tree.contains("\"strays\""), "{tree}");
 }
 
 #[gpui::test]
@@ -160,17 +218,21 @@ fn the_sidebar_tree_marks_the_shown_tab_and_lists_elsewhere_last(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn the_sidebar_rail_numbers_agents_in_tree_order(cx: &mut TestAppContext) {
+fn the_collapsed_sidebar_marks_the_agents_at_work_by_project(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
-    let rail = tree_scene(cx, "[]", 60);
-    let order = ["ag-d1", "ag-c1", "ag-c3", "ag-c4", "ag-x1", "ag-p1", "ag-o1", "ag-o2"];
-    for pair in order.windows(2) {
-        assert!(at(&rail, pair[0]) < at(&rail, pair[1]), "{} before {}: {rail}", pair[0], pair[1]);
+    let strip = tree_scene(cx, "[]", 52);
+    // FORK(sidebar-strip): Home and Search, then each project's color, its marks and how many are idle.
+    for pair in ["strip-home", "strip-search", "strip-proj-s1", "ag-d1", "strip-proj-s2", "ag-o1", "strip-idle-s2"].windows(2) {
+        assert!(at(&strip, pair[0]) < at(&strip, pair[1]), "{} before {}: {strip}", pair[0], pair[1]);
     }
-    assert!(!rail.contains("proj-") && !rail.contains("parked-row"), "{rail}");
-    // CAM-2592: d1's helper h1 has no pane and is blocked; the rail draws no helper rows, so d1 takes the mark.
-    assert!(node(&rail, "ag-d1").contains("\"!\""), "{rail}");
-    assert!(rail.contains("\"»\""), "{rail}");
+    // Two idle agents in Other: a count, no marks, and their names are on its card.
+    assert!(!strip.contains("\"ag-o2\"") && !strip.contains("\"ag-p1\"") && node(&strip, "strip-idle-s2").contains("\"+2\""), "{strip}");
+    assert!(strip.contains("Waits for your approval · Other"), "{strip}");
+    // CAM-2592: d1's helper h1 has no pane and is blocked; the strip draws no helper rows, so d1 takes the mark.
+    assert!(node(&strip, "ag-d1").contains("\"!\"") && strip.contains("A helper needs you · Work"), "{strip}");
+    // On Linux the row above has room for the sidebar button; under a Mac's window buttons it has none.
+    let mac = json!({"platform":"macos","titlebar":"none","buttons":true,"maximized":false,"fullscreen":false,"active":true,"visible":true});
+    assert!(!strip.contains("strip-expand") && tree_scene_in(cx, "[]", 52, Some(mac)).contains("strip-expand"));
 }
 
 /// CAM-2608: on macOS outside full screen the window buttons take sheet-side's top row,
@@ -189,4 +251,72 @@ fn a_windowed_mac_sidebar_draws_the_search_field_atop_the_tree(cx: &mut TestAppC
     assert!(!tree_scene_in(cx, "[]", 76, Some(mac(false))).contains("ag-search"));
     // Linux and Windows: the top row has it.
     assert!(!tree_scene(cx, "[]", 268).contains("ag-search"));
+}
+
+/// FORK(tab-batch): the drag's handlers sit on rows, on the sidebar around them and on the window, so
+/// only the real event order says whether a drop reaches its project before the sidebar ends the drag.
+#[gpui::test]
+fn a_row_dragged_onto_a_project_moves_its_tab(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, VisualTestContext, point, px};
+    cx.update(herdr_shell::init);
+    let (staged, values) = tree_fixture("[]", 268, None);
+    // The sidebar also runs other mods' commands, which the fixture's own `run` refuses.
+    let calls = Rc::new(RefCell::new(Vec::<(String, Value)>::new()));
+    let log = calls.clone();
+    let host = module(values, Rc::default()).function("run", move |a| {
+        log.borrow_mut().push((a.string(0)?.to_owned(), a.get(1).map(from_host).unwrap_or(Value::Null)));
+        Ok(HostValue::Null)
+    });
+    herdr_shell::policy::set_default(
+        Policy::new()
+            .with_storage_path(staged.0.join("store.json"))
+            .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+            .with_host_module(host)
+            .unwrap(),
+    );
+    let runtime = ShellRuntime::new_isolated_with_components(crate::browser::element::components()).unwrap();
+    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(gpui::size(px(268.), px(800.)));
+    let draw = |visual: &mut VisualTestContext| {
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+    };
+    draw(&mut visual);
+    let none = Modifiers::default();
+    let ran = || std::mem::take(&mut *calls.borrow_mut()); // what was run since the last call
+    let mut click = |visual: &mut VisualTestContext, y: f32| {
+        visual.simulate_mouse_move(point(px(90.), px(y)), None, none);
+        visual.simulate_click(point(px(90.), px(y)), none);
+        draw(visual);
+        ran()
+    };
+    // Where the Docs agent's row and the project Other are, by what a click on them does.
+    let find = |visual: &mut VisualTestContext, click: &mut dyn FnMut(&mut VisualTestContext, f32) -> Vec<(String, Value)>, command: &str, args: Value| {
+        (30..500).step_by(8).map(|y| y as f32).find(|&y| click(visual, y).contains(&(command.into(), args.clone()))).unwrap_or_else(|| panic!("no row runs {command}"))
+    };
+    let docs = find(&mut visual, &mut click, "pane.focus", json!({"pane":"p-d1"}));
+    let other = find(&mut visual, &mut click, "space.select", json!({"id":"s2"}));
+    let agent = find(&mut visual, &mut click, "pane.focus", json!({"pane":"p-o1"}));
+
+    let mut drag = |visual: &mut VisualTestContext, path: &[f32]| {
+        visual.simulate_mouse_move(point(px(90.), px(docs)), None, none);
+        visual.simulate_mouse_down(point(px(90.), px(docs)), MouseButton::Left, none);
+        for &y in path {
+            visual.simulate_mouse_move(point(px(95.), px(y)), MouseButton::Left, none);
+            draw(visual);
+        }
+        visual.simulate_mouse_up(point(px(95.), px(*path.last().unwrap())), MouseButton::Left, none);
+        draw(visual);
+        ran()
+    };
+    // Off the rows again, or back on the row it left: nothing moves, and nothing opens.
+    assert_eq!(drag(&mut visual, &[docs + 20., other, other + 2., 760.]), []);
+    assert_eq!(drag(&mut visual, &[docs + 20., docs]), []);
+    let moved = drag(&mut visual, &[docs + 20., other, other + 2.]);
+    assert_eq!(moved, [("tab.move_to_space".into(), json!({"space":"s2","id":"docs"}))]);
+    // FORK(tab-join): on an agent's row, the tab joins that agent's instead.
+    let joined = drag(&mut visual, &[docs + 20., agent, agent + 2.]);
+    assert_eq!(joined, [("astrolabe-projects.main".into(), json!({})), ("tab.arrange".into(), json!({"id":"queue","from":"docs","how":"side-by-side"}))]);
 }

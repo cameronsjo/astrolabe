@@ -11,6 +11,10 @@ use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 /// FORK(browser-tabs): the pages a browser pane holds.
 mod pages;
 
+/// FORK(web-links): how long a link waits for the tabs at launch (20 s), and between looks.
+const LAYOUT_LOOKS: usize = 200;
+const LAYOUT_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// The height of an agent browser's header (`AppWindow::agent_bar`).
 const AGENT_HEADER: f32 = 26.0;
 
@@ -62,6 +66,12 @@ pub(super) struct ForkBrowser {
     /// Whether the Astrolabe review modal was open in this window at the
     /// last render: a change syncs the keyboard (`fork_astrolabe_layer`).
     modal_open: bool,
+    /// FORK(text-menu): the slot of the terminal view whose menu opened last.
+    pub(super) pressed_terminal: Option<String>,
+    /// FORK(row-picks): what `agent.dismiss` last put away on each terminal, for its `undo`.
+    pub(super) dismissals: HashMap<String, fork_attention::Dismissed>,
+    /// FORK(scenes): what each tab's scene is, and what can be taken back.
+    pub(super) scenes: fork_scenes::Scenes,
     /// Inline `Cmd+F` browser find-bar state.
     find_state: FindBarState,
     /// Shared GPUI input state for the inline `Cmd+F` browser find bar.
@@ -81,6 +91,8 @@ pub(super) struct ForkBrowser {
 impl ForkBrowser {
     pub(super) fn new() -> Self {
         Self {
+            dismissals: HashMap::new(),
+            scenes: Default::default(),
             browsers: crate::browser::Browsers::new(),
             layout_page: None,
             control_focus: None,
@@ -94,6 +106,7 @@ impl ForkBrowser {
             taken_checked: None,
             prototype_edited: prototype_edited(),
             modal_open: false,
+            pressed_terminal: None,
             find_state: FindBarState::default(),
             find_input: None,
             #[cfg(all(target_os = "macos", feature = "browser-pane"))]
@@ -189,6 +202,24 @@ pub(super) fn should_open_find_bar(args: &Value) -> bool {
 /// Agent-profile panes and chromeless panes NEVER show it.
 pub(super) fn should_show_person_bar(is_agent: bool, chromeless: bool, find_open: bool, has_extensions: bool) -> bool {
     !is_agent && !chromeless && (find_open || has_extensions)
+}
+
+/// The heights of a browser pane's two header rows on the astrolabe layout: the
+/// page tabs, then the bar (`browserRows` in `sheet-pane/fork.js` draws them).
+const HEAD_ROWS: (f32, f32) = (36., 40.);
+
+/// Whether a pane holding `content` has those rows on a layout with `terminal_menu`.
+fn head_rows(terminal_menu: Option<&str>, content: Option<&Content>) -> bool {
+    terminal_menu == Some("astrolabe-menu") && content.is_some_and(|c| block::block_ref(c).is_some())
+}
+
+/// Pane mods that draw the two header rows themselves (`toolbar.js` in each), so
+/// on the astrolabe layout they get no header over them.
+const OWN_HEAD: [&str; 8] = ["astrolabe-doc", "astrolabe-diff", "astrolabe-queue", "astrolabe-folio", "astrolabe-timeline", "astrolabe-range", "astrolabe-xray", "astrolabe-cost"];
+
+/// Whether a pane holding `content` is one of those on a layout with `terminal_menu`.
+fn own_head(terminal_menu: Option<&str>, content: Option<&Content>) -> bool {
+    terminal_menu == Some("astrolabe-menu") && matches!(content, Some(Content::Mod { name, .. }) if OWN_HEAD.contains(&name.as_str()))
 }
 
 /// Editor colors for the inline browser find bar, following the current theme.
@@ -413,6 +444,29 @@ impl AppWindow {
                 }
             }));
         }
+        self.fork_open_web_links(window, cx);
+    }
+
+    /// FORK(web-links): opens each link macOS hands the app as a tab, in front.
+    fn fork_open_web_links(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let links = crate::browser::web_links::arrivals();
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            while let Ok(url) = links.recv().await {
+                // The link that started the app is here before the tabs are. After the wait it
+                // opens or says why it can't, as any command does.
+                for _ in 0..LAYOUT_LOOKS {
+                    match this.update(cx, |this, _| this.require_document(None).is_ok()) {
+                        Ok(true) => break,
+                        Ok(false) => cx.background_executor().timer(LAYOUT_LOOK).await,
+                        Err(_) => return,
+                    }
+                }
+                let open = mods::Request::Run { name: "browser.open".into(), args: json!({ "url": url, "place": "tab" }) };
+                if this.update_in(cx, |this, window, cx| this.handle(open, window, cx)).is_err() {
+                    return;
+                }
+            }
+        }));
     }
 
     /// keys.json loaded: the key monitor's bindings follow.
@@ -548,6 +602,7 @@ impl AppWindow {
         let shown = self.option_projection.as_ref().map_or(&self.chrome, |p| &p.tree);
         crate::fork::astrolabe_session::reconcile_window(window.window_handle().window_id(), &self.model, shown);
         self.sync_browser_keys(window, cx);
+        self.fork_scenes_publish(); // FORK(scenes)
     }
 
     /// The Astrolabe review modal's layer (`astrolabe_modal::layer`), and a
@@ -556,9 +611,11 @@ impl AppWindow {
     /// button, Escape, Deny, the item going away), so without this a page
     /// would keep the keys under a modal that just opened, or the focused
     /// page wouldn't get them back until the next press.
-    pub(super) fn fork_astrolabe_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let layer = crate::fork::astrolabe_modal::layer(window);
-        let open = crate::fork::astrolabe_modal::open_in(window.window_handle().window_id());
+    pub(super) fn fork_astrolabe_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // The menu last: it can open over the modal's own text.
+        let layer = crate::fork::astrolabe_modal::layer(window).into_iter().chain(crate::fork::text_menu::layer(window)).collect();
+        let here = window.window_handle().window_id();
+        let open = crate::fork::astrolabe_modal::open_in(here) || crate::fork::text_menu::open_in(here);
         if open != self.fork.modal_open {
             self.fork.modal_open = open;
             cx.defer_in(window, |this, window, cx| this.sync_browser_keys(window, cx));
@@ -577,9 +634,11 @@ impl AppWindow {
     /// `restore_focus` picks (never a page, so this ends there).
     pub(super) fn sync_browser_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The Astrolabe review modal is no overlay, but it holds the keyboard the same way.
-        let dialog = crate::fork::astrolabe_modal::holds_keys(self.overlays.iter().any(|o| o.kind.modal_keys()), window.window_handle().window_id());
+        let here = window.window_handle().window_id();
+        let dialog = crate::fork::astrolabe_modal::holds_keys(self.overlays.iter().any(|o| o.kind.modal_keys()), here) || crate::fork::text_menu::open_in(here);
         let control = self.fork.control_focus.as_ref().is_some_and(|f| f.is_focused(window));
-        if !control {
+        // A text menu gives the keyboard back to that control when it closes.
+        if !control && !crate::fork::text_menu::open_in(here) {
             self.fork.control_focus = None;
         }
         // An overlay that holds GPUI's focus (a Window overlay's mod focused its
@@ -1242,7 +1301,13 @@ impl AppWindow {
             }
             "tab" => {
                 let space = target.as_deref().and_then(|p| self.model.space_of(p)).or_else(|| self.model.active_space()).map(|s| s.id.clone());
-                let space = space.ok_or("no space yet: make one first (space.new)")?;
+                // FORK(web-links): with no space open the page gets its own, as a person's new tab does.
+                let Some(space) = space else {
+                    self.require_document(None)?;
+                    let (space, tab, new) = (self.model.fresh_id_on("sp", None), self.model.fresh_id_on("tb", None), self.model.fresh_id_on("p", None));
+                    self.model.add_space(&space, "Web", &mods::home().to_string_lossy(), Tab::with_pane(&tab, "", block(&new)));
+                    return Ok(json!({ "browser": browser, "pane": new, "tab": tab, "space": space, "url": url }));
+                };
                 let machine = self.machine_of(&space);
                 self.require_document(machine.as_deref())?;
                 let (tab, new) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
@@ -1614,14 +1679,47 @@ impl AppWindow {
     /// slim native strip height (`CHROMELESS_HEADER`) so the 18px hover grip
     /// sits strictly above the webview, never over the page.
     pub(super) fn fork_grip_row(&self, content: Option<&Content>, header_row: Option<f32>) -> Option<f32> {
-        if self.fork_hide_pane_header(content) { Some(CHROMELESS_HEADER) } else { header_row }
+        if self.fork_hide_pane_header(content) {
+            Some(CHROMELESS_HEADER)
+        } else if self.has_head_rows(content) || self.fork_own_head(content) {
+            header_row.map(|_| HEAD_ROWS.0) // the first row: the tabs
+        } else {
+            header_row
+        }
+    }
+
+    /// Whether `sheet-pane` draws a browser pane's header in two rows, the page
+    /// tabs and then the bar: on the astrolabe layout (`stillMarks` in its `fork.js`).
+    fn has_head_rows(&self, content: Option<&Content>) -> bool {
+        head_rows(self.chrome.terminal_menu.as_deref(), content)
+    }
+
+    /// Whether a pane's grip sits at the end of its first header row, off the
+    /// tabs there, and not at its center.
+    pub(super) fn fork_grip_at_end(&self, pane: &str) -> bool {
+        self.model.active_tab().and_then(|t| t.root.find(pane)).is_some_and(|n| self.has_head_rows(n.content()) || self.fork_own_head(n.content()))
+    }
+
+    /// Whether the pane's mod draws the header itself: the window then draws none.
+    /// Also while the pane fills its tab: the fill button (`fork_fill`) says so and ends that.
+    pub(super) fn fork_own_head(&self, content: Option<&Content>) -> bool {
+        let menu = self.chrome.terminal_menu.as_deref();
+        // FORK(mod-kit): so does a mod that takes its rows from the kit.
+        let kit = |name: &str| self.view_mod(name).is_some_and(|m| crate::fork::kit::imports(m, "toolbar.js"));
+        own_head(menu, content) || (menu == Some("astrolabe-menu") && matches!(content, Some(Content::Mod { name, .. }) if kit(name)))
+    }
+
+    /// The height of a pane's header: room for both rows of a browser pane's.
+    pub(super) fn fork_head_height(&self, content: Option<&Content>, height: f32) -> f32 {
+        if self.has_head_rows(content) { height.max(HEAD_ROWS.0 + HEAD_ROWS.1) } else { height }
     }
 
     /// The page's whole address in a browser pane's header (CAM-2531),
     /// painted by the window after the bar's mod, into the spot the bar's
     /// `nativeView("address", id)` reports (`element::spot`, inside this
     /// header). The text comes from Herdr's own record (`page_url`) and goes
-    /// only to the screen: `address::painted_text` gives the host while a
+    /// to the screen, and to the bar's own mod when the person opens the box
+    /// (`address::for_bar`): `address::painted_text` gives the host while a
     /// shot renders. None for a pane whose block isn't this window's browser.
     pub(super) fn fork_header_address(&self, n: &Node) -> Option<AnyElement> {
         let b = n.content().and_then(block::block_ref)?;
@@ -1630,6 +1728,7 @@ impl AppWindow {
         }
         let url = self.fork.browsers.page_url(b.browser).filter(|u| !u.is_empty())?;
         let browser = b.browser.to_owned();
+        crate::browser::address::in_header(&browser, &url);
         // Accessibility clients get the host alone (CAM-2562), never the
         // whole address the canvas paints.
         let label = crate::browser::address::a11y_host_label(&url);
@@ -1643,7 +1742,12 @@ impl AppWindow {
                 .child(
                     canvas(|_, _, _| {}, move |header, _, window, cx| {
                         if let Some(spot) = crate::browser::element::spot(crate::browser::element::Kind::Address, &browser, header) {
+                            crate::browser::address::box_closed(&browser);
                             paint_address(&browser, &url, spot, window, cx);
+                        } else if crate::browser::address::cover_box() {
+                            // A shot goes to any control client: the open box, which holds the whole address, is not in it.
+                            // Opaque, whatever the theme's background is: the box is drawn below.
+                            window.paint_quad(gpui::fill(header, Hsla { a: 1.0, ..c("background") }));
                         }
                     })
                     .absolute()
@@ -1684,7 +1788,8 @@ impl AppWindow {
                 .flex_none()
                 .h(settings::z(CHROMELESS_HEADER))
                 .w_full()
-                .px(settings::z(10.0))
+                .pl(settings::z(10.0))
+                .pr(settings::z(self.fork_fill_room(&n.id, 10.0)))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -1724,12 +1829,29 @@ impl AppWindow {
         let field = |k: &str| info.as_ref().and_then(|i| i.get(k)).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned);
         let title = field("title").or_else(|| if info.is_none() { self.fork.browsers.saved_title(browser) } else { None }).or_else(|| field("url")).unwrap_or_else(|| url.clone());
         Some(json!({ "pane": p.id, "terminal": null, "browser": browser, "url": field("url").unwrap_or_else(|| url.clone()),
-            "chrome": if chromeless { "none" } else { "full" },
+            "chrome": if chromeless { "none" } else { "full" }, "extensions": self.fork.browsers.has_loaded_extensions(),
             "handle": p.content().and_then(crate::browser::pages::handle), "pages": self.pages_json(p), "closed_pages": self.closed_pages_json(&p.id),
             "tab": tab, "title": title, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }))
     }
 
-    /// A tab in `herdr-app status`, with its browser blocks.
+    /// Non-browser mod panes in `c` (`Content::Mod { name, .. }`), for `ls` callers such as
+    /// `study-panes` to reuse an already-open pane in the active tab.
+    fn mod_panes_status(c: &Tab) -> Vec<Value> {
+        c.root
+            .panes()
+            .into_iter()
+            .filter_map(|n| {
+                let content = n.content()?;
+                if block::block_ref(content).is_some() {
+                    return None;
+                }
+                let Content::Mod { name, .. } = content else { return None };
+                Some(json!({ "pane": n.id, "mod": name, "name": n.title }))
+            })
+            .collect()
+    }
+
+    /// A tab in `herdr-app status`, with its browser blocks and non-browser mod panes.
     pub(super) fn fork_status_tab(&self, mut tab: Value, c: &Tab) -> Value {
         let browsers: Vec<Value> = c
             .root
@@ -1739,6 +1861,10 @@ impl AppWindow {
             .collect();
         if !browsers.is_empty() {
             tab["browsers"] = json!(browsers);
+        }
+        let mods = Self::mod_panes_status(c);
+        if !mods.is_empty() {
+            tab["mods"] = json!(mods);
         }
         tab
     }
@@ -1774,7 +1900,9 @@ impl AppWindow {
             .is_some_and(|b| should_hide_chrome_ref(b, self.fork.browsers.is_chromeless(browser)));
         let show_agent_bar = has_agent && !chromeless;
         let find_open = self.fork.find_state.is_open_for(browser);
-        let has_extensions = self.fork.browsers.has_loaded_extensions();
+        // On the astrolabe layout the header's puzzle piece opens them; a block in the layout has no header.
+        let in_header = self.has_head_rows(n.content()) && self.model.tab_of(&n.id).is_some();
+        let has_extensions = !in_header && self.fork.browsers.has_loaded_extensions();
         let bar = if show_agent_bar {
             Some(self.agent_bar(&n.id, browser, cx))
         } else if should_show_person_bar(has_agent, chromeless, find_open, has_extensions) {
@@ -1845,12 +1973,50 @@ mod tests {
     // Not `super::*`: it brings `gpui::test`, which shadows `#[test]`.
     use super::{
         CHROMELESS_HEADER, FindBarKey, FindBarState, browser_status, classify_find_bar_key, find_bar_command_args,
-        header_over, is_web_link, named_open_refused, needs_model_pane, should_hide_chrome, should_open_find_bar, should_show_agent_bar,
+        head_rows, header_over, own_head, is_web_link, named_open_refused, needs_model_pane, should_hide_chrome, should_open_find_bar, should_show_agent_bar,
         should_show_person_bar, structural, validate_open_chrome,
     };
     use crate::browser::block;
     use crate::layout::Content;
     use serde_json::json;
+
+    #[test]
+    fn a_link_from_macos_waits_for_the_tabs_and_opens_one() {
+        crate::window::fork_mods::tests::in_own_process("window::fork_browser::tests", "web_link_opens_a_tab");
+    }
+
+    #[gpui::test]
+    fn web_link_opens_a_tab(cx: &mut gpui::TestAppContext) {
+        if !crate::window::fork_mods::tests::running_alone("web_link_opens_a_tab") || !crate::browser::AVAILABLE {
+            return;
+        }
+        let (view, cx) = crate::window::tests::open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        let pages = |this: &super::AppWindow| this.model.tabs().flat_map(|t| t.root.walk()).filter(|n| crate::browser::block::BrowserNode::browser(*n).is_some()).count();
+        view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = false);
+        crate::browser::web_links::send("about:blank");
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert_eq!(pages(this), 0, "the tabs aren't here yet");
+            this.documents.entry(String::new()).or_default().available = true;
+        });
+        cx.executor().advance_clock(super::LAYOUT_LOOK);
+        cx.run_until_parked();
+        // No space was open: the page has its own. The next link goes there too.
+        view.update(cx, |this, _| assert_eq!((pages(this), this.model.active_space().map(|s| s.name.as_str())), (1, Some("Web"))));
+        crate::browser::web_links::send("about:blank");
+        cx.run_until_parked();
+        view.update(cx, |this, _| assert_eq!((pages(this), this.model.spaces.len()), (2, 1)));
+    }
+
+    #[test]
+    fn only_a_browser_pane_on_the_astrolabe_layout_has_two_header_rows() {
+        let page = Content::Mod { name: block::BROWSER_MOD.into(), props: json!({ "browser": "b1" }) };
+        let other = Content::Mod { name: "astrolabe-doc".into(), props: json!({}) };
+        assert!(head_rows(Some("astrolabe-menu"), Some(&page)));
+        assert!(!head_rows(Some("menu"), Some(&page)) && !head_rows(None, Some(&page)));
+        assert!(own_head(Some("astrolabe-menu"), Some(&other)) && !own_head(Some("menu"), Some(&other)) && !own_head(Some("astrolabe-menu"), Some(&page)));
+        assert!(!head_rows(Some("astrolabe-menu"), Some(&other)) && !head_rows(Some("astrolabe-menu"), None));
+    }
 
     #[test]
     fn browser_status_gives_only_the_host() {
@@ -2418,6 +2584,19 @@ mod window_tests {
         }
     }
 
+    /// A shot covers an open address box, with nothing showing through.
+    #[test]
+    fn a_shot_covers_the_open_box_with_an_opaque_header() {
+        let source = include_str!("fork_browser.rs").replace("\r\n", "\n");
+        let start = source.find("fn fork_header_address(").unwrap();
+        let body = &source[start..start + source[start..].find("\n    }\n").unwrap()];
+        let at = |s: &str| body.find(s).unwrap_or_else(|| panic!("{s}"));
+        let (spot, closed, painted) = (at("if let Some(spot)"), at("address::box_closed(&browser)"), at("paint_address("));
+        let (covers, quad) = (at("} else if crate::browser::address::cover_box()"), at("fill(header, Hsla { a: 1.0,"));
+        assert!(spot < closed && closed < painted && painted < covers && covers < quad);
+        assert!(at(".child(\n") < spot, "drawn by the header's own element, after the bar");
+    }
+
     /// `Browsers::page_url` hands out a page's whole url, so its callers are
     /// pinned: the `browser.copy_url` arm, `fork_header_address` and
     /// `open_profile_beside`.
@@ -2539,5 +2718,23 @@ mod window_tests {
         once(body, ".when(self.model.tab_of(&n.id).is_none() && !", "render_slot's pane test, copied in fn fork_render_browser");
         once(body, "d.capture_any_mouse_down(cx.listener(", "render_slot's refocus listener, copied in fn fork_render_browser");
         once(body, "this.refocus_pane(window, cx)", "render_slot's refocus, copied in fn fork_render_browser");
+    }
+
+    #[test]
+    fn mod_panes_status_lists_non_browser_mod_panes_only() {
+        use crate::layout::{Axis, Content, Node};
+        use crate::model::Tab;
+        let root = Node::container(
+            "r",
+            Axis::Row,
+            vec![
+                Node::block("p1", Content::Terminal { terminal: "term1".into() }),
+                Node::block("p2", Content::Mod { name: "astrolabe-folio".into(), props: json!({}) }),
+                Node::block("p3", Content::Mod { name: BROWSER_MOD.into(), props: json!({ "browser": "b1", "url": "https://example.com" }) }),
+            ],
+        );
+        let tab = Tab::with_pane("t", "t", root);
+        let mods = crate::window::AppWindow::mod_panes_status(&tab);
+        assert_eq!(mods, vec![json!({ "pane": "p2", "mod": "astrolabe-folio", "name": serde_json::Value::Null })]);
     }
 }

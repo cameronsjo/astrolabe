@@ -38,9 +38,9 @@ async function pane(theme: any) {
     } });
     return self;
   };
-  const cx: any = { notify() {}, spawn: (f: any) => f(cx), timer: { every() {} } };
+  const cx: any = { notify() {}, spawn: (f: any) => f(cx), timer: { every() {}, after() {} }, focus_handle: () => ({}), write_to_clipboard: (s: string) => ran.push(["copied", s]) };
   const env: Record<string, unknown> = {
-    View: class {}, div: el, svg: el, canvas: el, v_flex: el, h_flex: el, agents: () => AGENTS, appHome: () => "/h", checking: () => true, copyId: () => 1, nextCommand: () => new Promise(() => {}), ...run(ran), focused: () => ({ space: "s1" }),
+    ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => ran.push(["scrolled", i]) }) }, rowSpot: el, View: class {}, div: el, svg: el, canvas: el, v_flex: el, h_flex: el, agents: () => AGENTS, appHome: () => "/h", checking: () => true, copyId: () => 1, nextCommand: () => new Promise(() => {}), ...run(ran), focused: () => ({ space: "s1" }),
     props: () => ({ folder: "/r/app" }), readTextFile: async () => answers.setup ?? null, run: (c: string, a: any) => { ran.push([c, a]); }, settings: () => ({ zoom: 1, font_family: "Mono" }), shared: () => null, theme: () => theme,
   };
   const Queue = new Function(...Object.keys(env), `${source}; return Queue;`)(...Object.values(env));
@@ -56,10 +56,16 @@ test("queue look: the count of what is ready, in words", () => {
   expect(queue.trackOf("in_progress").map((s: any) => s.state)).toEqual(["done", "now", "todo"]);
 });
 
+test("queue look: a divider dragged at a cut doesn't flip the rows", async () => {
+  const p = await pane({ ...THEME, ...LOOK });
+  const at = (width: number) => { p.view.width = width; p.draw(); return p.view.fits.beside; };
+  expect([600, 553, 551, 567, 568].map(at)).toEqual([true, true, false, false, true]);
+});
+
 test("queue look: each state's tasks, and the way on from each", async () => {
   const p = await pane({ ...THEME, ...LOOK });
   p.view.width = 1180; p.draw();
-  for (const w of ["Two ready to start", "app, from Tracker", "All 5", "Ready 2", "In progress 2", "In review 1", "Needs you", "No agent here", "Open PR 7", "Write the spec first"]) expect(p.words).toContain(w);
+  for (const w of ["Two ready to start", "5 open · app, from Tracker", "All 5", "Ready 2", "In progress 2", "In review 1", "Needs you", "No agent here", "Open PR 7", "Write the spec first"]) expect(p.words).toContain(w);
   // A finished agent on a task in review doesn't make the task read as done.
   expect(p.words).not.toContain("Done");
   p.clicks.get("queue-row-A-3-agent")({}, p.cx);
@@ -77,6 +83,23 @@ test("queue look: each state's tasks, and the way on from each", async () => {
   expect(p.words).toContain("Nothing in review.");
 });
 
+test("queue: Start next hands Claude the first ready task that has a spec, and goes away when there is none", async () => {
+  const p = await pane({ ...THEME, ...LOOK });
+  const next = p.view.next();
+  expect([next.state, Boolean(next.needsSpec)]).toEqual(["ready", false]);
+  p.draw(); p.clicks.get("queue-next")({}, p.cx);
+  expect(p.ran[0][0]).toBe("tab.new");
+  // A double press starts one: the button rests, naming what it started.
+  p.clicks.get("queue-next")({}, p.cx);
+  const seen = p.ids.length; p.draw();
+  expect([p.ran.filter(([c]) => c === "tab.new").length, p.ids.slice(seen).includes("queue-next"), p.words.includes(`Started ${next.id}`)]).toEqual([1, false, true]);
+  // Never the same one twice, even when the tracker still calls it ready.
+  p.view.pause = null; p.view.handed.clear();
+  expect(p.view.next()?.id).not.toBe(next.id);
+  p.view.tasks = TASKS.filter((t: any) => t.state !== "ready"); p.draw();
+  expect(p.ids).not.toContain("queue-next");
+});
+
 test("queue look: status, a failed read and skipped tasks still show", async () => {
   const p = await pane({ ...THEME, ...LOOK });
   p.view.status = { text: "Started.", level: "info" }; p.view.dropped = 2;
@@ -88,7 +111,7 @@ test("queue look: status, a failed read and skipped tasks still show", async () 
 test("queue look: any other theme, and a pane with no tracker yet, draw as before", async () => {
   const p = await pane(THEME);
   p.draw();
-  expect([p.words.includes("Work queue"), p.words.includes("Two ready to start")]).toEqual([true, false]);
+  expect([p.words.includes("5 open · app, from Tracker") && p.ids.includes("queue-chip-ready"), p.words.includes("Two ready to start")]).toEqual([true, false]);
   const bare = await pane({ ...THEME, ...LOOK });
   bare.view.tasks = null; bare.view.config = null; bare.view.missing = true; bare.draw();
   expect(bare.words).toContain("No tracker on this Mac yet.");
@@ -154,8 +177,11 @@ test("queue: one task, one worker, however the reads fall", async () => {
   expect([count("tab.new"), count("start-it")]).toEqual([1, 2]);
   // Factory says when it took one. One it refused, then handed to an agent, is not offered to it again.
   p.view.refresh(p.cx); await rest(); p.draw();
+  p.view.went.clear();
   p.clicks.get("queue-row-A-1-factory")({}, p.cx); await rest(); p.draw();
   expect(p.words).toContain("Sent A-1 to Factory.");
+  p.view.refresh(p.cx); await rest(); p.draw();
+  expect(p.view.next()?.id).not.toBe("A-1");
   answers["make-it"] = { code: 1 };
   p.view.refresh(p.cx); await rest(); p.draw();
   p.clicks.get("queue-row-A-1-factory")({}, p.cx); await rest(); p.draw();
@@ -165,6 +191,7 @@ test("queue: one task, one worker, however the reads fall", async () => {
   expect(p.words).not.toContain("Factory didn't take it.");
   // No answer: Factory may have it, so no agent is offered until the tracker is read again.
   answers["make-it"] = { throws: "make-it took longer than 30s" };
+  p.view.went.clear();
   const late = p.clicks.get("queue-row-A-1-factory");
   late({}, p.cx); await rest(); p.draw();
   expect(p.words).toContain("Couldn't tell if Factory took it. Look there before you send it again.");
@@ -172,6 +199,7 @@ test("queue: one task, one worker, however the reads fall", async () => {
   const again = p.clicks.get("queue-factory-A-1-again");
   p.view.refresh(p.cx); await rest(); p.draw();
   expect(p.ids).toContain("queue-row-A-1-claude");
+  expect(p.view.next()?.id).not.toBe("A-1"); // Start next leaves one that may be taken to its row
   p.clicks.get("queue-row-A-1-claude")({}, p.cx); again({}, p.cx); await rest(); p.draw();
   expect(count("make-it")).toBe(3);
   expect(p.view.sends.of("A-1").state).toBe("ready");
@@ -195,4 +223,30 @@ test("queue: after a setup that couldn't work, the first good setup reads like a
   expect(p.words).toContain("Reading the tracker");
   await rest();
   for (const k of Object.keys(answers)) delete answers[k];
+});
+
+test("queue rows: the menu and the keys do what the row does, and Return never starts an agent", async () => {
+  const p = await pane({ ...THEME, ...LOOK });
+  p.view.tasks = TASKS.map((t) => (t.id === "A-1" ? { ...t, url: "https://linear.app/x/issue/A-1" } : t));
+  p.view.width = 1180; p.draw();
+  const names = (id: string) => {
+    p.ran.length = 0; p.view.list.at = id; p.view.list.show(false);
+    return p.ran.length ? p.ran[0][1].items.map((x: any) => (x === null ? "-" : x.key ? `${x.label} [${x.key}]` : x.label)) : [];
+  };
+  expect(names("A-1")).toEqual(["Start with Claude", "Start with Codex", "Open in Tracker [open]", "-", "Copy link [copy]", "Copy issue number [long]"]);
+  expect(names("A-2")).toEqual(["Write the spec first", "-", "Copy issue number [copy]"]);
+  expect(names("A-3")).toEqual(["Go to agent [open]", "-", "Copy issue number [copy]"]);
+  expect(names("A-4")).toEqual(["Copy issue number [copy]"]);
+  expect(names("A-5")).toEqual(["Go to agent", "Open PR 7 [open]", "-", "Copy link [copy]", "Copy issue number [long]"]);
+  p.ran.length = 0; p.view.list.at = null;
+  const press = (key: string) => { p.view.list.hear(`row-${key}:${Date.now()}`, p.cx); p.draw(); };
+  press("down"); press("down"); press("open"); expect(p.ran).toEqual([["scrolled", 1], ["scrolled", 2]]); // A-2 has no page
+  press("down"); press("down"); press("down"); press("open"); press("copy");
+  expect(p.ran.slice(2)).toEqual([["scrolled", 4], ["scrolled", 5], ["scrolled", 7], ["browser.open", { url: "https://github.com/o/r/pull/7", place: "right" }], ["copied", "https://github.com/o/r/pull/7"]]);
+  // Sent off: it can't be sent twice.
+  p.view.handed.set("A-1", Date.now()); names("A-1");
+  expect(p.ran[0][1].items.slice(0, 2).map((x: any) => x.off)).toEqual([true, true]);
+  // An issue's page is a plain https link, or it isn't one.
+  const url = (u: unknown) => queue.parseTasks(JSON.stringify({ tasks: [{ id: "A-1", title: "x", state: "ready", url: u }] })).tasks[0].url;
+  expect([url("https://linear.app/a/issue/A-1"), url("http://x.y/a"), url("https://a@b.c/"), url("file:///etc"), url("https://x.y/\u202e"), url(7)]).toEqual(["https://linear.app/a/issue/A-1", null, null, null, null, null]);
 });

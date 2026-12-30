@@ -1,8 +1,8 @@
 // FORK(astrolabe-trouble): crashed, stalled and offline states (Linear CAM-2391).
 //
 // Two kinds of copy:
-// - the background copy (src/window/fork_mods.rs, on every layout) watches agents(), panes() and
-//   machines(), publishes shared "astrolabe.trouble" (trouble.js), shows or hides the astrolabe
+// - the background copy (src/window/fork_mods.rs, on every layout) watches agents(), panes(),
+//   terminals() and machines(), publishes shared "astrolabe.trouble" (trouble.js), shows or hides the astrolabe
 //   layout's `trouble-banner` block, and owns three commands:
 //     astrolabe-trouble.restart:<pane>   a crashed Claude Code picks up where it left off (--continue)
 //                                        in a new tab in its folder, with the flags the app started
@@ -17,8 +17,8 @@ import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, checking, hc, layout, machines, nextCommand, notify, panes, props, run, setShared, shared, terminals, theme } from "herdr";
 import { bannerText, commandOf, offline, resumeArgv, track } from "./trouble.js";
-import { action, commands, failure, plain } from "./actions.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { action, commands, failure, plain } from "astrolabe/actions.js";
+import { TEXT, RADIUS } from "astrolabe/tokens.js";
 
 const KEY = "astrolabe.trouble";
 const BANNER = "trouble-banner";
@@ -112,7 +112,7 @@ export default class AstrolabeTrouble extends View {
   // One look: crashes, offline machines, and the banner block to match.
   watch() {
     const now = Date.now();
-    const r = track(this.memory, this.crashed, agents(), panes(), now);
+    const r = track(this.memory, this.crashed, agents(), panes(), terminals(), now);
     this.memory = r.memory;
     const off = offline(machines());
     const offChanged = this.offline === null || off.join("\n") !== this.offline.join("\n");

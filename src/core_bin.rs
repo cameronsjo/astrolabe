@@ -112,8 +112,15 @@ pub fn fill_path() {
 
 #[cfg(any(target_os = "macos", test))]
 fn merged_path(login: Option<&std::ffi::OsStr>, usual: &[PathBuf], current: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
-    let mut dirs: Vec<PathBuf> = login.map(|path| dirs_on(path).collect()).unwrap_or_default();
-    dirs.extend_from_slice(usual);
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    // FORK(core-bin): keep user-local `~/.local/bin` (usual[0]) ahead of login-shell `/opt/homebrew/bin`.
+    if let Some(first) = usual.first() {
+        dirs.push(first.clone());
+    }
+    if let Some(path) = login {
+        dirs.extend(dirs_on(path));
+    }
+    dirs.extend(usual.iter().skip(1).cloned());
     dirs.extend(dirs_on(current));
     let mut seen = std::collections::HashSet::new();
     dirs.retain(|dir| seen.insert(dir.clone()));
@@ -420,7 +427,8 @@ mod tests {
         let current = std::env::join_paths(["/usr/bin", "/bin"]).unwrap();
         let login = std::env::join_paths(["/custom/bin", "/opt/homebrew/bin", "/usr/bin"]).unwrap();
         let merged = merged_path(Some(&login), &usual, &current).unwrap();
-        assert_eq!(std::env::split_paths(&merged).collect::<Vec<_>>(), ["/custom/bin", "/opt/homebrew/bin", "/usr/bin", "/home/test/.local/bin", "/bin"].map(PathBuf::from));
+        // FORK(core-bin): `~/.local/bin` leads login-shell entries so user-installed CLIs resolve first.
+        assert_eq!(std::env::split_paths(&merged).collect::<Vec<_>>(), ["/home/test/.local/bin", "/custom/bin", "/opt/homebrew/bin", "/usr/bin", "/bin"].map(PathBuf::from));
         let fallback = merged_path(None, &usual, &current).unwrap();
         assert_eq!(std::env::split_paths(&fallback).collect::<Vec<_>>(), ["/home/test/.local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin"].map(PathBuf::from));
     }
@@ -574,5 +582,25 @@ mod tests {
         let root = bin_dirs("empty", &[("core", &["herdr-core", "hc"])]);
         let path = path_for_core(std::ffi::OsStr::new(""), &core_in(&root, "core"), &hc_names());
         assert_eq!(path, Some(root.join("core").into_os_string()));
+    }
+
+    // FORK(core-bin)
+    #[test]
+    fn merged_path_puts_user_local_bin_ahead_of_login_shell_path() {
+        let usual = [PathBuf::from("/Users/me/.local/bin"), PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")];
+        let login = std::env::join_paths(["/opt/homebrew/bin", "/usr/bin", "/Users/me/.local/bin"]).unwrap();
+        let current = std::env::join_paths(["/usr/bin", "/bin"]).unwrap();
+        let merged = merged_path(Some(&login), &usual, &current).unwrap();
+        let dirs: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/Users/me/.local/bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/bin"),
+            ]
+        );
     }
 }

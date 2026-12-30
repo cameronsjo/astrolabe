@@ -1,11 +1,14 @@
 //! Policy-filtered ACP `mcpServers` injection and deterministic 4-block Study prompt compiler.
 //!
 //! Reads an optional operator-owned `<state dir>/acp-study.json` (max 64 KiB, regular file,
-//! owned by the relay's `euid`, not group/other-writable). A missing file produces empty
-//! defaults. Any ownership, mode, size, JSON, or schema error fails closed to empty defaults
-//! and returns a reason for the relay log.
+//! owned by the relay's `euid`, not group/other-writable). A missing file (or one that omits
+//! `builtin_connectors`) enables the default built-in connectors (`folio`, `panes`, `desk`) with
+//! no external servers or preamble; `"builtin_connectors": []` opts out. Any ownership, mode, size,
+//! JSON, or schema error fails closed to all connectors disabled (`Some(vec![])`) and returns a
+//! reason for the relay log.
 
 use crate::start_policy::{check_private_executable, read_private_file_strict};
+use astrolabe_protocol::StudyProfile;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -131,6 +134,7 @@ pub struct StudyPromptConfig {
 pub enum BuiltinStudyConnector {
     Folio,
     Panes,
+    Desk,
 }
 
 impl BuiltinStudyConnector {
@@ -138,6 +142,7 @@ impl BuiltinStudyConnector {
         match self {
             Self::Folio => "folio",
             Self::Panes => "panes",
+            Self::Desk => "desk",
         }
     }
 
@@ -145,19 +150,61 @@ impl BuiltinStudyConnector {
         match self {
             Self::Folio => "study-folio",
             Self::Panes => "study-panes",
+            Self::Desk => "study-desk",
         }
     }
+}
+
+/// Built-in Study MCP connectors enabled when `acp-study.json` is absent or omits
+/// `builtin_connectors`. Pass `"builtin_connectors": []` to opt out explicitly.
+pub const DEFAULT_BUILTIN_CONNECTORS: &[BuiltinStudyConnector] = &[
+    BuiltinStudyConnector::Folio,
+    BuiltinStudyConnector::Panes,
+    BuiltinStudyConnector::Desk,
+];
+
+fn deserialize_non_null_builtins<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<BuiltinStudyConnector>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::<BuiltinStudyConnector>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StudyAcpPolicy {
-    #[serde(default)]
-    pub builtin_connectors: Vec<BuiltinStudyConnector>,
+    /// Optional explicit built-in connector list. `None` (file missing or field omitted)
+    /// enables [`DEFAULT_BUILTIN_CONNECTORS`]; `Some(vec![])` opts out. Explicit JSON `null`
+    /// is rejected so a malformed or tampered opt-out file fails closed.
+    #[serde(default, deserialize_with = "deserialize_non_null_builtins")]
+    pub builtin_connectors: Option<Vec<BuiltinStudyConnector>>,
     #[serde(default)]
     pub mcp_servers: Vec<McpServerSpec>,
     #[serde(default)]
     pub prompt: StudyPromptConfig,
+}
+
+impl StudyAcpPolicy {
+    /// Returns the effective built-in Study connectors for this policy.
+    pub fn effective_builtin_connectors(&self) -> &[BuiltinStudyConnector] {
+        match &self.builtin_connectors {
+            Some(explicit) => explicit.as_slice(),
+            None => DEFAULT_BUILTIN_CONNECTORS,
+        }
+    }
+
+    /// Fail-closed policy returned whenever `acp-study.json` exists but is rejected.
+    /// Explicitly sets `builtin_connectors` to empty so a broken opt-out file never
+    /// enables built-in tools.
+    pub fn refused_closed() -> Self {
+        Self {
+            builtin_connectors: Some(Vec::new()),
+            mcp_servers: Vec::new(),
+            prompt: StudyPromptConfig::default(),
+        }
+    }
 }
 
 fn is_valid_server_name(name: &str) -> bool {
@@ -236,7 +283,7 @@ fn is_valid_port(port: &str) -> bool {
     !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
 }
 
-fn check_http_url(server: &str, raw: &str) -> Result<(), String> {
+fn check_http_url(server: &str, raw: &str) -> Result<String, String> {
     if raw.is_empty() || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(format!(
             "server {server:?}: URL is empty or contains whitespace/control characters"
@@ -298,7 +345,7 @@ fn check_http_url(server: &str, raw: &str) -> Result<(), String> {
             "server {server:?}: plaintext http:// is allowed only on loopback hosts"
         ));
     }
-    Ok(())
+    Ok(host.to_owned())
 }
 
 fn check_memory_bounds(text: &str, label: &str) -> Result<(), String> {
@@ -317,7 +364,7 @@ fn check_memory_bounds(text: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_server(spec: &McpServerSpec, euid: u32) -> Result<(), String> {
+fn validate_server(spec: &McpServerSpec, euid: u32, profile: StudyProfile) -> Result<(), String> {
     if !is_valid_server_name(&spec.name) {
         return Err(format!(
             "invalid MCP server name {:?} (must be 1..={MAX_SERVER_NAME_LEN} ASCII letters, digits, _ or -)",
@@ -333,6 +380,12 @@ fn validate_server(spec: &McpServerSpec, euid: u32) -> Result<(), String> {
                 ));
             }
         }
+    }
+    if profile == StudyProfile::Work && spec.tier == McpTier::Privileged {
+        return Err(format!(
+            "server {:?}: privileged tier is refused under work profile",
+            spec.name
+        ));
     }
     if spec.tier == McpTier::Privileged
         && spec
@@ -394,7 +447,13 @@ fn validate_server(spec: &McpServerSpec, euid: u32) -> Result<(), String> {
                     spec.name, spec.transport
                 )
             })?;
-            check_http_url(&spec.name, url)?;
+            let host = check_http_url(&spec.name, url)?;
+            if profile == StudyProfile::Work && !is_loopback_host(&host) {
+                return Err(format!(
+                    "server {:?}: non-loopback {:?} URL host {host:?} is refused under work profile",
+                    spec.name, spec.transport
+                ));
+            }
             check_headers(&spec.name, &spec.headers)?;
         }
     }
@@ -472,17 +531,17 @@ impl StudyAcpPolicy {
         Ok(())
     }
 
-    /// Validates every server definition and prompt configuration constraint.
-    pub fn validate(&self, euid: u32) -> Result<(), String> {
+    /// Validates every server definition and prompt configuration constraint under `profile`.
+    pub fn validate_for_profile(&self, euid: u32, profile: StudyProfile) -> Result<(), String> {
         let mut seen = HashSet::new();
         for server in &self.mcp_servers {
-            validate_server(server, euid)?;
+            validate_server(server, euid, profile)?;
             if !seen.insert(server.name.as_str()) {
                 return Err(format!("duplicate MCP server name {:?}", server.name));
             }
         }
         let mut seen_builtins = HashSet::new();
-        for role in &self.builtin_connectors {
+        for role in self.effective_builtin_connectors() {
             if !seen_builtins.insert(*role) {
                 return Err(format!(
                     "duplicate builtin_connectors role {:?}",
@@ -499,6 +558,12 @@ impl StudyAcpPolicy {
         self.validate_prompt_config(euid)
     }
 
+    /// Validates every server definition and prompt configuration constraint under the active
+    /// [`StudyProfile`].
+    pub fn validate(&self, euid: u32) -> Result<(), String> {
+        self.validate_for_profile(euid, StudyProfile::from_env_or_compiled())
+    }
+
     /// Returns the ACP v1 `mcpServers` entries allowed for `space`.
     ///
     /// A `privileged` server (or any server declaring `allowed_spaces`) is included strictly
@@ -509,25 +574,56 @@ impl StudyAcpPolicy {
 
     /// Same as [`Self::mcp_servers_for_session`], additionally injecting configured
     /// `builtin_connectors` backed by `ctl_bin` (`astrolabe-ctl mcp --role <role>`) when
-    /// `ctl_bin` is supplied.
+    /// `ctl_bin` is supplied, forwarding the active [`StudyProfile`] in `env`.
     pub fn mcp_servers_for_session_with_builtins(
         &self,
         space: Option<&str>,
         ctl_bin: Option<&Path>,
         state_dir: Option<&Path>,
     ) -> Vec<Value> {
+        self.mcp_servers_for_session_with_builtins_for_profile(
+            space,
+            ctl_bin,
+            state_dir,
+            StudyProfile::from_env_or_compiled(),
+        )
+    }
+
+    /// Same as [`Self::mcp_servers_for_session_with_builtins`], with an explicit
+    /// [`StudyProfile`] forwarded to built-in connectors so scrubbed agent environments still
+    /// enforce `Work`.
+    pub fn mcp_servers_for_session_with_builtins_for_profile(
+        &self,
+        space: Option<&str>,
+        ctl_bin: Option<&Path>,
+        state_dir: Option<&Path>,
+        profile: StudyProfile,
+    ) -> Vec<Value> {
         let mut out = Vec::new();
         if let Some(ctl) = ctl_bin {
             let cmd = ctl.to_string_lossy().into_owned();
-            let env: Vec<Value> = state_dir
-                .map(|dir| {
-                    vec![json!({
-                        "name": "ASTROLABE_STATE_DIR",
-                        "value": dir.to_string_lossy(),
-                    })]
-                })
-                .unwrap_or_default();
-            for role in &self.builtin_connectors {
+            let mut env: Vec<Value> = Vec::new();
+            if let Some(dir) = state_dir {
+                env.push(json!({
+                    "name": "ASTROLABE_STATE_DIR",
+                    "value": dir.to_string_lossy(),
+                }));
+            }
+            let profile_val = match profile {
+                StudyProfile::Home => "home",
+                StudyProfile::Work => "work",
+            };
+            env.push(json!({
+                "name": "ASTROLABE_PROFILE",
+                "value": profile_val,
+            }));
+            if profile == StudyProfile::Work {
+                env.push(json!({
+                    "name": "ASTROLABE_WORK_BUILD",
+                    "value": "1",
+                }));
+            }
+            for role in self.effective_builtin_connectors() {
                 out.push(json!({
                     "name": role.server_name(),
                     "command": cmd,
@@ -705,13 +801,18 @@ fn read_private_text_file(
     }
 }
 
-/// Loads and validates `<path>` (typically `<state dir>/acp-study.json`).
-/// Missing file returns empty defaults with no warning. Any refusal fails closed to empty
-/// defaults and returns the warning reason.
-pub fn load_study_policy(path: &Path, euid: u32) -> (StudyAcpPolicy, Option<String>) {
+/// Loads and validates `<path>` (typically `<state dir>/acp-study.json`) under `profile`.
+/// Missing file returns [`StudyAcpPolicy::default`] (default built-in connectors enabled) with
+/// no warning. Any refusal fails closed to [`StudyAcpPolicy::refused_closed`] (all built-in and
+/// external connectors disabled) and returns the warning reason.
+pub fn load_study_policy_for_profile(
+    path: &Path,
+    euid: u32,
+    profile: StudyProfile,
+) -> (StudyAcpPolicy, Option<String>) {
     let refuse = |why: String| {
         (
-            StudyAcpPolicy::default(),
+            StudyAcpPolicy::refused_closed(),
             Some(format!("{}: {why}", path.display())),
         )
     };
@@ -724,10 +825,15 @@ pub fn load_study_policy(path: &Path, euid: u32) -> (StudyAcpPolicy, Option<Stri
         Ok(p) => p,
         Err(e) => return refuse(format!("invalid JSON: {e}")),
     };
-    if let Err(e) = policy.validate(euid) {
+    if let Err(e) = policy.validate_for_profile(euid, profile) {
         return refuse(e);
     }
     (policy, None)
+}
+
+/// Loads and validates `<path>` under the active [`StudyProfile`].
+pub fn load_study_policy(path: &Path, euid: u32) -> (StudyAcpPolicy, Option<String>) {
+    load_study_policy_for_profile(path, euid, StudyProfile::from_env_or_compiled())
 }
 
 #[cfg(test)]
@@ -756,11 +862,26 @@ mod tests {
     }
 
     #[test]
-    fn missing_policy_returns_empty_defaults_without_warning() {
+    fn missing_policy_enables_default_builtins_without_warning() {
         let dir = temp_dir("missing");
+        let ctl = dir.join("astrolabe-ctl");
+        std::fs::write(&ctl, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&ctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
         let (policy, err) = load_study_policy(&dir.join(POLICY_FILE_NAME), euid());
         assert!(err.is_none());
+        assert_eq!(policy.effective_builtin_connectors(), DEFAULT_BUILTIN_CONNECTORS);
         assert!(policy.mcp_servers_for_session(Some("ops-room")).is_empty());
+        let injected = policy.mcp_servers_for_session_with_builtins(
+            Some("ops-room"),
+            Some(&ctl),
+            Some(&dir),
+        );
+        let names: Vec<&str> = injected
+            .iter()
+            .filter_map(|v| v.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(names, vec!["study-folio", "study-panes", "study-desk"]);
         assert_eq!(
             policy
                 .compile_preamble(Some("ops-room"), None, None, euid())
@@ -773,23 +894,34 @@ mod tests {
     #[test]
     fn symlinked_group_writable_and_oversized_policy_files_fail_closed() {
         let dir = temp_dir("files");
+        let ctl = dir.join("astrolabe-ctl");
+        std::fs::write(&ctl, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&ctl, std::fs::Permissions::from_mode(0o755)).unwrap();
         let real = dir.join("real.json");
         std::fs::write(&real, r#"{"mcp_servers":[]}"#).unwrap();
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
 
         let link = dir.join("link.json");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        let (_, err) = load_study_policy(&link, euid());
+        let (policy, err) = load_study_policy(&link, euid());
         assert!(err.is_some(), "symlink must be refused");
+        assert!(policy.effective_builtin_connectors().is_empty());
+        assert!(
+            policy
+                .mcp_servers_for_session_with_builtins(Some("desk"), Some(&ctl), Some(&dir))
+                .is_empty()
+        );
 
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o664)).unwrap();
-        let (_, err) = load_study_policy(&real, euid());
+        let (policy, err) = load_study_policy(&real, euid());
         assert!(err.is_some(), "group-writable file must be refused");
+        assert!(policy.effective_builtin_connectors().is_empty());
 
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::write(&real, vec![b' '; MAX_POLICY_BYTES + 1]).unwrap();
-        let (_, err) = load_study_policy(&real, euid());
+        let (policy, err) = load_study_policy(&real, euid());
         assert!(err.is_some(), "oversized file must be refused");
+        assert!(policy.effective_builtin_connectors().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1095,18 +1227,41 @@ mod tests {
     }
 
     #[test]
-    fn builtin_connectors_inject_ctl_mcp_and_reject_duplicates_or_collisions() {
+    fn builtin_connectors_default_on_support_opt_out_and_reject_collisions() {
         let dir = temp_dir("builtins");
         let ctl = dir.join("astrolabe-ctl");
         std::fs::write(&ctl, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&ctl, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+        let policy_path = dir.join(POLICY_FILE_NAME);
+        // Omitting builtin_connectors enables the default trio.
+        std::fs::write(&policy_path, r#"{"prompt":{"default_charter":"Desk."}}"#).unwrap();
+        std::fs::set_permissions(&policy_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let (omitted, err) = load_study_policy(&policy_path, euid());
+        assert!(err.is_none(), "{err:?}");
+        assert_eq!(
+            omitted.effective_builtin_connectors(),
+            DEFAULT_BUILTIN_CONNECTORS
+        );
+        let default_injected =
+            omitted.mcp_servers_for_session_with_builtins(Some("desk"), Some(&ctl), Some(&dir));
+        assert_eq!(default_injected.len(), 3);
+
+        // Explicit empty list opts out.
+        std::fs::write(&policy_path, r#"{"builtin_connectors":[]}"#).unwrap();
+        let (opted_out, err) = load_study_policy(&policy_path, euid());
+        assert!(err.is_none(), "{err:?}");
+        assert!(opted_out.effective_builtin_connectors().is_empty());
+        assert!(
+            opted_out
+                .mcp_servers_for_session_with_builtins(Some("desk"), Some(&ctl), Some(&dir))
+                .is_empty()
+        );
+
         let raw = json!({
             "builtin_connectors": ["folio", "panes"]
         });
-        let policy_path = dir.join(POLICY_FILE_NAME);
         std::fs::write(&policy_path, raw.to_string()).unwrap();
-        std::fs::set_permissions(&policy_path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let (policy, err) = load_study_policy(&policy_path, euid());
         assert!(err.is_none(), "{err:?}");
         assert!(policy.mcp_servers_for_session(Some("desk")).is_empty());
@@ -1119,18 +1274,121 @@ mod tests {
         assert_eq!(injected[1]["name"], "study-panes");
         assert_eq!(injected[1]["args"], json!(["mcp", "--role", "panes"]));
 
-        // Duplicate role refused
+        // Duplicate role fails closed to all connectors disabled.
         let dup = json!({ "builtin_connectors": ["folio", "folio"] });
         std::fs::write(&policy_path, dup.to_string()).unwrap();
-        assert!(load_study_policy(&policy_path, euid()).1.is_some());
+        let (refused, err) = load_study_policy(&policy_path, euid());
+        assert!(err.is_some());
+        assert!(refused.effective_builtin_connectors().is_empty());
 
-        // Collision with mcp_servers entry refused
+        // Collision with mcp_servers entry fails closed (explicit and defaulted).
         let col = json!({
             "builtin_connectors": ["folio"],
             "mcp_servers": [{ "name": "study-folio", "command": "other" }]
         });
         std::fs::write(&policy_path, col.to_string()).unwrap();
-        assert!(load_study_policy(&policy_path, euid()).1.is_some());
+        let (refused, err) = load_study_policy(&policy_path, euid());
+        assert!(err.is_some());
+        assert!(refused.effective_builtin_connectors().is_empty());
+
+        let col_default = json!({
+            "mcp_servers": [{ "name": "study-folio", "command": "other" }]
+        });
+        std::fs::write(&policy_path, col_default.to_string()).unwrap();
+        let (refused, err) = load_study_policy(&policy_path, euid());
+        assert!(err.is_some());
+        assert!(refused.effective_builtin_connectors().is_empty());
+
+        let col_desk = json!({
+            "mcp_servers": [{ "name": "study-desk", "command": "other" }]
+        });
+        std::fs::write(&policy_path, col_desk.to_string()).unwrap();
+        let (refused, err) = load_study_policy(&policy_path, euid());
+        assert!(err.is_some());
+        assert!(refused.effective_builtin_connectors().is_empty());
+
+        // Explicit JSON null fails closed so a broken opt-out never enables tools.
+        std::fs::write(&policy_path, r#"{"builtin_connectors":null}"#).unwrap();
+        let (refused, err) = load_study_policy(&policy_path, euid());
+        assert!(err.is_some());
+        assert!(refused.effective_builtin_connectors().is_empty());
+
+        // Malformed JSON fails closed so a broken opt-out never enables tools.
+        std::fs::write(&policy_path, r#"{"builtin_connectors": ["broken""#).unwrap();
+        let (refused, err) = load_study_policy(&policy_path, euid());
+        assert!(err.is_some());
+        assert!(refused.effective_builtin_connectors().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn work_profile_refuses_privileged_and_non_loopback_urls() {
+        let dir = temp_dir("work-profile");
+        let policy_path = dir.join(POLICY_FILE_NAME);
+        let write = |v: Value| {
+            std::fs::write(&policy_path, v.to_string()).unwrap();
+            std::fs::set_permissions(&policy_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+
+        let privileged = json!({
+            "mcp_servers": [{
+                "name": "priv",
+                "command": "echo",
+                "tier": "privileged",
+                "allowed_spaces": ["ops"]
+            }]
+        });
+        write(privileged);
+        assert!(load_study_policy_for_profile(&policy_path, euid(), StudyProfile::Home).1.is_none());
+        let (refused, err) = load_study_policy_for_profile(&policy_path, euid(), StudyProfile::Work);
+        assert!(err.unwrap().contains("work profile"));
+        assert!(refused.effective_builtin_connectors().is_empty());
+
+        for url in ["https://mcp.example.com/sse", "https://10.0.0.5:8443/mcp"] {
+            write(json!({
+                "mcp_servers": [{
+                    "name": "remote",
+                    "transport": "http",
+                    "url": url
+                }]
+            }));
+            assert!(load_study_policy_for_profile(&policy_path, euid(), StudyProfile::Home).1.is_none());
+            let (refused, err) =
+                load_study_policy_for_profile(&policy_path, euid(), StudyProfile::Work);
+            assert!(err.unwrap().contains("work profile"), "{url}");
+            assert!(refused.effective_builtin_connectors().is_empty());
+        }
+
+        for url in [
+            "http://127.0.0.1:8080/mcp",
+            "https://localhost/mcp",
+            "http://[::1]:9000/sse",
+        ] {
+            write(json!({
+                "mcp_servers": [{
+                    "name": "local",
+                    "transport": "http",
+                    "url": url
+                }]
+            }));
+            assert!(
+                load_study_policy_for_profile(&policy_path, euid(), StudyProfile::Work)
+                    .1
+                    .is_none(),
+                "{url}"
+            );
+        }
+
+        let work_injected = StudyAcpPolicy::default().mcp_servers_for_session_with_builtins_for_profile(
+            Some("desk"),
+            Some(Path::new("/usr/local/bin/astrolabe-ctl")),
+            Some(&dir),
+            StudyProfile::Work,
+        );
+        let env = work_injected[0]["env"].as_array().unwrap();
+        assert!(env.iter().any(|e| e["name"] == "ASTROLABE_PROFILE" && e["value"] == "work"));
+        assert!(env.iter().any(|e| e["name"] == "ASTROLABE_WORK_BUILD" && e["value"] == "1"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -4,11 +4,14 @@ import { readFile } from "node:fs/promises";
 
 const repo = (path: string) => new URL(`../../${path}`, import.meta.url);
 const text = (path: string) => readFile(repo(path), "utf8");
-const { DEFAULTS, entry, linkSettings, parts, route } = await import(repo("defaults/mods/browser-links/rules.js").href);
+const { DEFAULTS, entry, linkSettings, parts, route } = await import(repo("defaults/shared/rules.js").href);
 const defaults = linkSettings({});
 
-test("the Settings page's copy of the rules is the mod's", async () => {
-  expect(await text("defaults/frame/settings/fork-link-rules.js")).toBe(await text("defaults/mods/browser-links/rules.js"));
+test("the Settings page and browser-links share defaults/shared/rules.js", async () => {
+  expect(await text("defaults/frame/settings/fork-links.js")).toContain('from "astrolabe/rules.js"');
+  expect(await text("defaults/mods/browser-links/link.js")).toContain('from "astrolabe/rules.js"');
+  expect(await text("defaults/frame/settings/fork-link-rules.js").catch(() => null)).toBeNull();
+  expect(await text("defaults/mods/browser-links/rules.js").catch(() => null)).toBeNull();
 });
 
 test("only the astrolabe layout names browser-links, and it takes web links only", async () => {

@@ -1,13 +1,13 @@
 use crate::acp;
 use crate::adapters::{
     claude_stream_args, claude_tool_input, normalize_claude_frame, normalize_pi_frame,
-    pi_dialog_timeout_ms, pi_rpc_args,
+    pi_dialog_timeout_ms, pi_rpc_args, unshown_form_reply,
 };
 use crate::approvals::ApprovalBinding;
 use crate::codex_app;
 use crate::event_log::{EventBus, EventLog, emit_event};
 use crate::pool::{WarmPool, WarmProcess};
-use crate::sessions::{HarnessIdentity, SessionState};
+use crate::sessions::{HarnessIdentity, SessionSettings, SessionState};
 use astrolabe_protocol::{ClientCommand, HarnessKind, RelayEvent, SessionMode, SessionStatus};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -81,31 +81,23 @@ pub fn encode_client_command(harness: HarnessKind, cmd: &ClientCommand) -> Optio
         (HarnessKind::ClaudeCode, ClientCommand::SetModel { model, .. }) => Some(
             json!({
                 "type": "control_request",
-                "request_id": "astrolabe_set_model",
+                "request_id": crate::adapters::SET_MODEL_ID,
                 "request": { "subtype": "set_model", "model": model }
             })
             .to_string(),
         ),
-        (HarnessKind::ClaudeCode, ClientCommand::SetThinking { level, .. }) => Some(
+        (HarnessKind::ClaudeCode, ClientCommand::SetThinking { level: effort, .. } | ClientCommand::SetEffort { effort, .. }) => Some(
             json!({
                 "type": "control_request",
-                "request_id": "astrolabe_set_effort",
-                "request": { "subtype": "set_effort", "effort": level }
-            })
-            .to_string(),
-        ),
-        (HarnessKind::ClaudeCode, ClientCommand::SetEffort { effort, .. }) => Some(
-            json!({
-                "type": "control_request",
-                "request_id": "astrolabe_set_effort",
-                "request": { "subtype": "set_effort", "effort": effort }
+                "request_id": format!("{}:{effort}", crate::adapters::SET_EFFORT_ID),
+                "request": { "subtype": "apply_flag_settings", "settings": { "effortLevel": effort } }
             })
             .to_string(),
         ),
         (HarnessKind::ClaudeCode, ClientCommand::SetPermissionMode { mode, .. }) => Some(
             json!({
                 "type": "control_request",
-                "request_id": "astrolabe_set_permission_mode",
+                "request_id": crate::adapters::SET_MODE_ID,
                 "request": { "subtype": "set_permission_mode", "mode": mode }
             })
             .to_string(),
@@ -289,6 +281,13 @@ pub enum RuntimeNotice {
         /// The last lines of the child's latest assistant text ([`astrolabe_protocol::last_lines`]).
         last_lines: Vec<String>,
     },
+    /// The child no longer wants an answer to one of its own requests (Claude's
+    /// `control_cancel_request`, as when its turn was interrupted).
+    Withdrawn {
+        session_id: String,
+        generation: u64,
+        harness_request_id: String,
+    },
     /// The child's stdout closed or failed, or it was killed: its pending approvals are dead.
     Ended { session_id: String, generation: u64 },
     /// The child reported a state change (working, idle, …) for the session registry.
@@ -302,6 +301,14 @@ pub enum RuntimeNotice {
         session_id: String,
         generation: u64,
         identity: HarnessIdentity,
+    },
+    /// The child refused the permission mode it was asked for.
+    ModeRefused { session_id: String, generation: u64 },
+    /// The child's model, effort or permission mode changed; `None` for what did not.
+    Settings {
+        session_id: String,
+        generation: u64,
+        settings: SessionSettings,
     },
 }
 
@@ -468,6 +475,8 @@ pub struct SpawnPlan {
     pub model: Option<String>,
     /// Claude Code `--permission-mode` or Codex sandbox mode for a cold spawn.
     pub permission_mode: Option<String>,
+    /// Claude Code `--effort` for a cold spawn.
+    pub effort: Option<String>,
     /// Optional ACP preset name (for `HarnessKind::Acp`).
     pub preset: Option<String>,
     /// Session space name used to filter Study ACP `mcpServers` and room charters.
@@ -530,6 +539,10 @@ pub fn cold_spawn_args(harness: HarnessKind, plan: &SpawnPlan) -> Result<Vec<Str
         args.push(mode.into());
         args.push("--settings".into());
         args.push(crate::start_policy::CLAUDE_START_SETTINGS.into());
+        if let Some(effort) = plan.effort.as_deref().filter(|e| crate::start_policy::is_effort(e)) {
+            args.push("--effort".into());
+            args.push(effort.into());
+        }
     }
     Ok(args)
 }
@@ -823,6 +836,17 @@ impl LineProcessor {
                 state: SessionState::Idle,
             });
         }
+        if self.harness == HarnessKind::ClaudeCode
+            && frame.get("type").and_then(Value::as_str) == Some("control_cancel_request")
+            && let Some(id) = frame.get("request_id").and_then(Value::as_str)
+        {
+            let _ = self.notice_tx.send(RuntimeNotice::Withdrawn {
+                session_id: self.sid.clone(),
+                generation: self.generation,
+                harness_request_id: id.to_string(),
+            });
+            return;
+        }
         if frame.get("type").and_then(Value::as_str) == Some("message_start")
             && frame.pointer("/message/role").and_then(Value::as_str) == Some("assistant")
         {
@@ -905,6 +929,9 @@ impl LineProcessor {
                     rpc_id,
                     explicit_allow,
                 );
+                if self.harness == HarnessKind::ClaudeCode {
+                    binding.questions = crate::questions::claude_questions(&frame).unwrap_or_default();
+                }
                 // Counted from here, as close to Pi's own clock start as the relay sees.
                 binding.harness_deadline = crate::approvals::harness_deadline(
                     std::time::Instant::now(),
@@ -930,11 +957,46 @@ impl LineProcessor {
                 }
                 continue;
             }
+            if let Some((reply, notice)) = unshown_form_reply(&ev, &frame) {
+                if self
+                    .stdin_tx
+                    .send(QueuedLine::fire_and_forget(reply.to_string()))
+                    .is_err()
+                {
+                    crate::relay_log!(
+                        "[astrolabe-relay] session writer closed; form decline dropped. SessionId: {}",
+                        self.sid
+                    );
+                }
+                ev = notice;
+            }
             if let RelayEvent::SessionState { status, .. } = &ev {
                 let _ = self.notice_tx.send(RuntimeNotice::State {
                     session_id: self.sid.clone(),
                     generation: self.generation,
                     state: (*status).into(),
+                });
+            }
+            if let RelayEvent::SystemNotice { subtype, message, .. } = &ev
+                && subtype == "setting_refused"
+                && message.contains("permission mode")
+            {
+                let _ = self.notice_tx.send(RuntimeNotice::ModeRefused {
+                    session_id: self.sid.clone(),
+                    generation: self.generation,
+                });
+            }
+            if let RelayEvent::SessionCapabilities { model, effort, permission_mode, .. } = &ev
+                && self.harness == HarnessKind::ClaudeCode
+            {
+                let _ = self.notice_tx.send(RuntimeNotice::Settings {
+                    session_id: self.sid.clone(),
+                    generation: self.generation,
+                    settings: SessionSettings {
+                        model: model.clone(),
+                        effort: effort.clone(),
+                        permission_mode: permission_mode.clone(),
+                    },
                 });
             }
             if let RelayEvent::TurnDelta { kind, delta, .. } = &ev
@@ -1028,9 +1090,26 @@ impl SessionRuntime {
         self.acp_test_cmd = Some((bin, args));
     }
 
-    /// Turns on the single warm `pi --mode rpc` process the relay keeps for handoffs.
-    pub fn enable_warm_pool(&mut self) {
+    /// True when the test seam overrides ACP executable lookup.
+    pub fn has_acp_test_cmd(&self) -> bool {
+        #[cfg(any(test, feature = "test-seams"))]
+        {
+            self.acp_test_cmd.is_some()
+        }
+        #[cfg(not(any(test, feature = "test-seams")))]
+        {
+            false
+        }
+    }
+
+    /// Turns on the single warm `pi --mode rpc` process the relay keeps for handoffs. Returns
+    /// false when it was already on (the pool, and any warm process, is left as it is).
+    pub fn enable_warm_pool(&mut self) -> bool {
+        if self.pool.is_enabled() {
+            return false;
+        }
         self.pool = WarmPool::new(true);
+        true
     }
 
     pub fn pool(&self) -> &WarmPool {
@@ -1418,11 +1497,11 @@ impl SessionRuntime {
                 let (policy, err) = crate::study_acp::load_study_policy(&policy_path, euid);
                 if let Some(reason) = err {
                     crate::relay_log!(
-                        "[astrolabe-relay] acp-study policy refused; using empty defaults. SessionId: {session_id}, Reason: {}",
+                        "[astrolabe-relay] acp-study policy refused; all Study connectors disabled. SessionId: {session_id}, Reason: {}",
                         crate::relay::log_text(&reason)
                     );
                 }
-                let ctl_bin = if !policy.builtin_connectors.is_empty() {
+                let ctl_bin = if !policy.effective_builtin_connectors().is_empty() {
                     let candidate = std::env::var_os("ASTROLABE_CTL_BIN")
                         .filter(|v| !v.is_empty())
                         .map(PathBuf::from)
@@ -2118,6 +2197,28 @@ mod tests {
         assert_eq!(perm_val["request"]["subtype"], "set_permission_mode");
         assert_eq!(perm_val["request"]["mode"], "plan");
         assert!(encode_client_command(HarnessKind::Pi, &perm).is_none());
+
+        let effort = ClientCommand::SetEffort {
+            session_id: "cc-1".into(),
+            effort: "high".into(),
+        };
+        let effort: Value =
+            serde_json::from_str(&encode_client_command(HarnessKind::ClaudeCode, &effort).unwrap())
+                .unwrap();
+        // Claude Code has no `set_effort` request: it answers "Unsupported control request subtype".
+        assert_eq!(effort["request"]["subtype"], "apply_flag_settings");
+        assert_eq!(effort["request"]["settings"]["effortLevel"], "high");
+        assert_eq!(effort["request_id"], "astrolabe_set_effort:high");
+    }
+
+    #[test]
+    fn cold_spawn_args_carry_an_effort_claude_knows() {
+        let args = |effort: &str| {
+            let plan = SpawnPlan { effort: Some(effort.into()), ..SpawnPlan::default() };
+            cold_spawn_args(HarnessKind::ClaudeCode, &plan).unwrap()
+        };
+        assert!(args("max").windows(2).any(|w| w == ["--effort", "max"]));
+        assert!(!args("--resume").contains(&"--effort".to_string()));
     }
 
     #[test]
@@ -2716,6 +2817,47 @@ mod from_state_dir_tests {
     }
 
     #[test]
+    fn a_form_nobody_can_fill_in_is_answered_and_noted() {
+        let dialog = |method: &str| json!({ "type": "extension_ui_request", "id": "d-1", "method": method, "title": "Branch\u{202e} name?" });
+        let cancelled = json!({ "type": "extension_ui_response", "id": "d-1", "cancelled": true });
+        let elicitation = json!({
+            "type": "control_request",
+            "request_id": "e-1",
+            "request": { "subtype": "elicitation", "mcp_server_name": "tracker", "message": "Which project?", "requested_schema": { "type": "object" } }
+        });
+        let sign_in = json!({
+            "type": "control_request",
+            "request_id": "e-1",
+            "request": { "subtype": "elicitation", "mcp_server_name": "tracker", "message": "Sign in first", "mode": "url", "url": "https://example.com/in" }
+        });
+        let declined = json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": "e-1", "response": { "action": "decline" } }
+        });
+        for (harness, sid, frame, reply, said, asked) in [
+            (HarnessKind::Pi, "pi-in", dialog("input"), &cancelled, "An extension asked you to type", "Branch name?"),
+            (HarnessKind::Pi, "pi-ed", dialog("editor"), &cancelled, "An extension asked you to type", "Branch name?"),
+            (HarnessKind::ClaudeCode, "cc-el", elicitation, &declined, "The connector tracker asked you to fill in a form.", "Which project?"),
+            (HarnessKind::ClaudeCode, "cc-url", sign_in, &declined, "The connector tracker asked you to open a web page.", "Sign in first"),
+        ] {
+            let events_tx = EventBus::new(16);
+            let mut ev_rx = events_tx.subscribe(sid);
+            let (mut proc, mut stdin_rx, mut notice_rx) = rpc_processor(harness, sid, events_tx);
+            proc.handle_line(&frame.to_string());
+            let sent: Value = serde_json::from_str(&stdin_rx.try_recv().unwrap().line).unwrap();
+            assert_eq!(&sent, reply);
+            assert!(stdin_rx.try_recv().is_err(), "answered once");
+            assert!(notice_rx.try_recv().is_err(), "nothing queues");
+            assert!(matches!(
+                &ev_rx.try_recv().unwrap().event,
+                RelayEvent::SystemNotice { subtype, message, detail: Some(d), .. }
+                    if subtype == "form_declined" && message.starts_with(said) && d == asked
+            ));
+            assert!(ev_rx.try_recv().is_err(), "no form event nobody can answer");
+        }
+    }
+
+    #[test]
     fn codex_turn_diffs_become_one_notice_before_the_turn_ends() {
         let events_tx = EventBus::new(16);
         let mut ev_rx = events_tx.subscribe("cx-diff");
@@ -3122,6 +3264,7 @@ mod from_state_dir_tests {
         std::fs::set_permissions(&voice_path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
         let policy_json = json!({
+            "builtin_connectors": [],
             "mcp_servers": [
                 {
                     "name": "desk",

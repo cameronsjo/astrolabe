@@ -67,6 +67,68 @@ const MAX_FILES: usize = 50_000;
 /// Stale bytes `cursors.jsonl` may hold, besides as many again as it needs.
 const COMPACT_SLACK: u64 = 1024 * 1024;
 
+/// Steady-state `spendScan` re-stats transcripts modified within this window even when their
+/// parent project folder's mtime did not move (POSIX file appends update file mtime, not dir mtime).
+const RECENT_FILE_MS: i64 = 24 * 3_600_000;
+
+struct ByteCount(u64);
+
+impl Write for ByteCount {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len() as u64;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirState {
+    Missing,
+    Dir(Option<std::time::SystemTime>),
+}
+
+impl DirState {
+    fn of(path: &Path) -> Self {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => Self::Dir(meta.modified().ok()),
+            _ => Self::Missing,
+        }
+    }
+
+    fn same(self, other: Self) -> bool {
+        matches!((self, other), (Self::Missing, Self::Missing))
+            || matches!((self, other), (Self::Dir(Some(a)), Self::Dir(Some(b))) if a == b)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CachedFile {
+    mtime: i64,
+    len: u64,
+    harness: Harness,
+    sub: bool,
+}
+
+#[derive(Default)]
+struct FolderEntry {
+    state: Option<DirState>,
+    dirs: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+}
+
+#[derive(Default)]
+struct DirCache {
+    warmed: bool,
+    roots: HashMap<PathBuf, (DirState, Vec<PathBuf>)>,
+    folders: HashMap<PathBuf, FolderEntry>,
+    files: HashMap<PathBuf, CachedFile>,
+    #[cfg(test)]
+    last_file_stats: usize,
+}
+
 /// US dollars per million tokens: input, 5-minute cache write, 1-hour cache write,
 /// cache read, output. From https://platform.claude.com/docs/en/about-claude/pricing
 /// on [`PRICES_VERSION`]. Change both together: a recorded row keeps the version it
@@ -366,6 +428,7 @@ struct Ledger {
     now: i64,
     roots: HashMap<String, String>,
     home: Option<PathBuf>,
+    dir_cache: DirCache,
 }
 
 /// What one scan did.
@@ -392,7 +455,7 @@ impl Ledger {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&dir)?;
-        let mut ledger = Self { dir, lock: None, rows: Vec::new(), seen: HashSet::new(), cursors: BTreeMap::new(), unsaved: Vec::new(), changed: BTreeSet::new(), places_len: 0, compact_len: 0, reading: Reading::NONE, saved_reading: None, max_files: MAX_FILES, unreadable: BTreeSet::new(), read_len: 0, now: 0, roots: HashMap::new(), home: SourceRoots::system().home };
+        let mut ledger = Self { dir, lock: None, rows: Vec::new(), seen: HashSet::new(), cursors: BTreeMap::new(), unsaved: Vec::new(), changed: BTreeSet::new(), places_len: 0, compact_len: 0, reading: Reading::NONE, saved_reading: None, max_files: MAX_FILES, unreadable: BTreeSet::new(), read_len: 0, now: 0, roots: HashMap::new(), home: SourceRoots::system().home, dir_cache: DirCache::default() };
         ledger.take_lock()?;
         ledger.load()?;
         Ok(ledger)
@@ -481,6 +544,7 @@ impl Ledger {
     fn load_cursors(&mut self) -> std::io::Result<()> {
         self.cursors.clear();
         self.changed.clear();
+        self.dir_cache = DirCache::default();
         (self.places_len, self.compact_len) = (0, 0);
         let file = match File::open(self.places()) {
             Ok(file) => file,
@@ -508,14 +572,20 @@ impl Ledger {
         if bad > 0 {
             tracing::warn!("spend ledger: {bad} of {lines} lines of cursors.jsonl don't read; those transcripts are read again");
         }
-        if lines <= self.cursors.len().saturating_mul(2) {
-            self.compact_len = self.places_len;
+        // Compute the true serialized byte size of live cursors: open turns carry multi-KB
+        // rows, so a line-count heuristic ratchets `compact_len` up across restarts.
+        let mut compact = ByteCount(0);
+        for (path, cursor) in &self.cursors {
+            serde_json::to_writer(&mut compact, &Place { path: path.as_str().into(), cursor: Some(std::borrow::Cow::Borrowed(cursor)) })?;
+            compact.0 += 1;
         }
+        self.compact_len = compact.0;
         Ok(())
     }
 
-    /// Reads what `sources` gained, at most `budget` bytes, and saves it.
-    fn scan(&mut self, mut sources: Vec<Source>, now: i64, mut budget: u64) -> std::io::Result<Scan> {
+    /// Reads what transcripts under `roots` (plus `labels` and known cursors) gained,
+    /// skipping unchanged directory walks and >24h closed file stats after warm-up.
+    fn scan_roots(&mut self, roots: &SourceRoots, labels: &[String], now: i64, budget: u64) -> std::io::Result<Scan> {
         if self.lock.is_none() {
             self.take_lock()?;
             if self.lock.is_none() {
@@ -524,14 +594,67 @@ impl Ledger {
             }
             self.load()?;
         }
-        self.now = now;
-        let rows = self.rows.len();
-        // Oldest first: a resumed copy of a session never claims the original's turns.
-        let mut found: Vec<(i64, u64, Source)> = Vec::new();
+        let full = !self.dir_cache.warmed;
+        let dirty = collect_dirty_sources(&mut self.dir_cache, roots, labels, &self.cursors, &self.unreadable, now, full);
+        if full {
+            self.dir_cache.files.clear();
+        }
+        #[cfg(test)]
+        {
+            self.dir_cache.last_file_stats = dirty.len();
+        }
+        let mut deleted = Vec::new();
+        let mut unreadable = if full { BTreeSet::new() } else { self.unreadable.clone() };
+        for (path, source) in dirty {
+            let key = path.to_string_lossy().into_owned();
+            if !full {
+                unreadable.remove(&key);
+            }
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() => {
+                    self.dir_cache.files.insert(path, CachedFile { mtime: mtime(&meta), len: meta.len(), harness: source.harness, sub: source.sub });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    self.dir_cache.files.remove(&path);
+                    deleted.push(key);
+                }
+                Err(_) => {
+                    self.dir_cache.files.remove(&path);
+                    unreadable.insert(key);
+                }
+                Ok(_) => {
+                    self.dir_cache.files.remove(&path);
+                }
+            }
+        }
+        let found: Vec<(i64, u64, Source)> = self
+            .dir_cache
+            .files
+            .iter()
+            .map(|(path, cf)| (cf.mtime, cf.len, Source { path: path.clone(), harness: cf.harness, sub: cf.sub }))
+            .collect();
+        let res = self.scan_found(found, deleted, unreadable, now, budget)?;
+        if !res.behind {
+            self.dir_cache.warmed = true;
+        }
+        Ok(res)
+    }
+
+    /// Reads what `sources` gained, at most `budget` bytes, and saves it.
+    #[cfg(test)]
+    fn scan(&mut self, mut sources: Vec<Source>, now: i64, budget: u64) -> std::io::Result<Scan> {
+        if self.lock.is_none() {
+            self.take_lock()?;
+            if self.lock.is_none() {
+                self.load_reading();
+                return Ok(Scan::default()); // Another app process keeps this ledger.
+            }
+            self.load()?;
+        }
         // A transcript known only from a label is still read once its terminal closed.
         let listed: HashSet<PathBuf> = sources.iter().map(|s| s.path.clone()).collect();
         sources.extend(self.cursors.keys().map(PathBuf::from).filter(|p| !listed.contains(p)).map(Source::known));
-        let (mut deleted, mut unreadable) = (Vec::new(), BTreeSet::new());
+        let (mut found, mut deleted, mut unreadable) = (Vec::new(), Vec::new(), BTreeSet::new());
         for source in sources.drain(..) {
             match fs::symlink_metadata(&source.path) {
                 Ok(meta) if meta.is_file() => found.push((mtime(&meta), meta.len(), source)),
@@ -542,6 +665,13 @@ impl Ledger {
                 Ok(_) => {}
             }
         }
+        self.scan_found(found, deleted, unreadable, now, budget)
+    }
+
+    fn scan_found(&mut self, mut found: Vec<(i64, u64, Source)>, deleted: Vec<String>, mut unreadable: BTreeSet<String>, now: i64, mut budget: u64) -> std::io::Result<Scan> {
+        self.now = now;
+        let rows = self.rows.len();
+        // Oldest first: a resumed copy of a session never claims the original's turns.
         found.sort_by(|a, b| (a.0, &a.2.path).cmp(&(b.0, &b.2.path)));
         let unread = |cursors: &BTreeMap<String, Cursor>, len: u64, source: &Source| {
             cursors.get(&*source.path.to_string_lossy()).map_or(len, |c| if c.size == len { 0 } else { len.saturating_sub(c.offset) })
@@ -621,7 +751,8 @@ impl Ledger {
             fs::rename(tmp, self.dir.join("reading.json"))?;
             self.saved_reading = Some(self.reading);
         }
-        if self.changed.is_empty() {
+        let needs_compact = self.places_len > self.compact_len.saturating_mul(2).saturating_add(COMPACT_SLACK);
+        if self.changed.is_empty() && !needs_compact {
             return Ok(());
         }
         // There can be tens of thousands of transcripts and one that grew: write that one.
@@ -631,7 +762,7 @@ impl Ledger {
             std::io::Result::Ok(())
         };
         let mut text = Vec::new();
-        if self.places_len > self.compact_len.saturating_mul(2).saturating_add(COMPACT_SLACK) {
+        if needs_compact {
             for path in self.cursors.keys() {
                 line(&mut text, path)?;
             }
@@ -1325,6 +1456,7 @@ fn list(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
 }
 
 /// The subagent transcripts beside a session's own.
+#[cfg(test)]
 fn subagents(session: &Path, out: &mut Vec<Source>) {
     let mut left = vec![(session.join("subagents"), 0)];
     while let Some((dir, depth)) = left.pop() {
@@ -1345,12 +1477,12 @@ fn labeled(path: &str) -> Option<PathBuf> {
     (plain && projects && path.extension()? == "jsonl").then(|| path.to_owned())
 }
 
-/// Every transcript to read. `labels` are the paths status lines published: a session
-/// started with another `CLAUDE_CONFIG_DIR` is found only that way.
-fn sources(roots: &SourceRoots, labels: &[String]) -> Vec<Source> {
-    let mut out = Vec::new();
+/// Claude config folders to look under.
+fn configs_of(roots: &SourceRoots, include_env: bool) -> Vec<PathBuf> {
     let mut configs: Vec<PathBuf> = roots.home.iter().map(|h| h.join(".claude")).collect();
-    configs.extend(std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).filter(|p| p.is_absolute()));
+    if include_env {
+        configs.extend(std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).filter(|p| p.is_absolute()));
+    }
     // Where the relay's Claude sessions write (astrolabe/AGENTS.md).
     if let Some(file) = roots.relay_state_dir.as_ref().map(|d| d.join("claude-config-dir.json")) {
         let mut text = String::new();
@@ -1358,7 +1490,169 @@ fn sources(roots: &SourceRoots, labels: &[String]) -> Vec<Source> {
             configs.extend(serde_json::from_str::<PathBuf>(&text).ok().filter(|p| p.is_absolute()));
         }
     }
-    for config in configs {
+    configs
+}
+
+fn mark_dirty(dirty: &mut HashMap<PathBuf, Source>, cache: &DirCache, path: PathBuf, known: Option<Source>) {
+    dirty.entry(path.clone()).or_insert_with(|| {
+        known.unwrap_or_else(|| {
+            cache
+                .files
+                .get(&path)
+                .map(|c| Source { path: path.clone(), harness: c.harness, sub: c.sub })
+                .unwrap_or_else(|| Source::known(path))
+        })
+    });
+}
+
+fn sync_root(cache: &mut DirCache, root: &Path, full: bool) -> Vec<PathBuf> {
+    let state = DirState::of(root);
+    if !full
+        && let Some((prev, dirs)) = cache.roots.get(root)
+        && prev.same(state)
+    {
+        return dirs.clone();
+    }
+    if matches!(state, DirState::Missing) {
+        return cache.roots.remove(root).map_or_else(Vec::new, |(_, old)| old);
+    }
+    let (dirs, _) = list(root);
+    let mut visit = dirs.clone();
+    if let Some((_, old)) = cache.roots.insert(root.to_owned(), (state, dirs)) {
+        for dir in old {
+            if !visit.contains(&dir) {
+                visit.push(dir);
+            }
+        }
+    }
+    visit
+}
+
+fn sync_folder(cache: &mut DirCache, folder: &Path, harness: Harness, sub: bool, full: bool, dirty: &mut HashMap<PathBuf, Source>) -> (bool, Vec<PathBuf>) {
+    let state = DirState::of(folder);
+    if !full
+        && let Some(entry) = cache.folders.get(folder)
+        && entry.state.is_some_and(|s| s.same(state))
+    {
+        return (false, entry.dirs.clone());
+    }
+    if matches!(state, DirState::Missing) {
+        if let Some(old) = cache.folders.remove(folder) {
+            for f in old.files {
+                mark_dirty(dirty, cache, f.clone(), Some(Source { path: f, harness, sub }));
+            }
+            return (true, old.dirs);
+        }
+        return (false, Vec::new());
+    }
+    let (dirs, files) = list(folder);
+    let mut visit_dirs = dirs.clone();
+    if let Some(old) = cache.folders.get(folder) {
+        for f in &old.files {
+            mark_dirty(dirty, cache, f.clone(), Some(Source { path: f.clone(), harness, sub }));
+        }
+        for d in &old.dirs {
+            if !visit_dirs.contains(d) {
+                visit_dirs.push(d.clone());
+            }
+        }
+    }
+    for f in &files {
+        mark_dirty(dirty, cache, f.clone(), Some(Source { path: f.clone(), harness, sub }));
+    }
+    cache.folders.insert(folder.to_owned(), FolderEntry { state: Some(state), dirs, files });
+    (true, visit_dirs)
+}
+
+fn sync_subagents(cache: &mut DirCache, session: &Path, full: bool, dirty: &mut HashMap<PathBuf, Source>) {
+    let mut left = vec![(session.join("subagents"), 0)];
+    while let Some((dir, depth)) = left.pop() {
+        let (_, dirs) = sync_folder(cache, &dir, Harness::Claude, true, full, dirty);
+        if depth < 3 {
+            left.extend(dirs.into_iter().map(|d| (d, depth + 1)));
+        }
+    }
+}
+
+/// Discovers transcripts that need `symlink_metadata` on this scan pass.
+/// On steady state (`!full`), only walks project/Pi directories whose `mtime` changed,
+/// plus live `transcript_path` labels, open-turn cursors, and recent (`<24h`) files.
+fn collect_dirty_sources(
+    cache: &mut DirCache,
+    roots: &SourceRoots,
+    labels: &[String],
+    cursors: &BTreeMap<String, Cursor>,
+    unreadable: &BTreeSet<String>,
+    now: i64,
+    full: bool,
+) -> HashMap<PathBuf, Source> {
+    let mut dirty = HashMap::new();
+    let include_env = !cfg!(test) || roots.relay_state_dir.is_some();
+    for config in configs_of(roots, include_env) {
+        for folder in sync_root(cache, &config.join("projects"), full) {
+            let (changed, sessions) = sync_folder(cache, &folder, Harness::Claude, false, full, &mut dirty);
+            if full || changed {
+                for session in sessions {
+                    sync_subagents(cache, &session, full, &mut dirty);
+                }
+            }
+        }
+    }
+    let mut sub_roots = HashSet::new();
+    for path in labels.iter().filter_map(|l| labeled(l)) {
+        sub_roots.insert(path.with_extension(""));
+        mark_dirty(&mut dirty, cache, path.clone(), Some(Source { path, harness: Harness::Claude, sub: false }));
+    }
+    if let Some(home) = &roots.home {
+        for folder in sync_root(cache, &home.join(".pi/agent/sessions"), full) {
+            let _ = sync_folder(cache, &folder, Harness::Pi, false, full, &mut dirty);
+        }
+    }
+    if full {
+        for key in cursors.keys() {
+            mark_dirty(&mut dirty, cache, PathBuf::from(key), None);
+        }
+    } else {
+        for (key, cursor) in cursors {
+            let path = Path::new(key);
+            let check = cursor.open.is_some()
+                || unreadable.contains(key)
+                || cache.files.get(path).is_none_or(|cf| {
+                    now.saturating_sub(cf.mtime) < RECENT_FILE_MS || cursor.size != cf.len || cursor.offset > cf.len
+                });
+            if check {
+                let p = path.to_path_buf();
+                if cache.files.get(path).is_some_and(|cf| cf.harness == Harness::Claude && !cf.sub) {
+                    sub_roots.insert(p.with_extension(""));
+                }
+                mark_dirty(&mut dirty, cache, p, None);
+            }
+        }
+        let recent_uncached: Vec<(PathBuf, Source)> = cache
+            .files
+            .iter()
+            .filter(|(p, cf)| now.saturating_sub(cf.mtime) < RECENT_FILE_MS && !cursors.contains_key(&*p.to_string_lossy()))
+            .map(|(p, cf)| (p.clone(), Source { path: p.clone(), harness: cf.harness, sub: cf.sub }))
+            .collect();
+        for (p, src) in recent_uncached {
+            if src.harness == Harness::Claude && !src.sub {
+                sub_roots.insert(p.with_extension(""));
+            }
+            mark_dirty(&mut dirty, cache, p, Some(src));
+        }
+    }
+    for session in sub_roots {
+        sync_subagents(cache, &session, full, &mut dirty);
+    }
+    dirty
+}
+
+/// Every transcript to read. `labels` are the paths status lines published: a session
+/// started with another `CLAUDE_CONFIG_DIR` is found only that way.
+#[cfg(test)]
+fn sources(roots: &SourceRoots, labels: &[String]) -> Vec<Source> {
+    let mut out = Vec::new();
+    for config in configs_of(roots, true) {
         for folder in list(&config.join("projects")).0 {
             let (sessions, files) = list(&folder);
             out.extend(files.into_iter().map(|path| Source { path, harness: Harness::Claude, sub: false }));
@@ -1407,8 +1701,8 @@ fn off_thread(caller: String, work: impl FnOnce() -> Result<Value, String> + Sen
 /// `spendScan(paths)`.
 pub fn scan_future(caller: String, labels: Vec<String>) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     off_thread(caller, move || {
-        let found = sources(&SourceRoots::system(), &labels);
-        let scan = with_ledger(|l| l.scan(found, now_ms(), SCAN_BYTES))?;
+        let roots = SourceRoots::system();
+        let scan = with_ledger(|l| l.scan_roots(&roots, &labels, now_ms(), SCAN_BYTES))?;
         Ok(json!({ "added": scan.added, "behind": scan.behind }))
     })
 }

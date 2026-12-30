@@ -213,12 +213,12 @@ export function commentMessage(path, highlight, comment) {
 // The message Approve plan sends: a plain chat message, never an answer to a harness prompt.
 export const approveMessage = (path) => `Plan approved: ${clean(path)}. Go ahead.`;
 
-// The markdown files a bare Doc pane offers, newest first: one "<mtime> <path>" per line.
+// The docs a list command found, [{ time, file }] with `time` in seconds, newest first: one "<mtime> <path>" per line.
 export function recentDocs(stdout, limit = 40) {
   return stdout.split("\n").filter(Boolean).map((row) => {
     const at = row.indexOf(" ");
     return { time: Number(row.slice(0, at)), file: row.slice(at + 1) };
-  }).filter((r) => Number.isFinite(r.time) && DOC.test(r.file)).sort((a, b) => b.time - a.time).slice(0, limit).map((r) => r.file);
+  }).filter((r) => Number.isFinite(r.time) && DOC.test(r.file)).sort((a, b) => b.time - a.time).slice(0, limit);
 }
 
 // Tabs: the docs open in one pane, as absolute paths, and which one shows. `where` is "here"
@@ -293,9 +293,6 @@ export function dropTab(tabs, active, i) {
 // What Read draws, from the doc's text: front matter lifted out as properties (shown as chips
 // above the doc), Obsidian callouts (`> [!note] Title`) given a bold title line, and `==marked==`
 // text as a highlight (`<mark>`, which the view draws). Fenced code and code spans keep their text.
-const CALLOUT_ICONS = { note: "ⓘ", info: "ⓘ", abstract: "≡", summary: "≡", tldr: "≡", todo: "☐", tip: "✦", hint: "✦", important: "!",
-  success: "✓", check: "✓", done: "✓", question: "?", help: "?", faq: "?", warning: "⚠", caution: "⚠", attention: "⚠",
-  failure: "✕", fail: "✕", missing: "✕", danger: "⚠", error: "✕", bug: "✕", example: "▸", quote: "❝", cite: "❝" };
 export const MAX_PROPS = 8;
 export function forReading(markdown) {
   let lines = markdown.replace(/\r\n?/g, "\n").split("\n");
@@ -321,8 +318,9 @@ export function forReading(markdown) {
     const c = /^(\s{0,3}>\s?)\[!([A-Za-z-]+)\][+-]?\s*(.*)$/.exec(line);
     if (c) {
       const type = c[2].toLowerCase();
-      const title = c[3].trim() || type[0].toUpperCase() + type.slice(1);
-      out.push(`${c[1]}**${CALLOUT_ICONS[type] ?? "ⓘ"} ${title}**`, c[1].trimEnd());
+      const kind = type[0].toUpperCase() + type.slice(1), own = c[3].trim();
+      const title = !own || own.toLowerCase() === type ? own || kind : `${kind}: ${own}`; // the kind in words, not a mark
+      out.push(`${c[1]}**${title}**`, c[1].trimEnd());
       continue;
     }
     // An indented code line, and code spans and link addresses in a line, keep their `==`.
@@ -363,7 +361,7 @@ function swapsIn(lines, drawn) {
   fences(lines, (start, end, source) => {
     const d = source.trim() ? drawn(source) : null;
     if (d?.url) swaps.push([start, end, [`![${DIAGRAM_ALT}](${d.url})`]]);
-    else if (d?.error) swaps.push([start, end, [...lines.slice(start, end + 1), "", `*⚠ Diagram didn't draw: ${mdText(d.error)}. Showing the text.*`]]);
+    else if (d?.error) swaps.push([start, end, [...lines.slice(start, end + 1), "", `*Diagram didn't draw: ${mdText(d.error)}. Showing the text.*`]]);
   });
   return swaps;
 }
@@ -407,26 +405,6 @@ export function isDark(t) {
   return Boolean(hex) && [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16)).reduce((a, c, i) => a + c * [0.299, 0.587, 0.114][i], 0) / 255 < 0.5;
 }
 
-// The pane's layout by its width (CAM-3211): "narrow" folds the rail into a menu and the toolbar
-// into two menus, "medium" opens the rail over the text, "wide" docks it and caps the line length.
-// A layout changes only once the width is HYSTERESIS past a cut, so dragging a divider near one
-// doesn't flip layouts every pixel. An unknown width keeps the last layout (wide at first).
-export const WIDTH_CUTS = Object.freeze({ medium: 560, wide: 900, split: 720 });
-const HYSTERESIS = 8;
-const LAYOUTS = ["narrow", "medium", "wide"];
-export function widthLayout(width, prev) {
-  if (!Number.isFinite(width) || width <= 0) return LAYOUTS.includes(prev) ? prev : "wide";
-  const at = LAYOUTS.indexOf(prev);
-  // At or above the cut into layout `i`: easier to stay than to arrive.
-  const reaches = (cut, i) => width >= (at >= i ? cut - HYSTERESIS : cut + HYSTERESIS);
-  return reaches(WIDTH_CUTS.wide, 2) ? "wide" : reaches(WIDTH_CUTS.medium, 1) ? "medium" : "narrow";
-}
-// Whether Split (editor and drawing side by side) has room: each half needs about 360 px.
-export function splitFits(width, prev = true) {
-  if (!Number.isFinite(width) || width <= 0) return prev;
-  return width >= (prev ? WIDTH_CUTS.split - HYSTERESIS : WIDTH_CUTS.split + HYSTERESIS);
-}
-
 // Where the line at `offset` of `before` is in `after`, the same doc drawn again: the reader's place
 // when text came in or went above it. A line that is there twice, or changed, goes by the nearest
 // one that is there once in both.
@@ -458,3 +436,6 @@ export function movedPlace(before, after, offset) {
   }
   return Math.min(offset, after.length); // nothing of it is left
 }
+
+// Any text on the shelf is an agent's, maybe from another machine. However it is opened, it is drawn untrusted.
+export const onShelf = (file) => typeof file === "string" && /\/astrolabe\/folio\//i.test(normal(file));

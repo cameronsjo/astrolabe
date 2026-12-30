@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime};
 
 include!(concat!(env!("OUT_DIR"), "/default_mods.rs"));
 include!(concat!(env!("OUT_DIR"), "/frame_mods.rs"));
+include!(concat!(env!("OUT_DIR"), "/shared_mods.rs")); // FORK(shared-js): shared QuickJS helpers
 
 #[cfg(test)]
 mod render_tests;
@@ -27,6 +28,12 @@ mod lifecycle_tests;
 /// Loaded as `frame-<name>`.
 pub fn frame_dir() -> PathBuf {
     app_dir().join("frame")
+}
+
+/// FORK(shared-js): shared helper modules (`<app home>/shared/<helper>.js`),
+/// written from the binary on start and watched for live edits.
+pub fn shared_dir() -> PathBuf {
+    app_dir().join("shared")
 }
 
 fn os_home() -> PathBuf {
@@ -116,6 +123,7 @@ pub fn write_workspace() -> std::io::Result<()> {
         let _ = std::fs::remove_file(dir.join("CLAUDE.md"));
     }
     write_if_changed(&dir.join("herdr.d.ts"), DECLARATIONS)?;
+    write_if_changed(&dir.join(crate::fork::kit::TYPES.0), crate::fork::kit::TYPES.1)?; // FORK(mod-kit)
     let types = herdr_shell::type_declarations(&crate::browser::element::components()); // FORK(browser): declares herdr-native's nativeView
     write_if_changed(&dir.join("gpui-kit.d.ts"), &types)?;
     let _ = std::fs::remove_dir_all(frame_dir());
@@ -124,7 +132,36 @@ pub fn write_workspace() -> std::io::Result<()> {
         std::fs::create_dir_all(file.parent().unwrap())?;
         std::fs::write(&file, bytes)?;
     }
+    sync_shared(&shared_dir(), SHARED_MODS)?; // FORK(shared-js)
     sync_defaults(&mods_dir(), &dir.join("installed.json"), DEFAULT_MODS)
+}
+
+// FORK(shared-js): sync embedded shared JS helpers into `<app home>/shared/`,
+// preserving mtimes when bytes match and pruning removed files.
+fn sync_shared(shared: &Path, shipped: &[(&str, &[u8])]) -> std::io::Result<()> {
+    std::fs::create_dir_all(shared)?;
+    let want: std::collections::HashSet<&str> = shipped.iter().map(|(p, _)| *p).collect();
+    if let Ok(entries) = std::fs::read_dir(shared) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let keep = path.strip_prefix(shared).ok().and_then(|r| r.to_str()).is_some_and(|r| want.contains(r));
+            if !keep {
+                if path.is_dir() {
+                    let _ = std::fs::remove_dir_all(&path);
+                } else {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+    }
+    for (path, bytes) in shipped {
+        let file = shared.join(path);
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        write_if_changed(&file, bytes)?;
+    }
+    Ok(())
 }
 
 // Seed a shipped replacement before any view can open its store. A store the
@@ -1224,6 +1261,7 @@ fn run_with_stdin(command: &str, args: &[String], cwd: Option<String>, stdin: Op
         let b = buf.lock().unwrap_or_else(|p| p.into_inner());
         exec_output(&b, wsl_list)
     };
+    let mut out_eof = false;
     let start = std::time::Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -1239,7 +1277,17 @@ fn run_with_stdin(command: &str, args: &[String], cwd: Option<String>, stdin: Op
                 let _ = child.wait();
                 return Err(format!("{command} took longer than {} s and was stopped", limit.as_secs_f64()));
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                // FORK(exec-wakeup): wake when stdout closes so short-lived commands avoid a 10 ms sleep quantum.
+                if out_eof {
+                    std::thread::sleep(Duration::from_millis(10));
+                } else {
+                    match out.1.recv_timeout(Duration::from_millis(10)) {
+                        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => out_eof = true,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                }
+            }
             Err(e) => return Err(e.to_string()),
         }
     };
@@ -1472,6 +1520,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let click_mod = inst.name.clone();
     let (notify_as, withdraw_as) = (inst.name.clone(), inst.name.clone());
     let (ready_mod, answer_mod) = (inst.name.clone(), inst.name.clone()); // FORK(ask-answer): ask_host.rs answers for one mod only
+    let bar_mod = inst.name.clone(); // FORK(browser): address.rs answers for the address bar's mod only
     let (scan_mod, history_mod) = (inst.name.clone(), inst.name.clone()); // FORK(spend): spend.rs answers one mod only
     let module = HostModule::new("herdr")
         .async_function("spendScan", move |a| Ok(crate::fork::spend::scan_future(scan_mod.clone(), strings(a.get(0))))) // FORK(spend): src/fork/spend.rs
@@ -1525,6 +1574,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("appHome", |_| Ok(app_dir().to_string_lossy().into_owned().into()))
         .function("fonts", |_| Ok(to_host(&json!(*FONTS.lock().unwrap()))))
         .async_function("monoFonts", |_| Ok(crate::fork::mono_fonts::future(FONTS.lock().unwrap().clone()))) // FORK(font-picker): src/fork/mono_fonts.rs
+        .function("addFont", |a| crate::fork::add_font::add(a.string(0)?)) // FORK(custom-look)
         .function("updates", |_| Ok(to_host(&crate::update::status())))
         .function("presentUpdateNotes", |a| {
             crate::update_notes::presented(&strings(a.get(0)));
@@ -1652,6 +1702,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
         .function("panes", reader(reads.clone(), "panes", |s| &s.panes))
         .function("browsers", reader(reads.clone(), "browsers", |s| &s.browsers)) // FORK(browser)
+        .function("browserAddress", move |a| Ok(crate::browser::address::for_bar(&bar_mod, a.string(0)?).map_or(HostValue::Null, |t| HostValue::Str(t.into())))) // FORK(browser): src/browser/address.rs
         .function("setAgentOrder", |a| {
             AGENT_ORDER.with(|s| *s.borrow_mut() = strings(a.get(0)));
             Ok(HostValue::Null)
@@ -1750,6 +1801,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .function("props", move |_| Ok(to_host(&props)))
         .function("copyId", move |_| Ok(HostValue::Number(copy as f64))) // FORK(copy-id): copies of a mod share its module-level state
+        .function("copyShown", move |_| Ok(HostValue::Bool(SHOWN_COPIES.with(|s| s.borrow().contains(&copy))))) // FORK(poll-scope): whether this copy is shown on screen
+        .function("hasChildProcesses", |a| Ok(has_child_processes(a.integer(0)?).map_or(HostValue::Null, HostValue::Bool))) // FORK(proc-children): kernel child-pid probe without spawning ps
         .function("shared", {
             let reads = reads.clone();
             move |a| {
@@ -1805,6 +1858,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
 /// The runtime's base layer, themed from settings.json.
 pub fn init(cx: &mut App) {
     herdr_shell::init(cx);
+    crate::fork::text_menu::init(cx); // FORK(text-menu)
     apply_theme(cx);
 }
 
@@ -1828,6 +1882,8 @@ pub fn apply_theme(cx: &mut App) {
             let theme = gpui_base::Theme::global_mut(cx);
             theme.appearance = if crate::settings::get().dark { gpui_base::ThemeAppearance::Dark } else { gpui_base::ThemeAppearance::Light };
             theme.tokens.colors = colors;
+            crate::fork::scrollbar::style(theme); // FORK(scrollbar)
+            crate::fork::custom_look::style(theme); // FORK(custom-look)
         }
         Err(e) => tracing::error!("theme did not map onto mod tokens: {e}"),
     }
@@ -1881,6 +1937,7 @@ pub fn install_check_policy() {
 
 /// What mods may touch, and the `herdr` module they import.
 pub fn install_policy() -> async_channel::Receiver<Request> {
+    crate::fork::kit::install(&mods_dir()); // FORK(mod-kit): the package every mod may import
     herdr_shell::policy::update_default(|p| {
         with_mod_fs_hints(p).with_capabilities(capabilities())
             .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))
@@ -1977,6 +2034,27 @@ fn picked_files(paths: Option<Vec<PathBuf>>) -> herdr_shell::HostResult {
     }).collect::<Result<Vec<_>, _>>().map(HostValue::Array)
 }
 
+/// FORK(proc-children): checks whether `pid` has any live child processes via libproc on macOS.
+fn has_child_processes(pid: i64) -> Option<bool> {
+    if pid <= 0 || pid > i32::MAX as i64 {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn proc_listchildpids(ppid: libc::pid_t, buffer: *mut libc::c_void, buffersize: libc::c_int) -> libc::c_int;
+        }
+        // Pass a non-null buffer: XNU's proc_listpids returns total system processes when buffer is NULL.
+        let mut buf = [0 as libc::pid_t; 8];
+        let n = unsafe { proc_listchildpids(pid as libc::pid_t, buf.as_mut_ptr().cast(), std::mem::size_of_val(&buf) as libc::c_int) };
+        (n >= 0).then_some(n > 0)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1989,6 +2067,30 @@ mod tests {
         assert_eq!(exec_output(b"a\0b\r\n", false), "a\0b\r\n");
         let list: Vec<u8> = "Ubuntu\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert_eq!(exec_output(&list, true), "Ubuntu\n");
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn macos_child_process_probe_tracks_live_children_and_fast_exec_returns_output() {
+        assert_eq!(has_child_processes(0), None);
+        assert_eq!(has_child_processes(-1), None);
+        let mut sleeper = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let self_pid = std::process::id() as i64;
+        let child_pid = sleeper.id() as i64;
+        assert_eq!(has_child_processes(child_pid), Some(false));
+        assert_eq!(has_child_processes(self_pid), Some(true));
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        assert_eq!(has_child_processes(child_pid), Some(false));
+
+        let (code, out, err) = run_blocking("/bin/echo", &["fast".into()], None, Duration::from_secs(2)).unwrap();
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "fast\n", ""));
     }
 
     #[test]

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs><linearGradient id="g1" gradientUnits="userSpaceOnUse" x1="335.3" y1="139.7" x2="353.6" y2="131.6"><stop offset="0.000" stop-color="#7a5329"/><stop offset="0.350" stop-color="#c99a4e"/><stop offset="0.650" stop-color="#ffe8b0"/><stop offset="1.000" stop-color="#a87a3c"/></linearGradient></defs>
+<polygon points="335.3,139.7 670.4,892.4 688.7,884.3 353.6,131.6" fill="url(#g1)"/>
+<polygon points="512.0,512.0 512.0,390.0 487.6,487.6" fill="#fff8e4" stroke="#fff8e4" stroke-width="1"/>
+<polygon points="512.0,512.0 512.0,390.0 536.4,487.6" fill="#f0bf62" stroke="#f0bf62" stroke-width="1"/>
+<polygon points="512.0,512.0 634.0,512.0 536.4,487.6" fill="#fff8e4" stroke="#fff8e4" stroke-width="1"/>
+<polygon points="512.0,512.0 634.0,512.0 536.4,536.4" fill="#f0bf62" stroke="#f0bf62" stroke-width="1"/>
+<polygon points="512.0,512.0 512.0,634.0 536.4,536.4" fill="#fff8e4" stroke="#fff8e4" stroke-width="1"/>
+<polygon points="512.0,512.0 512.0,634.0 487.6,536.4" fill="#f0bf62" stroke="#f0bf62" stroke-width="1"/>
+<polygon points="512.0,512.0 390.0,512.0 487.6,536.4" fill="#fff8e4" stroke="#fff8e4" stroke-width="1"/>
+<polygon points="512.0,512.0 390.0,512.0 487.6,487.6" fill="#f0bf62" stroke="#f0bf62" stroke-width="1"/>
+</svg>

@@ -74,8 +74,10 @@ fn subtree<'a>(tree: &'a str, id: &str) -> Vec<&'a str> {
 fn the_doc_pane_offers_approve_only_on_a_plan_and_lists_docs_when_bare(cx: &mut TestAppContext) {
     let tree = doc(cx, "t2", "this.file = '/fixture/Work/notes/ideas.md';");
     assert!(!tree.contains("doc-approve"), "{tree}");
-    let bare = doc(cx, "t2", "this.file = null; this.tabs = []; this.active = -1; this.folder = '/fixture/Work'; this.recent = ['/fixture/Work/a.md', '/fixture/Work/plans/b.md'];");
-    for want in ["doc-pick", "Markdown in ~/Work, newest first", "\"a.md\"", "\"plans/b.md\""] {
+    let bare = doc(cx, "t2", "this.file = null; this.tabs = []; this.active = -1; this.folder = '/fixture/Work'; this.picker.folder = this.folder; this.picker.reads.drop(); const doc = (name, title, dir) => ({ file: `/fixture/Work/${name}`, title, where: dir, time: 1, isNew: name === 'plans/b.md' }); this.picker.docs = [doc('a.md', null, '~/Work'), doc('plans/b.md', 'Retry plan', 'plans')]; this.picker.wrote = [this.picker.docs[1]]; this.picker.folio = [{ file: '/fixture/.local/state/astrolabe/folio/one.md', title: 'Harbor brief', where: 'Brief, version 2', about: 'x', folio: true, time: 1, isNew: false }];");
+    // The list set here stands: its own look, which finds nothing in the fixture, is dropped first.
+    // A doc goes by its title; one with none goes by its file's name.
+    for want in ["\"Open a doc\"", "This session wrote", "\"Retry plan\"", "\"plans\"", "\"New\"", "From Folio", "\"Harbor brief\"", "\"Brief, version 2\"", "astrolabe-doc/folio.svg", "All of Folio", "Changed lately", "\"a.md\"", "All 2 docs, by folder"] {
         assert!(bare.contains(want), "missing {want}: {bare}");
     }
 }
@@ -87,10 +89,10 @@ fn the_doc_pane_rail_folds_away(cx: &mut TestAppContext) {
     assert!(open.contains("doc-rail") && open.contains("doc-outline"), "{open}");
     let shut = doc(cx, "t2", "this.railOpen = false;");
     assert!(shut.contains("doc-rail"), "{shut}");
-    // The row's zoom levels have an Outline of their own.
-    let levels = subtree(&shut, "doc-levels").join("\n");
-    assert!(levels.contains("\"Outline\""), "{levels}");
-    let shut = shut.replace(&levels, "");
+    // The second row's rail button and its zoom levels name an Outline of their own.
+    let row = subtree(&shut, "doc-bar").join("\n");
+    assert!(row.contains("\"Outline\""), "{row}");
+    let shut = shut.replace(&row, "");
     for gone in ["doc-outline", "\"Outline\"", "\"Links in\""] {
         assert!(!shut.contains(gone), "{gone}: {shut}");
     }
@@ -117,11 +119,11 @@ fn the_doc_pane_outline_scrolls_to_a_heading(cx: &mut TestAppContext) {
 /// The + button lists the folder's docs in place of the doc; the tabs stay.
 #[gpui::test]
 fn the_doc_pane_plus_lists_docs_and_keeps_the_tabs(cx: &mut TestAppContext) {
-    let tree = doc(cx, "t2", "this.picking = true; this.pickFolder = '/fixture/Work'; this.recent = ['/fixture/Work/a.md'];");
-    for want in ["doc-tab-0", "doc-tab-1", "doc-pick", "\"a.md\""] {
+    let tree = doc(cx, "t2", "this.picking = true; this.picker.reads.drop(); this.picker.docs = [{ file: '/fixture/Work/a.md', title: null, where: '~/Work', time: 1, isNew: false }];");
+    for want in ["doc-tab-0", "doc-tab-1", "doc-tab-pick-close", "doc-pick", "\"a.md\""] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
-    for gone in ["doc-text", "doc-outline", "doc-mode-Read"] {
+    for gone in ["doc-text", "doc-outline", "doc-mode-Read", "doc-tab-add"] {
         assert!(!tree.contains(gone), "{gone}: {tree}");
     }
 }
@@ -162,13 +164,13 @@ fn the_doc_pane_tab_menu_offers_open_beside(cx: &mut TestAppContext) {
     assert!(journal.contains("doc-tab-menu-0-beside") && !journal.contains("doc-tab-menu-0-close"), "{journal}");
 }
 
-/// The row's Copy menu: markdown, formatted text and HTML source.
+/// The ⋯ menu's copies: markdown, formatted text and HTML source.
 #[gpui::test]
 fn the_doc_pane_copy_menu_offers_three_forms(cx: &mut TestAppContext) {
     let shut = doc(cx, "t2", "");
     // The menu's content is always in the tree; the popover shows it only while open.
-    assert!(shut.contains("doc-copy-pop") && !shut.contains(":open[Bool(true)]"), "{shut}");
-    let open = doc(cx, "t2", "this.copyOpen = true;");
+    assert!(shut.contains("doc-more-pop") && !shut.contains(":open[Bool(true)]"), "{shut}");
+    let open = doc(cx, "t2", "this.moreOpen = true;");
     for want in ["doc-copy-markdown", "\"Copy as markdown\"", "doc-copy-formatted", "\"Copy as formatted text\"", "doc-copy-html", "\"Copy as HTML source\""] {
         assert!(open.contains(want), "missing {want}: {open}");
     }
@@ -261,20 +263,20 @@ fn the_doc_pane_aa_menu_underlines_stock_phrases(cx: &mut TestAppContext) {
 }
 
 /// Narrow (CAM-3211): the rail folds into the outline menu, the tabs into one switcher, the view
-/// into a menu and the rest under ⋯; the comment box is one row with ↑, and Approve plan gets a
+/// and the rest under ⋯; the comment box is one row with ↑, and Approve plan gets a
 /// line of its own.
 #[gpui::test]
 fn the_doc_pane_folds_its_rail_and_row_when_narrow(cx: &mut TestAppContext) {
     let tree = doc(cx, "t2", "this.layout = 'narrow';");
     for want in [
         "doc-outline-pop", "doc-rail", "doc-tab-switch", "\"auth-fix.md\"", "doc-tab-list", "doc-tab-add", "\"Open another doc\"",
-        "doc-mode-pop", "doc-more-pop", "doc-more-beside", "doc-more-path", "doc-copy-markdown", "doc-send", "\"↑\"", "doc-approve", "\"Approve plan\"",
+        "doc-more-pop", "doc-more-mode-Read", "doc-more-mode-Edit", "doc-more-beside", "doc-more-path", "doc-copy-markdown", "doc-send", "\"↑\"", "doc-approve", "\"Approve plan\"",
     ] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     // The outline sits in its menu, never docked beside the doc; the wide row's links are gone.
     assert!(subtree(&tree, "doc-outline-pop").join("\n").contains("\"Fix the refresh race\""), "{tree}");
-    for gone in ["doc-mode-Read", "doc-mode-Edit", "doc-copy-pop", "\"Send\""] {
+    for gone in ["doc-modes", "\"Send\""] {
         assert!(!tree.contains(gone), "{gone}: {tree}");
     }
     assert!(!tree.contains(":open[Bool(true)]"), "no menu opens by itself: {tree}");

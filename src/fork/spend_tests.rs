@@ -817,3 +817,112 @@ fn a_percent_saved_alone_still_reads() {
     assert_eq!(Reading::parse(b"null"), Some(Reading { percent: None, skipped: 0, unreadable: 0 }));
     assert_eq!(Reading::parse(b""), None);
 }
+
+#[test]
+fn bloated_open_turn_cursors_compact_across_restarts() {
+    let desk = Desk::new("compact-open");
+    for n in 0..80 {
+        append(&desk.claude(&format!("s{n}.jsonl")), &[user("go"), said(&format!("m{n}"), 1, "end_turn")]);
+    }
+    let active = desk.claude("active.jsonl");
+    append(&active, &[user("start"), said("a0", 1, "end_turn")]);
+    let roots = SourceRoots { home: Some(desk.home.clone()), relay_state_dir: None };
+    let mut l = desk.open();
+    l.scan_roots(&roots, &[], now_ms() + SETTLED_MS, SCAN_BYTES).unwrap();
+    let cursors_path = desk.home.join("ledger/cursors.jsonl");
+    let base_len = fs::metadata(&cursors_path).unwrap().len();
+    drop(l);
+
+    // Simulate a `cursors.jsonl` on disk whose line count stays under `2 * cursors.len()`
+    // (81 base lines + 70 large open-turn lines = 151 <= 162) while its byte size exceeds
+    // `2 * compact_len + COMPACT_SLACK`. Previously `load_cursors` set `compact_len = places_len`
+    // whenever `lines <= 2 * cursors.len()`, ratcheting bloat across restarts.
+    let mut bloated = fs::read_to_string(&cursors_path).unwrap();
+    let big_id = "msg_".to_owned() + &"x".repeat(20_000);
+    let active_key = active.to_string_lossy().into_owned();
+    let live_line = bloated.lines().find(|line| line.contains("active.jsonl")).unwrap().to_owned();
+    for step in 0..69 {
+        let row = json!({
+            "path": active_key,
+            "at": step + 1,
+            "mtime": 1_700_000_000_000i64,
+            "open": { "id": format!("{big_id}_{step}"), "input": 100, "output": 50, "cache_read": 0, "cache_write": 0, "ended": false }
+        });
+        bloated.push_str(&row.to_string());
+        bloated.push('\n');
+    }
+    // Final live state of `active.jsonl` is small again (closed turn), matching its base record.
+    bloated.push_str(&live_line);
+    bloated.push('\n');
+    fs::write(&cursors_path, &bloated).unwrap();
+
+    let bloated_len = fs::metadata(&cursors_path).unwrap().len();
+    assert!(bloated_len > base_len * 2 + COMPACT_SLACK, "expected bloat before restart: base={base_len}, bloated={bloated_len}");
+    assert!(bloated.lines().count() <= 81 * 2, "must stay within the old lines <= 2*len blind spot");
+
+    let mut reopened = desk.reopen();
+    assert!(reopened.compact_len * 2 + COMPACT_SLACK < bloated_len, "compact_len={} should reflect serialized live cursors, not {bloated_len}", reopened.compact_len);
+    // First steady-state tick compacts immediately even with zero new transcript changes.
+    reopened.scan_roots(&roots, &[], now_ms() + SETTLED_MS, SCAN_BYTES).unwrap();
+    let compacted_len = fs::metadata(&cursors_path).unwrap().len();
+    assert_eq!(compacted_len, reopened.compact_len);
+    assert!(compacted_len < bloated_len / 10, "compacted={compacted_len} vs bloated={bloated_len}");
+}
+
+#[test]
+fn steady_state_scan_skips_cold_stats_and_catches_posix_appends_and_new_files() {
+    let desk = Desk::new("steady-scan");
+    let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    for n in 0..100 {
+        let p = desk.claude(&format!("cold-{n}.jsonl"));
+        append(&p, &[user("go"), said(&format!("c{n}"), 1, "end_turn")]);
+        fs::OpenOptions::new().append(true).open(&p).unwrap().set_modified(old_time).unwrap();
+    }
+    let recent = desk.claude("recent.jsonl");
+    append(&recent, &[user("go"), said("r1", 1, "end_turn")]);
+    let settled_recent = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    fs::OpenOptions::new().append(true).open(&recent).unwrap().set_modified(settled_recent).unwrap();
+    let open_old = desk.claude("open-old.jsonl");
+    append(&open_old, &[user("go"), said("o1", 1, "tool_use")]);
+    fs::OpenOptions::new().append(true).open(&open_old).unwrap().set_modified(std::time::SystemTime::now()).unwrap();
+
+    let roots = SourceRoots { home: Some(desk.home.clone()), relay_state_dir: None };
+    let t0 = now_ms();
+    let mut l = desk.open();
+    assert_eq!(l.scan_roots(&roots, &[], t0, SCAN_BYTES).unwrap().added, 101);
+    assert!(l.dir_cache.warmed);
+    assert_eq!(l.dir_cache.last_file_stats, 102);
+
+    // Steady-state scan with no directory changes skips the 100 >24h closed files completely!
+    assert_eq!(l.scan_roots(&roots, &[], t0 + 1000, SCAN_BYTES).unwrap().added, 0);
+    assert_eq!(l.dir_cache.last_file_stats, 2, "only recent (<24h) and open-turn files should be statted");
+
+    // 1. POSIX file append to `recent` (<24h) updates file mtime without touching parent project-dir mtime:
+    let proj_dir = recent.parent().unwrap().to_path_buf();
+    let frozen_dir_mtime = fs::symlink_metadata(&proj_dir).unwrap().modified().unwrap();
+    append(&recent, &[user("more"), said("r2", 1, "end_turn")]);
+    // Pin parent dir mtime just in case, proving detection does NOT rely on dir mtime for appends.
+    let _ = File::open(&proj_dir).and_then(|d| d.set_modified(frozen_dir_mtime));
+    assert_eq!(l.scan_roots(&roots, &[], now_ms() + SETTLED_MS, SCAN_BYTES).unwrap().added, 1);
+
+    // 2. Completing `open_old` (open.is_some()) is detected even if its cached mtime was >24h old:
+    if let Some(cf) = l.dir_cache.files.get_mut(&open_old) {
+        cf.mtime = now_ms() - 48 * 3_600_000;
+    }
+    append(&open_old, &[said("o2", 1, "end_turn")]);
+    let _ = File::open(&proj_dir).and_then(|d| d.set_modified(frozen_dir_mtime));
+    assert_eq!(l.scan_roots(&roots, &[], now_ms() + SETTLED_MS, SCAN_BYTES).unwrap().added, 1);
+
+    // 3. Live `transcript_path` label on a >24h closed transcript detects new turns immediately:
+    let cold0 = desk.claude("cold-0.jsonl");
+    append(&cold0, &[user("resumed"), said("c0-next", 1, "end_turn")]);
+    let _ = File::open(&proj_dir).and_then(|d| d.set_modified(frozen_dir_mtime));
+    let labels = vec![cold0.to_string_lossy().into_owned()];
+    assert_eq!(l.scan_roots(&roots, &labels, now_ms() + SETTLED_MS, SCAN_BYTES).unwrap().added, 1);
+
+    // 4. Creating a brand-new transcript updates project-dir mtime and discovers the new file:
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let brand_new = desk.claude("brand-new.jsonl");
+    append(&brand_new, &[user("fresh"), said("bn1", 1, "end_turn")]);
+    assert_eq!(l.scan_roots(&roots, &[], now_ms() + SETTLED_MS, SCAN_BYTES).unwrap().added, 1);
+}

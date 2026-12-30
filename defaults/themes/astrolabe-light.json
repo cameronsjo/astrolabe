@@ -48,11 +48,8 @@
     "hue1": "#8c3a49",
     "hue2": "#5a35a8",
     "hue3": "#2f6142",
-    "sky1": "#d8cdea",
-    "sky2": "#f0dcc8",
-    "star": "#fffaf0",
-    "dial1": "#fffaf0",
-    "dial2": "#ebe0f2",
-    "dial_hub": "#fbf3e1"
+    "sky1": "#f1e6cd",
+    "sky2": "#f1e6cd",
+    "star": "#fffaf0"
   }
 }
