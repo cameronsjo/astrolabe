@@ -1943,11 +1943,13 @@ fn duplicate_element_negative_control(cx: &mut TestAppContext) {
 #[gpui::test]
 fn shipped_layouts_and_keys(cx: &mut gpui::TestAppContext) {
     let staged = Staged::new();
-    let mods: BTreeSet<_> = staged
+    let mut mods: BTreeSet<_> = staged
         .entries()
         .into_iter()
         .filter_map(|p| p.strip_prefix("mods/").map(str::to_owned))
         .collect();
+    #[cfg(not(feature = "win98"))]
+    mods.insert("win98".to_owned()); // FORK(win98-gate): win98 mod assets are feature-gated out of default builds
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("defaults/layouts");
     let mut layouts = BTreeSet::new();
     fn references(v: &Value, mods: &BTreeSet<String>) {

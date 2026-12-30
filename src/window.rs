@@ -2030,7 +2030,7 @@ impl AppWindow {
             let fresh = launch.as_ref().filter(|l| l.pane == id && l.address == address);
             let size_hint = fresh.and_then(|l| l.size).unwrap_or_else(|| (dim("cols", 120), dim("rows", 40)));
             let view = cx.new(|cx| {
-                let mut view = TerminalView::attach_for_slot(self.core.clone(), address.clone(), size_hint, fresh.is_none(), displayed.contains(&id), cx); // FORK(event-wakeup)
+                let mut view = TerminalView::attach_for_slot(self.core.clone(), address.clone(), size_hint, fresh.is_none(), displayed.contains(&id) || fresh.is_some(), cx); // FORK(event-wakeup)
                 if !displayed.contains(&id) {
                     view.blur();
                 }
@@ -5283,15 +5283,17 @@ impl AppWindow {
         }
         let shared_changed = changed.iter().any(|p| top(p) == "shared"); // FORK(shared-js)
         let changed_mods: BTreeSet<String> = changed.iter().filter_map(|p| crate::files::mod_of(p)).collect();
-        let mut edited: BTreeSet<String> = changed_mods.into_iter().filter(|name| {
+        let edited: BTreeSet<String> = changed_mods.into_iter().filter(|name| {
             let Some(folder) = self.folders.get(name) else { return true };
             let stamp = crate::files::mod_stamp(&folder.dir);
             // An incomplete scan cannot prove that the source is unchanged.
             stamp.is_none() || self.mod_stamps.borrow_mut().insert(name.clone(), stamp.clone()).as_ref() != Some(&stamp)
         }).collect();
-        if shared_changed { // FORK(shared-js): editing `<app home>/shared/*.js` reloads mounted mod copies
-            edited.extend(self.copies.values().map(|c| c.inst.name.clone()));
-        }
+        let edited = if shared_changed { // FORK(shared-js): editing `<app home>/shared/*.js` reloads mounted mod copies
+            edited.into_iter().chain(self.copies.values().map(|c| c.inst.name.clone())).collect()
+        } else {
+            edited
+        };
         self.fork_mods_edited(&edited); // FORK(browser): an edited browser-prototype stops drawing over pages
         if edited.is_empty() {
             return;
