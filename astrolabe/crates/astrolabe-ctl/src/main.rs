@@ -1,3 +1,4 @@
+mod asks;
 mod desk;
 mod install;
 mod mcp;

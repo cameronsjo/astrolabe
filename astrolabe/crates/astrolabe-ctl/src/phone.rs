@@ -1,5 +1,5 @@
 //! `astrolabe-ctl phone code | wait | accept | forget`: lets the Astrolabe app on a phone in to this Mac with
-//! one scan, in place of a command to paste.
+//! one scan, in place of a command to paste. `phone asks` is in `asks.rs`.
 //!
 //! `code` makes a throwaway SSH key, lists it in `~/.ssh/authorized_keys` and prints what the phone
 //! scans: the account, the Mac's name on its tailnet, the Mac's own SSH host key and the throwaway
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const USAGE: &str = "usage: astrolabe-ctl phone code | wait <id> | forget <key>\n(sshd runs `phone accept <id>` when the phone answers)";
+const USAGE: &str = "usage: astrolabe-ctl phone code | wait <id> | forget <key>\n(sshd runs `phone accept <id>` when the phone answers, and the phone runs `phone asks`)";
 
 /// How long a code is good for.
 const OPEN_FOR: Duration = Duration::from_secs(5 * 60);
@@ -62,6 +62,12 @@ impl From<io::Error> for Why {
 
 pub(crate) fn phone_main(args: &[String]) -> ExitCode {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if words[..] == ["asks"] {
+        return match crate::asks::serve(&crate::state_dir()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let Some(places) = Places::live() else {
         eprintln!("this account has no home folder");
         return ExitCode::FAILURE;
