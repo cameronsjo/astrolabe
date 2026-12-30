@@ -2,7 +2,7 @@
 // copy of times.js, and no mod of the fork's writes "4 min", "2 h", a 24-hour clock or "3:10 pm".
 import { test, expect } from "bun:test";
 import { readFile, readdir } from "node:fs/promises";
-import { age, ago } from "../../defaults/mods/astrolabe-asks/times.js";
+import { age, ago } from "../../defaults/shared/times.js";
 
 const mods = new URL("../../defaults/mods/", import.meta.url);
 const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -14,12 +14,13 @@ test("times: an age is its largest unit, and past a week it is a day", () => {
   expect([new Date(2026, 11, 3).getTime(), new Date(2025, 11, 3).getTime()].map((at) => ago(at, now))).toEqual(["Dec 3", "Dec 3, 2025"]);
 });
 
-test("times: every copy is the same bytes, and the fork's mods write no other style", async () => {
-  const canonical = await readFile(new URL("astrolabe-asks/times.js", mods), "utf8");
+test("times: shared times.js has no per-mod duplicates, and the fork's mods write no other style", async () => {
+  const canonical = await readFile(new URL("../shared/times.js", mods), "utf8");
+  expect(canonical.length).toBeGreaterThan(0);
   const bad: string[] = [];
   for (const mod of await readdir(mods)) {
     const files = (await readdir(new URL(`${mod}/`, mods)).catch(() => [])).filter((f) => f.endsWith(".js"));
-    if (files.includes("times.js")) expect(await readFile(new URL(`${mod}/times.js`, mods), "utf8"), mod).toBe(canonical);
+    expect(files.includes("times.js"), `${mod}/times.js`).toBe(false);
     if (!mod.startsWith("astrolabe-") && mod !== "files") continue;
     for (const file of files) {
       const source = await readFile(new URL(`${mod}/${file}`, mods), "utf8");

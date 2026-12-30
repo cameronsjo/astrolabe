@@ -4,10 +4,10 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as P from "../../defaults/mods/astrolabe-projects/projects.js";
-import * as F from "../../defaults/mods/astrolabe-projects/firstopen.js";
-import { mix } from "../../defaults/mods/astrolabe-projects/draw.js";
+import * as F from "../../defaults/shared/firstopen.js";
+import { mix } from "../../defaults/shared/draw.js";
 import * as H from "../../defaults/mods/astrolabe-asks/home.js";
-import * as C from "../../defaults/mods/astrolabe-asks/cost.js";
+import * as C from "../../defaults/shared/cost.js";
 import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const here = (p: string) => new URL(`../../defaults/mods/astrolabe-projects/${p}`, import.meta.url);

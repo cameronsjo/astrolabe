@@ -5,7 +5,7 @@
 
 import { div } from "gpui-kit";
 import { run, terminals } from "herdr";
-import { contextChip } from "./cost.js";
+import { contextChip } from "astrolabe/cost.js";
 
 export function contextBadge(t, p) {
   if (!p?.terminal) return null;

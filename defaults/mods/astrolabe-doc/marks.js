@@ -12,8 +12,8 @@ import { samePlace } from "./fold.js";
 import { foldSame, lineChanges } from "./plan.js";
 import { changeLines } from "./versions.js";
 import { DOC_CHARS, ROWS_MAX, STEPPED, TINT, asRead, changedIn, docsText, inDiagrams, inFolded, parseDocs, placeInDiagrams, print, readDocsFile, unread, withDoc, withOwnEdit } from "./changed.js";
-import { look } from "./parts.js"; // FORK(astrolabe-parts)
-import { TEXT, RADIUS, liftText, sink } from "./tokens.js";
+import { look } from "astrolabe/parts.js"; // FORK(astrolabe-parts)
+import { TEXT, RADIUS, liftText, sink } from "astrolabe/tokens.js";
 
 // The list of changes (changeLines' answer): removed lines in red over added ones in green, the
 // unchanged ones folded. `rest` says where to read what didn't fit.

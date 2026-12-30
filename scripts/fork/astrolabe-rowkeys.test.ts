@@ -3,7 +3,7 @@ import { test, expect } from "bun:test";
 import { readFile, readdir } from "node:fs/promises";
 
 const mods = new URL("../../defaults/mods/", import.meta.url);
-const canonical = await readFile(new URL("astrolabe-guide/rowkeys.js", mods), "utf8");
+const canonical = await readFile(new URL("../shared/rowkeys.js", mods), "utf8");
 
 function world() {
   let now = 5_000;
@@ -16,22 +16,28 @@ function world() {
   return { ...lib, cx, ran, copied, timers, el, pass: (ms: number) => { now += ms; }, key: (list: any, key: string, late = 0) => list.hear(`row-${key}:${now - late}`, cx) };
 }
 
-test("rows: every copy is the same bytes, and its mod reads its keys", async () => {
+test("rows: shared rowkeys.js has no per-mod duplicates, and every mod importing it reads its keys", async () => {
+  let users = 0;
   for (const m of await readdir(mods)) {
     const copy = await readFile(new URL(`${m}/rowkeys.js`, mods), "utf8").catch(() => null);
-    if (copy === null) continue;
-    expect(copy, `${m}/rowkeys.js`).toBe(canonical);
+    expect(copy, `${m}/rowkeys.js`).toBeNull();
     if (m === "astrolabe-guide" || m === "astrolabe-kit") continue;
-    const all = await Promise.all((await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "rowkeys.js").map((f) => readFile(new URL(`${m}/${f}`, mods), "utf8")));
+    const all = await Promise.all((await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js")).map((f) => readFile(new URL(`${m}/${f}`, mods), "utf8")));
+    if (!all.some((s) => /from "astrolabe\/rowkeys(?:\.js)?"/.test(s))) continue;
+    users++;
     expect(all.some((s) => /\.hear\(/.test(s)), `${m} never calls hear()`).toBe(true);
   }
+  expect(users).toBeGreaterThan(2);
 });
 
-test("rows: rowplaces.js is the same bytes in each mod, and offers a pane only when it is clear which", async () => {
-  const [files, diff] = await Promise.all(["files", "astrolabe-diff"].map((m) => readFile(new URL(`${m}/rowplaces.js`, mods), "utf8")));
-  expect(diff).toBe(files);
+test("rows: rowplaces.js is shared across files and astrolabe-diff, and offers a pane only when it is clear which", async () => {
+  const shared = await readFile(new URL("../shared/rowplaces.js", mods), "utf8");
+  for (const [m, f] of [["files", "filerows.js"], ["astrolabe-diff", "diffrows.js"]] as const) {
+    expect(await readFile(new URL(`${m}/rowplaces.js`, mods), "utf8").catch(() => null)).toBeNull();
+    expect(await readFile(new URL(`${m}/${f}`, mods), "utf8")).toContain('from "astrolabe/rowplaces.js"');
+  }
   let all: any[] = []; const ran: any[] = [];
-  const { note, places } = new Function("focused", "panes", "run", "item", `${files.replace(/^import .*;\n/gm, "").replace(/^export /gm, "")}; return { note, places };`)(() => ({ tab: "t" }), () => all, (c: string, a: any) => ran.push([c, a]), (label: string, run: any) => ({ label, run }));
+  const { note, places } = new Function("focused", "panes", "run", "item", `${shared.replace(/^import .*;\n/gm, "").replace(/^export /gm, "")}; return { note, places };`)(() => ({ tab: "t" }), () => all, (c: string, a: any) => ran.push([c, a]), (label: string, run: any) => ({ label, run }));
   const pane = (pane: string, more: any) => ({ pane, tab: "t", terminal: null, ...more }), chat = (id: string, more = {}) => pane(id, { mod: "astrolabe-session", ...more });
   const labels = (view: any, files = ["/r/a", "/r/b"]) => places(view, files).filter(Boolean).map((x: any) => x.label);
   all = [chat("c1"), pane("p1", { terminal: "t1" }), pane("p2", { terminal: "box/t1" })];

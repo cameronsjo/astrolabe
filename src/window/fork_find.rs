@@ -127,9 +127,9 @@ export default class Probe extends View {
         let folder = crate::mods::app_dir().join("mods/probe");
         std::fs::create_dir_all(&folder).unwrap();
         for (name, text) in [
-            ("actions.js", include_str!("../../defaults/mods/astrolabe-guide/actions.js")),
-            ("find.js", include_str!("../../defaults/mods/astrolabe-doc/find.js")),
-            ("tokens.js", include_str!("../../defaults/mods/astrolabe-guide/tokens.js")),
+            ("actions.js", include_str!("../../defaults/shared/actions.js")),
+            ("find.js", include_str!("../../defaults/shared/find.js")),
+            ("tokens.js", include_str!("../../defaults/shared/tokens.js")),
         ] {
             std::fs::write(folder.join(name), text).unwrap();
         }

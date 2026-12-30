@@ -2,8 +2,8 @@ Herdr third-party notices
 =========================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: 5f2641ee194df86a3d51b06792fce6bad2355c025b8d66ad6457190fbe082320 Cargo.lock
-Input-SHA256: e77e45d514caa6e92f5a14cfb981ad458ccc9dee66f84d11af41b43ed262d7a7 Cargo.toml
+Input-SHA256: 0128945fc7f46589bc2b965d61988eb31212afdda21be809ad67b9fc1ee0529a Cargo.lock
+Input-SHA256: 91887f61731b8fb6f3fb3dcfc0629a2279e1a0d11772c08aa9487a169fd88028 Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
 Input-SHA256: 84a7a98c82140fb12c37fe42b93805baa16024cb3e5acc599b7ffe612c55d847 assets/fonts/LICENSE-SymbolsNerdFont.txt
@@ -15911,11 +15911,11 @@ THE SOFTWARE.
 
 ----------------------------------------------------------------------
 MIT License (MIT)
-  zbus 5.19.0 — https://github.com/z-galaxy/zbus/
-  zbus_macros 5.19.0 — https://github.com/z-galaxy/zbus/
+  zbus 5.19.2 — https://github.com/z-galaxy/zbus/
+  zbus_macros 5.19.2 — https://github.com/z-galaxy/zbus/
   zbus_names 4.3.4 — https://github.com/z-galaxy/zbus/
   zbus_xml 5.2.1 — https://github.com/z-galaxy/zbus/
-  zvariant 5.15.0 — https://github.com/z-galaxy/zbus/
+  zvariant 5.15.2 — https://github.com/z-galaxy/zbus/
   zvariant_derive 5.15.0 — https://github.com/z-galaxy/zbus/
 
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
@@ -16952,7 +16952,7 @@ MIT License (MIT)
   zbus-lockstep-macros 0.5.2 — https://github.com/luukvanderduim/zbus-lockstep
   zbus-lockstep 0.5.2 — https://github.com/luukvanderduim/zbus-lockstep
   zmij 1.0.23 — https://github.com/dtolnay/zmij
-  zvariant_utils 4.2.0 — https://github.com/z-galaxy/zbus/
+  zvariant_utils 4.2.1 — https://github.com/z-galaxy/zbus/
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated

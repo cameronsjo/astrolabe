@@ -2,7 +2,7 @@
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { inlineForkImports } from "./inline-fork-imports.ts";
-import { isValidFolioId, parseIndex, filterItems, sanitizePreviewMarkdown, openInDocArgs, parseOpenRequest } from "../../defaults/mods/astrolabe-folio/folio.js";
+import { isValidFolioId, parseIndex, filterItems, sanitizePreviewMarkdown, openInDocArgs, parseOpenRequest } from "../../defaults/shared/folio.js";
 
 test("astrolabe-folio: id validation rejects traversal and bad characters", () => {
   expect(isValidFolioId("brief-1")).toBe(true);

@@ -6,11 +6,11 @@
 import { div } from "gpui-kit";
 import { TextView, h_flex, v_flex } from "gpui-base";
 import { linked, madeAt, parts, unlinked } from "./timeline.js";
-import { HEADLINE, look, star } from "./parts.js";
-import { mix } from "./draw.js";
-import { reach } from "./actions.js";
-import { headRow, toolButton, toolRow, topTab } from "./toolbar.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { HEADLINE, look, star } from "astrolabe/parts.js";
+import { mix } from "astrolabe/draw.js";
+import { reach } from "astrolabe/actions.js";
+import { headRow, toolButton, toolRow, topTab } from "astrolabe/toolbar.js";
+import { TEXT, RADIUS } from "astrolabe/tokens.js";
 
 // A lead longer than this is too much for the display face.
 const HEADLINE_CHARS = 140;

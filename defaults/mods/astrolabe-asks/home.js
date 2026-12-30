@@ -5,7 +5,7 @@
 // state is any mod's to write, so each field is checked, and a start still goes through the
 // background copy's own checks (astrolabe-projects.start).
 
-import { age } from "./times.js";
+import { age } from "astrolabe/times.js";
 
 // Copies of astrolabe-projects/projects.js' own (mods can't import across folders;
 // scripts/fork/astrolabe-projects.test.ts holds them equal).

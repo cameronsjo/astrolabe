@@ -1,1 +1,7 @@
-{ "place": "none", "title": "Park pane", "overlay": { "kind": "popup", "width": 1, "height": 1, "frame": "none" } }
+{
+  "place": "none",
+  "title": "Park pane",
+  "palette": [
+    { "command": "park-pane.park", "title": "Park pane", "group": "Pane", "words": "close put away keep running" }
+  ]
+}

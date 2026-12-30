@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// FORK(web-links): the layout of an app home with none saved yet, a new install: the one with
+/// Home, whose address field is then on the first screen. A saved layout stays, `main` too.
+pub(super) fn first_layout() -> Option<String> {
+    Some("astrolabe".to_owned())
+}
+
 impl AppWindow {
     /// What `tab.close` or `pane.close` from its key or menu item runs while Home is in front: the
     /// tab and pane behind Home are out of sight, and closing either ends what runs in it. One that
@@ -53,6 +59,37 @@ mod tests {
             for key in ["tab.close", "pane.close"] {
                 assert_eq!(this.page_key(key, &json!({})), key);
             }
+        });
+    }
+
+    #[test]
+    fn a_new_install_opens_on_the_layout_with_home() {
+        crate::window::fork_mods::tests::in_own_process("window::fork_home::tests", "first_layouts");
+    }
+
+    #[gpui::test]
+    fn first_layouts(cx: &mut gpui::TestAppContext) {
+        if !crate::window::fork_mods::tests::running_alone("first_layouts") {
+            return;
+        }
+        let (view, cx) = crate::window::tests::open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        // Stand-ins: the test home has the shipped layouts, not the mods they name.
+        for name in ["astrolabe", "main"].iter().flat_map(|layout| super::missing_mods(layout)) {
+            let folder = crate::mods::mods_dir().join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("mod.json"), r#"{ "place": "none" }"#).unwrap();
+            std::fs::write(folder.join("main.js"), "export default () => null;").unwrap();
+        }
+        view.update_in(cx, |this, window, cx| {
+            // Nothing saved; a saved layout, which an app home from before this has; one whose file is gone.
+            for (saved, want) in [(json!(null), "astrolabe"), (json!("main"), "main"), (json!("test"), "test"), (json!("gone"), "main")] {
+                crate::mods::set_shared("layout".into(), saved.clone());
+                assert!(this.load_initial_layout(window, cx).is_none(), "{saved}");
+                assert_eq!(this.layout_name, want, "{saved}");
+                assert_eq!(this.shown_chrome().find("first-open").is_some(), want == "astrolabe", "{saved}");
+            }
+            // Leave the window on the plain layout: no stand-in is drawn.
+            this.switch_layout(Some("test"), window, cx);
         });
     }
 }

@@ -61,20 +61,22 @@ The screenshots are the real app with made-up projects. They show the Astrolabe 
 - **Sidebar.** One tree of projects, tabs and agents, or the same agents grouped by state. Pin one to keep it on top, or pick several rows to move them together.
 - **Queue.** The project's tracker tasks, from a command you configure, with a button to start an agent on one.
 - **Files.** The project's files, with the ones this branch changed marked.
-- **Browser.** Real web pages in a pane, in tabs, which stay signed in after a restart. An agent can use a separate test browser once you allow it.
+- **Browser.** Real web pages in a pane, in tabs, which stay signed in after a restart. Type an address or a search on Home, or make Astrolabe your Mac's web browser. An agent can use a separate test browser once you allow it.
 - **Capture.** `cmd-shift-k` jots down a thought, or hands it to a new agent.
 - **Stop.** `cmd-.` stops what the focused pane is doing. In a terminal it does nothing.
 
 ## Install on a Mac
 
-The install commands in upstream's README install upstream's app, not this one.
+Astrolabe works on its own; you don't need upstream's Herdr. The install commands in upstream's README install upstream's app, not this one.
 
-1. Install upstream's Herdr first. The fork's build switches back to it when you turn the fork off.
-2. Get the fork's build, one of two ways:
+1. Get the build, one of two ways:
    - **Download it.** Each merge to `master` publishes a signed, notarized build as a `browser-<sha>` prerelease. On a Mac with no checkout, install it once into `~/Applications`; it then updates itself ([details](docs/browser-dev.md#another-mac-no-checkout)).
    - **Build it.** Run `just bootstrap` once: it installs what the build needs (the `vendor/ghostty` submodule, CI's Rust and Zig, `just`) through rustup, mise and Homebrew, and prints the command for anything it can't install. Then run `just browser-build --webkit --release`, then `bash scripts/browser-daily on` to make it your everyday app ([details](docs/browser-dev.md#as-your-everyday-herdr)).
-3. Switch to the Astrolabe layout: `cmd-shift-l` cycles layouts.
+2. Open it (`browser-daily on` already did). If `herdr-core`, the program that runs the terminals, isn't on this Mac yet, the first screen offers to install it.
+3. A new install opens on Home, in the Astrolabe layout. If upstream's Herdr was opened on this Mac first, Astrolabe starts with a copy of its settings and layout instead, so Home may not show: `cmd-shift-l` cycles layouts.
 4. For the look in the screenshots, pick the `astrolabe-dark` and `astrolabe-light` themes in Settings. A new install starts in the Artificer theme.
+
+Install upstream's Herdr only if you want an app to switch back to, and open Astrolabe first. From a checkout, `bash scripts/browser-daily off` quits Astrolabe and opens `/Applications/Herdr.app`. Upstream's `curl` installer puts Herdr in `~/Applications`, where that command doesn't look, so use its DMG.
 
 The Astrolabe relay (the background service behind the Chat pane and approvals) lives in [`astrolabe/`](astrolabe/), with its own build steps in its README. The released app carries it and installs it itself.
 

@@ -1,8 +1,9 @@
 use astrolabe_protocol::{
-    ApprovalKind, ApprovalOption, ApprovalScope, HarnessKind, NeedsYouItem, SHOWN_V3,
-    SHOWN_VERSIONS, ShownText, StateSnapshot,
+    ApprovalKind, ApprovalOption, ApprovalScope, FORM_QUESTION, FormQuestion, HarnessKind,
+    NeedsYouItem, PendingFormItem, SHOWN_V3, SHOWN_VERSIONS, ShownText, StateSnapshot,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use crate::questions::NO_ANSWER_MESSAGE;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher, Hasher};
@@ -35,6 +36,9 @@ pub struct ApprovalBinding {
     /// counted from when the relay read the request). An operator answer must be written
     /// before it, or it is recorded undelivered. `None` when the harness never gives up.
     pub harness_deadline: Option<Instant>,
+    /// What Claude asked, when the request is a question ([`crate::questions`]). It is then
+    /// listed under `forms`, no option allows it, and only `answer_form` answers it.
+    pub questions: Vec<FormQuestion>,
 }
 
 impl ApprovalBinding {
@@ -93,7 +97,18 @@ impl ApprovalBinding {
             },
             rpc_id,
             harness_deadline: None,
+            questions: Vec::new(),
         }
+    }
+
+    pub fn is_question(&self) -> bool {
+        !self.questions.is_empty()
+    }
+
+    /// Makes this the binding of a question: nothing but an answer resolves it as allow.
+    pub fn ask(&mut self, questions: Vec<FormQuestion>) {
+        self.allow_option_ids.clear();
+        self.questions = questions;
     }
 
     /// How long an operator answer may wait for its write ack: the usual window, cut to
@@ -138,8 +153,8 @@ pub enum Decision {
     Allow,
     Deny,
     /// No decision: a hook item that expired, was drained at shutdown, or whose agent's own
-    /// prompt was answered (the requester hung up). The relay allowed nothing; what the
-    /// agent did is the agent's prompt's business.
+    /// prompt was answered (the requester hung up), or a request Claude Code withdrew. The
+    /// relay allowed nothing; what the agent did is the agent's prompt's business.
     None,
 }
 
@@ -216,6 +231,18 @@ pub fn approval_response_frame(binding: &ApprovalBinding, option_id: &str) -> (S
     (frame.to_string(), Decision::Allow)
 }
 
+/// Builds the stdin line that hands Claude the person's `answers` to its question
+/// ([`crate::questions::claude_answers`]): its own input with `answers` added.
+pub fn question_answer_frame(binding: &ApprovalBinding, answers: Map<String, Value>) -> String {
+    let mut input = binding.tool_input.clone().unwrap_or_else(|| json!({}));
+    input["answers"] = answers.into();
+    claude_control_response(
+        &binding.harness_request_id,
+        json!({ "behavior": "allow", "updatedInput": input }),
+    )
+    .to_string()
+}
+
 /// The deny frame for `binding`: what timeout, child exit, and an operator Deny all write.
 pub fn deny_response_frame(binding: &ApprovalBinding) -> String {
     deny_response_frame_with(binding, None)
@@ -228,6 +255,8 @@ pub fn deny_response_frame_with(binding: &ApprovalBinding, reason: Option<&str>)
     let frame = match (binding.harness, binding.kind) {
         (HarnessKind::ClaudeCode, _) => {
             let message = match reason {
+                Some(r) if binding.is_question() => format!("The person did not answer. They said: {r}"),
+                None if binding.is_question() => NO_ANSWER_MESSAGE.to_owned(),
                 Some(r) => format!("{CLAUDE_DENY_MESSAGE}. The operator's reason: {r}"),
                 None => CLAUDE_DENY_MESSAGE.to_owned(),
             };
@@ -269,7 +298,7 @@ pub fn deny_reason_delivered(binding: &ApprovalBinding) -> bool {
     binding.harness == HarnessKind::ClaudeCode
 }
 
-fn claude_control_response(request_id: &str, response: Value) -> Value {
+pub(crate) fn claude_control_response(request_id: &str, response: Value) -> Value {
     json!({
         "type": "control_response",
         "response": {
@@ -385,6 +414,10 @@ impl PendingApproval {
             Some(b) => b.allow_option_ids.iter().any(|a| a == option_id),
             None => unbound_option_allows(&self.item, option_id),
         }
+    }
+
+    pub fn is_question(&self) -> bool {
+        self.binding.as_ref().is_some_and(ApprovalBinding::is_question)
     }
 
     /// How an end with no operator choice (expiry, exit, hang-up, shutdown) is recorded:
@@ -509,6 +542,22 @@ impl ApprovalQueue {
         self.drain_where(|b| b.session_id == session_id && b.generation == generation)
     }
 
+    /// Removes the item that one child generation of `session_id` asked for as
+    /// `harness_request_id`, expired or not: that child stopped waiting for it.
+    pub fn withdraw(
+        &mut self,
+        session_id: &str,
+        generation: u64,
+        harness_request_id: &str,
+    ) -> Option<PendingApproval> {
+        self.drain_where(|b| {
+            b.session_id == session_id
+                && b.generation == generation
+                && b.harness_request_id == harness_request_id
+        })
+        .pop()
+    }
+
     /// Removes every egress item (relay shutdown), expired or not.
     pub fn drain_egress(&mut self) -> Vec<PendingApproval> {
         let ids: Vec<String> = self
@@ -565,14 +614,36 @@ impl ApprovalQueue {
     }
 
     pub fn snapshot(&self, relay_pid: u32, port: u16, now: Instant) -> StateSnapshot {
+        let remaining = |p: &PendingApproval| {
+            let elapsed = now.saturating_duration_since(p.created_at);
+            p.awake_ttl.saturating_sub(elapsed).as_millis() as u64
+        };
+        let mut forms: Vec<PendingFormItem> = self
+            .pending
+            .values()
+            .filter_map(|p| {
+                let asked = &p.binding.as_ref().filter(|b| b.is_question())?.questions;
+                Some(PendingFormItem {
+                    id: p.item.id.clone(),
+                    space_id: p.item.space_id.clone(),
+                    session_id: p.item.session_id.clone(),
+                    title: p.item.title.clone(),
+                    input_kind: FORM_QUESTION.into(),
+                    questions: asked.clone(),
+                    remaining_awake_ms: Some(remaining(p)),
+                    cwd: p.item.cwd.clone(),
+                    last_lines: p.item.last_lines.clone(),
+                })
+            })
+            .collect();
+        forms.sort_by(|a, b| a.id.cmp(&b.id));
         let mut needs_you: Vec<NeedsYouItem> = self
             .pending
             .values()
+            .filter(|p| !p.is_question())
             .map(|p| {
-                let elapsed = now.saturating_duration_since(p.created_at);
-                let remaining = p.awake_ttl.saturating_sub(elapsed).as_millis() as u64;
                 let mut item = p.item.clone();
-                item.remaining_awake_ms = remaining;
+                item.remaining_awake_ms = remaining(p);
                 for option in &mut item.options {
                     option.allow = p.option_allows(&option.id);
                 }
@@ -587,7 +658,7 @@ impl ApprovalQueue {
             port,
             pending_count: needs_you.len(),
             needs_you,
-            forms: Vec::new(),
+            forms,
             sessions: BTreeMap::new(),
             shown_versions: SHOWN_VERSIONS.to_vec(),
             deny_reason: true,

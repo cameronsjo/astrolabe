@@ -9,12 +9,12 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, home, layout, layoutOptions, notify, panes, run, setShared, shared, spaces, terminals, focused } from "herdr";
-import { awaySpan, canApprove, canClear, laterLine, openReviews, changedReviews, recapLine, REVIEW_CHIPS, sourceNotes, spendShown, complete } from "./rows.js";
+import { askedBy, awaySpan, canApprove, canClear, laterLine, openReviews, changedReviews, recapLine, REVIEW_CHIPS, sourceNotes, spendShown, complete } from "./rows.js";
 import { waiting, parkedRows, endedRows, endedAgo, endsIn, limitMs, shortAge, idleShells, SWEEP_FROM, endAsk, refusal } from "./parked.js";
-import { TEXT, RADIUS, tall, lift, sink, liftText, brighten, dim, dimMore } from "./tokens.js";
-import { look, star, statusMark } from "./parts.js"; // FORK(astrolabe-parts)
+import { TEXT, RADIUS, tall, lift, sink, liftText, brighten, dim, dimMore } from "astrolabe/tokens.js";
+import { look, star, statusMark } from "astrolabe/parts.js"; // FORK(astrolabe-parts)
 import { homeInFront } from "./homeview.js";
-import { LINE, copy, item as entry, open as first, rows as rowKeys } from "./rowkeys.js"; // FORK(text-menu)
+import { LINE, copy, item as entry, open as first, rows as rowKeys } from "astrolabe/rowkeys.js"; // FORK(text-menu)
 
 export const TRAY_W = 440;
 export const TRAY_H = 626;
@@ -169,11 +169,11 @@ export class Tray {
       .child(v_flex().id("asks-rows").flex_shrink(1).min_h(0).overflow_y_scrollbar().track_scroll(this.view.rowsAt).children(body));
   }
 
-  // Whether an approval not drawn before is here. The list then goes to its top, since one no one sees
+  // Whether an approval or an agent's question not drawn before is here. The list then goes to its top, since one no one sees
   // times out as a deny. That and its card move an open question's box, maybe out of sight: a box being
   // typed in gives up the keys, and only Send sends it from then on (`moved`, main.js). The draft is kept.
   arrived(inbox) {
-    const ids = inbox.relay.approvals.map((a) => a.id);
+    const ids = [...inbox.relay.approvals, ...inbox.relay.forms.filter((f) => f.asks)].map((a) => a.id);
     const fresh = ids.some((id) => !this.approved?.includes(id));
     this.approved = ids;
     if (!fresh) return false;
@@ -306,13 +306,23 @@ export class Tray {
         canClear(r) && view.reviewClear(t, r),
       ].filter(Boolean)),
     });
+    // An agent's question, answered on the app's own card. `card` draws the row's body.
+    const asked = (f) => {
+      const { who, open: at } = askedBy(f.session, shared("astrolabe.sessions"), panes());
+      const chat = at && (() => { view.closePanel(); run(at.command, at.args); });
+      return {
+        menu: (i) => [first((cx) => this.pick(i, cx), this.shown === `form-${f.id}` ? "Close" : "Answer"), copy("Copy question", f.title), chat && entry("Open the chat", chat)],
+        key: `form-${f.id}`, hot: true, title: f.title, sub: who, wait: "",
+        card: () => view.question(f.id, chat && this.link(t, `asks-chat-${f.id}`, "Open the chat", chat)),
+      };
+    };
     const open = openReviews(reviews);
     // One answered here is done with, before forgectl's next read says so.
     const here = (r) => !view.answeredNow(r.key);
     return {
       hot: [
         ...open.filter((r) => r.blocking).map(review),
-        ...relay.forms.map((f) => ({ menu: () => [goes(view.formAct(f)), copy("Copy title", f.title)], key: `form-${f.id}`, hot: true, title: f.title, sub: "a form from the relay", wait: "", acts: () => [this.verb(t, `asks-open-form-${f.id}`, view.formAct(f), "main")] })),
+        ...relay.forms.map((f) => (f.asks ? asked(f) : { menu: () => [goes(view.formAct(f)), copy("Copy title", f.title)], key: `form-${f.id}`, hot: true, title: f.title, sub: "a form from the relay", wait: "", acts: () => [this.verb(t, `asks-open-form-${f.id}`, view.formAct(f), "main")] })),
         // Counted as one that waits: an approval may be in the file that can't be read.
         ...(relay.unreadable ? [{ menu: () => [first(() => run("astrolabe-needs-you.refresh", {}), "Read again")], key: "relay-unreadable", kin: null, hot: true, title: "The relay's state could not be read", sub: "an approval may be waiting that is not listed here", wait: "", acts: () => [this.button(t, "asks-open-relay-unreadable", "Read again", () => run("astrolabe-needs-you.refresh", {}), "main")] }] : []),
         ...waiting.map((r) => plain(r, true)),
@@ -327,7 +337,7 @@ export class Tray {
 
   item(t, i) {
     const open = this.shown === i.key;
-    const body = !open ? null : i.question ? this.view.askBody(t, i.question) : i.acts();
+    const body = !open ? null : i.card ? i.card() : i.question ? this.view.askBody(t, i.question) : i.acts();
     const empty = Array.isArray(body) && body.length === 0;
     const own = look(t);
     // On Home, what is stopped on you is a card; everything else is a plain row. Under the look a row has an outline only while the keys are on it.
@@ -354,7 +364,10 @@ export class Tray {
     // The first row is open until the person opens another or closes it; once theirs is done with, the
     // first again. An approval's own card is open already, so then none is.
     if (this.open !== null && !all.some((i) => i.key === this.open)) this.open = undefined;
-    const opened = relay.approvals.length ? null : groups.hot[0] ?? (this.onHome ? null : groups.rest[0]);
+    // A question that is open stays open while it waits: it may be half typed, or counting down with
+    // its Undo, and what arrives above it must not fold it.
+    const kept = groups.hot.find((i) => i.card && i.key === this.shown);
+    const opened = kept ?? (relay.approvals.length ? null : groups.hot[0] ?? (this.onHome ? null : groups.rest[0]));
     this.shown = this.open === undefined ? opened?.key ?? null : this.open;
     this.first = all.find((i) => i.key === this.shown)?.question ?? null;
 

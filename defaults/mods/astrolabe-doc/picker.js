@@ -5,12 +5,12 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, ScrollHandle } from "gpui-base";
 import { appHome, checking, home, readTextFile, run, terminals } from "herdr";
-import { load } from "./actions.js";
+import { load } from "astrolabe/actions.js";
 import { parseDocs, readDocsFile, unread } from "./changed.js";
 import { clean, journalsOf, onShelf, recentDocs, shown, tilde } from "./doc.js";
-import { parseIndex } from "./folio.js";
-import { ago } from "./times.js";
-import { TEXT, RADIUS, lift, sink, tall } from "./tokens.js";
+import { parseIndex } from "astrolabe/folio.js";
+import { ago } from "astrolabe/times.js";
+import { TEXT, RADIUS, lift, sink, tall } from "astrolabe/tokens.js";
 
 const DOCS_MAX = 2000, WROTE = 6, FOLIO = 3, READ = 5, ROWS = 200, ROW_H = 52;
 

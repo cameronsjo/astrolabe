@@ -215,10 +215,31 @@ fn layout_path(name: &str) -> PathBuf {
     file(&format!("layouts/{name}.json"))
 }
 
+static LAYOUT_NAMES_CACHE: std::sync::Mutex<Option<(PathBuf, Vec<String>)>> = std::sync::Mutex::new(None); // FORK(layout-cache)
+
+pub(crate) fn invalidate_layout_names() { // FORK(layout-cache)
+    if let Ok(mut guard) = LAYOUT_NAMES_CACHE.lock() {
+        *guard = None;
+    }
+}
+
+thread_local! {
+    static VIEW_SAVE_DUE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) }; // FORK(view-prune)
+    #[cfg(test)]
+    static VIEW_SAVE_DEBOUNCE_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Layout names on disk, in order: main first, then the rest alphabetically.
 /// A layout whose mods are gone (Zen after the update) isn't offered;
 /// `layout.switch {name}` still reaches it.
 pub(crate) fn layout_names() -> Vec<String> {
+    let dir = mods::app_dir();
+    if let Ok(guard) = LAYOUT_NAMES_CACHE.lock()
+        && let Some((cached_dir, cached)) = guard.as_ref()
+        && *cached_dir == dir
+    {
+        return cached.clone();
+    }
     let mut names: Vec<String> = std::fs::read_dir(file("layouts"))
         .into_iter()
         .flatten()
@@ -227,6 +248,9 @@ pub(crate) fn layout_names() -> Vec<String> {
         .filter(|n| missing_mods(n).is_empty())
         .collect();
     names.sort_by_key(|n| (n != "main", n.clone()));
+    if let Ok(mut guard) = LAYOUT_NAMES_CACHE.lock() {
+        *guard = Some((dir, names.clone()));
+    }
     names
 }
 
@@ -305,6 +329,7 @@ fn install_layouts() {
     for (name, text) in LAYOUT_PREVIEWS {
         let _ = std::fs::write(file(&format!("layouts/{name}")), text);
     }
+    invalidate_layout_names(); // FORK(layout-cache)
 }
 
 fn clone_destination(home: &std::path::Path, source: &str, requested: Option<String>, last_good: &Value) -> std::io::Result<String> {
@@ -359,6 +384,8 @@ fn clone_layout(home: &std::path::Path, name: &str, to: &str) -> std::io::Result
         } else {
             let _ = std::fs::remove_file(clicks);
         }
+    } else {
+        invalidate_layout_names(); // FORK(layout-cache)
     }
     result
 }
@@ -922,7 +949,9 @@ impl AppWindow {
             let mut subscribed_generation = u64::MAX;
             let mut event_lines = crate::hc::EventLines::default();
             let mut known_machines = Value::Null;
-            let (mut tick, mut relist) = (0u64, false);
+            let mut relist = false;
+            let mut pending_event: Option<crate::hc::Stream> = None; // FORK(event-wakeup)
+            let mut next_machines_at = Instant::now(); // FORK(event-wakeup)
             loop {
                 let Ok((core, generation)) = this.update(cx, |this, _| {
                     (this.core.clone(), this.core_generation)
@@ -943,7 +972,9 @@ impl AppWindow {
                         event_lines = crate::hc::EventLines::new(&snapshot);
                         (channel, events)
                     });
-                    (tick, relist) = (0, true);
+                    relist = true;
+                    pending_event = None;
+                    next_machines_at = Instant::now();
                     if this.update_in(cx, |this, window, cx| {
                         if generation != this.core_generation { return; }
                         this.documents.entry(String::new()).or_default().connection(true, None, None);
@@ -951,8 +982,12 @@ impl AppWindow {
                         this.sync(window, cx);
                     }).is_err() { break; }
                 }
-                let ask_machines = tick.is_multiple_of(5);
-                tick += 1;
+                let now = Instant::now();
+                let ask_machines = now >= next_machines_at;
+                if ask_machines {
+                    next_machines_at = now + Duration::from_millis(2500);
+                }
+                let first_event = pending_event.take();
                 let relisting = std::mem::take(&mut relist);
                 let (sub, machines, refresh, listed, lines, machine_names) = cx.background_executor().spawn(async move {
                     // The local stream forwards remote doc events too.
@@ -965,7 +1000,7 @@ impl AppWindow {
                     }
                     let mut closed = false;
                     if let Some((channel, events)) = &sub {
-                        while let Ok(event) = events.try_recv() {
+                        for event in first_event.into_iter().chain(std::iter::from_fn(|| events.try_recv().ok())) {
                             if let crate::hc::Stream::Data(bytes) = event {
                                 let pushed = event_lines.push(&bytes);
                                 refresh |= pushed.docs;
@@ -1007,7 +1042,22 @@ impl AppWindow {
                     this.fit_hidden_tabs(window, cx);
                     this.flush_documents(refresh, window, cx);
                 }).is_err() { break; }
-                cx.background_executor().timer(Duration::from_millis(500)).await;
+                // FORK(event-wakeup): wake immediately on core stream events instead of a fixed 500 ms timer.
+                if let Some((_, events)) = &subscription {
+                    let events = events.clone();
+                    let wait = next_machines_at.saturating_duration_since(Instant::now());
+                    let timer = cx.background_executor().timer(wait);
+                    let mut recv = std::pin::pin!(events.recv());
+                    let mut timer = std::pin::pin!(timer);
+                    pending_event = std::future::poll_fn(|cx| {
+                        if let std::task::Poll::Ready(item) = recv.as_mut().poll(cx) {
+                            return std::task::Poll::Ready(Some(item.unwrap_or(crate::hc::Stream::Lost)));
+                        }
+                        timer.as_mut().poll(cx).map(|()| None)
+                    }).await;
+                } else {
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                }
             }
         }));
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
@@ -1114,6 +1164,7 @@ impl AppWindow {
 
     /// Tells the updater which core this is and who owns it (off the UI thread).
     fn note_core(core: &Arc<Core>) {
+        crate::control::note_core(&core.hello); // FORK(cli-perf)
         let core = core.clone();
         std::thread::spawn(move || {
             if let Ok(s) = core.call("server.status", json!({})) {
@@ -1301,7 +1352,8 @@ impl AppWindow {
     }
 
     fn load_initial_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, Vec<String>)> {
-        let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists());
+        let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned));
+        let name = name.or_else(fork_home::first_layout).filter(|n| layout_path(n).exists()); // FORK(web-links)
         // A layout whose mods are gone starts on Herdr's instead of a wall of errors.
         let gone = name.as_deref().map(missing_mods).unwrap_or_default();
         self.load_layout(if gone.is_empty() { name.as_deref().unwrap_or("main") } else { "main" });
@@ -1526,6 +1578,27 @@ impl AppWindow {
     }
 
     fn save_view(&mut self) {
+        // FORK(view-prune): coalesce bursts of view.json writes across a 500 ms quiet window.
+        #[cfg(test)]
+        let debounce = VIEW_SAVE_DEBOUNCE_TEST.with(|f| f.get());
+        #[cfg(not(test))]
+        let debounce = true;
+        if debounce {
+            VIEW_SAVE_DUE.with(|due| due.set(Some(Instant::now() + Duration::from_millis(500))));
+            return;
+        }
+        self.save_view_now();
+    }
+
+    fn flush_due_view_save(&mut self, now: Instant) { // FORK(view-prune)
+        if VIEW_SAVE_DUE.with(|due| due.get().is_some_and(|at| now >= at)) {
+            VIEW_SAVE_DUE.with(|due| due.set(None));
+            self.save_view_now();
+        }
+    }
+
+    fn save_view_now(&mut self) {
+        VIEW_SAVE_DUE.with(|due| due.set(None));
         let mut view = crate::mirror::View::capture(&self.model);
         if let Some(saved) = &self.initial_view {
             view.preserve_unloaded(saved, |machine| self.documents.get(machine.unwrap_or("")).is_some_and(|s| s.document.is_some()));
@@ -1534,6 +1607,21 @@ impl AppWindow {
         if self.documents.values().any(|s| s.document.is_some()) && view != self.written_view && write_atomic(&file("view.json"), &view) {
             self.written_view = view;
         }
+    }
+
+    /// FORK(view-prune): prune historical `model.agents` records for exited terminals on loaded, connected machines.
+    fn prune_stale_agents(&mut self) {
+        if !self.listed_once {
+            return;
+        }
+        let in_panes: HashSet<String> = self.model.all_addresses().into_iter().collect();
+        self.model.agents.retain(|addr, _| {
+            if self.live.contains_key(addr) || in_panes.contains(addr) {
+                return true;
+            }
+            let machine = addr.split_once('/').map_or("", |(m, _)| m);
+            !self.documents.get(machine).is_some_and(|s| s.document.is_some() && s.available)
+        });
     }
 
     /// What installing layouts kept of the person's own, as toasts.
@@ -1942,7 +2030,7 @@ impl AppWindow {
             let fresh = launch.as_ref().filter(|l| l.pane == id && l.address == address);
             let size_hint = fresh.and_then(|l| l.size).unwrap_or_else(|| (dim("cols", 120), dim("rows", 40)));
             let view = cx.new(|cx| {
-                let mut view = TerminalView::attach_with_mode(self.core.clone(), address.clone(), size_hint, fresh.is_none(), cx);
+                let mut view = TerminalView::attach_for_slot(self.core.clone(), address.clone(), size_hint, fresh.is_none(), displayed.contains(&id) || fresh.is_some(), cx); // FORK(event-wakeup)
                 if !displayed.contains(&id) {
                     view.blur();
                 }
@@ -2537,7 +2625,7 @@ impl AppWindow {
             let result = crate::mirror_sync::round_timeout(&self.core, work, deadline.saturating_duration_since(Instant::now()));
             self.documents_updated(None, vec![result], window, cx);
         }
-        self.save_view();
+        self.save_view_now(); // FORK(view-prune): flush any pending debounced view.json write on quit
     }
 
     fn documents_updated(&mut self, machines: Option<Value>, results: Vec<(String, crate::mirror_sync::Outcome)>, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -2775,6 +2863,9 @@ impl AppWindow {
             self.tell_term(&t.view, &t.address, cx);
         }
         self.listed_once = true;
+        if listed {
+            self.prune_stale_agents(); // FORK(view-prune)
+        }
         if changed {
             self.sync(window, cx);
         } else if listed {
@@ -2924,6 +3015,17 @@ impl AppWindow {
     /// Reads each terminal's live folder, and its repo and branch for mods.
     fn track_folders(&mut self, cx: &mut Context<Self>) {
         let home = mods::home().to_string_lossy().into_owned();
+        // FORK(poll-scope): only active-space terminals run the 60 s fallback git poll; cwd/busy transitions still fire everywhere.
+        let mut active_addrs: HashSet<String> = self
+            .model
+            .active_space()
+            .into_iter()
+            .flat_map(|s| s.tabs.iter())
+            .flat_map(|t| crate::model::addresses(&t.root))
+            .collect();
+        if self.shows_agent() {
+            active_addrs.extend(self.shown_agent());
+        }
         let mut todo: HashMap<(Option<String>, String), Vec<String>> = HashMap::new();
         let mut moved = false;
         for (addr, rec) in &self.live {
@@ -2939,7 +3041,7 @@ impl AppWindow {
             let Some(cwd) = cwd else { continue };
             let busy = busy(rec);
             let last = self.folders_checked.get_mut(addr);
-            if recheck(last.as_deref(), &cwd, busy, self.window_active) {
+            if recheck(last.as_deref(), &cwd, busy, self.window_active && active_addrs.contains(addr)) {
                 moved |= self.cwds.get(addr) != Some(&cwd);
                 self.cwds.insert(addr.clone(), cwd.clone());
                 let repo = last.as_ref().is_none_or(|l| l.cwd != cwd || l.repo); // until git says otherwise
@@ -4262,6 +4364,7 @@ impl AppWindow {
                 if let Err(e) = mods::clone_mod(name, &to) {
                     return self.fail(format!("cannot clone mod: {e}"));
                 }
+                invalidate_layout_names(); // FORK(layout-cache)
                 self.sync_folders(window, cx);
             }
             "layout.set" if shipped_layouts().contains(&self.layout_name.as_str()) => {
@@ -4290,6 +4393,7 @@ impl AppWindow {
                     if !write_atomic(&layout_path(&self.layout_name), &text) {
                         return self.fail(format!("cannot write layouts/{}.json", self.layout_name));
                     }
+                    invalidate_layout_names(); // FORK(layout-cache)
                     if text != self.written_layout {
                         self.failed_link_enrollments.clear();
                     }
@@ -4346,6 +4450,7 @@ impl AppWindow {
                 if !write_atomic(&layout_path(&name), text) {
                     return self.fail(format!("cannot write layouts/{name}.json"));
                 }
+                invalidate_layout_names(); // FORK(layout-cache)
                 let _ = std::fs::remove_file(state_path(&name));
                 if name == self.layout_name {
                     self.load_layout(&name);
@@ -4360,6 +4465,21 @@ impl AppWindow {
             }
             "mod.open" => {
                 let name = Self::arg(a, "name").unwrap_or_default();
+                // FORK(move): folded 1x1 popup trampolines route directly so existing keys.json bindings need no overlay.
+                match name {
+                    "park-pane" => return self.run("park-pane.park", json!({}), window, cx),
+                    "parked" => return self.run("astrolabe-asks.parked", json!({}), window, cx),
+                    "smart-move" => {
+                        let id = "mod-move-pane".to_owned();
+                        if self.overlays.iter().any(|o| o.id == id) {
+                            self.close_overlay(&id, window, cx);
+                        } else {
+                            self.open_overlay(id, json!({ "mod": "move-pane", "kind": "dialog", "width": 520, "height": 420, "props": { "go": { "kind": "smart" } } }), window, cx);
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
                 let Some(f) = self.view_mod(name) else { return self.fail(format!("no mod folder {name:?}")) };
                 let mut spec = mod_overlay(&f.dir);
                 spec["mod"] = json!(name);
@@ -5109,6 +5229,7 @@ impl AppWindow {
             self.sync_folders(window, cx);
         }
         let now = Instant::now();
+        self.flush_due_view_save(now); // FORK(view-prune)
         self.hold_toasts(now, window.viewport_size()); // FORK(toasts): one not drawn yet doesn't time out
         let expired: Vec<String> = self.overlays.iter().filter(|o| o.expires.is_some_and(|e| e <= now)).map(|o| o.id.clone()).collect();
         for id in expired {
@@ -5149,6 +5270,9 @@ impl AppWindow {
         if changed.iter().any(|p| top(p) == "themes") {
             self.apply_look(window, cx);
         }
+        if changed.iter().any(|p| matches!(top(p).as_str(), "layouts" | "mods")) {
+            invalidate_layout_names(); // FORK(layout-cache)
+        }
         if changed.iter().any(|p| top(p) == "layouts") {
             self.check_layout_file(window, cx);
         }
@@ -5157,6 +5281,7 @@ impl AppWindow {
         if changed.iter().any(|p| p.parent() == Some(std::path::Path::new("layouts"))) {
             crate::macos::refresh_menus(cx);
         }
+        let shared_changed = changed.iter().any(|p| top(p) == "shared"); // FORK(shared-js)
         let changed_mods: BTreeSet<String> = changed.iter().filter_map(|p| crate::files::mod_of(p)).collect();
         let edited: BTreeSet<String> = changed_mods.into_iter().filter(|name| {
             let Some(folder) = self.folders.get(name) else { return true };
@@ -5164,6 +5289,11 @@ impl AppWindow {
             // An incomplete scan cannot prove that the source is unchanged.
             stamp.is_none() || self.mod_stamps.borrow_mut().insert(name.clone(), stamp.clone()).as_ref() != Some(&stamp)
         }).collect();
+        let edited = if shared_changed { // FORK(shared-js): editing `<app home>/shared/*.js` reloads mounted mod copies
+            edited.into_iter().chain(self.copies.values().map(|c| c.inst.name.clone())).collect()
+        } else {
+            edited
+        };
         self.fork_mods_edited(&edited); // FORK(browser): an edited browser-prototype stops drawing over pages
         if edited.is_empty() {
             return;
@@ -12226,5 +12356,83 @@ export default class Picker extends View { render() { return div().child("picker
             let r = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
             assert!(r["error"].as_str().is_some_and(|e| e.contains("focus")), "{r}");
         }
+    }
+
+    #[test]
+    fn round2_perf_prunes_stale_agents_debounces_view_save_and_caches_layout_names() {
+        in_own_process("window_round2_perf_prunes_stale_agents_debounces_view_save_and_caches_layout_names");
+    }
+
+    #[gpui::test]
+    fn window_round2_perf_prunes_stale_agents_debounces_view_save_and_caches_layout_names(cx: &mut gpui::TestAppContext) {
+        use super::{Duration, Instant, VIEW_SAVE_DEBOUNCE_TEST, VIEW_SAVE_DUE, file, invalidate_layout_names, layout_names, layout_path, shipped_layout};
+        use serde_json::json;
+        if !running_alone("window_round2_perf_prunes_stale_agents_debounces_view_save_and_caches_layout_names") {
+            return;
+        }
+        let layout = json!({
+            "id": "root",
+            "type": "block",
+            "content": { "tab": "active" }
+        });
+        let (view, cx) = open_window(
+            cx,
+            "perf-mod",
+            "import { View, div } from \"gpui-kit\"; export default class M extends View { render() { return div(); } }",
+            layout,
+        );
+
+        // 1. layout_names() memoizes disk reads and invalidates when layouts change.
+        let initial_layouts = layout_names();
+        assert!(initial_layouts.contains(&"main".to_owned()), "{initial_layouts:?}");
+        let extra = layout_path("round2-extra");
+        std::fs::write(&extra, shipped_layout("main")).unwrap();
+        assert_eq!(layout_names(), initial_layouts, "cached layout_names skips disk read before invalidation");
+        invalidate_layout_names();
+        let refreshed = layout_names();
+        assert!(refreshed.contains(&"round2-extra".to_owned()), "{refreshed:?}");
+        std::fs::remove_file(&extra).unwrap();
+        invalidate_layout_names();
+        assert_eq!(layout_names(), initial_layouts);
+
+        // 2. prune_stale_agents drops dead historical terminals on loaded machines while keeping live, in-pane, and unloaded-machine entries.
+        view.update_in(cx, |this, _, _| {
+            this.listed_once = true;
+            this.documents.entry(String::new()).or_default().available = true;
+            this.documents.entry(String::new()).or_default().document = Some(crate::mirror::Document::capture(&this.model, None));
+            let mut remote = crate::mirror_sync::Slot::default();
+            remote.available = false;
+            this.documents.insert("m5".into(), remote);
+
+            this.live.insert("t_live_parked".into(), json!({ "address": "t_live_parked" }));
+            this.model.add_space("s_test", "work", "/work", crate::model::Tab::new("tb_test", "task", "p_test", "t_in_pane"));
+            for addr in ["t_dead_old", "t_live_parked", "t_in_pane", "m5/t_remote_unloaded"] {
+                this.model.set_word(addr, Some("idle".into()), Some("claude-code".into()), true);
+            }
+            this.prune_stale_agents();
+            assert!(!this.model.agents.contains_key("t_dead_old"), "stale local agent must be pruned");
+            assert!(this.model.agents.contains_key("t_live_parked"), "live parked agent must stay");
+            assert!(this.model.agents.contains_key("t_in_pane"), "in-pane agent must stay");
+            assert!(this.model.agents.contains_key("m5/t_remote_unloaded"), "unloaded remote machine agent must stay");
+        });
+
+        // 3. save_view() coalesces rapid mutations across the 500 ms debounce window and flushes once due.
+        let view_path = file("view.json");
+        let _ = std::fs::remove_file(&view_path);
+        VIEW_SAVE_DEBOUNCE_TEST.with(|f| f.set(true));
+        VIEW_SAVE_DUE.with(|due| due.set(None));
+        view.update_in(cx, |this, _, _| {
+            this.written_view.clear();
+            for i in 0..5 {
+                this.model.set_word("t_in_pane", Some(if i % 2 == 0 { "working" } else { "idle" }.into()), None, true);
+                this.save_view();
+            }
+            assert!(!view_path.exists(), "debounced save_view must not write synchronously during burst");
+            this.flush_due_view_save(Instant::now() + Duration::from_millis(100));
+            assert!(!view_path.exists(), "must not flush before 500 ms quiet window");
+            this.flush_due_view_save(Instant::now() + Duration::from_millis(600));
+        });
+        VIEW_SAVE_DEBOUNCE_TEST.with(|f| f.set(false));
+        assert!(view_path.exists(), "view.json must flush once the 500 ms quiet window elapses");
     }
 }

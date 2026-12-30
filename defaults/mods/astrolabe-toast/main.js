@@ -14,7 +14,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, theme } from "herdr";
-import { TEXT, RADIUS, MOTION, RISE_PX, calm, lift, liftText, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, MOTION, RISE_PX, calm, lift, liftText, sink, dim, dimMore } from "astrolabe/tokens.js";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 // An agent's toast colors by what happened: needing you is the accent (as the

@@ -15,7 +15,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, checking, closeOverlay, execStoppable, focused, hc, knownAgents, nextCommand, openOverlay, panes, props, run, setShared, shared, spaces, theme, window } from "herdr";
-import { TEXT, RADIUS, rise, riseSoon, lift, liftText, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, rise, riseSoon, lift, liftText, sink, dim, dimMore } from "astrolabe/tokens.js";
 import { PANES, agentName, clean, clickLine, micLine, nameOf, needsLine, parse, plain, stateOf, tellBlock } from "./say.js";
 
 const ALOUD = "astrolabe.say.aloud", STATE = "astrolabe.state", SCENES = "astrolabe.scenes.now";

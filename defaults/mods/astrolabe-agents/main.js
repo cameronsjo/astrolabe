@@ -9,11 +9,11 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input } from "gpui-base";
 import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines, keys, home, nextCommand } from "herdr";
-import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
+import * as fork from "astrolabe/agents-fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
 import { buildTree, urgencyList, runCounts, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, assignColors, projectMark, withUnder, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, chatText, updateState, PICKS_KEY, livePicks, clickPicks, machineOfTab } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
-import { TEXT, RADIUS, tall, calm, lift, liftText, brighten, sink, dim, dimMore } from "./tokens.js";
-import { look, projectHue, star, statusMark, stepLine } from "./parts.js"; // FORK(astrolabe-parts)
+import { TEXT, RADIUS, tall, calm, lift, liftText, brighten, sink, dim, dimMore } from "astrolabe/tokens.js";
+import { look, projectHue, star, statusMark, stepLine } from "astrolabe/parts.js"; // FORK(astrolabe-parts)
 import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
 import { RowDrag, pickFill } from "./drag.js"; // FORK(tab-batch): rows dragged onto a project
 import { STEPS_KEY, STEPS_EVERY_MS, pollSteps } from "./steps.js"; // FORK(astrolabe-steps)
@@ -283,6 +283,7 @@ export default class Agents extends View {
     // chip's breath ends, one more render stills it (render can't start a timer of its own).
     this.breaths = new Set();
     cx.timer.every(1000, (cx) => {
+      if (!this.breaths.size) return;
       const now = Date.now();
       let ended = false;
       for (const end of this.breaths) if (end <= now) { this.breaths.delete(end); ended = true; }
@@ -1654,5 +1655,5 @@ function paneMenu(a) {
   const name = layout()?.terminal_menu || "menu";
   const dismissable = a.status === "blocked" && (a.reason === "error" || a.reason === "attention");
   const target = { pane: a.pane, terminal: a.address, ...(dismissable ? { dismissable: true } : {}) };
-  return { mod: name, width: 220, height: 378, props: { tab: "pane", target } };
+  return { mod: name, width: 220, height: 409, props: { tab: "pane", target } };
 }

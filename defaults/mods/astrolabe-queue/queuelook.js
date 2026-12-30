@@ -4,8 +4,8 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { TEXT, brighten, dimMore, tall } from "./tokens.js";
-import { HEADLINE, look, stepLine } from "./parts.js";
+import { TEXT, brighten, dimMore, tall } from "astrolabe/tokens.js";
+import { HEADLINE, look, stepLine } from "astrolabe/parts.js";
 import { STATES, STATE_LABEL, agentFor, counts, headline, trackOf } from "./queue.js";
 
 // From these widths up a row holds: its actions in line with the title when they are under it, its

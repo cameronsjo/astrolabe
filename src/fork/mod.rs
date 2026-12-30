@@ -14,6 +14,7 @@ pub mod astrolabe_autostart;
 pub mod astrolabe_card;
 pub mod astrolabe_context;
 pub mod astrolabe_modal;
+pub mod astrolabe_question;
 pub mod astrolabe_requester;
 pub mod astrolabe_session;
 pub mod atmosphere; // FORK(atmosphere)
@@ -42,10 +43,8 @@ pub mod mono_fonts;
 pub mod no_telemetry; // FORK(no-telemetry)
 pub mod panel_bench;
 pub mod proxy;
-// Not wired yet: the review-item follower and panes use it next (docs/fork/review-items.md).
-#[allow(dead_code)]
+// Review-item follower and panes (docs/fork/review-items.md).
 pub mod review;
-#[allow(dead_code)]
 pub mod review_folder;
 pub mod review_host;
 pub mod scenes; // FORK(scenes)

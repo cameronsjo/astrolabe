@@ -6,10 +6,10 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor } from "gpui-base";
 import { exec, focused, props, readTextFile, run, settings, shared, spaces, theme } from "herdr";
-import { TEXT, RADIUS, brighten, dimMore, lift, reaches, tall, sink } from "./tokens.js";
-import { look, spaceHue } from "./parts.js";
+import { TEXT, RADIUS, brighten, dimMore, lift, reaches, tall, sink } from "astrolabe/tokens.js";
+import { look, spaceHue } from "astrolabe/parts.js";
 import { openMarkdown, openReader, openText } from "./filerows.js";
-import { note as noteUse } from "./rowplaces.js"; // FORK(row-picks)
+import { note as noteUse } from "astrolabe/rowplaces.js"; // FORK(row-picks)
 import { folderNote, insideNote, openNote } from "./reading.js";
 import { fresh, plain, said } from "./everyfile.js";
 import { READ, branchFiles, changedLines, foldersOf, safeConfig } from "./branch.js";

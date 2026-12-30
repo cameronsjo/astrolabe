@@ -13,7 +13,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, panes } from "herdr";
-import { TEXT, RADIUS, lift, sink } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink } from "astrolabe/tokens.js";
 
 function items(p) {
   p = p ?? {};
@@ -28,7 +28,9 @@ function items(p) {
       const toProgram = term?.labels?.["herdr.right-click"] === "program";
       // A terminal shown outside a tab (a layout terminal block, a window) has
       // no pane to split, zoom or close: its pane is the block's id.
-      const inTab = panes().some((pane) => pane.pane === tg.pane);
+      const here = panes().find((pane) => pane.pane === tg.pane);
+      const inTab = Boolean(here);
+      const beside = panes().filter((pane) => inTab && pane.tab === here.tab && !pane.hidden).length > 1;
       const relaySession = typeof term?.labels?.["astrolabe.session"] === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(term.labels["astrolabe.session"].trim())
         ? term.labels["astrolabe.session"].trim()
         : null;
@@ -48,6 +50,8 @@ function items(p) {
           ? [
               ["Split right", "pane.split", { direction: "right", pane: tg.pane }],
               ["Split down", "pane.split", { direction: "down", pane: tg.pane }],
+              // FORK(arrange): the tab's panes the same size; nothing to even out in a tab of one.
+              ...(beside ? [["Equalize splits", "tab.arrange", { how: "equal", id: here.tab }]] : []),
               ["Zoom", "pane.zoom", { pane: tg.pane }],
             ]
           : []),
@@ -101,7 +105,7 @@ function items(p) {
 function group(command) {
   if (command === "agent.dismiss" || command.startsWith("app.")) return command;
   if (["terminal.copy", "terminal.paste", "terminal.select_all", "terminal.search"].includes(command)) return "text";
-  if (command === "pane.split" || command === "pane.zoom" || command === "session.flip") return "view";
+  if (["pane.split", "tab.arrange", "pane.zoom", "session.flip"].includes(command)) return "view";
   return command.endsWith(".close") ? "close" : "rest";
 }
 

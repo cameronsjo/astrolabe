@@ -4,19 +4,23 @@ import { readFile } from "node:fs/promises";
 
 const text = (path: string) => readFile(new URL(`../../${path}`, import.meta.url), "utf8");
 const strip = (src: string) => src.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
-const badgeOf = async () => new Function("div", "TEXT", "RADIUS", strip(await text("defaults/mods/browser-profiles/badge.js")) + "; return { profilesOf, letter };")(() => null, {}, {});
+const badgeOf = async () => new Function("div", "TEXT", "RADIUS", strip(await text("defaults/shared/badge.js")) + "; return { profilesOf, letter };")(() => null, {}, {});
 
-test("the browser bar's and the page tabs' letter is the menu's", async () => {
-  expect(await text("defaults/mods/browser-prototype/badge.js")).toBe(await text("defaults/mods/browser-profiles/badge.js"));
-  expect(await text("defaults/mods/sheet-pane/badge.js")).toBe(await text("defaults/mods/browser-profiles/badge.js"));
+test("the browser bar, page tabs and menu share defaults/shared/badge.js", async () => {
+  expect((await text("defaults/shared/badge.js")).length).toBeGreaterThan(0);
+  for (const p of ["defaults/mods/browser-prototype/badge.js", "defaults/mods/browser-profiles/badge.js", "defaults/mods/sheet-pane/badge.js"]) {
+    expect(await text(p).catch(() => null)).toBeNull();
+  }
 });
 
-test("the header's page tabs are the page's own", async () => {
-  expect(await text("defaults/mods/sheet-pane/strip.js")).toBe(await text("defaults/mods/browser-prototype/strip.js"));
+test("the header's page tabs and browser-prototype share defaults/shared/strip.js", async () => {
+  expect((await text("defaults/shared/strip.js")).length).toBeGreaterThan(0);
+  expect(await text("defaults/mods/sheet-pane/browser.js")).toContain('from "astrolabe/strip.js"');
+  expect(await text("defaults/mods/browser-prototype/main.js")).toContain('from "astrolabe/strip.js"');
 });
 
 test("a page tab names its profile, and Personal's says nothing", async () => {
-  const src = await text("defaults/mods/browser-prototype/strip.js");
+  const src = await text("defaults/shared/strip.js");
   const { tip, profileName } = new Function("shared", "profilesOf", strip(src) + "; return { tip, profileName };")(
     () => ({ on: true, list: [{ id: "A", name: "Work" }] }), (await badgeOf()).profilesOf);
   const page = (profile_id: string | null) => ({ browser: "b1", title: "Shop", url: "https://a.test", profile_id });
@@ -94,8 +98,9 @@ test("each pick, Shift+Enter and Add runs its own command on the menu's page", a
 
 test("Settings names a profile's data, and refuses a name that is taken or too long", async () => {
   for (const f of ["badge.js", "tokens.js"]) {
-    expect(await text(`defaults/frame/settings/${f}`), f).toBe(await text(`defaults/mods/browser-profiles/${f}`));
+    expect(await text(`defaults/frame/settings/${f}`).catch(() => null), f).toBeNull();
   }
+  expect(await text("defaults/frame/settings/fork-profiles.js")).toContain('from "astrolabe/badge.js"');
   const src = await text("defaults/frame/settings/fork-profiles.js");
   const { about, nameProblem, NAME_MAX } = new Function(strip(src) + "; return { about, nameProblem, NAME_MAX };")();
   expect(await text("src/browser/profiles.rs")).toContain(`pub const NAME_MAX: usize = ${NAME_MAX};`);

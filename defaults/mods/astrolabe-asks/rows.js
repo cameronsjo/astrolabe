@@ -9,7 +9,7 @@
 // the tab bar, the Dock badge and the sidebar draw, is the same sum over the same lists.
 // forgectl's own blocked-worker rows are left out: the agents list already names those.
 
-import { age, ago } from "./times.js";
+import { age, ago } from "astrolabe/times.js";
 
 // What a row of each forgectl kind becomes.
 const KINDS = {
@@ -402,12 +402,6 @@ export function forgectlError(r) {
   return clean(typeof said === "string" ? said : raw, 240);
 }
 
-// forgectl 0.72 and older have no `desk status --script`: the call exits 2 on the unknown flag, so
-// the detail reads the item again without it and draws all but the script.
-export function noScriptFlag(r) {
-  return r?.code !== 0 && /unknown flag: --script\b/.test(forgectlError(r));
-}
-
 // The detail's failure, as { title, said, desk }: what happened, forgectl's own words, and whether
 // opening the desk could help. `r`: exec's result, or null when forgectl did not start or answer.
 export function readFailure(r) {
@@ -420,7 +414,7 @@ export function readFailure(r) {
 
 // `forgectl desk status NAME --json --script` as the detail draws it, or null when it is not
 // one item. `worker`: the attention row's worker, a label only. `partial`: the answer has no
-// `script` key at all, as an older forgectl's (noScriptFlag) doesn't.
+// `script` key at all.
 export function scriptView(detail, worker, name = detail?.item?.name) {
   const item = detail?.item;
   if (!item || typeof item !== "object" || !DESK_NAME.test(String(item.name ?? "")) || item.name !== name) return null;
@@ -593,9 +587,10 @@ export function tidied(r) {
 // for its kind, its harness or a session the app can't place.
 //
 // An approval is drawn only as the app's native card, named by its id: the card reads the
-// relay's file itself, and only its Review window approves. A form opens the relay's page.
+// relay's file itself, and only its Review window approves. A question (`asks`: how many it holds)
+// has the app's own card too, `questionCard(id)`; any other form opens the relay's page.
 //
-// → { approvals: [{ id }], forms: [{ id, session, title }], read, unreadable }
+// → { approvals: [{ id }], forms: [{ id, session, title, asks }], read, unreadable }
 //   read: the background copy has read the file at least once (or found none);
 //   unreadable: the file is there and won't parse, so nothing here may say "all clear".
 const ID_MAX = 256;
@@ -615,9 +610,23 @@ export function relayAsks(state) {
   for (const f of Array.isArray(s?.forms) ? s.forms : []) {
     if (!ok(f?.id) || seen.has(`f:${f.id}`)) continue;
     seen.add(`f:${f.id}`);
-    forms.push({ id: f.id, session: SESSION.test(String(f.sessionId ?? "")) ? f.sessionId : null, title: clean(f.title, 120) || "Input needed" });
+    const asks = f.inputKind === "question" && Array.isArray(f.questions) ? f.questions.length : 0;
+    // The row is the question's heading, so a question is whole here; several each stand on the card.
+    const title = asks > 1 ? `${asks} questions for you` : clean(asks ? f.questions[0]?.question : f.title, asks ? 2000 : 120);
+    forms.push({ id: f.id, session: SESSION.test(String(f.sessionId ?? "")) ? f.sessionId : null, title: title || "Input needed", ...(asks > 0 && { asks }) });
   }
   return { approvals, forms, read: s !== null, unreadable: s?.unreadable === true };
+}
+
+// Who asked, and where: { who: "Retry fix · Claude Code", open: { command, args } | null }, from the relay's
+// sessions (shared "astrolabe.sessions") and the open panes. A chat already open is shown, not opened twice.
+const HARNESSES = { "claude-code": "Claude Code", pi: "Pi", codex: "Codex", acp: "ACP" };
+export function askedBy(session, sessions, panes) {
+  const s = (Array.isArray(sessions) ? sessions : []).find((x) => session && x?.id === session);
+  const who = [clean(s?.topic, 80), HARNESSES[s?.harness]].filter(Boolean).join(" · ") || "An agent";
+  const pane = (Array.isArray(panes) ? panes : []).find((p) => session && p?.mod === "astrolabe-session" && p.session === session)?.pane;
+  if (pane) return { who, open: { command: "pane.focus", args: { pane } } };
+  return { who, open: session ? { command: "tab.new", args: { mod: "astrolabe-session", props: { session } } } : null };
 }
 
 // How many relay items the Asks row counts: approvals and forms, and one for a state file

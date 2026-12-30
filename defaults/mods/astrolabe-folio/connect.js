@@ -4,8 +4,8 @@
 // add, change, list and read pieces and do nothing else. It is for the person's own Claude Code in
 // every project, so the page shows the command before it runs and Disconnect takes it back.
 
-import { action, load, plain, failure } from "./actions.js";
-import { RADIUS, TEXT } from "./tokens.js";
+import { action, load, plain, failure } from "astrolabe/actions.js";
+import { RADIUS, TEXT } from "astrolabe/tokens.js";
 
 const SERVER = "study-folio"; // the name the server gives itself (astrolabe/crates/astrolabe-ctl/src/mcp.rs)
 const LIMIT = 60_000;

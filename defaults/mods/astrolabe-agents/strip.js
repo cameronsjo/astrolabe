@@ -4,9 +4,9 @@
 
 import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { TEXT, RADIUS, tall, lift, liftText, sink, dim, dimMore } from "./tokens.js";
-import { dash } from "./parts.js";
-import { named } from "./card.js";
+import { TEXT, RADIUS, tall, lift, liftText, sink, dim, dimMore } from "astrolabe/tokens.js";
+import { dash } from "astrolabe/parts.js";
+import { named } from "astrolabe/card.js";
 
 // The strip's width (px): a 36 px button with 8 px at each side.
 export const STRIP_W = 52;

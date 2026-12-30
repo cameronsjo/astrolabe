@@ -6,6 +6,7 @@
 use crate::approvals::{
     ApprovalBinding, ApprovalQueue, Decision, PendingApproval, approval_response_frame,
     check_shown, deny_reason_delivered, deny_response_frame, deny_response_frame_with,
+    question_answer_frame,
 };
 use crate::auth::{PaneAuthStore, PaneScope};
 use crate::backfill;
@@ -65,7 +66,9 @@ pub struct RelayConfig {
     pub spawn_approval_ticker: bool,
     /// Keep one idle `pi --mode rpc` process warm so a Terminal to Rich UI handoff of a Pi
     /// session skips Pi's start-up. Always true in the relay binary; off in tests that do not
-    /// exercise it, so no extra child is spawned.
+    /// exercise it, so no extra child is spawned. Even when true, the pool stays off until
+    /// the relay has a Pi session: one in `sessions.json` at start, or the first Pi spawn
+    /// ([`want_warm_pi_pool`]), so someone who never uses Pi gets no idle Node process.
     pub warm_pi_pool: bool,
     /// Bind `<state_dir>/session.sock` (0600, peer-auth verified). Always true in the relay
     /// binary; off in tests that use long `temp_dir()` paths exceeding `SUN_LEN` and do not
@@ -146,6 +149,9 @@ pub struct RelayState {
     pub port: u16,
     pub approver_policy: ApproverPolicy,
     pub approval_ttl_override: Option<Duration>,
+    /// Lists Claude's questions as forms ([`crate::questions::QUESTION_CARDS`]; a test may
+    /// turn it on).
+    pub question_cards: bool,
     pub event_log: Option<Arc<Mutex<EventLog>>>,
     pub event_log_state: EventLogState,
     pub fallback_seq: Arc<AtomicU64>,
@@ -157,6 +163,8 @@ pub struct RelayState {
     allowed_folders_file: PathBuf,
     approval_wake: Arc<Notify>,
     pool_wake: Arc<Notify>,
+    /// [`RelayConfig::warm_pi_pool`]: the warm Pi pool may be turned on.
+    warm_pi_pool: bool,
     /// Test seam: see [`PreSpawnBarrier`]. Absent from release builds.
     #[cfg(any(test, feature = "test-seams"))]
     pub pre_spawn_barrier: Option<PreSpawnBarrier>,
@@ -356,6 +364,9 @@ fn without_countdowns(mut snap: StateSnapshot) -> StateSnapshot {
     for item in &mut snap.needs_you {
         item.remaining_awake_ms = 0;
     }
+    for form in &mut snap.forms {
+        form.remaining_awake_ms = None;
+    }
     snap
 }
 
@@ -442,9 +453,6 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
     let (notice_tx, notice_rx) = mpsc::unbounded_channel();
     let mut session_runtime = SessionRuntime::new(config.harness_bins, notice_tx);
     session_runtime.set_state_dir(config.state_dir.clone());
-    if config.warm_pi_pool {
-        session_runtime.enable_warm_pool();
-    }
     let runtime = Arc::new(Mutex::new(session_runtime));
     let blocked_pids = Arc::new(Mutex::new(HashSet::from([std::process::id()])));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -532,6 +540,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         port: config.port,
         approver_policy: config.approver_policy,
         approval_ttl_override: config.approval_ttl_override,
+        question_cards: crate::questions::QUESTION_CARDS,
         event_log,
         event_log_state,
         fallback_seq,
@@ -542,6 +551,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         allowed_folders_file,
         approval_wake: Arc::new(Notify::new()),
         pool_wake: Arc::new(Notify::new()),
+        warm_pi_pool: config.warm_pi_pool,
         #[cfg(any(test, feature = "test-seams"))]
         pre_spawn_barrier: None,
         #[cfg(any(test, feature = "test-seams"))]
@@ -560,6 +570,12 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         (st.state_writer.path().to_path_buf(), bytes)
     };
     write_atomic(&first_path, &first_bytes)?;
+    {
+        let st = lock(&state);
+        if st.sessions.list().iter().any(|s| s.harness == HarnessKind::Pi) {
+            want_warm_pi_pool(&st);
+        }
+    }
 
     let conns = ConnTasks::default();
     let mut tasks = vec![
@@ -1000,6 +1016,21 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 harness_timeout_ms,
                 ApprovalContext { cwd, last_lines },
             ),
+            RuntimeNotice::Withdrawn {
+                session_id,
+                generation,
+                harness_request_id,
+            } => {
+                let withdrawn =
+                    lock(&state)
+                        .approvals
+                        .withdraw(&session_id, generation, &harness_request_id);
+                // Nothing is written: the child ignores an answer to a request it withdrew. Not a
+                // deny: a hook or another client may have answered it, and the tool ran.
+                if let Some(p) = withdrawn {
+                    record_resolution(&state, &p, Decision::None, ResolvedBy::RequesterGone, None);
+                }
+            }
             RuntimeNotice::Ended {
                 session_id,
                 generation,
@@ -1136,7 +1167,7 @@ struct ApprovalContext {
 
 fn enqueue_harness_approval(
     state: &SharedRelay,
-    binding: ApprovalBinding,
+    mut binding: ApprovalBinding,
     mut event: RelayEvent,
     harness_timeout_ms: Option<u64>,
     context: ApprovalContext,
@@ -1158,6 +1189,14 @@ fn enqueue_harness_approval(
     };
     let sid = session_id.clone();
     let mut st = lock(state);
+    let questions = std::mem::take(&mut binding.questions);
+    let asks = st.question_cards && !questions.is_empty();
+    if asks {
+        *title = questions[0].question.clone();
+        detail.clear();
+        options.clear();
+        binding.ask(questions);
+    }
     // A session handed off to a terminal, or any session once the relay is stopping, raises
     // nothing here. Its child is answered with a deny at once, so a child that is still
     // running (it is being killed) fails closed instead of waiting on an answer that never
@@ -1216,6 +1255,20 @@ fn enqueue_harness_approval(
                 return;
             }
         }
+    }
+    if asks {
+        // Says only that one waits, as `approval.request` does for a client that answers from
+        // `state.json`, where the choices are.
+        event = RelayEvent::FormRequest {
+            id: id.clone(),
+            session_id: sid.clone(),
+            harness: *harness,
+            title: title.clone(),
+            input_kind: astrolabe_protocol::FORM_QUESTION.into(),
+            placeholder: None,
+            schema: None,
+            awake_ttl_ms: *awake_ttl_ms,
+        };
     }
     st.sessions.observe(&sid, Observed::ApprovalAsked);
     st.write_state_file();
@@ -1775,6 +1828,18 @@ fn lock_runtime(runtime: &Mutex<SessionRuntime>) -> MutexGuard<'_, SessionRuntim
     }
 }
 
+/// Turns the warm Pi pool on, once, when the config allows it and the relay is not stopping,
+/// and wakes the maintainer to fill it. Called at start when `sessions.json` has a Pi row and
+/// before every Pi spawn, so a relay that never runs Pi never spawns a warm process.
+pub fn want_warm_pi_pool(st: &RelayState) {
+    if !st.warm_pi_pool || st.stopping {
+        return;
+    }
+    if lock_runtime(&st.runtime).enable_warm_pool() {
+        st.pool_wake.notify_one();
+    }
+}
+
 /// Keeps one warm `pi --mode rpc` process ready: fills the pool at start and refills it
 /// after a handoff consumed it. A failed spawn, a dead process, or a failed switch backs the
 /// next attempt off (see `pool::refill_backoff`) rather than respawning every tick.
@@ -1891,6 +1956,8 @@ async fn spawn_plan_for(
     if SessionRuntime::infer_harness(session_id) != HarnessKind::Pi {
         return plan;
     }
+    // The first Pi spawn of this relay runs cold; it turns the pool on for the next one.
+    want_warm_pi_pool(&lock(state));
     // A row the start policy refuses never takes the warm process: `ensure_session` refuses
     // it anyway, and the warm process would be spent switching to it.
     if let Err(e) = crate::start_policy::check_start(
@@ -3093,16 +3160,22 @@ pub async fn handle_operator_request(
             }
             handle_other_request(state, peer, req).await
         }
-        // Approve and Deny: the approver check, and nothing else, decides who may resolve.
+        // Approve, Deny and AnswerForm: the approver check, and nothing else, decides who may
+        // resolve.
         // The operator-supplied scope is ignored; scope comes from the relay's own options.
         OperatorRequest::Approve {
             id,
             option_id,
             shown,
             ..
-        } => resolve_by_operator(state, identity, id, Some(option_id), shown, None).await,
+        } => resolve_by_operator(state, identity, id, Given::Choice { option_id, shown }).await,
         OperatorRequest::Deny { id, reason } => {
-            resolve_by_operator(state, identity, id, None, None, reason).await
+            resolve_by_operator(state, identity, id, Given::Deny { reason }).await
+        }
+        // What the person picked or typed goes to the agent as theirs, so only the app may
+        // send it, as with an Approve.
+        OperatorRequest::AnswerForm { id, value } => {
+            resolve_by_operator(state, identity, id, Given::Answer(value)).await
         }
         other => {
             #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -3125,21 +3198,32 @@ pub async fn handle_operator_request(
     }
 }
 
-/// Approve or Deny from `operator.sock`. Order: approver check, claim (removes the item so
+/// What an operator request resolves an item with.
+enum Given {
+    Choice {
+        option_id: String,
+        shown: Option<ShownText>,
+    },
+    Deny {
+        reason: Option<String>,
+    },
+    /// An `answer_form` value.
+    Answer(serde_json::Value),
+}
+
+/// Approve, Deny or AnswerForm from `operator.sock`. Order: approver check, claim (removes the item so
 /// it resolves once; an expired or unknown id writes nothing), build the frame, release the
 /// lock, write and await the child's ack, then record the outcome.
 async fn resolve_by_operator(
     state: &SharedRelay,
     identity: Result<PeerIdentity, String>,
     id: String,
-    requested: Option<String>,
-    shown: Option<ShownText>,
-    reason: Option<String>,
+    given: Given,
 ) -> OperatorResponse {
-    let verb = if requested.is_some() {
-        "approve"
-    } else {
-        "deny"
+    let (verb, requested, shown, reason, value) = match given {
+        Given::Choice { option_id, shown } => ("approve", Some(option_id), shown, None, None),
+        Given::Deny { reason } => ("deny", None, None, reason, None),
+        Given::Answer(value) => ("answer", None, None, None, Some(value)),
     };
     // The id is the peer's own text; every log line below shows it escaped.
     let id_log = log_text(&id);
@@ -3167,6 +3251,7 @@ async fn resolve_by_operator(
     //    leaves the item pending and writes nothing. Then claim, and look up where the
     //    answer goes, all under one lock.
     let now = Instant::now();
+    let mut answers = None;
     let claimed = {
         let mut st = lock(state);
         st.last_activity = now;
@@ -3206,29 +3291,37 @@ async fn resolve_by_operator(
                     ),
                 });
             }
-            // A session handed off to a terminal allows nothing. This is the same lock that
-            // a handoff marks the session under, so an Approve landing between the mark and
-            // the handoff's drain is refused here, and the drain denies the item.
-            let session_id = pending.item.session_id.clone();
-            if st
-                .sessions
-                .get(&session_id)
-                .is_some_and(|s| s.mode == SessionMode::Terminal)
-            {
-                let ev = RelayEvent::ApprovalRefused {
-                    approval_id: id.clone(),
-                    reason: "session_in_terminal".into(),
-                    field: "session_id".into(),
-                    peer_pid: peer.pid,
-                };
-                emit_event_locked(&st, &session_id, ev);
-                crate::relay_log!(
-                    "[astrolabe-relay] approve refused: session is handed off to a terminal. ApprovalId: {id_log}, SessionId: {session_id}, PeerPid: {}",
-                    peer.pid
-                );
-                return refusal(ErrorCode::InTerminal, format!(
-                    "approval {id} refused (session_in_terminal): session {session_id} is handed off to a terminal; nothing was allowed"
-                ));
+            if let Some(refused) = refuse_in_terminal(&st, &id, peer.pid, verb) {
+                return refused;
+            }
+        } else if let Some(value) = &value {
+            let Some(pending) = st.approvals.get(&id) else {
+                return refusal(ErrorCode::Gone, format!("question {id} not found or already resolved"));
+            };
+            let asked = pending.binding.as_ref().map(|b| b.questions.as_slice()).unwrap_or_default();
+            match crate::questions::claude_answers(asked, value) {
+                Ok(given) => answers = Some(given),
+                Err(crate::questions::AnswerRefusal { code, field, message: why }) => {
+                    let session_id = pending.item.session_id.clone();
+                    let ev = RelayEvent::ApprovalRefused {
+                        approval_id: id.clone(),
+                        reason: "form_answer".into(),
+                        field: field.into(),
+                        peer_pid: peer.pid,
+                    };
+                    emit_event_locked(&st, &session_id, ev);
+                    crate::relay_log!(
+                        "[astrolabe-relay] answer refused; question stays pending. ApprovalId: {id_log}, Field: {field}, PeerPid: {}",
+                        peer.pid
+                    );
+                    return refusal(code, format!(
+                        "answer to {id} refused (form_answer): {}; the question stays pending",
+                        log_text(&why)
+                    ));
+                }
+            }
+            if let Some(refused) = refuse_in_terminal(&st, &id, peer.pid, verb) {
+                return refused;
             }
         } else if let Err(e) = &reason {
             let Some(pending) = st.approvals.get(&id) else {
@@ -3272,9 +3365,10 @@ async fn resolve_by_operator(
     let mut reason_delivered = false;
     let (decision, resolved_by, error) = match &pending.binding {
         Some(binding) => {
-            let (line, decision) = match &requested {
-                Some(option_id) => approval_response_frame(binding, option_id),
-                None => (
+            let (line, decision) = match (&requested, answers) {
+                (Some(option_id), _) => approval_response_frame(binding, option_id),
+                (None, Some(answers)) => (question_answer_frame(binding, answers), Decision::Allow),
+                (None, None) => (
                     deny_response_frame_with(binding, reason.as_deref()),
                     Decision::Deny,
                 ),
@@ -3396,6 +3490,32 @@ async fn resolve_by_operator(
         Some(error) => OperatorResponse::failed(operator_error_code(resolved_by), error, data),
         None => OperatorResponse::success(data),
     }
+}
+
+/// The refusal of an Approve or an answer for an item whose session is handed off to a
+/// terminal, which allows nothing. Called under the lock a handoff marks the session under,
+/// so one landing between the mark and the handoff's drain is refused here, and the drain
+/// denies the item.
+fn refuse_in_terminal(st: &RelayState, id: &str, peer_pid: u32, verb: &str) -> Option<OperatorResponse> {
+    let session_id = st.approvals.get(id)?.item.session_id.clone();
+    let in_terminal = |s: &crate::sessions::TrackedSession| s.mode == SessionMode::Terminal;
+    if !st.sessions.get(&session_id).is_some_and(in_terminal) {
+        return None;
+    }
+    let ev = RelayEvent::ApprovalRefused {
+        approval_id: id.into(),
+        reason: "session_in_terminal".into(),
+        field: "session_id".into(),
+        peer_pid,
+    };
+    emit_event_locked(st, &session_id, ev);
+    crate::relay_log!(
+        "[astrolabe-relay] {verb} refused: session is handed off to a terminal. ApprovalId: {}, SessionId: {session_id}, PeerPid: {peer_pid}",
+        log_text(id)
+    );
+    Some(refusal(ErrorCode::InTerminal, format!(
+        "approval {id} refused (session_in_terminal): session {session_id} is handed off to a terminal; nothing was allowed"
+    )))
 }
 
 /// What an operator answer is recorded as, from its frame's write result. A frame never

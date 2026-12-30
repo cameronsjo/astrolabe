@@ -77,7 +77,7 @@ if [[ -z $only ]]; then
     target=$account/.local/state/astrolabe/state.json
     if [[ -n $account && ! -e $target && ! -L $target ]]; then
       mkdir -p "$account/.local/state/astrolabe"
-      python3 "$fixtures/state.py" "$target" "$repo/astrolabe/tests/fixtures/state-sessions.json"
+      python3 "$fixtures/state.py" "$target" "$repo/astrolabe/tests/fixtures/state-sessions.json" questions
       # FORK(astrolabe-chat): one short conversation for the chat pane, from a stand-in relay.
       python3 "$fixtures/relay.py" "$account/.local/state/astrolabe/session.sock" cc-2b3c4d5e eg_1f00aa11bb22cc33dd >"$out/relay.log" 2>&1 &
       relay=$!
@@ -131,7 +131,7 @@ if [[ -z $only ]]; then
   # written twice (macOS and Linux); a loop's step counts once here and more than once in n.
   written=$(grep -cE '^ *step [a-z"]' "$0")
   ((n >= written - 1)) || { failed=$((failed + 1)); printf 'steps\tonly %s of %s ran\t\n' "$n" "$written" >>"$out/steps.tsv"; echo "ui-smoke: only $n of $written steps ran" >&2; }
-  ((n <= 150)) || { echo "ui-smoke: at most 150 steps (the PR comment lists them all)" >&2; exit 1; }
+  ((n <= 200)) || { echo "ui-smoke: at most 200 steps (the PR comment lists them all)" >&2; exit 1; }
   echo "ui-smoke: $n steps in $parts parts, $failed problems; shots in $out"
   ((failed == 0)) || exit 1
   exit 0
@@ -188,6 +188,7 @@ done
 cp "$fixtures/forgectl" "$root/bin/"
 for agent in claude codex pi; do cp "$fixtures/fake-agent" "$root/bin/$agent"; done
 cp "$fixtures/tracker" "$root/bin/"
+cp "$fixtures/astrolabe-ctl" "$root/bin/"  # FORK(astrolabe-phone): `phone` only, with a made-up code
 # The relay's own state fixture, which the relay and the mods test against.
 python3 "$fixtures/state.py" "$user/.local/state/astrolabe/state.json" "$repo/astrolabe/tests/fixtures/state-sessions.json"
 # The first-run welcome is upstream's screen and would cover every shot.
@@ -499,6 +500,14 @@ sleep "$settle"
 step later-open - click 1048 555  # the answered question left the list, so the line moved up
 "$sandbox" click 1048 555 >/dev/null 2>&1 || true  # folded again, so later rows keep their places
 setup astrolabe-projects.main
+# FORK(astrolabe): an agent's question, listed only for these shots. Its row opens to the native card.
+relay_state() { python3 "$fixtures/state.py" "$user/.local/state/astrolabe/state.json" "$repo/astrolabe/tests/fixtures/state-sessions.json" "$@"; sleep 1; }
+relay_state questions
+setup astrolabe-asks.open
+step agent-question - click 600 364
+step agent-question-sending - click 600 425  # its first choice: five seconds to undo it
+relay_state
+setup astrolabe-projects.main
 # Review items (docs/fork/review-items.md): a stand-in in beta names a folder of items, and the
 # Home lists them, a blocking plan on top.
 review_items
@@ -532,6 +541,8 @@ review_items
 setup pane.split "$(pane_mod astrolabe-diff)"
 sleep "$settle"
 setup pane.close
+step phone-code mod.open '{"name":"astrolabe-phone"}'                           # FORK(astrolabe-phone): the stand-in's code
+close_overlays
 step capture mod.open '{"name":"astrolabe-capture"}'                           # 5
 close_overlays
 step palette-hotkey - key p Control_L Shift_L                                  # 13
@@ -586,9 +597,15 @@ close_overlays
 step terminal-beside pane.split '{"direction":"right","argv":["bash"]}'  # FORK(terminal-rows): a terminal in an agent's tab has a row under it
 step move-pane mod.open '{"name":"move-pane"}'
 close_overlays
-# FORK(fill-tab): the same split pane filling its tab, then both panes with their buttons.
+# FORK(fill-tab): the same split pane filling its tab, then the tab's panes back with their buttons.
 step fill-tab pane.zoom '{}'
-step fill-tab-back pane.zoom '{}'
+setup pane.zoom '{}'
+# FORK(arrange): a third pane makes half, a quarter and a quarter; evened out, the shot has thirds. Then two halves again.
+# (One shot for both: the run is at its cap of 150 steps.)
+setup pane.split '{"direction":"right","argv":["bash"]}'
+step fill-tab-back tab.arrange '{"how":"equal"}'
+setup pane.close
+setup tab.arrange '{"how":"equal"}'
 # FORK(browser-profiles): the browser bar's profile menu. No engine here keeps named profiles, so it lists Personal alone.
 step browser-profiles mod.open '{"name":"browser-profiles"}'
 close_overlays

@@ -130,7 +130,7 @@ export default class Welcome extends View {
 
   start() {
     this.done("finished");
-    if (spaces().length === 0) run("space.new");
+    if (spaces().length === 0 && !find(layout(), "first-open")) run("space.new"); // FORK(web-links): a layout with Home stays on it
   }
 
   setAppearance(value, cx) {

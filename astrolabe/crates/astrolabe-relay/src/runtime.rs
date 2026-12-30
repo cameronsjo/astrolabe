@@ -1,7 +1,7 @@
 use crate::acp;
 use crate::adapters::{
     claude_stream_args, claude_tool_input, normalize_claude_frame, normalize_pi_frame,
-    pi_dialog_timeout_ms, pi_rpc_args,
+    pi_dialog_timeout_ms, pi_rpc_args, unshown_form_reply,
 };
 use crate::approvals::ApprovalBinding;
 use crate::codex_app;
@@ -280,6 +280,13 @@ pub enum RuntimeNotice {
         cwd: String,
         /// The last lines of the child's latest assistant text ([`astrolabe_protocol::last_lines`]).
         last_lines: Vec<String>,
+    },
+    /// The child no longer wants an answer to one of its own requests (Claude's
+    /// `control_cancel_request`, as when its turn was interrupted).
+    Withdrawn {
+        session_id: String,
+        generation: u64,
+        harness_request_id: String,
     },
     /// The child's stdout closed or failed, or it was killed: its pending approvals are dead.
     Ended { session_id: String, generation: u64 },
@@ -829,6 +836,17 @@ impl LineProcessor {
                 state: SessionState::Idle,
             });
         }
+        if self.harness == HarnessKind::ClaudeCode
+            && frame.get("type").and_then(Value::as_str) == Some("control_cancel_request")
+            && let Some(id) = frame.get("request_id").and_then(Value::as_str)
+        {
+            let _ = self.notice_tx.send(RuntimeNotice::Withdrawn {
+                session_id: self.sid.clone(),
+                generation: self.generation,
+                harness_request_id: id.to_string(),
+            });
+            return;
+        }
         if frame.get("type").and_then(Value::as_str) == Some("message_start")
             && frame.pointer("/message/role").and_then(Value::as_str) == Some("assistant")
         {
@@ -911,6 +929,9 @@ impl LineProcessor {
                     rpc_id,
                     explicit_allow,
                 );
+                if self.harness == HarnessKind::ClaudeCode {
+                    binding.questions = crate::questions::claude_questions(&frame).unwrap_or_default();
+                }
                 // Counted from here, as close to Pi's own clock start as the relay sees.
                 binding.harness_deadline = crate::approvals::harness_deadline(
                     std::time::Instant::now(),
@@ -935,6 +956,19 @@ impl LineProcessor {
                     );
                 }
                 continue;
+            }
+            if let Some((reply, notice)) = unshown_form_reply(&ev, &frame) {
+                if self
+                    .stdin_tx
+                    .send(QueuedLine::fire_and_forget(reply.to_string()))
+                    .is_err()
+                {
+                    crate::relay_log!(
+                        "[astrolabe-relay] session writer closed; form decline dropped. SessionId: {}",
+                        self.sid
+                    );
+                }
+                ev = notice;
             }
             if let RelayEvent::SessionState { status, .. } = &ev {
                 let _ = self.notice_tx.send(RuntimeNotice::State {
@@ -1068,9 +1102,14 @@ impl SessionRuntime {
         }
     }
 
-    /// Turns on the single warm `pi --mode rpc` process the relay keeps for handoffs.
-    pub fn enable_warm_pool(&mut self) {
+    /// Turns on the single warm `pi --mode rpc` process the relay keeps for handoffs. Returns
+    /// false when it was already on (the pool, and any warm process, is left as it is).
+    pub fn enable_warm_pool(&mut self) -> bool {
+        if self.pool.is_enabled() {
+            return false;
+        }
         self.pool = WarmPool::new(true);
+        true
     }
 
     pub fn pool(&self) -> &WarmPool {
@@ -2774,6 +2813,47 @@ mod from_state_dir_tests {
                 notice_rx.try_recv(),
                 Ok(RuntimeNotice::Approval { .. })
             ));
+        }
+    }
+
+    #[test]
+    fn a_form_nobody_can_fill_in_is_answered_and_noted() {
+        let dialog = |method: &str| json!({ "type": "extension_ui_request", "id": "d-1", "method": method, "title": "Branch\u{202e} name?" });
+        let cancelled = json!({ "type": "extension_ui_response", "id": "d-1", "cancelled": true });
+        let elicitation = json!({
+            "type": "control_request",
+            "request_id": "e-1",
+            "request": { "subtype": "elicitation", "mcp_server_name": "tracker", "message": "Which project?", "requested_schema": { "type": "object" } }
+        });
+        let sign_in = json!({
+            "type": "control_request",
+            "request_id": "e-1",
+            "request": { "subtype": "elicitation", "mcp_server_name": "tracker", "message": "Sign in first", "mode": "url", "url": "https://example.com/in" }
+        });
+        let declined = json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": "e-1", "response": { "action": "decline" } }
+        });
+        for (harness, sid, frame, reply, said, asked) in [
+            (HarnessKind::Pi, "pi-in", dialog("input"), &cancelled, "An extension asked you to type", "Branch name?"),
+            (HarnessKind::Pi, "pi-ed", dialog("editor"), &cancelled, "An extension asked you to type", "Branch name?"),
+            (HarnessKind::ClaudeCode, "cc-el", elicitation, &declined, "The connector tracker asked you to fill in a form.", "Which project?"),
+            (HarnessKind::ClaudeCode, "cc-url", sign_in, &declined, "The connector tracker asked you to open a web page.", "Sign in first"),
+        ] {
+            let events_tx = EventBus::new(16);
+            let mut ev_rx = events_tx.subscribe(sid);
+            let (mut proc, mut stdin_rx, mut notice_rx) = rpc_processor(harness, sid, events_tx);
+            proc.handle_line(&frame.to_string());
+            let sent: Value = serde_json::from_str(&stdin_rx.try_recv().unwrap().line).unwrap();
+            assert_eq!(&sent, reply);
+            assert!(stdin_rx.try_recv().is_err(), "answered once");
+            assert!(notice_rx.try_recv().is_err(), "nothing queues");
+            assert!(matches!(
+                &ev_rx.try_recv().unwrap().event,
+                RelayEvent::SystemNotice { subtype, message, detail: Some(d), .. }
+                    if subtype == "form_declined" && message.starts_with(said) && d == asked
+            ));
+            assert!(ev_rx.try_recv().is_err(), "no form event nobody can answer");
         }
     }
 
