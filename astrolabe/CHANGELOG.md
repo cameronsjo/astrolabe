@@ -6,6 +6,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Added
 
+- `astrolabe-ctl phone asks`: tells the Astrolabe app on a phone which approvals and questions the relay is holding, so its Needs you matches the Mac's. It only reads; answering stays on the Mac.
 - `astrolabe-ctl phone code`, `phone wait`, `phone accept` and `phone forget`: let the Astrolabe app on a phone in to this Mac by scanning a code. The code holds a throwaway SSH key that sshd ties to `phone accept`; it works once, for five minutes, from a tailnet address, and only while `phone wait` runs.
 - The relay can list Claude Code's questions (`AskUserQuestion`) in `state.json` `forms` with their choices, and `answer_form` on `operator.sock` sends back what was picked or typed. A skipped or expired question tells Claude to use its best judgment. An app without the question card shows such a form but can't answer it, so update the app and the relay together.
 - `system.notice` carries `hook` (`event`, `failed`, `exitCode`) for a Claude Code hook, and the message of an `api_retry` notice says which attempt it is.

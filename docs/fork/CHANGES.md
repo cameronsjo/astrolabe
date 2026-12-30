@@ -1834,4 +1834,5 @@ Added 2026-12-29. Letting the phone app in to a Mac took a command to copy acros
 - **What a code is worth to someone else:** it works once, for five minutes, from a tailnet address, and only to add a phone. A phone signed in to Tailscale as someone else is refused.
 - **Where it is:** the palette, and the sidebar's machines menu (`sheet-side/menus.js`, one line).
 - `qr.js` draws the code, so there is no new dependency.
-- Pins: `phone.rs`'s tests, `scripts/fork/astrolabe-phone.test.ts`. ui-smoke: `phone-code`.
+- **What the phone reads after** (2026-12-30, `asks.rs`): `astrolabe-ctl phone asks` lists the approvals and questions the relay holds, by the rules this app counts them by, because herdr-core doesn't know them and the phone would say all clear. It reads `state.json` and nothing else; the relay still takes an answer from this app alone.
+- Pins: `phone.rs`'s and `asks.rs`'s tests, `scripts/fork/astrolabe-phone.test.ts`. ui-smoke: `phone-code`.
