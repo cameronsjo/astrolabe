@@ -18,7 +18,7 @@ const REQUEST_MAX: u64 = 4096;
 const STATE_MAX: usize = 4 * 1024 * 1024;
 /// How long it waits for the next request, in seconds. A phone that went away without a word ends here.
 const REQUEST_WAIT: u32 = 60;
-/// The most asks sent, and the most characters of each text. `count` still counts them all.
+/// The most asks sent, and the most characters of each text.
 const MOST: usize = 50;
 const TEXT_MAX: usize = 300;
 
@@ -64,19 +64,19 @@ fn answer(
     }
 }
 
-/// `{readable, count, asks: [{id, kind, title, about, folder}]}`: the relay's part of what the Mac app
+/// `{readable, asks: [{id, kind, title, about, folder}]}`: the relay's part of what the Mac app
 /// counts under Needs you. No file means no relay and nothing waiting; one that can't be read may
 /// hold anything, so it isn't an empty list.
 fn asks(file: Result<Option<Vec<u8>>, String>) -> Value {
     let state = match file {
-        Ok(None) => return json!({ "readable": true, "count": 0, "asks": [] }),
+        Ok(None) => return json!({ "readable": true, "asks": [] }),
         Ok(Some(bytes)) => serde_json::from_slice::<Value>(&bytes)
             .ok()
             .filter(Value::is_object),
         Err(_) => None,
     };
     let Some(state) = state else {
-        return json!({ "readable": false, "count": 0, "asks": [] });
+        return json!({ "readable": false, "asks": [] });
     };
     let about = |item: &Value| {
         let session = item["sessionId"].as_str().unwrap_or("");
@@ -107,9 +107,8 @@ fn asks(file: Result<Option<Vec<u8>>, String>) -> Value {
             }));
         }
     }
-    let count = all.len();
     all.truncate(MOST);
-    json!({ "readable": true, "count": count, "asks": all })
+    json!({ "readable": true, "asks": all })
 }
 
 /// A question reads as what it asks, or how many there are; another form as its title.
@@ -157,7 +156,7 @@ mod tests {
         }));
         assert_eq!(
             said,
-            json!({ "readable": true, "count": 4, "asks": [
+            json!({ "readable": true, "asks": [
                 { "id": "a1", "kind": "approval", "title": "Allow Bash?", "about": "Fix the build", "folder": "/Users/you/web" },
                 { "id": "a1", "kind": "question", "title": "Which port?", "about": "", "folder": "" },
                 { "id": "f2", "kind": "question", "title": "2 questions for you", "about": "", "folder": "" },
@@ -180,12 +179,11 @@ mod tests {
     }
 
     #[test]
-    fn long_lists_and_texts_are_cut_and_still_counted() {
+    fn long_lists_and_texts_are_cut() {
         let many: Vec<Value> = (0..200)
             .map(|n| json!({ "id": format!("a{n}"), "title": "é".repeat(5000) }))
             .collect();
         let said = read(json!({ "needsYou": many }));
-        assert_eq!(said["count"], 200);
         assert_eq!(said["asks"].as_array().unwrap().len(), MOST);
         assert_eq!(
             said["asks"][0]["title"].as_str().unwrap().chars().count(),
@@ -213,7 +211,7 @@ mod tests {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         assert_eq!(lines.len(), 4);
-        assert_eq!(lines[0]["result"]["count"], 0);
+        assert_eq!(lines[0]["result"]["readable"], true);
         assert!(lines[1]["result"].is_null() && lines[1]["error"]["message"].is_string());
         assert!(lines[2]["error"]["message"].is_string());
         assert_eq!(lines[3]["id"], 3);
