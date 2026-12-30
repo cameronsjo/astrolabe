@@ -10,6 +10,8 @@
 
 use std::path::Path;
 
+use super::web_links::is_web;
+
 /// `herdr-app open-url <url>`.
 pub const VERB: &str = "open-url";
 
@@ -17,11 +19,6 @@ pub const VERB: &str = "open-url";
 /// own arguments first.
 fn web_link(args: &[String]) -> Option<&str> {
     args.iter().rev().map(String::as_str).find(|a| is_web(a))
-}
-
-/// Whether `url` is an http(s) url.
-fn is_web(url: &str) -> bool {
-    url.split_once("://").is_some_and(|(scheme, rest)| !rest.is_empty() && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")))
 }
 
 /// `herdr-app open-url <url>`: 0 when the window took the link, else what `open` answers.

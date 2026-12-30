@@ -44,6 +44,8 @@ pub mod profiles;
 /// Links programs in a terminal open (`$BROWSER`).
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod open_url;
+/// FORK(web-links): links macOS hands the app (every build: elsewhere none come).
+pub mod web_links;
 pub mod privacy;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod agent;

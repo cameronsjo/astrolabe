@@ -188,6 +188,7 @@ done
 cp "$fixtures/forgectl" "$root/bin/"
 for agent in claude codex pi; do cp "$fixtures/fake-agent" "$root/bin/$agent"; done
 cp "$fixtures/tracker" "$root/bin/"
+cp "$fixtures/astrolabe-ctl" "$root/bin/"  # FORK(astrolabe-phone): `phone` only, with a made-up code
 # The relay's own state fixture, which the relay and the mods test against.
 python3 "$fixtures/state.py" "$user/.local/state/astrolabe/state.json" "$repo/astrolabe/tests/fixtures/state-sessions.json"
 # The first-run welcome is upstream's screen and would cover every shot.
@@ -540,6 +541,8 @@ review_items
 setup pane.split "$(pane_mod astrolabe-diff)"
 sleep "$settle"
 setup pane.close
+step phone-code mod.open '{"name":"astrolabe-phone"}'                           # FORK(astrolabe-phone): the stand-in's code
+close_overlays
 step capture mod.open '{"name":"astrolabe-capture"}'                           # 5
 close_overlays
 step palette-hotkey - key p Control_L Shift_L                                  # 13

@@ -1,0 +1,9 @@
+#!/bin/sh
+# FORK(astrolabe-phone): stands in for the relay's command, for the Add your phone window only. The code is
+# made up: its keys are fixed bytes. Everything else fails, as it did with no command here.
+case "$1 $2" in
+  "phone code")
+    printf '%s\n' '{"ok":true,"id":"0123456789abcdef","code":"astrolabe:1/you@studio.example.ts.net/-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_s/AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","mac":"studio","seconds":300}' ;;
+  "phone wait") sleep 300 ;;
+  *) echo "astrolabe-ctl: a stand-in that only knows phone" >&2; exit 127 ;;
+esac

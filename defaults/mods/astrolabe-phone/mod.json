@@ -1,0 +1,6 @@
+{
+  "place": "none",
+  "title": "Add your phone",
+  "overlay": { "kind": "dialog", "width": 640, "modal": true },
+  "palette": [{ "title": "Add your phone", "command": "mod.open", "args": { "name": "astrolabe-phone" }, "words": "iphone pair code scan qr mobile connect tailscale" }]
+}

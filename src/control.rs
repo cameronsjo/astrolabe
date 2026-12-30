@@ -239,7 +239,7 @@ pub fn client(args: &[String]) -> i32 {
 }
 
 /// FORK(cli-perf): in-process quiet client call for `open-url`, suppressing JSON stdout/stderr.
-#[cfg(any(test, feature = "browser-webkit"))]
+#[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
 pub fn client_quiet(args: &[String]) -> i32 {
     client_inner(args, true)
 }

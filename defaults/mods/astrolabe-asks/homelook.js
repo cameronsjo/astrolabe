@@ -63,9 +63,10 @@ export function constellations(t, { list, width, height, hueOf, act }) {
 //   list: home.js cards, with `where` (folder or machine) and `ago` (its last session), as words. steps: shared "astrolabe.steps". waits(address): "4m" since it blocked, or "".
 //   colors: shared "space.colors". stats: home.js stats. message: the projects file's error, or "".
 //   needs: { n, unsure, els }: how many things are stopped on you, or why that can't be said, and the lists, drawn. scroll, focus, onKey: the list's scroll and keys.
+//   web: the address and search field (webfield.js), drawn, or null.
 //   act: { go(click), openProject(name), action(card, a), other(), reopen(), start() }. last: a last session no card shows, as words.
 //   hovered: the project under the pointer. onHover(position, on).
-export function homeLook(t, { width, height, list, needs, scroll, focus, onKey, stats, steps, colors, waits, message, last, act, hovered, onHover }) {
+export function homeLook(t, { width, height, list, needs, web, scroll, focus, onKey, stats, steps, colors, waits, message, last, act, hovered, onHover }) {
   const own = look(t);
   const room = split(width, height);
   const hueOf = (space) => (space ? spaceHue(t, space, colors) : null) ?? t.muted;
@@ -118,7 +119,8 @@ export function homeLook(t, { width, height, list, needs, scroll, focus, onKey, 
     // With no room for the sky the numbers sit here.
     .child(v_flex().flex_none().px(8).pb(8).text_size(TEXT.meta).text_color(t.dim)
       .when(needs.n > 0, (el) => el.child("Stopped until you answer."))
-      .when(!room.sky, (el) => el.child([stats.agents, stats.spend && `${stats.spend} today`, stats.limit && `${stats.limit} of limit`].filter(Boolean).join(" · "))))
+      .when(!room.sky, (el) => el.child([stats.agents, stats.spend && `${stats.spend} today`, stats.limit && `${stats.limit} of limit`].filter(Boolean).join(" · ")))
+      .when(Boolean(web), (el) => el.child(div().pt(12).child(web))))
     .children(needs.els)
     .child(v_flex().id("home-projects").flex_none().px(8).pt(24).gap(8)
       .when(Boolean(message), (el) => el.child(div().id("first-open-message").text_size(TEXT.meta).text_color(t.blocked).child(message)))
