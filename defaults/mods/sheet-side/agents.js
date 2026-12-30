@@ -3,7 +3,7 @@ import { h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
 // FORK(agents): one-space rows, pairs and the cache timer. A mod can import only from
 // its own folder, so agents-fork.js is a byte-for-byte copy of agents/fork.js (a test checks).
-import * as fork from "./agents-fork.js";
+import * as fork from "astrolabe/agents-fork.js";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;

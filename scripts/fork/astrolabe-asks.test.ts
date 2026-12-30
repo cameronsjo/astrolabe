@@ -377,12 +377,7 @@ test("astrolabe-asks: a real forgectl answer is a waiting script that can be ski
   expect(R.skipArgv(v)?.slice(0, 3)).toEqual(["desk", "skip", "01-s"]);
 });
 
-test("astrolabe-asks: a forgectl with no --script still draws the item, and says why the script is missing", async () => {
-  const refused = { code: 2, stdout: "", stderr: await deskFile("no-script-flag-0.72.0.stderr") };
-  expect(R.noScriptFlag(refused)).toBe(true);
-  // Only that flag, only on a failure: any other refusal is shown as it is.
-  expect(R.noScriptFlag({ ...refused, code: 0 })).toBe(false);
-  expect(R.noScriptFlag({ ...refused, stderr: '{"error":"unknown flag: --json"}' })).toBe(false);
+test("astrolabe-asks: partial status payload without script key still draws the item metadata", async () => {
   const v = R.scriptView(JSON.parse(await deskFile("status-0.72.0.json")), "", "01-s")!;
   expect(v).toMatchObject({ pending: true, partial: true, lines: [], hash: "unknown", output: null });
   expect(v.sha).toMatch(/^[0-9a-f]{64}$/);
@@ -582,7 +577,7 @@ test("review items: off the astrolabe layout the agents needs-you pane lists the
     ["z", "slate", null, null, false],
   ]);
   // The agents mod's needs-you pane, which lists them, checks them the same way (one count).
-  const source = (await readFile(here("mods/agents/fork.js"), "utf8")).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
+  const source = (await readFile(here("shared/agents-fork.js"), "utf8")).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
   const runs: unknown[] = [];
   let tree: any = { id: "root", children: [] };
   const value = { rows: [
@@ -1086,7 +1081,7 @@ test("the Needs you row goes to Home and back; Parked opens its list there; a la
 // FORK(text-menu): what each row's menu holds. Return goes somewhere; what ends or clears stands last, with no key.
 test("Home's rows have a menu, and a key never answers, ends or clears", async () => {
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
-  const [keys, own] = await Promise.all(["rowkeys.js", "tray.js"].map(async (f) => strip(await readFile(here(`mods/astrolabe-asks/${f}`), "utf8"))));
+  const [keys, own] = await Promise.all(["shared/rowkeys.js", "mods/astrolabe-asks/tray.js"].map(async (f) => strip(await readFile(here(f), "utf8"))));
   const ran: any[] = [], did: string[] = [];
   const live = [{ pane: "p1", address: "t1", status: "blocked", reason: "error" }, { pane: "p2", address: "t2", status: "blocked", reason: "permission" }];
   const { shortAge, endAsk } = await import("../../defaults/mods/astrolabe-asks/parked.js");
@@ -1119,7 +1114,7 @@ test("Home's rows have a menu, and a key never answers, ends or clears", async (
 // FORK(row-picks)
 test("several of Home's rows have one menu, and an approval is never picked with others", async () => {
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
-  const [keys, own] = await Promise.all(["rowkeys.js", "tray.js"].map(async (f) => strip(await readFile(here(`mods/astrolabe-asks/${f}`), "utf8"))));
+  const [keys, own] = await Promise.all(["shared/rowkeys.js", "mods/astrolabe-asks/tray.js"].map(async (f) => strip(await readFile(here(f), "utf8"))));
   const { endAsk, idleShells, SWEEP_FROM, waiting } = await import("../../defaults/mods/astrolabe-asks/parked.js");
   const el: any = new Proxy(() => el, { get: () => el });
   const asking: string[] = [], ran: any[] = [], said: any[] = [], store: any = {}, live = ["t-n1", "t-n2"].map((address) => ({ address, status: "blocked", reason: "error" }));
@@ -1182,7 +1177,7 @@ test("several of Home's rows have one menu, and an approval is never picked with
 
 test("a row that came back while you were away goes to its agent from its menu", async () => {
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
-  const [keys, own] = await Promise.all(["rowkeys.js", "tray.js"].map(async (f) => strip(await readFile(here(`mods/astrolabe-asks/${f}`), "utf8"))));
+  const [keys, own] = await Promise.all(["shared/rowkeys.js", "mods/astrolabe-asks/tray.js"].map(async (f) => strip(await readFile(here(f), "utf8"))));
   const el: any = new Proxy(() => el, { get: () => el });
   const ran: any[] = [];
   const env: any = { div: () => el, h_flex: () => el, TEXT: {}, RADIUS: {}, tall: (height: number) => height, rowSpot: () => null, statusMark: () => el, lift: () => el, sink: el,

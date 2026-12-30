@@ -3,9 +3,9 @@
 
 import { div, svg } from "gpui-kit";
 import { layout, run, updates } from "herdr";
-import { hasStrip, named } from "./card.js";
+import { hasStrip, named } from "astrolabe/card.js";
 import { settingsTip } from "./build-fork.js";
-import { RADIUS, liftText, sink } from "./tokens.js";
+import { RADIUS, liftText, sink } from "astrolabe/tokens.js";
 
 // What the sidebar button does: astrolabe-agents folds this layout's sidebar, for ⌘B too, so the two agree.
 export const foldFor = (toggle) => () => (hasStrip(layout()) ? run("astrolabe-agents.fold", {}) : toggle());

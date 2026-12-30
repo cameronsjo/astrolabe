@@ -5,7 +5,7 @@
 // FORK(parked-end): and the agents that ended and can come back with their conversation.
 
 import { clean } from "./rows.js";
-import { age } from "./times.js";
+import { age } from "astrolabe/times.js";
 
 const HOUR = 3_600_000;
 export const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;

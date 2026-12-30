@@ -318,16 +318,16 @@ fn the_script_detail_shows_the_script_and_its_hash_with_no_run(cx: &mut TestAppC
     assert!(!tree.contains("\"Run\""), "no Run control: {tree}");
 }
 
-/// A forgectl too old to send the script: the item is still drawn, with what to do instead.
+/// A forgectl that rejects `--script` shows the error and offers Open the desk (no legacy retry).
 #[gpui::test]
 fn an_older_forgectl_still_draws_the_script_detail(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let props = json!({ "overlay": "o2", "part": "script", "name": "19-old.sh" });
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", props, 268, ROWS, astrolabe_layout);
-    for want in ["old.sh", "The token expires today", "Your forgectl is too old to show the script here", "script-desk", "Open the desk", "script-skip"] {
+    for want in ["forgectl could not read this script.", "unknown flag: --script", "script-desk", "Open the desk", "script-retry"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
-    assert!(!tree.contains("script-lines") && !tree.contains("The hash could not be checked"), "{tree}");
+    assert!(!tree.contains("script-lines"), "{tree}");
 }
 
 /// A read that fails says what happened and what to press, never a bare exit code.

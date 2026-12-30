@@ -14,8 +14,8 @@
 import { View, div } from "gpui-kit";
 import { Input, InputState, v_flex } from "gpui-base";
 import { agents, appHome, checking, exec, focused, hc, home, props, readTextFile, run, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { TEXT, RADIUS, WIDTH, quiet, reaches } from "./tokens.js";
-import { look, spaceHue } from "./parts.js";
+import { TEXT, RADIUS, WIDTH, quiet, reaches } from "astrolabe/tokens.js";
+import { look, spaceHue } from "astrolabe/parts.js";
 import { addLink, addPart, boardId, boardText, boxed, copyParts, newBoard, partOf, pasteParts, refusal, remove, resize, setBoard, setKind, setLink, setNode, sized, tidy, unplaced } from "./board.js";
 import * as core from "./core-board.js";
 import { FINE, LIMITS, freeCell, isBox, isId, within } from "./core-board.js";

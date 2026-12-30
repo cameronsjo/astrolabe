@@ -5,7 +5,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { TEXT, RADIUS, tall, lift, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, tall, lift, sink, dim, dimMore } from "astrolabe/tokens.js";
 
 // The line's words, or null when nothing is held. sheet-side held-fork.js holds a copy (mods can't
 // import across folders); scripts/fork/held-close.test.ts pins the two equal.

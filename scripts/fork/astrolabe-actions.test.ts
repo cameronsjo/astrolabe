@@ -81,11 +81,11 @@ function world() {
 }
 const SPEC = { id: "r", label: "Recap", doing: "Recapping", done: "Recapped", limit: 600_000, stopped: "Nothing was saved." };
 
-test("actions: every copy is the same bytes, and the file reaches only the two ways to run a command", async () => {
-  const canonical = await readFile(new URL("astrolabe-guide/actions.js", mods), "utf8");
+test("actions: shared actions.js has no per-mod duplicates, and the file reaches only the two ways to run a command", async () => {
+  const canonical = await readFile(new URL("../shared/actions.js", mods), "utf8");
   for (const m of await readdir(mods)) {
     const copy = await readFile(new URL(`${m}/actions.js`, mods), "utf8").catch(() => null);
-    if (copy !== null) expect(copy, `${m}/actions.js`).toBe(canonical);
+    expect(copy, `${m}/actions.js should use astrolabe/actions.js`).toBeNull();
   }
   expect(canonical.match(/^import [^\n]*$/gm)!.slice(0, 2)).toEqual(['import { div, svg } from "gpui-kit";', 'import { copyId, exec, execStoppable, nextCommand, settings } from "herdr";']);
 });

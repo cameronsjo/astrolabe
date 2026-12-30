@@ -11,10 +11,10 @@ import { h_flex, v_flex } from "gpui-base";
 import { agents, home, layout, layoutOptions, notify, panes, run, setShared, shared, spaces, terminals, focused } from "herdr";
 import { askedBy, awaySpan, canApprove, canClear, laterLine, openReviews, changedReviews, recapLine, REVIEW_CHIPS, sourceNotes, spendShown, complete } from "./rows.js";
 import { waiting, parkedRows, endedRows, endedAgo, endsIn, limitMs, shortAge, idleShells, SWEEP_FROM, endAsk, refusal } from "./parked.js";
-import { TEXT, RADIUS, tall, lift, sink, liftText, brighten, dim, dimMore } from "./tokens.js";
-import { look, star, statusMark } from "./parts.js"; // FORK(astrolabe-parts)
+import { TEXT, RADIUS, tall, lift, sink, liftText, brighten, dim, dimMore } from "astrolabe/tokens.js";
+import { look, star, statusMark } from "astrolabe/parts.js"; // FORK(astrolabe-parts)
 import { homeInFront } from "./homeview.js";
-import { LINE, copy, item as entry, open as first, rows as rowKeys } from "./rowkeys.js"; // FORK(text-menu)
+import { LINE, copy, item as entry, open as first, rows as rowKeys } from "astrolabe/rowkeys.js"; // FORK(text-menu)
 
 export const TRAY_W = 440;
 export const TRAY_H = 626;

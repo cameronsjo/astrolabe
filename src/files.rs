@@ -26,7 +26,8 @@ struct Revisions {
 
 impl Revisions {
     fn changed(&mut self, changed: &Changed, rescan: bool) {
-        if rescan {
+        let shared_changed = changed.iter().any(|path| path.starts_with("shared")); // FORK(shared-js)
+        if rescan || shared_changed {
             self.next += 1;
             self.all = self.next;
         }
@@ -125,6 +126,7 @@ fn watched(rel: &Path) -> bool {
     let first = parts.next().and_then(|c| c.as_os_str().to_str()).unwrap_or_default();
     match first {
         "mods" => mod_file_counts(parts),
+        "shared" => parts.next().is_none_or(|name| herdr_shell::application_file_counts(Path::new(name.as_os_str()))), // FORK(shared-js)
         "layouts" | "themes" => true,
         "settings.json" | "keys.json" | "programs.json" => parts.next().is_none(),
         _ => false,

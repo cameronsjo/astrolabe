@@ -9,17 +9,17 @@
 // so each reads its own tracker, and the tracker's key stays with that command.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, appHome, checking, focused, props, readTextFile, run, settings, shared, theme } from "herdr";
+import { agents, appHome, checking, copyShown, focused, props, readTextFile, run, settings, shared, theme } from "herdr";
 import {
   HARNESS_LABEL, HARNESS_MODE, STATES, STATE_LABEL, agentFor, agentWords, counts, fill, handOff, ordered, parseConfig, parseTasks,
   prWords, projectFrom, projectOf, stateWords, tidy,
 } from "./queue.js";
-import { look, spaceHue } from "./parts.js";
+import { look, spaceHue } from "astrolabe/parts.js";
 import { QUEUE_CUTS, queueLook } from "./queuelook.js";
 import { queueKeys, taskRows } from "./queuerows.js";
-import { actions, commands, failure, load } from "./actions.js";
-import { headRow, mainButton, paneName, segments, toolRow } from "./toolbar.js";
-import { TEXT, RADIUS, lift, sink, dimMore, STATE, brighten, quiet, widthFits } from "./tokens.js";
+import { actions, commands, failure, load } from "astrolabe/actions.js";
+import { headRow, mainButton, paneName, segments, toolRow } from "astrolabe/toolbar.js";
+import { TEXT, RADIUS, lift, sink, dimMore, STATE, brighten, quiet, widthFits } from "astrolabe/tokens.js";
 
 // Column widths. A narrow pane shrinks the State and "Hand to" columns (the buttons wrap) before the title,
 // which keeps a floor so it never squeezes to nothing.
@@ -50,7 +50,7 @@ export default class Queue extends View {
     } });
     if (checking()) return;
     this.refresh(cx);
-    cx.timer.every(60000, (cx) => this.refresh(cx));
+    cx.timer.every(60000, (cx) => { if (typeof copyShown !== "function" || copyShown()) this.refresh(cx); });
   }
 
   path() { return `${appHome()}/astrolabe/queue.json`; }

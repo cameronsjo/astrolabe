@@ -127,8 +127,8 @@ export default class Probe extends View {
 "#;
         let folder = crate::mods::app_dir().join("mods/probe");
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("actions.js"), include_str!("../../defaults/mods/astrolabe-guide/actions.js")).unwrap();
-        std::fs::write(folder.join("tokens.js"), include_str!("../../defaults/mods/astrolabe-guide/tokens.js")).unwrap();
+        std::fs::write(folder.join("actions.js"), include_str!("../../defaults/shared/actions.js")).unwrap();
+        std::fs::write(folder.join("tokens.js"), include_str!("../../defaults/shared/tokens.js")).unwrap();
         let layout = json!({ "id": "work", "type": "stack", "active": "context", "children": [
             { "id": "context", "type": "block", "content": { "tab": "active" } },
             { "id": "home", "type": "block", "content": { "mod": "probe", "props": { "n": "home" } } }
@@ -228,8 +228,8 @@ export default class Probe extends View {
 "#;
         let folder = crate::mods::app_dir().join("mods/probe");
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("actions.js"), include_str!("../../defaults/mods/astrolabe-guide/actions.js")).unwrap();
-        std::fs::write(folder.join("tokens.js"), include_str!("../../defaults/mods/astrolabe-guide/tokens.js")).unwrap();
+        std::fs::write(folder.join("actions.js"), include_str!("../../defaults/shared/actions.js")).unwrap();
+        std::fs::write(folder.join("tokens.js"), include_str!("../../defaults/shared/tokens.js")).unwrap();
         let layout = json!({ "id": "context", "type": "block", "content": { "tab": "active" } });
         let (view, cx) = crate::window::tests::open_window(cx, "probe", probe, layout);
         let settle = |cx: &mut gpui::VisualTestContext| {

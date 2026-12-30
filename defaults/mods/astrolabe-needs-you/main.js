@@ -14,8 +14,8 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { approvalCard, questionCard } from "herdr-native";
 import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, reviewAnswer, reviewItems, run, setBadge, setShared, shared, terminals, theme, watchFolder } from "herdr";
-import { TEXT, RADIUS, lift, sink } from "./tokens.js";
-import { actions, commands, failure } from "./actions.js";
+import { TEXT, RADIUS, lift, sink } from "astrolabe/tokens.js";
+import { actions, commands, failure } from "astrolabe/actions.js";
 // FORK(review-items): the review items sessions raised (reviews.js).
 import { MAX_ROWS, paneReviews, reviewDirs, scanAll, sortRows } from "./reviews.js";
 

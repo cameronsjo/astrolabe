@@ -21,9 +21,9 @@ import { div, svg } from "gpui-kit";
 import { h_flex, InputState, Input } from "gpui-base";
 import { browserAddress, browsers, layout, nextCommand, run, openOverlay, settings, shared } from "herdr";
 import { nativeView } from "herdr-native";
-import { badge, profilesOf } from "./badge.js";
-import Strip from "./strip.js";
-import { reaches } from "./tokens.js";
+import { badge, profilesOf } from "astrolabe/badge.js";
+import Strip from "astrolabe/strip.js";
+import { reaches } from "astrolabe/tokens.js";
 
 /** Whether `text` is a hostname by the strict rule (the host's `strict_host`
  *  too, which has no IPv6 case): localhost, an IPv4 address, a bracketed IPv6 literal, or labels of

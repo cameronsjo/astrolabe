@@ -342,7 +342,7 @@ test("every icon it draws ships, and layouts by name come first in their categor
 });
 
 test("a project's rows carry its color, matches are violet, and the list never changes size", async () => {
-  const parts = (await read("defaults/mods/astrolabe-agents/parts.js")).replace(/^import .*$/gm, "").replace(/^export /gm, "");
+  const parts = (await read("defaults/shared/parts.js")).replace(/^import .*$/gm, "").replace(/^export /gm, "");
   const { projectHue } = new Function("TEXT", "RADIUS", "div", "svg", `${parts}\nreturn { projectHue };`)({}, {}, el, el);
   const skin: any = { needs: "n", needs_fill: "f", needs_ink: "i", hue1: "rose", hue2: "violet", hue3: "sage" };
   for (const t of [skin, { ...skin, hue2: undefined }, {}]) for (const token of ["ansi1", "ansi2", "ansi3", "ansi4", "ansi5", "ansi6", "#123456"]) expect(tidy.hue(t, token)).toBe(projectHue(t, token));

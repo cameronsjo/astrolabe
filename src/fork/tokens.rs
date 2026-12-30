@@ -1,12 +1,9 @@
 //! FORK(astrolabe-tokens): the Astrolabe design tokens for the fork's native
 //! (GPUI) views: the approval card and modal, the session chat and timeline.
-//! The same numbers as `tokens.js`, which every astrolabe mod carries, so a
-//! native view and a mod beside it read as one app. A test below holds this
-//! file to `defaults/mods/astrolabe-asks/tokens.js`; change both together.
-
-// The whole set mirrors `tokens.js` (a test holds them equal), so a value
-// with no native user yet still belongs here.
-#![allow(dead_code)]
+//! The same numbers as `tokens.js`, which every astrolabe mod imports from
+//! `defaults/shared/tokens.js`, so a native view and a mod beside it read as
+//! one app. A test below holds this file to `defaults/shared/tokens.js`;
+//! change both together.
 
 use gpui::{AnimationExt as _, Pixels, Styled as _, prelude::FluentBuilder as _, px};
 
@@ -71,6 +68,7 @@ pub mod radius {
 pub mod motion {
     pub const QUICK_MS: u64 = 120;
     pub const BASE_MS: u64 = 180;
+    #[allow(dead_code)]
     pub const SLOW_MS: u64 = 240;
 }
 
@@ -172,6 +170,7 @@ pub fn press() -> gpui::Hsla {
 /// How filled buttons answer: dimmed on hover, more while pressed, and a
 /// disabled control drawn faint (`tokens.js` `STATE`).
 pub mod state {
+    #[allow(dead_code)]
     pub const HOVER: f32 = 0.9;
     pub const PRESS: f32 = 0.75;
     pub const DISABLED: f32 = 0.45;
@@ -181,7 +180,7 @@ pub mod state {
 mod tests {
     use super::*;
 
-    const JS: &str = include_str!("../../defaults/mods/astrolabe-asks/tokens.js");
+    const JS: &str = include_str!("../../defaults/shared/tokens.js");
 
     /// The `key: number` pairs of `export const NAME = Object.freeze({ ... })`.
     fn table(name: &str) -> Vec<(String, f32)> {

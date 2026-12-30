@@ -17,8 +17,8 @@ import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, checking, hc, layout, machines, nextCommand, notify, panes, props, run, setShared, shared, terminals, theme } from "herdr";
 import { bannerText, commandOf, offline, resumeArgv, track } from "./trouble.js";
-import { action, commands, failure, plain } from "./actions.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { action, commands, failure, plain } from "astrolabe/actions.js";
+import { TEXT, RADIUS } from "astrolabe/tokens.js";
 
 const KEY = "astrolabe.trouble";
 const BANNER = "trouble-banner";

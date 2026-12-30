@@ -7,13 +7,13 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextView, InputState, Input } from "gpui-base";
 import { props, home, notify, openOverlay, readTextFile, watchFolder, theme, checking, run, settings, shared } from "herdr";
-import { FOLIO_KINDS, isValidFolioId, parseIndex, filterItems, sanitizePreviewMarkdown, openInDocArgs, parseOpenRequest } from "./folio.js";
-import { commands, reach } from "./actions.js";
+import { FOLIO_KINDS, isValidFolioId, parseIndex, filterItems, sanitizePreviewMarkdown, openInDocArgs, parseOpenRequest } from "astrolabe/folio.js";
+import { commands, reach } from "astrolabe/actions.js";
 import { connection, connectPage, empty } from "./connect.js";
-import { LINE, copy, item, open, rows } from "./rowkeys.js"; // FORK(text-menu)
-import { headRow, mainButton, paneName, segments, toolButton, toolRow } from "./toolbar.js";
-import { ago } from "./times.js";
-import { TEXT, RADIUS, lift, reaches, sink, quiet } from "./tokens.js";
+import { LINE, copy, item, open, rows } from "astrolabe/rowkeys.js"; // FORK(text-menu)
+import { headRow, mainButton, paneName, segments, toolButton, toolRow } from "astrolabe/toolbar.js";
+import { ago } from "astrolabe/times.js";
+import { TEXT, RADIUS, lift, reaches, sink, quiet } from "astrolabe/tokens.js";
 
 const BODY_LIMIT = 200000;
 // From this width the shelf and the preview sit side by side.

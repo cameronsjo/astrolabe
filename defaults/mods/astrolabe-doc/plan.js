@@ -1,8 +1,8 @@
-// Pure rules for a plan the Doc pane reviews (CAM-3220, CAM-3221): the waiting strip, the
+// FORK(shared-js): pure rules for a plan the Doc pane reviews (CAM-3220, CAM-3221): the waiting strip, the
 // answer a review item gets, and what changed between the version read and the one shown.
 // No host calls here, so the tests import it directly.
 
-import { age } from "./times.js";
+import { age } from "astrolabe/times.js";
 
 // Notes the person pins to quotes. A quote is cut to this many characters, the
 // bridge's limit (it cuts longer ones), and at most this many notes go in one answer.

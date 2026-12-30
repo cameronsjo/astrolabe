@@ -1,0 +1,9 @@
+{
+  // FORK(shared-js): resolve shared "astrolabe/*" JS helpers for TypeScript type checks
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "astrolabe/*": ["./defaults/shared/*"]
+    }
+  }
+}

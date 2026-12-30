@@ -3,7 +3,7 @@ import { test, expect } from "bun:test";
 import { readFile, readdir } from "node:fs/promises";
 
 const mods = new URL("../../defaults/mods/", import.meta.url);
-const canonical = await readFile(new URL("astrolabe-doc/find.js", mods), "utf8");
+const canonical = await readFile(new URL("../shared/find.js", mods), "utf8");
 
 function world(on: any = {}) {
   let now = 5_000;
@@ -33,18 +33,18 @@ function view(w: any, text: string) {
   return { draw, answer: () => said.tell({ words: said.words, ...placesIn(text, said.words) }, w.cx) };
 }
 
-test("find: every copy is the same bytes, and its mod reads the key", async () => {
-  let copies = 0;
+test("find: shared find.js has no per-mod duplicates, and every mod importing it reads the key", async () => {
+  let users = 0;
   for (const m of await readdir(mods)) {
     const copy = await readFile(new URL(`${m}/find.js`, mods), "utf8").catch(() => null);
-    if (copy === null) continue;
-    expect(copy, `${m}/find.js`).toBe(canonical);
-    copies++;
+    expect(copy, `${m}/find.js`).toBeNull();
     if (m === "astrolabe-kit") continue; // hands it on (astrolabe-kit.test.ts)
-    const all = await Promise.all((await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "find.js").map((f) => readFile(new URL(`${m}/${f}`, mods), "utf8")));
+    const all = await Promise.all((await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js")).map((f) => readFile(new URL(`${m}/${f}`, mods), "utf8")));
+    if (!all.some((s) => /from "astrolabe\/find(?:\.js)?"/.test(s))) continue;
+    users++;
     for (const call of [/find\.hear\(/, /find\.area\(/]) expect(all.some((s) => call.test(s)), `${m} never calls ${call}`).toBe(true);
   }
-  expect(copies).toBeGreaterThan(1);
+  expect(users).toBeGreaterThan(1);
 });
 
 test("find: typing goes to the first place from where the text is scrolled, Return on from there and round", () => {

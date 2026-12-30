@@ -5,8 +5,8 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme } from "herdr";
-import { action, commands, load, failure, plain } from "./actions.js";
-import { TEXT, RADIUS, quiet } from "./tokens.js";
+import { action, commands, load, failure, plain } from "astrolabe/actions.js";
+import { TEXT, RADIUS, quiet } from "astrolabe/tokens.js";
 
 const RECAP = { id: "guide-recap", label: "Recap", doing: "Recapping", done: "Recapped", limit: 600_000, stopped: "Nothing was saved.", run: async () => {} };
 const READ = { id: "guide-read", doing: "Reading the tracker", limit: 60_000, failed: "The tracker didn't answer.", run: async () => {} };

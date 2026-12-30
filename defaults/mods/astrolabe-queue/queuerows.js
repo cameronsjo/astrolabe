@@ -2,8 +2,8 @@
 
 import { ScrollHandle } from "gpui-base";
 import { agents, run } from "herdr";
-import { Filter } from "./rowfilter.js";
-import { LINE, copy, item, open, rows } from "./rowkeys.js";
+import { Filter } from "astrolabe/rowfilter.js";
+import { LINE, copy, item, open, rows } from "astrolabe/rowkeys.js";
 import { HARNESS_LABEL, agentFor, ordered } from "./queue.js";
 
 // A task's items. Return opens the issue, or what stands for it; it never starts an agent.

@@ -2,21 +2,23 @@
 // Cost pane's session rows and warnings, and the copies of cost.js in astrolabe-tabs, sheet-pane and astrolabe-asks.
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
-import * as cost from "../../defaults/mods/astrolabe-cost/cost.js";
-import * as Draw from "../../defaults/mods/astrolabe-cost/draw.js";
+import * as cost from "../../defaults/shared/cost.js";
+import * as Draw from "../../defaults/shared/draw.js";
 import * as history from "../../defaults/mods/astrolabe-cost/history.js";
 import * as W from "../../defaults/mods/astrolabe-cost/window.js";
 
 const read = (p: string) => readFile(new URL(`../../defaults/mods/${p}`, import.meta.url), "utf8");
+const readShared = (p: string) => readFile(new URL(`../../defaults/shared/${p}`, import.meta.url), "utf8");
 const term = (address: string, labels: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({ address, labels, parent: null, ...extra });
 const NOON = new Date(2026, 11, 7, 12, 0, 0).getTime();
 const sec = (ms: number) => String(Math.floor(ms / 1000));
 
-test("cost.js is copied byte for byte into astrolabe-tabs, sheet-pane and astrolabe-asks", async () => {
-  const source = await read("astrolabe-cost/cost.js");
-  expect(await read("astrolabe-tabs/cost.js")).toBe(source);
-  expect(await read("sheet-pane/cost.js")).toBe(source);
-  expect(await read("astrolabe-asks/cost.js")).toBe(source);
+test("shared cost.js is imported by astrolabe-cost, astrolabe-tabs, sheet-pane and astrolabe-asks with no local copies", async () => {
+  expect((await readShared("cost.js")).length).toBeGreaterThan(0);
+  for (const [m, f] of [["astrolabe-cost", "main.js"], ["astrolabe-tabs", "main.js"], ["sheet-pane", "context.js"], ["astrolabe-asks", "main.js"]] as const) {
+    expect(await read(`${m}/cost.js`).catch(() => null)).toBeNull();
+    expect(await read(`${m}/${f}`)).toContain('from "astrolabe/cost.js"');
+  }
 });
 
 test("labels count only as plain numbers in range; anything else is not reported", () => {
@@ -178,12 +180,13 @@ test("limits warn once per window and step, and the daily line once per day", as
 test("astrolabe-cost uses only its allowed imports, commands and shared keys", async () => {
   const code = (await read("astrolabe-cost/main.js")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const imports = code.match(/^\s*import\b[^;]*;/gm) ?? [];
-  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./cost.js", "./actions.js", "./costlook.js", "./history.js", "./parts.js", "./toolbar.js", "./tokens.js"]);
+  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "astrolabe/cost.js", "astrolabe/actions.js", "./costlook.js", "./history.js", "astrolabe/parts.js", "astrolabe/toolbar.js", "astrolabe/tokens.js"]);
   expect(`${code.match(/\bimport\s*\*|\bimport\s*\(|^\s*export\b[^;\n]*\bfrom\b/m)?.[0] ?? "none"}`).toBe("none");
   const herdr = [...code.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
   expect(herdr).toEqual(["agents", "checking", "focused", "nextCommand", "notify", "panes", "props", "run", "setShared", "settings", "shared", "spendHistory", "spendScan", "terminals", "theme"]);
   // What it draws with reaches nothing: values and callbacks are handed in.
-  for (const f of ["costlook.js", "history.js", "window.js", "draw.js", "parts.js"]) expect(`${f}: ${(await read(`astrolabe-cost/${f}`)).match(/from "herdr[^"]*"|\bimport\s*\(|(?<!\.)\b(run|setShared|exec)\s*\(/)?.[0] ?? "none"}`).toBe(`${f}: none`);
+  for (const f of ["costlook.js", "history.js", "window.js"]) expect(`${f}: ${(await read(`astrolabe-cost/${f}`)).match(/from "herdr[^"]*"|\bimport\s*\(|(?<!\.)\b(run|setShared|exec)\s*\(/)?.[0] ?? "none"}`).toBe(`${f}: none`);
+  for (const f of ["draw.js", "parts.js"]) expect(`${f}: ${(await readShared(f)).match(/from "herdr[^"]*"|\bimport\s*\(|(?<!\.)\b(run|setShared|exec)\s*\(/)?.[0] ?? "none"}`).toBe(`${f}: none`);
   const body = code.replace(/^\s*import\b[^;]*;/gm, "");
   expect(`${body.match(/(^|[=:(,])\s*(run|setShared|notify)\b(?!\s*\()/m)?.[0] ?? "none"}`).toBe("none");
   const COMMANDS = ["pane.focus", "pane.split", "pane.rename", "astrolabe-cost.open"];
@@ -198,7 +201,7 @@ test("astrolabe-cost uses only its allowed imports, commands and shared keys", a
   expect(cost.LEDGER_KEY).toBe("astrolabe.cost.ledger");
   expect(cost.LINE_KEY).toBe("astrolabe.cost.dailyLine");
   expect(history.HISTORY_KEY).toBe("astrolabe.cost.history");
-  expect((await read("astrolabe-cost/history.js")).match(/^import .*$/gm)).toEqual(['import { DASH, money } from "./cost.js";']);
+  expect((await read("astrolabe-cost/history.js")).match(/^import .*$/gm)).toEqual(['import { DASH, money } from "astrolabe/cost.js";']);
 });
 
 // FORK(spend): the history under the live figures (#443).
@@ -322,7 +325,7 @@ function kit() {
 async function drawLook(over: Record<string, unknown> = {}) {
   const { el, path } = kit();
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
-  const src = strip(await read("astrolabe-cost/tokens.js")) + strip(await read("astrolabe-cost/parts.js")) + strip(await read("astrolabe-cost/costlook.js"));
+  const src = strip(await readShared("tokens.js")) + strip(await readShared("parts.js")) + strip(await read("astrolabe-cost/costlook.js"));
   const env = { ...cost, ...W, ...Draw, plain: (_t: any, id: string, label: string, press: unknown) => el().id(id).on_click(press).child(label), div: el, h_flex: el, v_flex: el, image: el, svg: el, PathBuilder: { fill: path, stroke: path }, Background: { linear_gradient: () => "gradient" } };
   (globalThis as any).window = { ...(globalThis as any).window, paint_path: () => el() };
   const { costLook } = new Function(...Object.keys(env), `${src}\nreturn { costLook };`)(...Object.values(env));

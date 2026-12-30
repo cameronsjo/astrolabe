@@ -176,7 +176,10 @@ export default class OutsideAgents extends View {
         }
       }
     });
-    cx.timer.every(TICK, () => this.publish());
+    cx.timer.every(TICK, () => {
+      if (this.ready && !this.agents.size && this.sent === "[]") return;
+      this.publish();
+    });
   }
 
   // Makes the folder with its README, unless the folder is a link: the README

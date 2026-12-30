@@ -26,6 +26,17 @@ export function tasksDir(transcript) {
   return session ? [...parts.slice(0, -3), "tasks", session].join("/") : null;
 }
 
+// Claude Code's `session-<first8hex>` tasks folder beside `<config>/tasks/<uuid>`.
+export function sessionTasksDir(dir) {
+  if (typeof dir !== "string") return null;
+  const at = dir.lastIndexOf("/");
+  if (at < 0) return null;
+  const session = dir.slice(at + 1);
+  return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(session)
+    ? `${dir.slice(0, at)}/session-${session.slice(0, 8).toLowerCase()}`
+    : null;
+}
+
 // One task file's step, or null: not a task, or one Claude Code keeps for itself.
 export function parseStep(text) {
   let task;
@@ -64,7 +75,11 @@ export async function pollSteps(agents, terminals, had, seen, io = fs) {
       if (old) next[a.address] = old;
       return;
     }
-    const { steps, whole } = await readSteps(dir, io);
+    let { steps, whole } = await readSteps(dir, io);
+    if (!steps.length && whole) {
+      const alt = sessionTasksDir(dir);
+      if (alt) ({ steps, whole } = await readSteps(alt, io));
+    }
     const last = seen.get(a.address);
     const broken = whole ? 0 : (last?.broken ?? 0) + 1;
     seen.set(a.address, { mark, reads: last?.mark === mark ? last.reads + 1 : 1, broken });
