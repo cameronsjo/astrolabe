@@ -66,6 +66,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Changed
 
+- The relay keeps its idle warm `pi --mode rpc` process only once it has a Pi session: a `harness: pi` row in `sessions.json` at start, or the first Pi spawn. Before, every relay start (and every 10 minutes after, as the warm process expired) spawned one, also for people who never use Pi. The first Pi session after a fresh install, or after the registry lost its Pi rows, starts cold as before; the warm process is ready for the next one.
 - `astrolabe-ctl mcp --role panes`: `panes_open_folio` (`view: "folio"`) now writes a private monotonic `<state dir>/folio/open.json` (`{id, seq}`) and focuses an already-open `astrolabe-folio` pane in the active tab instead of splitting a duplicate pane (`CAM-3692`).
 - New Study ACP sessions now enable the built-in `study-folio` and `study-panes` connectors by default when `acp-study.json` is missing or omits `builtin_connectors`; set `"builtin_connectors": []` to opt out. Invalid or untrusted policy files fail closed with all connectors disabled (`CAM-3690`).
 - `astrolabe-ctl mcp --role folio`: `folio_list` with no `limit` returns the newest 20 deliverables instead of up to 200, so a call puts less into an agent's context. Its answer adds `total` (every match for the filters) and `truncated`, and the tool's description names `limit` (still up to 200).
