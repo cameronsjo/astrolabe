@@ -1,4 +1,5 @@
-// FORK(astrolabe-folio): the Study Folio shelf mod.
+// FORK(astrolabe-folio): the Results pane. On screen it is "Results"; its folder, its files and the MCP
+// server keep their first name, Study Folio, so what agents already saved still opens.
 // Reads deliverables published by `astrolabe-ctl mcp --role folio` from
 // `<home>/.local/state/astrolabe/folio/index.json` and lets the operator preview
 // sanitized markdown inline or open the file beside the active pane in `astrolabe-doc`
@@ -27,7 +28,7 @@ const KINDS = { brief: ["Brief", "Briefs"], walkthrough: ["Walkthrough", "Walkth
 // of them reads the same request.
 let taken = 0;
 
-const pieces = (n) => `${n} piece${n === 1 ? "" : "s"}`;
+const pieces = (n) => `${n} item${n === 1 ? "" : "s"}`;
 const says = (it) => `${KINDS[it.kind][0]}, version ${it.version}`;
 const from = (it) => (it.nodeId === "local" ? null : `From ${it.nodeId}`);
 
@@ -51,7 +52,7 @@ export default class Folio extends View {
     this.bodyFor = null;
     this.kind = "all";
     this.query = "";
-    this.search = InputState.new({ placeholder: "Find in Folio" });
+    this.search = InputState.new({ placeholder: "Find in Results" });
     this.search.on("change", (ev, cx) => {
       this.query = typeof ev?.value === "string" ? ev.value : this.search.value();
       this.reading = false; // a narrow pane shows what matches, not the preview over it
@@ -210,17 +211,17 @@ export default class Folio extends View {
   rows(t, active, beside, alone, count) {
     const up = active && (beside || alone);
     const about = active && [says(active), active.room, from(active)].filter(Boolean).join(" · ");
-    const back = alone && !this.claude && reach(toolButton(t, "folio-back", false).tooltip("Back to the shelf").on_click((_e, cx) => { this.reading = false; cx.notify(); }), t, "folio-back", svg("mods/workspace-chrome/chevron-left.svg").size(12).flex_none().text_color(t.muted), true);
+    const back = alone && !this.claude && reach(toolButton(t, "folio-back", false).tooltip("Back to the list").on_click((_e, cx) => { this.reading = false; cx.notify(); }), t, "folio-back", svg("mods/workspace-chrome/chevron-left.svg").size(12).flex_none().text_color(t.muted), true);
     const which = this.claude ? "" : up ? active.title : this.items.length ? pieces(count) : "";
     const head = headRow(t, "folio-head").children(back ? [back] : [])
-      .children(paneName(t, "Folio", which, up && !alone ? about : null, about && [about, active.summary].filter(Boolean).join("\n")));
+      .children(paneName(t, "Results", which, up && !alone ? about : null, about && [about, active.summary].filter(Boolean).join("\n")));
     if (this.error || !this.items.length || this.claude) return [head];
     const kinds = FOLIO_KINDS.filter((k) => k === "all" || k === this.kind || this.items.some((it) => it.kind === k));
     const pick = (k) => ({ id: `folio-kind-${k}`, label: k === "all" ? "All" : KINDS[k][1], on: this.kind === k, press: (cx) => { this.kind = k; this.reading = false; this.syncSelection(cx); } });
     const left = alone ? div().id("folio-about").min_w(0).flex_1().truncate().font_normal().text_color(t.dim).tooltip([about, active.summary].filter(Boolean).join("\n")).child(about)
       : this.finding ? h_flex().id("folio-find-box").h(28).flex_1().min_w(0).px(8).items_center().rounded(RADIUS.control).bg(t.chrome ?? t.surface).on_key_down((e, cx) => { if (e.key === "escape") { this.find(false, cx); cx.stop_propagation(); } }).child(Input.new(this.search).flex_1().text_size(TEXT.meta))
         : segments(t, "folio-kinds", kinds.map(pick));
-    const look = !alone && reach(toolButton(t, "folio-find", this.finding).tooltip(this.finding ? "Close Find" : "Find in Folio").on_click((_e, cx) => this.find(!this.finding, cx)), t, "folio-find",
+    const look = !alone && reach(toolButton(t, "folio-find", this.finding).tooltip(this.finding ? "Close Find" : "Find in Results").on_click((_e, cx) => this.find(!this.finding, cx)), t, "folio-find",
       svg("mods/workspace-chrome/search.svg").size(14).flex_none().text_color(this.finding ? t.foreground : t.muted), true);
     return [head, toolRow(t, "folio-bar").child(left).when(!alone && !this.finding, (el) => el.child(div().flex_1()))
       .children(look ? [look] : []).children(up ? [mainButton(t, "folio-open-doc", "Open in Doc", () => this.openInDoc(active.id))] : [])];
@@ -248,7 +249,7 @@ export default class Folio extends View {
       item("Copy as markdown", (cx) => cx.spawn(async (cx) => {
         const text = await readTextFile(file).catch(() => null);
         if (typeof text === "string") copy("", text, { lines: true }).run(cx);
-        else notify({ title: "Folio", body: "This piece's file is missing, so nothing was copied.", level: "warning" });
+        else notify({ title: "Results", body: "This result's file is missing, so nothing was copied.", level: "warning" });
       })), LINE,
       item("Connect Claude Code…", (cx) => this.connect(cx))];
   }
@@ -268,7 +269,7 @@ export default class Folio extends View {
   piece(t, it) {
     const ready = this.bodyFor === it.id;
     const page = v_flex().id("folio-detail").flex_1().h_full().min_h(0).min_w(0).px(24).py(16).gap(12).overflow_y_scrollbar();
-    if (ready && this.body == null) return page.child(quiet(div, t, { id: "folio-gone", title: "This piece's file is missing", hint: "The shelf still lists it. The agent that made it can publish it again." }));
+    if (ready && this.body == null) return page.child(quiet(div, t, { id: "folio-gone", title: "This result's file is missing", hint: "The list still has it. The agent that made it can publish it again." }));
     return page.when(ready && !/^\s*#{1,6}\s/.test(this.body), (el) => el.child(div().text_size(TEXT.title).font_semibold().child(it.title)))
       .child(ready ? TextView.markdown(`folio-body-${it.id}`, this.body).raw_html(false).selectable(true)
         : div().text_size(TEXT.meta).text_color(t.dim).child("Loading preview…"));
@@ -291,7 +292,7 @@ export default class Folio extends View {
       return root.child(connectPage(div, t, this.claude, { home: this.home, mono: settings().font_family, close: (cx) => { this.leaveConnect(); cx.notify(); } }));
     }
     if (this.error) {
-      return root.child(quiet(div, t, { id: "folio-error", title: "Could not read Folio shelf", hint: this.error, error: true, action: { label: "Try again", onClick: (cx) => this.reload(cx) } }));
+      return root.child(quiet(div, t, { id: "folio-error", title: "Couldn't read Results", hint: this.error, error: true, action: { label: "Try again", onClick: (cx) => this.reload(cx) } }));
     }
     if (!this.items.length) {
       return root.child(empty(div, t, mainButton, {

@@ -133,7 +133,7 @@ Arrange a tab's panes. `how` "side-by-side" puts every pane of a tab (the shown 
 
 ## `scene.show`
 
-Show a project's scene. That is a saved arrangement of a tab's panes. `index` is its number (1 to 9) or its name; `tab` defaults to the caller's tab when run via `herdr-app do` from a Herdr terminal, else the shown one. The agent stays where it is, the panes beside it change, and nothing closes: what a scene leaves out goes off screen and keeps running (`panes` in `herdr-app ls` say `hidden`). A pane it has and the tab hasn't is opened; `missing` names what couldn't be.
+Show a project's scene. That is a saved arrangement of a tab's panes; on screen it is called a pane setup. `index` is its number (1 to 9) or its name; `tab` defaults to the caller's tab when run via `herdr-app do` from a Herdr terminal, else the shown one. The agent stays where it is, the panes beside it change, and nothing closes: what a scene leaves out goes off screen and keeps running (`panes` in `herdr-app ls` say `hidden`). A pane it has and the tab hasn't is opened; `missing` names what couldn't be.
 
 | Argument | Required |
 |---|---|

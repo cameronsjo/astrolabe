@@ -331,7 +331,7 @@ export function head(t, { title, open, undo, tidy: tidyLabel, fit, start, send, 
   const quiet = (id, label, onClick, on = true) => div().id(id).flex_none().h(28).px(8).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta).font_semibold().text_color(t.dim)
     .when(on, (el) => el.cursor_pointer().hover(liftText(t)).active(sink).on_click((_e, cx) => onClick(cx))).when(!on, (el) => el.opacity(STATE.disabled)).child(label);
   return h_flex().id("studio-head").flex_none().h(44).px(8).gap(4).items_center().border_b(1).border_color(t.border)
-    .child(h_flex().id("studio-title").min_w(0).h(28).px(8).gap(4).items_center().rounded(RADIUS.control).cursor_pointer().tooltip("Boards").when(open, (el) => el.bg(t.raised)).hover(lift(t)).active(sink).on_click((_e, cx) => onBoards(cx))
+    .child(h_flex().id("studio-title").min_w(0).h(28).px(8).gap(4).items_center().rounded(RADIUS.control).cursor_pointer().tooltip("Your diagrams").when(open, (el) => el.bg(t.raised)).hover(lift(t)).active(sink).on_click((_e, cx) => onBoards(cx))
       .child(div().min_w(0).truncate().text_size(TEXT.body).font_semibold().child(title)).child(svg("mods/workspace-chrome/chevron-down.svg").size(12).flex_none().text_color(t.dim)))
     .when(fit !== null, (el) => el.child(h_flex().id("studio-mode").flex_none().h(28).p(2).gap(2).rounded(RADIUS.control).bg(t.chrome)
       .children([["draw", "Draw", false], ["live", "Live", true]].map(([id, label, on]) => div().id(`studio-mode-${id}`).h(24).px(8).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta).font_semibold().cursor_pointer()
@@ -354,8 +354,8 @@ export function boardList(t, { boards, file, archived, input, height, act }) {
   return panel(t, v_flex()).id("studio-boards").left(8).top(4).w(280).max_h(Math.max(160, height - 16)).p(8).gap(8).text_size(TEXT.body)
     .when(file !== null, (el) => el.child(input).child(h_flex().gap(4).child(button(t, "studio-archive", archived ? "Bring back" : "Put away", act.archive))))
     .child(v_flex().id("studio-board-rows").min_h(0).overflow_y_scrollbar()
-      .children(boards === null ? [div().px(8).py(4).text_color(t.dim).child("Reading your boards…")] : others.filter((b) => !b.archived).concat(others.filter((b) => b.archived)).map(row)))
-    .child(h_flex().child(button(t, "studio-new", "New board", act.create, { solid: true })));
+      .children(boards === null ? [div().px(8).py(4).text_color(t.dim).child("Reading your diagrams…")] : others.filter((b) => !b.archived).concat(others.filter((b) => b.archived)).map(row)))
+    .child(h_flex().child(button(t, "studio-new", "New diagram", act.create, { solid: true })));
 }
 
 // One line over the board: a failed save, a board that changed elsewhere.

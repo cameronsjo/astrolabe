@@ -1,4 +1,4 @@
-// FORK(astrolabe-folio): what Folio says while it is empty, and connecting Claude Code to it.
+// FORK(astrolabe-folio): what Results says while it is empty, and connecting Claude Code to it.
 //
 // Connect runs `claude mcp add` with a fixed command: the Folio server of `astrolabe-ctl`, whose tools
 // add, change, list and read pieces and do nothing else. It is for the person's own Claude Code in
@@ -45,8 +45,8 @@ export function connection(home) {
       const helper = `${home}/.local/bin/astrolabe-ctl`;
       const works = await go.exec("sh", ["-c", '"$0" mcp --role folio </dev/null', helper]);
       if (works.code !== 0) throw failure("Astrolabe's helper is missing or too old. Starting a chat installs the current one; then try again.", works.stderr.trim());
-    } }, addArgs(home), "Claude Code couldn't add Folio."),
-    disconnect: change({ id: "folio-disconnect", label: "Disconnect", doing: "Disconnecting", want: false }, ["mcp", "remove", "--scope", "user", SERVER], "Claude Code couldn't remove Folio."),
+    } }, addArgs(home), "Claude Code couldn't add Results."),
+    disconnect: change({ id: "folio-disconnect", label: "Disconnect", doing: "Disconnecting", want: false }, ["mcp", "remove", "--scope", "user", SERVER], "Claude Code couldn't remove Results."),
   };
   return self;
 }
@@ -59,9 +59,9 @@ const row = (div) => div().flex().flex_wrap().items_center().gap(8);
 // `start` opens the palette on the folders to start in, or null where the palette has no chats.
 export function empty(div, t, mainButton, { start, connect }) {
   return page(div, "folio-empty")
-    .child(title(div, t, "Nothing in Folio yet"))
-    .child(says(div, t, "Agents put finished briefs, tables and notes here. Start a Study chat, then ask for one: “Write a brief on how login works and put it in Folio.”"))
-    .child(row(div).children(start ? [mainButton(t, "folio-start", "Start a Study chat", start).h(28).px(12).text_size(TEXT.meta).font_medium()] : [])
+    .child(title(div, t, "No results yet"))
+    .child(says(div, t, "Agents put finished briefs, tables and notes here. Start a Results chat, then ask for one: “Write a brief on how login works and put it in Results.”"))
+    .child(row(div).children(start ? [mainButton(t, "folio-start", "Start a Results chat", start).h(28).px(12).text_size(TEXT.meta).font_medium()] : [])
       .child(plain(t, "folio-connect-open", "Connect Claude Code", (_e, cx) => connect(cx))));
 }
 
@@ -71,12 +71,12 @@ export function connectPage(div, t, { check, connect, disconnect, saving }, { ho
   if (wait) return page(div, "folio-connect-page").child(wait).child(back("Cancel"));
   if (check.value) {
     return page(div, "folio-connect-page").child(title(div, t, "Connected"))
-      .child(says(div, t, "New Claude Code sessions can add to Folio. Sessions already open need a restart."))
-      .child(row(div).items_end().child(disconnect.view(t)).child(back("Back to Folio")));
+      .child(says(div, t, "New Claude Code sessions can add to Results. Sessions already open need a restart."))
+      .child(row(div).items_end().child(disconnect.view(t)).child(back("Back to Results")));
   }
-  return page(div, "folio-connect-page").child(title(div, t, "Connect Claude Code to Folio"))
-    .child(says(div, t, "This lets Claude Code add, change and read Folio pieces in every project. It can’t run commands or approve anything through it. It runs:"))
+  return page(div, "folio-connect-page").child(title(div, t, "Connect Claude Code to Results"))
+    .child(says(div, t, "This lets Claude Code add, change and read what is in Results from every project. It can’t run commands or approve anything through it. It runs:"))
     .child(div().max_w(440).p(12).rounded(RADIUS.control).bg(t.chrome ?? t.surface).font_family(mono).text_size(TEXT.mono).text_color(t.foreground)
       .child(["claude", ...addArgs(home)].join(" ").replace(`${home}/`, "~/")))
-    .child(row(div).items_end().child(connect.view(t, { primary: true })).child(back(saving() ? "Back to Folio" : "Cancel")));
+    .child(row(div).items_end().child(connect.view(t, { primary: true })).child(back(saving() ? "Back to Results" : "Cancel")));
 }

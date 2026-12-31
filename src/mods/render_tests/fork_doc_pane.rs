@@ -77,7 +77,7 @@ fn the_doc_pane_offers_approve_only_on_a_plan_and_lists_docs_when_bare(cx: &mut 
     let bare = doc(cx, "t2", "this.file = null; this.tabs = []; this.active = -1; this.folder = '/fixture/Work'; this.picker.folder = this.folder; this.picker.reads.drop(); const doc = (name, title, dir) => ({ file: `/fixture/Work/${name}`, title, where: dir, time: 1, isNew: name === 'plans/b.md' }); this.picker.docs = [doc('a.md', null, '~/Work'), doc('plans/b.md', 'Retry plan', 'plans')]; this.picker.wrote = [this.picker.docs[1]]; this.picker.folio = [{ file: '/fixture/.local/state/astrolabe/folio/one.md', title: 'Harbor brief', where: 'Brief, version 2', about: 'x', folio: true, time: 1, isNew: false }];");
     // The list set here stands: its own look, which finds nothing in the fixture, is dropped first.
     // A doc goes by its title; one with none goes by its file's name.
-    for want in ["\"Open a doc\"", "This session wrote", "\"Retry plan\"", "\"plans\"", "\"New\"", "From Folio", "\"Harbor brief\"", "\"Brief, version 2\"", "astrolabe-doc/folio.svg", "All of Folio", "Changed lately", "\"a.md\"", "All 2 docs, by folder"] {
+    for want in ["\"Open a doc\"", "This session wrote", "\"Retry plan\"", "\"plans\"", "\"New\"", "From Results", "\"Harbor brief\"", "\"Brief, version 2\"", "astrolabe-doc/folio.svg", "All results", "Changed lately", "\"a.md\"", "All 2 docs, by folder"] {
         assert!(bare.contains(want), "missing {want}: {bare}");
     }
 }

@@ -78,7 +78,7 @@ impl AppWindow {
 
     fn run_scene(&mut self, name: &str, a: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let caller = self.caller_pane.as_deref().and_then(|p| self.model.tab_of(p)).map(|t| t.id.clone());
-        let tab = Self::owned(a, "tab").or(caller).or_else(|| self.model.active_tab().map(|t| t.id.clone())).ok_or("no tab to show a scene in")?;
+        let tab = Self::owned(a, "tab").or(caller).or_else(|| self.model.active_tab().map(|t| t.id.clone())).ok_or("no tab to show a pane setup in")?;
         let space = self.model.space_of(&tab).filter(|s| s.tab(&tab).is_some()).ok_or_else(|| format!("no tab {tab:?}"))?;
         let project = scenes::project(space.machine.as_deref(), &space.folder, &space.id);
         self.require_document(space.machine.as_deref())?;
@@ -138,7 +138,7 @@ impl AppWindow {
             "scene.remove" => {
                 let i = pick(&list, a.get("index")).ok_or_else(|| no_scene(&list))?;
                 if list.len() == 1 {
-                    return Err("this is the project's only scene".into());
+                    return Err("this is the project's only pane setup".into());
                 }
                 let mut list = list;
                 let gone = list.remove(i);
@@ -319,7 +319,7 @@ impl AppWindow {
     fn new_scene(&mut self, tab: &str, project: &str, name: Option<&str>) -> Result<Value, String> {
         let mut list = self.scenes_of(project);
         if list.len() >= scenes::MOST {
-            return Err(format!("this project has {} scenes, one for each number key; remove one first", scenes::MOST));
+            return Err(format!("this project has {} pane setups, one for each number key; remove one first", scenes::MOST));
         }
         let view = self.captured(tab).ok_or("nothing to keep")?;
         let name = match name.map(str::trim).filter(|n| !n.is_empty()) {
@@ -503,7 +503,7 @@ fn pick(list: &[Scene], index: Option<&Value>) -> Option<usize> {
 
 fn no_scene(list: &[Scene]) -> String {
     let names: Vec<String> = list.iter().enumerate().map(|(i, s)| format!("{} {}", i + 1, s.name)).collect();
-    format!("this project's scenes are {}", names.join(", "))
+    format!("this project's pane setups are {}", names.join(", "))
 }
 
 #[cfg(test)]
@@ -680,7 +680,7 @@ mod tests {
             for _ in 0..5 {
                 assert!(this.run_as("scene.new", Value::Null, true, window, cx).get("error").is_none());
             }
-            assert!(this.run_as("scene.new", Value::Null, true, window, cx)["error"].as_str().unwrap().contains("9 scenes"));
+            assert!(this.run_as("scene.new", Value::Null, true, window, cx)["error"].as_str().unwrap().contains("9 pane setups"));
         });
     }
 }

@@ -256,14 +256,14 @@
     },
     "chip_studio": {
       "kind": "switch",
-      "label": "Studio chip",
-      "description": "Show the Studio chip at the right of the tab row.",
+      "label": "Diagram chip",
+      "description": "Show the Diagram chip at the right of the tab row.",
       "default": true
     },
     "chip_folio": {
       "kind": "switch",
-      "label": "Folio chip",
-      "description": "Show the Folio chip at the right of the tab row.",
+      "label": "Results chip",
+      "description": "Show the Results chip at the right of the tab row.",
       "default": true
     },
     "chip_cost": {

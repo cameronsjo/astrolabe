@@ -1,4 +1,4 @@
-// FORK(astrolabe-xray): Skill X-ray. Its rules (xray.js), the scan (scan.js) run for real on a small made-up
+// FORK(astrolabe-xray): Skill editor. Its rules (xray.js), the scan (scan.js) run for real on a small made-up
 // project, and the pane used from start to finish on it: edit, update, reword, save, and scan again.
 import { test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";

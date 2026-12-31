@@ -143,14 +143,14 @@ test.skipIf(process.platform === "win32")("picker: the newest Folio pieces have 
   const items = [1, 2, 3, 4].map((n) => ({ id: `piece-${n}`, kind: "brief", title: `Piece ${n}`, version: n, updatedAtMs: (now - n * 3600) * 1000, ...(n === 2 ? { nodeId: "harbor" } : {}) }));
   put("me/.local/state/astrolabe/folio/index.json", JSON.stringify({ items: [...items, { id: "../out", kind: "brief", title: "Outside" }] }), 0);
   const shelf = join(root, "me/.local/state/astrolabe/folio"), [two, four] = [2, 4].map((n) => put(`me/.local/state/astrolabe/folio/piece-${n}.md`, `# Piece ${n}\n`, 0));
-  writeFileSync(kept, JSON.stringify({ v: 1, docs: [`:${two}`, `:${four}`, `harbor:${two}`].map((key) => ({ key, text: "older" })) })); // read before: once, under From Folio
+  writeFileSync(kept, JSON.stringify({ v: 1, docs: [`:${two}`, `:${four}`, `harbor:${two}`].map((key) => ({ key, text: "older" })) })); // read before: once, under From Results
   const { onShelf } = await import(new URL("doc.js", dir).href), { Picker } = await module(run, join(root, "me")), opened: string[] = [];
   const view: any = { folder: join(root, "elsewhere"), on: null, agent: null, file: null, layout: "wide", open: (f: string) => opened.push(f) };
   const p = new Picker(view, (text: string) => ({ plain: text, props: [] }), (text: string) => text);
   p.start(cx); await settled(p);
-  expect(p.rows().map((s: any) => [s.head, s.docs.map((d: any) => d.title)])).toEqual([["From Folio", ["Piece 1", "Piece 2", "Piece 3"]], ["Changed lately", ["An idea"]]]);
+  expect(p.rows().map((s: any) => [s.head, s.docs.map((d: any) => d.title)])).toEqual([["From Results", ["Piece 1", "Piece 2", "Piece 3"]], ["Changed lately", ["An idea"]]]);
   words.length = 0; p.draw({});
-  for (const w of ["Brief, version 1", "Brief, version 2, from harbor", "Changed since", "All of Folio"]) expect(words).toContain(w);
+  for (const w of ["Brief, version 1", "Brief, version 2, from harbor", "Changed since", "All results"]) expect(words).toContain(w);
   p.go(cx); expect(opened).toEqual([join(shelf, "piece-1.md")]);
   p.query = "piece 4"; expect(p.rows()[0].docs.map((d: any) => d.title)).toEqual(["Piece 4"]);
   words.length = 0; p.draw({}); expect(words).toContain("Changed since"); // one below the first three too

@@ -24,7 +24,7 @@ function studyAgents(found) {
   const here = Array.isArray(found?.installed) ? new Set(found.installed) : null;
   return {
     here: PRESETS.filter(([preset]) => (here ? here.has(preset) : preset === "agy")),
-    missing: here ? PRESETS.filter(([preset]) => !here.has(preset)).map(([preset, name]) => (ALSO_CHATS.has(preset) ? `${name} for Study` : name)) : [],
+    missing: here ? PRESETS.filter(([preset]) => !here.has(preset)).map(([preset, name]) => (ALSO_CHATS.has(preset) ? `${name} for Results` : name)) : [],
   };
 }
 
@@ -40,9 +40,9 @@ const carefulRows = (folder, mine) => CAREFUL.filter(([, relay]) => relay !== mi
 // The relay asks only what an agent's own rules send to it, so the row never says "asks first". Pi
 // has no such rules: its adapter runs what it likes.
 const studyRows = (folder, here) => here.map(([preset, name]) =>
-  chatRow({ harness: "acp", folder, preset }, "Study chat: can use Folio and open panes", name, preset === "pi-acp" ? PROJECT_WORDS.pi.unrestricted : "asks when it decides to"));
+  chatRow({ harness: "acp", folder, preset }, "Results chat: can add to Results and open panes", name, preset === "pi-acp" ? PROJECT_WORDS.pi.unrestricted : "asks when it decides to"));
 
-// The chats of a folder with no project: { rows, missing }. `study`: only the ones that can use Folio.
+// The chats of a folder with no project: { rows, missing }. `study`: only the ones that can use Results.
 export function chatsIn(folder, found, study) {
   const { here, missing } = studyAgents(found);
   return { rows: [...(study ? [] : carefulRows(folder)), ...studyRows(folder, here)], missing };

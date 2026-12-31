@@ -1,10 +1,10 @@
-# Skill X-ray
+# Skill editor
 
 Open a skill and see, line by line, which other places rely on it. Change a line, and bring those places along before you save.
 
 ## Try it in five minutes
 
-1. In a space whose project has skills, press the palette key (`⇧⌘P`) and type **Skill X-ray**.
+1. In a space whose project has skills, press the palette key (`⇧⌘P`) and type **Skill editor**.
 2. Pick a skill. The number beside a line is how many other places rely on it. It opens on the line with the most.
 3. Click a line and type. The places your edit leaves behind turn red on the right.
 4. Settle each one:

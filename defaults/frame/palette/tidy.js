@@ -9,7 +9,7 @@
 // - A project is one row: Enter starts it in a terminal, Cmd/Ctrl+Enter as a chat. Its
 //   right side is the grant's harness and mode first, so a long folder is what gets cut.
 // - "Start a chat in": the open spaces' folders. Return lists who to chat with there (chats.js), as
-//   Tab does on a project of this computer. Folio opens the palette on that list alone.
+//   Tab does on a project of this computer. The Results pane opens the palette on that list alone.
 
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
@@ -83,6 +83,12 @@ const NAMES = {
   "app.test_notification": ["Send a test notification", "App"],
   "app.quit": ["Quit", "App", "exit herdr astrolabe"],
   "open-folder.pick": ["Open folder…", "Space", "project directory"],
+  "held.reopen": ["Reopen a closed space or tab", "Space", "held undo closed space tab"],
+  "session.flip": ["Switch this agent between terminal and chat", "Agent", "flip session"],
+  "pane.stop": ["Stop what this pane is doing", "Pane", "cancel"],
+  "scene.keep": ["Save changes to this pane setup", "Tab", "keep scene arrangement"],
+  "scene.new": ["Save as a new pane setup", "Tab", "new scene arrangement"],
+  "scene.back": ["Undo the last pane setup change", "Tab", "back scene arrangement"],
   "space-groups.up": [null, "Space"],
   "space-groups.down": [null, "Space"],
   "astrolabe-projects.home": ["Home", "App", "projects start"],
@@ -125,7 +131,7 @@ function dress(e, title, sub, more = "") {
   return { ...e, title, sub, cat, icon: own, words: `${title === e.title ? "" : e.title} ${more || e.words || ""}` };
 }
 
-const OWN_HEADS = new Set(["Mod", "Mods", "This agent", "Go to", "Go to, by task", "Start an agent in", "Start an agent in, by harness, mode or folder", "Start a chat in", "Start a Study chat in", "Do", "Closest matches", "Recent", "Browse", "Chat", "Study chat: can use Folio and open panes"]);
+const OWN_HEADS = new Set(["Mod", "Mods", "This agent", "Go to", "Go to, by task", "Start an agent in", "Start an agent in, by harness, mode or folder", "Start a chat in", "Start a Results chat in", "Do", "Closest matches", "Recent", "Browse", "Chat", "Results chat: can add to Results and open panes"]);
 
 // The group a row not named above belongs to. fork.js's own rows carry `fork`; a mod can
 // write any group text, so "Go to" or "This agent" from one is just a mod's row.
@@ -143,6 +149,8 @@ export function arrange(all) {
     if (e.project || e.agent) continue; // drawn by projects() and sessions()
     // On this layout it opens the same list as astrolabe-asks.show.
     if (e.id === "astrolabe-needs-you.open:{}" && ids.has("astrolabe-asks.show:{}")) continue;
+    // It needs a name; "Pane setups: rename this one" asks for it.
+    if (e.id === "scene.name:{}") continue;
     const bare = e.id === `${e.name}:{}`;
     // A mod.json palette entry (`modArgs`) keeps the title its mod gave it.
     const theirs = Object.hasOwn(e, "modArgs");
@@ -312,7 +320,7 @@ function chats(view) {
   return list.map((e) => ({ e: { ...e, icon: ICONS.chat, beside: true }, head: e.head, hits: typed.length ? hitsIn(typed, e.title) : [], tag: view.recent.indexOf(e.id) === last ? "Last used" : "" })).filter((r) => r.hits);
 }
 
-// The folders alone, by name or folder: Folio's "Start a Study chat" opens the palette on this.
+// The folders alone, by name or folder: the Results pane's "Start a Results chat" opens the palette on this.
 const STUDY = "study";
 export function openFor(view) {
   if (props()?.start !== STUDY) return;
@@ -321,7 +329,7 @@ export function openFor(view) {
 }
 function folders(view, all) {
   const typed = wordsOf(view.query).map(([w]) => w);
-  return arrange(all).filter((e) => e.chatHere).map((e) => ({ e, head: "Start a Study chat in", ...match(typed, { title: e.title, words: e.meta }) })).filter((r) => r.hits);
+  return arrange(all).filter((e) => e.chatHere).map((e) => ({ e, head: "Start a Results chat in", ...match(typed, { title: e.title, words: e.meta }) })).filter((r) => r.hits);
 }
 
 export function rows(view, all, fuzzy) {
@@ -524,7 +532,7 @@ export function render(view, list, keyLabel) {
 
   const here = list[view.at]?.e;
   const mac = win()?.platform === "macos";
-  const inside = chatting ? { title: `${view.with.study ? "Study chat" : "Chat"} in ${view.with.name}${view.with.says ? ` (${view.with.says})` : ""}` } : view.cat === STUDY ? { title: "Study chat" } : CATEGORIES.find((c) => c.cat === view.cat);
+  const inside = chatting ? { title: `${view.with.study ? "Results chat" : "Chat"} in ${view.with.name}${view.with.says ? ` (${view.with.says})` : ""}` } : view.cat === STUDY ? { title: "Results chat" } : CATEGORIES.find((c) => c.cat === view.cat);
   const does = !here ? null : chatting ? "start" : here.browse ? "open" : here.chatHere ? "choose an agent" : here.project ? (here.chatOnly ? "start as a chat" : "start in a terminal") : here.agent ? "go to it" : "run";
   const hints = [does && ["↵", does], here?.chat && [mac ? "⌘↵" : "Ctrl ↵", "start as a chat"], canChat(here) && !here.chatHere && ["Tab", "chat with…"], inside && view.cat !== STUDY && !view.query && ["⌫", "back"], ["Esc", "close"]].filter(Boolean);
 
@@ -573,7 +581,7 @@ export function render(view, list, keyLabel) {
               cx.notify();
             })
             .children(drawn)
-        : div().h(high).flex_none().px(10).py(16).text_size(13).text_color(t.dim).child(chatting && !view.query ? (view.with.study ? `No agent here can use Folio yet. Install one of: ${missing.join(", ")}.` : "This project can't start a chat now.") : view.cat === STUDY && !view.query ? "No folder of this computer is open." : `Nothing matches "${view.query}".`),
+        : div().h(high).flex_none().px(10).py(16).text_size(13).text_color(t.dim).child(chatting && !view.query ? (view.with.study ? `No agent here can use Results yet. Install one of: ${missing.join(", ")}.` : "This project can't start a chat now.") : view.cat === STUDY && !view.query ? "No folder of this computer is open." : `Nothing matches "${view.query}".`),
     )
     .child(
       h_flex().flex_none().mt(4).pt(10).px(10).gap(16).border_t_1().border_color(t.border).text_size(12).text_color(t.dim)

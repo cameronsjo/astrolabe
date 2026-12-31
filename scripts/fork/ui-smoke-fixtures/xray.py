@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# FORK(astrolabe-xray): a small made-up project of skills for the Skill X-ray pane: one skill, and files
+# FORK(astrolabe-xray): a small made-up project of skills for the Skill editor pane: one skill, and files
 # that say its rules word for word, in their own words, in a test, and by a link to a heading.
 #
 #   xray.py <project folder>

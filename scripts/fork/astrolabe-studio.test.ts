@@ -51,7 +51,7 @@ test("board: fields the pane doesn't draw survive an edit", () => {
 test("board: a file that isn't a board says why, and never opens half read", () => {
   const bad = (change: any) => B.readBoard(JSON.stringify({ ...sample(), ...change })).error;
   expect(B.readBoard("{").error).toContain("JSON");
-  expect(B.readBoard("[]").error).toContain("isn't a Studio board");
+  expect(B.readBoard("[]").error).toContain("isn't a diagram file");
   expect(bad({ schema: 2 })).toContain("another version");
   expect(bad({ board: { id: "../x" } })).toContain("no usable id");
   expect(bad({ nodes: {} })).toContain("aren't a list");
@@ -389,13 +389,13 @@ test("pane: a double-click on an empty spot asks for a part there; a press let g
 
 test("pane: with no boards it offers one, and the new board is a file with its name ready to type", async () => {
   const p = await pane({});
-  expect(p.draw()).toEqual(expect.arrayContaining(["Draw how the work goes", "New board"]));
+  expect(p.draw()).toEqual(expect.arrayContaining(["Draw how the work goes", "New diagram"]));
   p.press("studio-first-action");
   await new Promise((done) => setTimeout(done, 0));
-  expect(JSON.parse(p.d.files["/h/astrolabe/studio/boards/new-board.json"]!).board.title).toBe("New board");
-  expect([p.view.menu, p.view.name.kind, p.stored.board]).toEqual(["boards", "board", "new-board"]);
+  expect(JSON.parse(p.d.files["/h/astrolabe/studio/boards/new-diagram.json"]!).board.title).toBe("New diagram");
+  expect([p.view.menu, p.view.name.kind, p.stored.board]).toEqual(["boards", "board", "new-diagram"]);
   p.view.name.input.set_value("Build loop"); p.view.commitName(); await p.view.open.saving;
-  expect(JSON.parse(p.d.files["/h/astrolabe/studio/boards/new-board.json"]!).board).toMatchObject({ id: "new-board", title: "Build loop" });
+  expect(JSON.parse(p.d.files["/h/astrolabe/studio/boards/new-diagram.json"]!).board).toMatchObject({ id: "new-diagram", title: "Build loop" });
 });
 
 // ---- what review found ----
@@ -488,9 +488,9 @@ test("pane: a part called board is named as a part, and undo closes the picker",
 
 test("pane: a name another pane took is not asked for twice", async () => {
   const p = await pane({}), at = "/h/astrolabe/studio/boards/";
-  p.d.files[`${at}new-board.json`] = B.boardText(B.newBoard("new-board", "New board"));
+  p.d.files[`${at}new-diagram.json`] = B.boardText(B.newBoard("new-diagram", "New diagram"));
   p.press("studio-first-action"); await new Promise((done) => setTimeout(done, 5));
-  expect([p.view.open.file, p.view.trouble]).toEqual(["new-board-2", null]);
+  expect([p.view.open.file, p.view.trouble]).toEqual(["new-diagram-2", null]);
 });
 
 test("pane: a verb nobody knows draws as a plain wire", async () => {
@@ -797,7 +797,7 @@ test("pane: Live offers only agents on this computer, and a late start says so o
   expect(p.view.said.text).toContain("Claude isn't up yet on spec");
   crew.onRun = undefined; crew.agents = []; crew.ran = [];
   p.view.open.disk = null; p.press("studio-start"); await tick();
-  expect([crew.ran, p.view.said.text]).toEqual([[], "Not started: the board isn't saved yet."]);
+  expect([crew.ran, p.view.said.text]).toEqual([[], "Not started: the diagram isn't saved yet."]);
   const was = p.view.open; p.view.open = { ...was, file: "other", board: was.board }; p.view.tell(was, "late");
   expect(p.view.trouble).toContain(": late");
   crew.agents = [];
@@ -957,7 +957,7 @@ test("pane: copy, cut, paste and duplicate; a clipboard with something else says
   p.key("cmd-v");
   expect((await p.file()).nodes.some((n: any) => n.x === 3 && n.y === 3)).toBe(true);
   p.cx.clip = "a line of text"; p.key("cmd-v");
-  expect(p.view.note().text).toContain("no Studio parts");
+  expect(p.view.note().text).toContain("no diagram parts");
 });
 
 test("pane: Change gives a part another picture and keeps its place, name and wires", async () => {

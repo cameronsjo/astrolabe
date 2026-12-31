@@ -412,7 +412,7 @@ test("astrolabe-asks: script text shows every hidden character as an escape and 
 
 test("astrolabe-asks: Skip only for a waiting item; Ask only toward a live agent that isn't on a prompt", () => {
   const v = R.scriptView(detail(), "docs-pass")!;
-  expect(R.skipArgv(v)).toEqual(["desk", "skip", "17-rotate-token.sh", "--reason", "Skipped from the Asks panel", "--json"]);
+  expect(R.skipArgv(v)).toEqual(["desk", "skip", "17-rotate-token.sh", "--reason", "Skipped from Needs you in Astrolabe", "--json"]);
   expect(R.skipArgv(R.scriptView(detail({}, { state: "running" }), ""))).toBeNull();
   expect(R.askTarget(v, [{ address: "t7", pane: "p3", status: "idle", pane_name: "relay-fix" }])).toEqual({ pane: "p3", name: "relay-fix" });
   expect(R.askTarget(v, [{ address: "t7", pane: "p3", status: "blocked" }])).toBeNull();

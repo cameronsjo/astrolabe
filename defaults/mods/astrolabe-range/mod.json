@@ -1,5 +1,5 @@
 {
   "place": "none",
-  "title": "Guard Range",
-  "palette": [{ "title": "Guard Range: replay an old session", "command": "tab.new", "args": { "mod": "astrolabe-range", "name": "Guard Range" }, "words": "guards hooks cadence replay session stopped blocked commands test bad call" }]
+  "title": "Guard test",
+  "palette": [{ "title": "Guard test: replay an old session", "command": "tab.new", "args": { "mod": "astrolabe-range", "name": "Guard test" }, "words": "range guards hooks cadence replay session stopped blocked commands test bad call" }]
 }

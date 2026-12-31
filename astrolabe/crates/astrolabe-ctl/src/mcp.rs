@@ -941,7 +941,7 @@ fn tool_definitions(role: McpRole) -> Value {
         McpRole::Folio => json!([
             {
                 "name": "folio_publish",
-                "description": "Publish or update a versioned markdown deliverable on the Study Folio shelf.",
+                "description": "Publish or update a versioned markdown deliverable in Astrolabe's Results pane (the Study Folio shelf).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -960,7 +960,7 @@ fn tool_definitions(role: McpRole) -> Value {
             {
                 "name": "folio_list",
                 "description": format!(
-                    "List deliverables on the Study Folio shelf, newest updated first. Returns the newest {DEFAULT_LIST_ITEMS} unless `limit` asks for more (up to {MAX_INDEX_ITEMS}); `total` counts every match and `truncated` is true when some were left out."
+                    "List deliverables in Astrolabe's Results pane (the Study Folio shelf), newest updated first. Returns the newest {DEFAULT_LIST_ITEMS} unless `limit` asks for more (up to {MAX_INDEX_ITEMS}); `total` counts every match and `truncated` is true when some were left out."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -980,7 +980,7 @@ fn tool_definitions(role: McpRole) -> Value {
             },
             {
                 "name": "folio_get",
-                "description": "Fetch metadata and markdown body for a single Study Folio deliverable by id.",
+                "description": "Fetch metadata and markdown body for a single deliverable in Results (Study Folio) by id.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1015,7 +1015,7 @@ fn tool_definitions(role: McpRole) -> Value {
             },
             {
                 "name": "panes_open_folio",
-                "description": "Open a published Study Folio deliverable alongside the active view (reuses an open Folio pane in the active tab via open.json + pane.focus when view=\"folio\"; untrusted doc mode when view=\"doc\").",
+                "description": "Open a published deliverable from Results (Study Folio) alongside the active view (reuses an open Results pane in the active tab via open.json + pane.focus when view=\"folio\"; untrusted doc mode when view=\"doc\").",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

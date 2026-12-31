@@ -1,9 +1,9 @@
 {
   "place": "none",
-  "title": "Scenes",
+  "title": "Pane setups",
   "commands": [
-    { "command": "astrolabe-scenes.open", "title": "Scenes: choose one", "words": "scene arrangement layout panes project setup flip switch build review write" },
-    { "command": "astrolabe-scenes.name", "title": "Scenes: rename this one", "words": "scene name rename arrangement" },
-    { "command": "astrolabe-scenes.remove", "title": "Scenes: remove this one", "words": "scene delete arrangement" }
+    { "command": "astrolabe-scenes.open", "title": "Pane setups: choose one", "words": "scene arrangement layout panes project setup flip switch build review write" },
+    { "command": "astrolabe-scenes.name", "title": "Pane setups: rename this one", "words": "scene name rename arrangement" },
+    { "command": "astrolabe-scenes.remove", "title": "Pane setups: remove this one", "words": "scene delete arrangement" }
   ]
 }
