@@ -47,6 +47,7 @@ test("pane rows: a web page reads as its title, else its site, and never more of
   // No title yet: a page's title is its address until it has one.
   for (const title of ["http://localhost:5173", "localhost:5173", "", undefined]) expect(say(one({ title, url: "http://localhost:5173", loading: true }))).toEqual(["localhost:5173", "", "localhost:5173"]);
   expect(say(one({ title: "", url: "" }))[0]).toBe("New page");
+  expect(say(one({ title: "\u3164", url: "https://x.test" }))[0]).toBe("x.test"); // a letter that draws nothing
   expect(say(one({ title: "about:blank", url: "about:blank" }))[0]).toBe("New page");
   // Two pages with one title say their site; a name someone gave the pane leads.
   const shop = one({ title: "Shop", url: "http://localhost:3000" }), live = web("a", "b2", [{ title: "Shop", url: "https://shop.test" }]);
@@ -65,6 +66,7 @@ test("pane rows: a mod's pane reads as its title, with the icon its button has",
   expect(paneWords({ p: mod("a", "astrolabe-diff", "Diff") })).toEqual({ title: "Diff", detail: "", tip: "Diff", icon: MOD_ICONS["astrolabe-diff"] });
   expect(paneWords({ p: mod("a", "mine", "", { name: "Board" }) }).title).toBe("Board");
   expect(paneWords({ p: mod("a", "mine", "") }).title).toBe("mine");
+  expect(paneWords({ p: mod("a", "constructor", "Odd") }).icon).toBe("mods/workspace-chrome/panel-right.svg");
   expect(MOD_ICONS).toEqual(Object.fromEntries(TOGGLES.filter((x: any) => x.kind === "mod").map((x: any) => [x.mod, x.icon])));
   for (const icon of [...Object.values(MOD_ICONS), paneWords({ p: mod("a", "mine", "") }).icon, paneWords({ p: web("a", "b", []) }).icon] as string[]) expect(await readFile(new URL(`../../defaults/${icon}`, import.meta.url), "utf8")).toContain("<svg");
   const items = [{ t: shell("a"), p: {} }, { t: shell("b"), p: {} }, { t: null, p: web("a", "b", []) }, { t: null, p: mod("a", "files", "Files") }];

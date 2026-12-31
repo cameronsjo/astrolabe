@@ -15,7 +15,7 @@ const RUNNERS = /^(node|bun|deno|python[\d.]*|ruby|perl|bash|zsh|sh|fish)$/;
 
 const baseName = (s) => s.split("/").filter(Boolean).at(-1) ?? s;
 const UNSEEN = /[\p{Cc}\p{Cf}]/gu;
-export const plain = (s, max = 80) => {
+const plain = (s, max = 80) => {
   const chars = Array.from(String(s ?? "").slice(0, max * 4).replace(UNSEEN, " ").replace(/\s+/g, " ").trim());
   return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("");
 };

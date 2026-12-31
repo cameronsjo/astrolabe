@@ -660,14 +660,16 @@ export default class Agents extends View {
     const chatIds = new Set(chatList.map((c) => c.id));
     const agentTabs = new Set([...list, ...crashed].map((a) => a.tab));
     // A chat's pane has its row under Chats.
-    const withPanes = paneTabs(sp, ps, all, (p) => p.mod === "astrolabe-session" && chatIds.has(p.session));
+    const isChat = (p) => p.mod === "astrolabe-session" && chatIds.has(p.session);
+    const withPanes = paneTabs(sp, ps, all, isChat);
+    const chatTabs = new Set(ps.filter(isChat).map((p) => p.tab));
     const otherTabs = withPanes.filter((x) => !agentTabs.has(x.tab.id));
     const otherIds = new Set(otherTabs.map((x) => x.tab.id));
     this.clocks.sees(terminalOf, now);
-    // Beside an agent, a terminal that holds helpers stays in the helpers' tree.
+    // Beside an agent, a terminal that has a parent and helpers of its own stays in the helpers' tree.
     const isAgent = new Set([...list, ...crashed].map((a) => a.address));
     const besides = withPanes.filter((x) => agentTabs.has(x.tab.id))
-      .map((x) => withItems(x, x.items.filter((y) => !y.t || (!isAgent.has(y.t.address) && !byParent.has(y.t.address)))))
+      .map((x) => withItems(x, x.items.filter((y) => !y.t || (!isAgent.has(y.t.address) && !(y.t.parent && byParent.has(y.t.address))))))
       .filter((x) => x.items.length > 0);
     for (const x of [...otherTabs, ...besides]) x.looks = x.terminals.map((y) => this.clocks.look(y.t, now));
     // Those have a row of their own, so none under the agent that opened them or among the strays, unless
@@ -964,7 +966,8 @@ export default class Agents extends View {
       const fold = full && subs.length > 0 && !folded ? count(a, subs, folded) : null;
       // FORK(pane-rows): its tab's panes, then the tabs it opened. A folded project draws none; those tabs are in Other tabs.
       const under = folded ? [] : [...(tabbed ? [] : sit(a.tab)), ...(panesOf.get(a.address) ?? [])];
-      const paneKey = tabbed ? a.address : a.tab;
+      // Its own fold where its tab holds other agents, whose row opens by the tab's.
+      const paneKey = alone ? a.tab : a.address;
       const when = this.since(a);
       const idle = !skin && a.status === "idle" && !a.focused;
       const chat = chatActionFor(a, terminalOf); // FORK(astrolabe-session): one-motion Flip/Open in Chat
@@ -1414,8 +1417,8 @@ export default class Agents extends View {
           .tooltip(open ? "Fold" : "Show agents")
           .on_click((_e, cx) => {
             cx.stop_propagation();
-            // A tab whose panes show is open too (FORK(pane-rows)), so folding it folds them.
-            if (open && sitting.has(g.tab.id) && this.panesOpen.open(g.tab.id)) this.foldPanes(g.tab.id);
+            // Folding a tab folds its panes (FORK(pane-rows)), which would keep it open.
+            if (open && this.panesOpen.open(g.tab.id)) this.foldPanes(g.tab.id);
             if (this.tabsOpen.has(g.tab.id) === open) this.openTab(g.tab.id);
             cx.notify();
           })
@@ -1451,7 +1454,8 @@ export default class Agents extends View {
             if (labelled) land(from, project);
             continue;
           }
-          const open = this.tabsOpen.has(group.tab.id) || (sitting.has(group.tab.id) && this.panesOpen.open(group.tab.id));
+          // FORK(pane-rows): the footer's button opens a shared tab too, whatever panes it has just now.
+          const open = this.tabsOpen.has(group.tab.id) || this.panesOpen.open(group.tab.id);
           const under = open ? sit(group.tab.id) : [];
           rows.push(tabRow(group, open, depth, under));
           for (const a of open ? group.members : group.needing ?? []) rows.push(...agentRow(a, { depth: depth + 1, tabbed: true }));
@@ -1474,7 +1478,8 @@ export default class Agents extends View {
         };
         for (const r of projectRows(p, this.tabsFolded)) {
           if (tail && r.group !== tail.group) finish();
-          if (r.kind === "group" && otherIds.has(r.group.tab.id)) continue; // FORK(pane-rows): its row is under its agent or in Other tabs
+          // FORK(pane-rows): a tab with no agent has its row under the agent that opened it, in Other tabs, or as a chat.
+          if (r.kind === "group" && !r.group.members.length && (otherIds.has(r.group.tab.id) || chatTabs.has(r.group.tab.id))) continue;
           if (r.kind === "empty") rows.push(div().id(`empty-${p.space.id}`).ml(INDENT).px(8).h(tall(24)).flex_none().flex().items_center().text_size(TEXT.meta).text_color(t.dim).child("No sessions yet."));
           else if (r.kind === "group") {
             tail = { group: r.group, under: r.folded || !r.group.members.length ? [] : sit(r.group.tab.id) };
@@ -1578,7 +1583,7 @@ export default class Agents extends View {
     if (this.renaming && !this.names.has(this.renaming.tab)) this.renaming = null;
     // A box or heading no longer drawn never says the pointer left it.
     if (!boxes.has(this.overBox)) this.overBox = null;
-    if (!sections?.some((run) => run.status === this.overRun) && !(this.overRun === "terminals" && loose.length)) this.overRun = null;
+    if (!sections?.some((run) => run.status === this.overRun) && !(this.overRun === OTHERS && loose.length)) this.overRun = null;
     const inSight = picks.filter((id) => pickOrder.includes(id));
 
     // Scroll to the shown project when the shown space changes; the strip never scrolls to one, so

@@ -2,7 +2,7 @@
 // and the rest. Which tab holds which, what a row says of one, and which tabs show theirs. terminals.js
 // has a shell's words; main.js draws it all. Pure, no herdr import.
 
-import { plain } from "./terminals.js";
+import { chatText as plain } from "./tree.js";
 
 // The icon of each pane the tab row's buttons open (astrolabe-tabs toggles.js; a test holds the two
 // alike). Any other mod's pane takes the plain one.
@@ -77,7 +77,7 @@ export function paneWords({ p }, others = []) {
   const own = plain(p.name);
   if (!p.browser) {
     const title = own || plain(p.title) || plain(p.mod);
-    return { title, detail: "", tip: title, icon: MOD_ICONS[p.mod] ?? PANE_ICON };
+    return { title, detail: "", tip: title, icon: Object.hasOwn(MOD_ICONS, p.mod) ? MOD_ICONS[p.mod] : PANE_ICON };
   }
   const { on, at, name } = page(p);
   const title = own || name;

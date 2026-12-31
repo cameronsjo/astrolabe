@@ -4640,6 +4640,21 @@ test("astrolabe-agents: a tab's panes fold into a count on its agent's row, and 
   expect(by((await treeScene({ ...base, extraPanes: [chat], sessions: [session] })).nodes, "panes-tB")).toBeUndefined();
   expect(textOf(by((await treeScene({ ...base, extraPanes: [chat] })).nodes, "panes-tB")).trim()).toBe("1");
 
+  // Its own tab has no second row under its project.
+  const alone = await treeScene({ ...base, extraPanes: [{ ...chat, tab: "tE" }], sessions: [session] });
+  expect([alone.ids.includes("grp-tE"), Boolean(by(alone.nodes, "other-tE")), Boolean(by(alone.nodes, "chat-row-sess"))]).toEqual([false, false, true]);
+
+  // A shell that started another terminal is still its tab's pane; one an agent opened stands among that agent's helpers.
+  const child = { address: "kid", state: "live", status: null, program: null, parent: "s1" };
+  const holds = (parent: string | null) => treeScene({ ...base, helpers: [shell("s1", parent), child], extraPanes: [on("tB", "s1")], stored: { panes: '{"all":true}' } });
+  expect(paneIds((await holds(null)).nodes)).toContain("pane-p-s1");
+  expect(paneIds((await holds("d1")).nodes)).not.toContain("pane-p-s1");
+
+  // Pick all stays while the pointer is on the heading, however often the sidebar draws.
+  const hover = await treeScene({ ...base, stored: { panes: '{"not":["others"]}' } });
+  by(hover.nodes, "run-others").handlers.on_hover(true, cx);
+  for (let i = 0; i < 2; i++) expect(Boolean(by(hover.redraw().nodes, "pick-all-others"))).toBe(true);
+
   // A folded project keeps its rows for the agents that need you, with no count and no pane.
   const shut = await treeScene({ ...base, folded: ["s1", "s2"], stored: { panes: '{"all":true}' } });
   expect(paneIds(shut.nodes).filter((id) => id.startsWith("pane-"))).toEqual(["pane-p-b2"]);
@@ -4679,6 +4694,16 @@ test("astrolabe-agents: by state, a tab's panes open with it, and the project na
   // Every tab open: the shared one shows its agents and its panes.
   const all = (await treeScene({ ...base, stored: { view: "state", panes: '{"all":true}' } })).nodes;
   expect([Boolean(by(all, "ag-c1")), Boolean(by(all, "pane-p-diff-tA")), Boolean(by(all, "pane-p-diff-tB"))]).toEqual([true, true, true]);
+  // It stays open when its last pane closes, and a tab folded by hand stays folded when one opens.
+  for (const panes of ['{"all":true}', '{"all":true,"not":["tA"]}']) for (const extraPanes of [[], [diff("tA")]]) {
+    expect(Boolean(by((await treeScene({ ...base, extraPanes, stored: { view: "state", panes } })).nodes, "ag-c1"))).toBe(!panes.includes("not"));
+  }
+  // A pinned agent has the tab's panes in its own run, and opening them there opens nothing in the others.
+  const worker = (address: string, pinned = false) => ({ address, space: "s1", tab: "tW", parent: "", status: "idle", pinned });
+  const split = await treeScene({ ...base, workers: [worker("w1", true), worker("w2"), worker("w3")], extraPanes: [diff("tW")], stored: { view: "state" } });
+  by(split.nodes, "panes-w1").handlers.on_click({}, cx);
+  const apart = split.redraw().nodes;
+  expect([Boolean(by(apart, "pane-p-diff-tW")), by(apart, "ag-w2")]).toEqual([true, undefined]);
   // From the other view the command goes to this one.
   const from = await treeScene({ ...base, commands: ["names"] });
   await new Promise((done) => setTimeout(done, 0));
@@ -5456,8 +5481,8 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect([...new Set([...chats.matchAll(/(?<![.\w])run\(\s*([^\s,)]+)/g)].map((m) => m[1]))].sort()).toEqual(['"astrolabe-projects.main"', '"pane.close"', '"pane.focus"', '"pane.menu"', '"tab.new"']);
   // FORK(terminal-rows): terminals.js is pure too.
   expect(imports(await read("terminals.js"))).toEqual([]);
-  // FORK(pane-rows): so is panes.js, but for the words it shares with it.
-  expect(imports(await read("panes.js"))).toEqual(['import { plain } from "./terminals.js";']);
+  // FORK(pane-rows): so is panes.js, but for how it cleans a name.
+  expect(imports(await read("panes.js"))).toEqual(['import { chatText as plain } from "./tree.js";']);
   // FORK(tab-batch): drag.js moves tabs between spaces, or joins them (FORK(tab-join)), and says so, nothing more.
   const drag = await read("drag.js");
   expect(herdrNames(drag).sort()).toEqual(["notify", "panes", "run", "setShared", "settings", "shared", "spaces"]);
