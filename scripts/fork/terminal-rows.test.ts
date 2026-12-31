@@ -98,3 +98,7 @@ test("terminal rows: a command too short to read never shows, and times survive 
   expect(Object.keys(next.seen).sort()).toEqual(["t", "vps/t2"]);
   for (const bad of [[], "x", 3, { t: null }]) expect(new Clocks(bad, 0).look(shell("t"), 1).runs).toBeNull();
 });
+
+test("a command of nothing but filler characters doesn't blank its row", () => {
+  expect(whatRuns({ argv: ["\u3164"], program: { name: "zsh" } })).toBe("zsh");
+});

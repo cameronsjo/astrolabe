@@ -14,7 +14,8 @@ const HARNESS = new Set(["claude", "claude code", "codex", "pi", "gemini", "anti
 const RUNNERS = /^(node|bun|deno|python[\d.]*|ruby|perl|bash|zsh|sh|fish)$/;
 
 const baseName = (s) => s.split("/").filter(Boolean).at(-1) ?? s;
-const UNSEEN = /[\p{Cc}\p{Cf}]/gu;
+// Control, format and filler characters, as tree.js's chatText has them.
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u180e\u3164\uffa0\u2028\u2029\u{e0000}-\u{e007f}]/gu;
 const plain = (s, max = 80) => {
   const chars = Array.from(String(s ?? "").slice(0, max * 4).replace(UNSEEN, " ").replace(/\s+/g, " ").trim());
   return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("");
@@ -53,9 +54,10 @@ export function atPrompt(t) {
 export function whatRuns(t) {
   const from = Array.isArray(t?.foreground?.argv) && t.foreground.argv.length ? t.foreground.argv : t?.argv;
   let words = (Array.isArray(from) ? from : []).filter((x) => typeof x === "string" && x).slice(0, 16).map((x) => x.slice(0, 200));
-  if (!words.length) return plain(t?.program?.name) || "Terminal";
+  const program = () => plain(t?.program?.name) || "Terminal";
+  if (!words.length) return program();
   if (words.length > 1 && RUNNERS.test(baseName(words[0]).replace(/^-/, "")) && words[1].includes("/")) words = words.slice(1);
-  return plain(hideSecrets(words).map((w, i) => ((i === 0 || /^(~|\.{0,2})\//.test(w)) && !/\s/.test(w) ? baseName(w).replace(/^-/, "") : w)).join(" "));
+  return plain(hideSecrets(words).map((w, i) => ((i === 0 || /^(~|\.{0,2})\//.test(w)) && !/\s/.test(w) ? baseName(w).replace(/^-/, "") : w)).join(" ")) || program();
 }
 
 // A folder as a row shows it: "~/code/api", or "~/…/api" when it is deeper, since its end is what tells it apart.

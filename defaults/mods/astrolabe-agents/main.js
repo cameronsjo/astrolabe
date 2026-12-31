@@ -666,10 +666,15 @@ export default class Agents extends View {
     const otherTabs = withPanes.filter((x) => !agentTabs.has(x.tab.id));
     const otherIds = new Set(otherTabs.map((x) => x.tab.id));
     this.clocks.sees(terminalOf, now);
-    // Beside an agent, a terminal that has a parent and helpers of its own stays in the helpers' tree.
+    // Beside an agent, a terminal with helpers of its own stays in the helpers' tree when that tree is an agent's:
+    // every terminal above it, up to that agent, still runs.
     const isAgent = new Set([...list, ...crashed].map((a) => a.address));
+    const helps = (x) => {
+      for (let i = 0, k = x; k?.parent && k.state === "live" && !this.looped.has(k.address) && i < 32; i++, k = terminalOf.get(k.parent)) if (byAddress.has(k.parent)) return true;
+      return false;
+    };
     const besides = withPanes.filter((x) => agentTabs.has(x.tab.id))
-      .map((x) => withItems(x, x.items.filter((y) => !y.t || (!isAgent.has(y.t.address) && !(y.t.parent && byParent.has(y.t.address))))))
+      .map((x) => withItems(x, x.items.filter((y) => !y.t || (!isAgent.has(y.t.address) && !(byParent.has(y.t.address) && helps(y.t))))))
       .filter((x) => x.items.length > 0);
     for (const x of [...otherTabs, ...besides]) x.looks = x.terminals.map((y) => this.clocks.look(y.t, now));
     // Those have a row of their own, so none under the agent that opened them or among the strays, unless

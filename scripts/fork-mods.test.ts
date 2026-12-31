@@ -4648,6 +4648,10 @@ test("astrolabe-agents: a tab's panes fold into a count on its agent's row, and 
   const child = { address: "kid", state: "live", status: null, program: null, parent: "s1" };
   const holds = (parent: string | null) => treeScene({ ...base, helpers: [shell("s1", parent), child], extraPanes: [on("tB", "s1")], stored: { panes: '{"all":true}' } });
   expect(paneIds((await holds(null)).nodes)).toContain("pane-p-s1");
+  // Also when what opened it has ended, or is itself no agent's.
+  expect(paneIds((await holds("gone")).nodes)).toContain("pane-p-s1");
+  const chain = await treeScene({ ...base, helpers: [shell("s0", null), shell("s1", "s0"), child], extraPanes: [on("tB", "s0"), on("tB", "s1")], stored: { panes: '{"all":true}' } });
+  expect(paneIds(chain.nodes).filter((id) => /^pane-p-s/.test(id)).sort()).toEqual(["pane-p-s0", "pane-p-s1"]);
   expect(paneIds((await holds("d1")).nodes)).not.toContain("pane-p-s1");
 
   // Pick all stays while the pointer is on the heading, however often the sidebar draws.

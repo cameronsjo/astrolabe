@@ -40,7 +40,7 @@ test("pane rows: a tab an agent opened stands under it, and one whose agents dra
   expect(say([], [tab("kid", "beside")], ["b"])).toEqual({});
 });
 
-test("pane rows: a web page reads as its title, else its site, and never more of its address", () => {
+test("pane rows: a web page reads as its title, else its site, with its scheme and path left out", () => {
   const say = (p: any, others: any[] = []) => { const { title, detail, tip } = paneWords({ p }, others.map((x) => ({ p: x }))); return [title, detail, tip]; };
   const one = (page: any, over: any = {}) => web("a", "b1", [page], over);
   expect(say(one({ title: "Checkout | Shop", url: "https://shop.test" }))).toEqual(["Checkout | Shop", "", "Checkout | Shop · shop.test"]);
