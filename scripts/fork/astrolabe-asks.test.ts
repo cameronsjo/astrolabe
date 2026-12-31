@@ -1222,6 +1222,12 @@ test("the yes of a Parked question stands where the button that asked was, and a
   const again = tray.row({}, shell, "");
   buttons(again)[0].click(2); again.set.on_click({ click_count: 2 }, cx);
   expect([tray.asking, ran]).toEqual([null, []]);
+  // Nor does one on End it press the next row's End or Forget.
+  const ended = { id: "s-1", title: "theme", sub: "", ended: 1 };
+  tray.over = "ag"; buttons(tray.row({}, agent, ""))[1].click(2);
+  tray.over = "s-1"; buttons(tray.row({}, ended, ""))[1].click(2);
+  expect([tray.asking, ran]).toEqual([null, []]);
+  tray.over = "sh";
   buttons(again)[0].click(1);
   expect(ran.splice(0)).toEqual([["terminal.keep", { terminal: "sh", place: "tab" }]]);
 

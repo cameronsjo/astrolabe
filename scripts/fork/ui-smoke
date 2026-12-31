@@ -127,10 +127,10 @@ if [[ -z $only ]]; then
     done < <(tail -n +2 "$out/part-$p/steps.tsv")
     rm "$out/part-$p/steps.tsv"
   done
-  # Every step written in this file ran, so a step outside all parts can't go missing unseen. One is
+  # Every step written in this file ran, so a step outside all parts can't go missing unseen. Two are
   # written twice (macOS and Linux); a loop's step counts once here and more than once in n.
   written=$(grep -cE '^ *step [a-z"]' "$0")
-  ((n >= written - 1)) || { failed=$((failed + 1)); printf 'steps\tonly %s of %s ran\t\n' "$n" "$written" >>"$out/steps.tsv"; echo "ui-smoke: only $n of $written steps ran" >&2; }
+  ((n >= written - 2)) || { failed=$((failed + 1)); printf 'steps\tonly %s of %s ran\t\n' "$n" "$written" >>"$out/steps.tsv"; echo "ui-smoke: only $n of $written steps ran" >&2; }
   ((n <= 200)) || { echo "ui-smoke: at most 200 steps (the PR comment lists them all)" >&2; exit 1; }
   echo "ui-smoke: $n steps in $parts parts, $failed problems; shots in $out"
   ((failed == 0)) || exit 1

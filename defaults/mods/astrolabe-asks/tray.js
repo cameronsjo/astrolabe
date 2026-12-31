@@ -483,11 +483,13 @@ export class Tray {
     const several = this.picked(r.id) && this.list.picked.size > 1; // its own buttons would act on it alone
     const m = r.ended ? mark(div().size(8).rounded(RADIUS.pill).border_1().border_dashed().border_color(t.dim))
       : r.status === "working" || r.status === "blocked" ? mark(statusMark(t, { status: r.status, address: r.id }, { compact: true })) : spot(t.dim);
-    const back = (e) => { if (!doubled(e)) this.back(r); }; // the first click may have been Keep it, or ended the row above
+    // The second click of a double on Keep it, or on End it in the row above, lands here and is meant for neither.
+    const once = (act) => (e, cx) => { if (!doubled(e)) act(cx); };
+    const back = once(() => this.back(r));
     const buttons = () => this.verbs()
       .child(this.button(t, `pk-back-${r.id}`, "Bring back", back))
-      .child(r.ended ? this.button(t, `pk-forget-${r.id}`, "Forget", () => run(`parked-end.forget:${r.id}`))
-        : this.button(t, `pk-end-${r.id}`, "End", (_e, cx) => this.end(r, cx)));
+      .child(r.ended ? this.button(t, `pk-forget-${r.id}`, "Forget", once(() => run(`parked-end.forget:${r.id}`)))
+        : this.button(t, `pk-end-${r.id}`, "End", once((cx) => this.end(r, cx))));
     return this.menued(t, r.id, this.head(t, { key: r.id, mark: m, title: r.title, sub: r.sub, end: on && !several ? buttons() : meta }))
       .border_1().border_color(this.at === r.id ? t.border : "#00000000").cursor_pointer().hover(lift(t)).active(sink)
       .when(this.picked(r.id), (el) => el.bg(t.selected))
@@ -499,8 +501,9 @@ export class Tray {
       .on_click(this.click(r.id, back));
   }
 
-  // The room for a Parked row's buttons: at the same height when a question's words need more lines than the row's did.
-  verbs() { return h_flex().flex_none().self_start().h(Math.max(40, tall(40))).gap(8); }
+  // The room for a Parked row's buttons, what `head` leaves inside its padding and border: at the same height when
+  // a question's words need more lines than the row's did.
+  verbs() { return h_flex().flex_none().self_start().h(Math.max(40, tall(48) - 2 * tall(4) - 2)).gap(8); }
 
   // FORK(row-picks): the question over the picked ones, when some can't come back.
   endThese(t, rows) {
