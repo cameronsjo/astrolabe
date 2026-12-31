@@ -1,14 +1,32 @@
 //! FORK(arrange): runs `tab.arrange` (Linear CAM-2384), which puts a tab's
-//! panes side by side. The tree work is `crate::fork::arrange`; `src/window.rs`
+//! panes side by side or evens out its splits. The tree work is `crate::fork::arrange`; `src/window.rs`
 //! carries only a `FORK(arrange)` call site.
 
 use super::*;
 use crate::fork::arrange;
+use std::sync::Mutex;
+
+/// The last joins, newest last, so one can be taken apart. They end with the app.
+static JOINED: Mutex<Vec<arrange::Joined>> = Mutex::new(Vec::new());
+const KEPT: usize = 40;
 
 impl AppWindow {
-    pub(super) fn fork_arrange(&mut self, a: &Value, active_ctx: Option<String>, _cx: &mut Context<Self>) {
-        if Self::arg(a, "how") != Some("side-by-side") {
-            return self.fail("tab.arrange: how must be \"side-by-side\"");
+    pub(super) fn fork_arrange(&mut self, a: &Value, active_ctx: Option<String>, cx: &mut Context<Self>) {
+        let how = Self::arg(a, "how");
+        let (apart, equal) = (how == Some("apart"), how == Some("equal"));
+        if !apart && !equal && how != Some("side-by-side") {
+            return self.fail("tab.arrange: how must be \"side-by-side\" or \"equal\"");
+        }
+        // Not a string: without this it would arrange the tab's own panes, which nothing undoes.
+        if a.get("from").is_some_and(|v| !v.is_string()) {
+            return self.fail("tab.arrange: from must be a tab's id");
+        }
+        let from = Self::owned(a, "from");
+        if equal && from.is_some() {
+            return self.fail("tab.arrange: equal takes no from");
+        }
+        if apart && from.is_none() {
+            return self.fail("tab.arrange: apart needs from, the tab that joined");
         }
         let Some(id) = Self::owned(a, "id").or(active_ctx) else {
             return self.fail("no tab to arrange");
@@ -28,10 +46,14 @@ impl AppWindow {
         {
             return self.fail("a terminal is still being given a pane here; try again in a moment");
         }
+        if let Some(from) = from {
+            return self.fork_join(&from, &id, apart, cx);
+        }
         let Some(tab) = self.model.tab_mut(&id) else {
             return self.fail(format!("no tab {id:?}"));
         };
-        match arrange::side_by_side(&tab.root) {
+        let arranged = if equal { arrange::equal(&tab.root) } else { arrange::side_by_side(&tab.root) };
+        match arranged {
             Err(e) => self.fail(format!("tab.arrange: {e}")),
             Ok(None) => self.answer(Ok(json!({ "ok": true, "changed": false }))),
             Ok(Some(root)) => {
@@ -40,6 +62,59 @@ impl AppWindow {
                 self.answer(Ok(json!({ "ok": true, "changed": true })));
             }
         }
+    }
+}
+
+impl AppWindow {
+    /// Puts tab `from`'s panes beside tab `into`'s, or (`apart`) back in a tab of their own.
+    fn fork_join(&mut self, from: &str, into: &str, apart: bool, cx: &mut Context<Self>) {
+        let mut kept = JOINED.lock().unwrap_or_else(|e| e.into_inner());
+        let undo = kept.iter().rposition(|j| j.into == into && j.tab.id == from);
+        // The terminals whose tab changes, and the ones labeled for it that have no pane yet.
+        let mut terminals: Vec<String> = match (apart, undo) {
+            (true, None) => return self.fail("nothing to take apart: that tab didn't join this one, or the app restarted since"),
+            (true, Some(i)) => arrange::returning(&self.model, &kept[i]),
+            (false, _) => match self.model.tab(from) {
+                Some(tab) => model::addresses(&tab.root),
+                None => return self.fail(format!("no tab {from:?}")),
+            },
+        };
+        if !apart {
+            terminals.extend(self.labeled_for(&[from.to_owned()]));
+        }
+        // As for a tab that moves to another space: one getting or losing its pane is labeled when that ends,
+        // and one on its way to a space this empties would lose its place.
+        let empties = self.model.space_of(from).filter(|s| s.tabs.len() == 1).map(|s| s.id.clone());
+        let keeping = self.pending_terminals.values().any(|p| {
+            matches!(&p.change, TerminalChange::Keep { space, tab, .. } if tab == from || empties.as_ref() == Some(space))
+        });
+        if keeping || terminals.iter().any(|t| self.changing_terminals.contains(t)) {
+            return self.fail("a terminal here is still getting or losing its pane; try again in a moment");
+        }
+        let (tab, space, closed) = if let (true, Some(i)) = (apart, undo) {
+            match arrange::apart(&mut self.model, &kept[i]) {
+                Ok(space) => {
+                    kept.remove(i);
+                    (from, space, None)
+                }
+                Err(e) => return self.fail(e),
+            }
+        } else {
+            let space = self.model.space_of(into).map(|s| s.id.clone()).unwrap_or_default();
+            match arrange::join(&mut self.model, from, into) {
+                Ok(j) => {
+                    let closed = j.closed.then(|| j.space.clone());
+                    kept.push(j);
+                    let over = kept.len().saturating_sub(KEPT);
+                    kept.drain(..over);
+                    (into, space, closed)
+                }
+                Err(e) => return self.fail(e),
+            }
+        };
+        drop(kept);
+        self.relabel(terminals, &space, Some(tab), cx);
+        self.answer(Ok(json!({ "ok": true, "changed": true, "space": space, "closed": closed })));
     }
 }
 
@@ -74,7 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_any_how_but_side_by_side() {
+    fn refuses_any_how_it_does_not_know() {
         alone("refuses_how");
     }
 
@@ -84,8 +159,54 @@ mod tests {
     }
 
     #[test]
+    fn equal_evens_the_splits_from_a_key() {
+        alone("equal_splits");
+    }
+
+    #[test]
     fn refuses_while_a_keep_is_pending() {
         alone("keep_pending");
+    }
+
+    #[test]
+    fn a_tab_joins_another_and_comes_apart() {
+        alone("join_apart");
+    }
+
+    #[gpui::test]
+    fn join_apart(cx: &mut gpui::TestAppContext) {
+        if std::env::var("HERDR_TEST_WINDOW").as_deref() != Ok("fork_join_apart") {
+            return;
+        }
+        let (view, cx) = three_panes(cx);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_tab_unselected("s1", super::Tab::new("t2", "two", "d", "term-d"));
+            this.live.insert("term-d".into(), json!({ "state": "live" }));
+            let join = json!({ "id": "t2", "from": "t1", "how": "side-by-side" });
+            let apart = json!({ "id": "t2", "from": "t1", "how": "apart" });
+            let out = this.run_as("tab.arrange", apart.clone(), false, window, cx);
+            assert!(out.get("error").is_some(), "nothing joined yet: {out}");
+            this.changing_terminals.insert("term-b".into());
+            let out = this.run_as("tab.arrange", join.clone(), false, window, cx);
+            assert!(out.get("error").is_some() && this.model.tab("t1").is_some(), "waits for a terminal on the move: {out}");
+            this.changing_terminals.clear();
+            let out = this.run_as("tab.arrange", json!({ "id": "t1", "from": null, "how": "side-by-side" }), false, window, cx);
+            assert!(out.get("error").is_some(), "an unset from arranges nothing: {out}");
+            let out = this.run_as("tab.arrange", join, false, window, cx);
+            assert_eq!(out, json!({ "ok": true, "changed": true, "space": "s1", "closed": null }), "{out}");
+            assert!(this.model.tab("t1").is_none());
+            assert_eq!(this.model.active_tab().unwrap().id, "t2");
+            assert_eq!(this.model.tab("t2").unwrap().root.panes().len(), 4);
+            // Their labels name the tab they are in now, until that is written they count as changing.
+            assert!(["term-a", "term-b", "term-c"].iter().all(|t| this.changing_terminals.contains(*t)));
+            this.changing_terminals.clear();
+            let out = this.run_as("tab.arrange", apart.clone(), false, window, cx);
+            assert_eq!(out, json!({ "ok": true, "changed": true, "space": "s1", "closed": null }), "{out}");
+            assert_eq!(pane_ids(this), ["a", "b", "c"]);
+            this.changing_terminals.clear();
+            let out = this.run_as("tab.arrange", apart, false, window, cx);
+            assert!(out.get("error").is_some(), "once: {out}");
+        });
     }
 
     /// A window with space s1, tab t1 shown: Row(a, Column(b, c)), a focused.
@@ -147,7 +268,7 @@ mod tests {
                 let out = this.run_as("tab.arrange", args.clone(), false, window, cx);
                 assert_eq!(
                     out,
-                    json!({ "error": "tab.arrange: how must be \"side-by-side\"" }),
+                    json!({ "error": "tab.arrange: how must be \"side-by-side\" or \"equal\"" }),
                     "{args}"
                 );
             }
@@ -196,6 +317,40 @@ mod tests {
                 cx,
             );
             assert_eq!(out, json!({ "ok": true, "changed": false }), "{out}");
+        });
+    }
+
+    #[gpui::test]
+    fn equal_splits(cx: &mut gpui::TestAppContext) {
+        if std::env::var("HERDR_TEST_WINDOW").as_deref() != Ok("fork_equal_splits") {
+            return;
+        }
+        let (view, cx) = three_panes(cx);
+        view.update_in(cx, |this, window, cx| {
+            // d right of a: a and d are a quarter each, b over c has half.
+            assert!(this.model.split("a", super::Axis::Row, "d", "term-d"));
+            this.live.insert("term-d".into(), json!({ "state": "live" }));
+            assert!(this.model.toggle_zoom("d"));
+            // What the key `tab.arrange:equal` sends.
+            let args = crate::commands::shorthand(crate::commands::find("tab.arrange").unwrap(), "equal");
+            let out = this.run_as("tab.arrange", args.clone(), true, window, cx);
+            assert_eq!(out, json!({ "ok": true, "changed": true }), "{out}");
+            let tab = this.model.tab("t1").unwrap();
+            assert_eq!((tab.zoomed.as_deref(), tab.focused.as_deref()), (None, Some("d")));
+            assert_eq!(pane_ids(this), ["a", "d", "b", "c"]);
+            this.sync(window, cx);
+            let out = this.run_as("tab.arrange", args, true, window, cx);
+            assert_eq!(out, json!({ "ok": true, "changed": false }), "{out}");
+            let out = this.run_as("tab.arrange", json!({ "how": "equal", "from": "t2" }), false, window, cx);
+            assert_eq!(out, json!({ "error": "tab.arrange: equal takes no from" }));
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, _, _| {
+            let bounds = this.bounds.borrow();
+            let width = |id: &str| f32::from(bounds[id].size.width);
+            for id in ["d", "b", "c"] {
+                assert!((width(id) - width("a")).abs() <= 1.0, "{id}: {} beside {}", width(id), width("a"));
+            }
         });
     }
 

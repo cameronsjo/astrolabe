@@ -296,7 +296,7 @@ yourself. Ask them. If
 agent-browser says `Plugin 'herdr' returned success=false`, run
 `agent-browser plugin run herdr herdr.check` to see why. Terminals opened
 before this version or with `hc run` don't have the environment;
-`AGENT_BROWSER_PROVIDER=` opts a terminal out. `HERDR_BROWSER=<id>` picks a
+`AGENT_BROWSER_PROVIDER=` opts a terminal out. `ASTROLABE_BROWSER=<id>` picks a
 browser when there are two; agent-browser reads it only when its session
 starts, so export it with a new `AGENT_BROWSER_SESSION` name. Only a browser opened with `--profile agent` can
 be driven; open one with `herdr-app do browser.open --profile agent --url <url>`
@@ -328,6 +328,8 @@ Never stop a server or session you didn't start.
 
 - Open a folder without making a second space for it:
   `herdr-app do open-folder.open:~/code/app` goes to the space already there, else makes one.
+- Show another of the project's saved pane arrangements in your tab: `herdr-app do scene.show '{"index":2}'`
+  (a number or a name). Nothing closes: what it leaves out goes off screen and keeps running.
 - Move the shown space with its git worktree spaces: `herdr-app do space-groups.up` (or `.down`).
 - A tab names itself (`name-sync`). A terminal started with a name (`hc run --name fix-login …`)
   names its tab when it is the only named terminal there and nobody named the tab; a tab

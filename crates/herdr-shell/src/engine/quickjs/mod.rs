@@ -1837,6 +1837,7 @@ impl ShellRuntime {
         let context = JsContext::full(&js_runtime).map_err(js_setup_error)?;
 
         let app_modules = AppModules::default();
+        let shared_modules = SharedJsModules::new(app_modules.clone()); // FORK(shared-js): "astrolabe/<helper>" shared modules
         let component_state_proof = random_component_state_proof();
         let component_module = RegisteredComponentModule {
             specifier: components.module_specifier(),
@@ -1854,14 +1855,14 @@ impl ShellRuntime {
                 standard::resolver(),
                 builtin_resolver(),
                 host_modules::HostModuleLoader,
-                app_modules.clone(),
+                (shared_modules.clone(), app_modules.clone()), // FORK(shared-js)
             ),
             (
                 component_module,
                 standard::loader(),
                 builtin_loader(),
                 host_modules::HostModuleLoader,
-                app_modules.clone(),
+                (shared_modules, app_modules.clone()), // FORK(shared-js)
             ),
         );
 
@@ -5766,6 +5767,7 @@ impl AppModules {
         root: std::path::PathBuf,
         dependencies: BTreeMap<String, MaterializedDependency>,
     ) -> ApplicationModuleLease {
+        let dependencies = crate::fork_kit::add(dependencies); // FORK(mod-kit)
         let generation = self.next_generation.get().wrapping_add(1);
         self.next_generation.set(generation);
         let sources = Rc::new(code_cache::SourceFiles::default());
@@ -5808,6 +5810,17 @@ impl AppModules {
 
     fn generation(name: &str) -> Option<u32> {
         name.rsplit_once("?v=")?.1.parse().ok()
+    }
+
+    // FORK(shared-js): look up the importing application by its unique generation tag,
+    // including when a shared helper under `<app_home>/shared/` imports a sibling `./<helper>.js`.
+    fn application_for_generation(&self, generation: Option<u32>) -> Option<ApplicationModules> {
+        let generation = generation?;
+        self.applications
+            .borrow()
+            .iter()
+            .find(|application| application.generation == generation)
+            .cloned()
     }
 
     #[cfg(test)]
@@ -5864,6 +5877,139 @@ impl AppModules {
             }
         }
         None
+    }
+}
+
+/// FORK(shared-js): resolves `<prefix><helper>` (e.g. `"astrolabe/tokens.js"` or `"astrolabe/tokens"`)
+/// and relative sibling imports inside `<app_home>/shared/` ahead of `AppModules`, tagging resolved
+/// names with `?v=<application.generation>` for per-application QuickJS module isolation and
+/// recording files in `application.sources` for live hot-reload.
+#[derive(Clone)]
+struct SharedJsModules {
+    app_modules: AppModules,
+}
+
+impl SharedJsModules {
+    fn new(app_modules: AppModules) -> Self {
+        Self { app_modules }
+    }
+}
+
+impl Resolver for SharedJsModules {
+    fn resolve<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        base: &str,
+        name: &str,
+        _attributes: Option<ImportAttributes<'js>>,
+    ) -> JsResult<String> {
+        let Some((prefix, shared_root)) = crate::fork_kit::shared() else {
+            return Err(JsError::new_resolving_message(base, name, "no shared module root"));
+        };
+        let base_path = Path::new(AppModules::untag(base));
+        let joined = if let Some(subpath) = name.strip_prefix(&prefix) {
+            if subpath.is_empty()
+                || Path::new(subpath).components().any(|c| {
+                    matches!(
+                        c,
+                        std::path::Component::ParentDir
+                            | std::path::Component::RootDir
+                            | std::path::Component::Prefix(_)
+                    )
+                })
+            {
+                return Err(Exception::throw_message(
+                    ctx,
+                    &format!(
+                        "module `{name}` resolves outside the shared module directory `{}`",
+                        shared_root.display()
+                    ),
+                ));
+            }
+            shared_root.join(subpath)
+        } else if name.starts_with('.') && base_path.starts_with(&shared_root) {
+            let Some(parent) = base_path.parent() else {
+                return Err(Exception::throw_message(
+                    ctx,
+                    &format!("cannot resolve module `{name}` from `{base}`"),
+                ));
+            };
+            parent.join(name)
+        } else {
+            return Err(JsError::new_resolving_message(base, name, "not a shared module"));
+        };
+
+        let gen_opt = AppModules::generation(base);
+        let application = self.app_modules.application_for_generation(gen_opt);
+        let generation = application
+            .as_ref()
+            .map(|app| app.generation)
+            .or(gen_opt)
+            .unwrap_or(0);
+
+        for candidate in [joined.clone(), joined.with_extension("js")] {
+            if let Some(app) = &application {
+                app.sources.record(&candidate);
+                if let Err(error) = candidate.metadata()
+                    && transient_source_io(&error)
+                {
+                    app.sources.transient_failure.set(true);
+                }
+            }
+            if candidate.is_file()
+                && let Ok(path) = candidate.canonicalize()
+            {
+                if !path.starts_with(&shared_root) {
+                    return Err(Exception::throw_message(
+                        ctx,
+                        &format!(
+                            "module `{name}` resolves outside the shared module directory `{}`",
+                            shared_root.display()
+                        ),
+                    ));
+                }
+                return Ok(format!("{}?v={generation}", path.to_string_lossy()));
+            }
+        }
+
+        Err(Exception::throw_message(
+            ctx,
+            &format!("cannot resolve shared module `{name}` from `{base}`"),
+        ))
+    }
+}
+
+impl Loader for SharedJsModules {
+    fn load<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        name: &str,
+        _attributes: Option<ImportAttributes<'js>>,
+    ) -> JsResult<Module<'js, Declared>> {
+        let Some((_, shared_root)) = crate::fork_kit::shared() else {
+            return Err(JsError::new_loading_message(name, "not a shared module"));
+        };
+        let path = Path::new(AppModules::untag(name));
+        if !path.starts_with(&shared_root) {
+            return Err(JsError::new_loading_message(name, "not a shared module"));
+        }
+        let application = self
+            .app_modules
+            .application_for_generation(AppModules::generation(name));
+        if let Some(app) = &application {
+            app.sources.record(path);
+        }
+        let source = read_module_source(path).map_err(|error| {
+            if let Some(app) = &application
+                && error
+                    .downcast_ref::<CodeError>()
+                    .is_none_or(|error| !error.cacheable)
+            {
+                app.sources.transient_failure.set(true);
+            }
+            Exception::throw_message(ctx, &error.to_string())
+        })?;
+        Module::declare(ctx.clone(), name, source)
     }
 }
 
@@ -7570,6 +7716,8 @@ globalThis.__gpui = (() => {
           focus: () => __editor_focus(handle),
           blur: () => __editor_blur(handle),
           set_soft_wrap: (wrap) => __editor_set_soft_wrap(handle, Boolean(wrap)),
+          scroll_y: (y) => __editor_scroll_y(handle, Number.isFinite(y) ? Math.max(0, y) : -1), // FORK(files-remember)
+          find: (words, step = 0) => __editor_find(handle, String(words), Math.sign(Number(step)) || 0), // FORK(find)
           mark_lines: (ranges, color) => __editor_mark_lines(handle, JSON.stringify(ranges), String(color)), // FORK(mark-lines)
           release: () => __editor_release(handle),
         };
@@ -7716,6 +7864,7 @@ impl ShellRuntime {
                 "on_link_click",
                 "on_selection_change",
                 "on_scroll_change", // FORK(textview-scroll)
+                "on_find", // FORK(find)
                 "on_mouse_move",
                 "on_window_mouse_move",
                 "on_hover",
@@ -7747,6 +7896,7 @@ impl ShellRuntime {
                 "selectable",
                 "highlight_range",
                 "scroll_to_offset", // FORK(textview-scroll)
+                "find_words", // FORK(find)
                 "code_color", // FORK(textview-colors)
                 "word_color", // FORK(word-colors)
                 "mark_phrases", // FORK(phrase-marks)
@@ -8743,6 +8893,7 @@ impl ShellRuntime {
             | "on_link_click"
             | "on_selection_change"
             | "on_scroll_change" // FORK(textview-scroll)
+            | "on_find" // FORK(find)
             | "on_resize"
             | "on_size_change"
             | "on_change"
@@ -8811,6 +8962,7 @@ impl ShellRuntime {
             | "selectable"
             | "highlight_range"
             | "scroll_to_offset" // FORK(textview-scroll)
+            | "find_words" // FORK(find)
             | "code_color" // FORK(textview-colors)
             | "word_color" // FORK(word-colors)
             | "mark_phrases" // FORK(phrase-marks)
@@ -8879,6 +9031,7 @@ impl ShellRuntime {
                     "selectable" => "selectable",
                     "highlight_range" => "highlight_range",
                     "scroll_to_offset" => "scroll_to_offset", // FORK(textview-scroll)
+                    "find_words" => "find_words", // FORK(find)
                     "code_color" => "code_color", // FORK(textview-colors)
                     "word_color" => "word_color", // FORK(word-colors)
                     "mark_phrases" => "mark_phrases", // FORK(phrase-marks)
@@ -10781,6 +10934,7 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_link_click" => "on_link_click",
         "on_selection_change" => "on_selection_change",
         "on_scroll_change" => "on_scroll_change", // FORK(textview-scroll)
+        "on_find" => "on_find", // FORK(find)
         "on_mouse_move" => "on_mouse_move",
         "on_window_mouse_move" => "on_window_mouse_move",
         "on_hover" => "on_hover",

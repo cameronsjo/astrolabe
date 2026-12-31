@@ -37,7 +37,8 @@ fn inherited_movable(root: &Node, id: &str) -> Option<bool> {
 impl AppWindow {
     pub(super) fn pane_movable(&self, pane: &str) -> bool {
         let Some(tab) = self.model.active_tab() else { return false };
-        if tab.zoomed.is_some() || tab.root.panes().len() < 2 || !tab.root.find(pane).is_some_and(Node::is_pane) {
+        let shown = crate::fork::scenes::on_screen(&tab.root).len(); // FORK(scenes): a pane off screen has no place to trade
+        if tab.zoomed.is_some() || shown < 2 || !tab.root.find(pane).is_some_and(Node::is_pane) {
             return false;
         }
         let owner = self.shown_chrome().visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Context { .. })));
@@ -55,7 +56,7 @@ impl AppWindow {
         let pane = pane.to_owned();
         Some(div().id(SharedString::from(format!("grip-{pane}")))
             .absolute().top(settings::z((row - 18.) / 2.)).left(relative(0.5)).ml(-settings::z(14.))
-            .when(self.fork_grip_at_end(&pane), |el| el.left(relative(1.)).ml(-settings::z(38.))) // FORK(browser-tabs): off the page tabs
+            .when(self.fork_grip_at_end(&pane), |el| el.left(relative(1.)).ml(-settings::z(38. + fork_fill::GRIP_SHIFT))) // FORK(browser-tabs): off the page tabs, and left of the fill button
             .w(settings::z(28.)).h(settings::z(18.)).rounded(settings::z(4.))
             .bg(c("background").opacity(0.85))
             .hover(|s| s.bg(c("hover")))

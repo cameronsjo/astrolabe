@@ -1,0 +1,9 @@
+{
+  "place": "none",
+  "title": "Talk",
+  "commands": [
+    { "command": "astrolabe-say.talk", "title": "Talk to Astrolabe", "words": "say voice speak microphone listen ask bar command" },
+    { "command": "astrolabe-say.needs", "title": "Talk: what needs me?", "words": "say voice catch up waiting blocked done" },
+    { "command": "astrolabe-say.aloud", "title": "Talk: read answers aloud, on or off", "words": "say voice speak sound mute quiet" }
+  ]
+}

@@ -4,14 +4,15 @@
 // the right, then the cost chip (CAM-2386). Home stands first, as a tab with a ✕ (screens.js). On the space's tabs: a ✕ that asks first when something is running. No +, done dot, spinner, panel buttons or Needs you button: those stay in upstream's sheet-tabs for the main layout.
 import { View, div, svg, Background, PathBuilder } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, browsers, run, notify, openOverlay, theme, window, shared, setShared, layout, layoutOptions, settings, terminals } from "herdr";
-import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
+import { spaces, panes, browsers, run, notify, openOverlay, theme, window, shared, setShared, layout, layoutOptions, settings, terminals, exec, hc, hasChildProcesses } from "herdr";
+import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "astrolabe/sidebar.js";
 import { ICON_WIDTH, chipShown, costAction, costPane, lastTerminals, litToggles, lonePane, shownToggles, toggleAction } from "./toggles.js";
-import { agentMarks } from "./marks.js";
-import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "./cost.js";
-import { TEXT, RADIUS, lift, liftText, sink } from "./tokens.js";
-import { dash, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
+import { agentMarks, modName } from "./marks.js";
+import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "astrolabe/cost.js";
+import { TEXT, RADIUS, lift, liftText, sink } from "astrolabe/tokens.js";
+import { dash, look, spaceHue } from "astrolabe/parts.js"; // FORK(astrolabe-parts)
 import { running } from "./idle.js";
+import { idleTerminal, unused } from "astrolabe/blank.js"; // FORK(blank-shell)
 import { SCREEN_ICON_WIDTH, SCREEN_WIDTH, screenTabs } from "./screens.js";
 
 
@@ -44,14 +45,30 @@ function clippedEdges(offset, viewport, content, active = null) {
     right: offset + viewport < content - 1 && !under(offset + viewport - FADE_WIDTH, offset + viewport),
   };
 }
+// Closes a tab where nothing runs. The tab is held; a shell nobody used goes without the notice.
+async function closeIdle(tab) {
+  const only = () => { const own = panes().filter((p) => p.tab === tab); return own.length === 1 ? own[0].terminal : null; };
+  const id = only(), t = idleTerminal(terminals(), id);
+  if (!t) return void run("tab.close", { id: tab });
+  const fastKids = typeof hasChildProcesses === "function" ? hasChildProcesses(t.pid) : null;
+  const [read, ps] = await Promise.all([
+    hc(["read", id, "--lines", "2000"]).catch(() => null),
+    typeof fastKids === "boolean" ? { code: 0, stdout: fastKids ? ` ${t.pid}\n` : "" } : exec("ps", ["-axo", "ppid="]).catch(() => null), // raw-exec: fallback when native child-pid probe is unavailable
+  ]);
+  // The read took a moment: something may have started there, or the tab may have gone.
+  if (!panes().some((p) => p.tab === tab)) return;
+  if (running(panes(), terminals(), tab)) return void run("tab.close", { id: tab });
+  const blank = only() === id && idleTerminal(terminals(), id) !== null && unused(read, ps, t.pid);
+  run("tab.close", blank ? { id: tab, quiet: true } : { id: tab });
+}
 // A color with its alpha set to zero: where the fade starts. Takes #rgb, #rrggbb or #rrggbbaa.
 const clear = (hex) => (/^#[0-9a-f]{3}$/i.test(hex) ? `#${[...hex.slice(1)].map((c) => c + c).join("")}` : hex.slice(0, 7)) + "00";
 
 // A tab Herdr named (unnamed, or after its program) follows its agent's live
-// title, as the agents list does; a name the person gave stays.
-function label(tab, lead) {
+// title, as the agents list does; a name the person gave stays. One with only mod panes takes `mod`, their name.
+function label(tab, lead, mod) {
   const prog = lead?.program?.name;
-  const base = tab.named ? tab.name : prog ?? "Terminal";
+  const base = tab.named ? tab.name : mod ?? prog ?? "Terminal";
   if (!lead?.program?.agent) return base;
   const live = clean(lead.title);
   // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
@@ -223,10 +240,10 @@ export default class Tabs extends View {
     const text = chipText(limit, spend);
     const open = costPane(allPanes, selected);
     const hot = limit !== null && limit.pct >= PACE_WARN;
-    const click = () => this.act(costAction(panes(), selected), "Cost and limits");
+    const click = () => this.act(costAction(panes(), selected), "Usage");
     return h_flex().id("cost-chip").h(28).px(8).gap(8).flex_none().items_center().rounded(RADIUS.control).text_size(TEXT.meta).font_medium()
       .when(open || !look(t), el => el.bg(open ? t.selected : t.hover)).text_color(open ? t.foreground : t.muted).hover(s => s.bg(t.selected)).active(sink)
-      .tooltip("Cost and limits").accessibility_label(`Cost and limits: pace ${text.replace(" · ", ", spend today ")}`)
+      .tooltip("Usage").accessibility_label(`Usage: pace ${text.replace(" · ", ", spend today ")}`)
       .on_mouse_down("left", stop).on_click(click)
       .when(Boolean(look(t)), el => el.child(div().child("Usage")))
       .when(!look(t), el => el.child(div().id("cost-pace").w(44).h(4).rounded(RADIUS.control).flex_none().bg(t.border)
@@ -323,7 +340,7 @@ export default class Tabs extends View {
     const item = (c, i) => {
       const on = c.active && !covered;
       const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
-      const name = label(c, lead);
+      const name = label(c, lead, modName(allPanes, c.id));
       const programSheet = on && sheetColor && !skin;
       const ink = on ? (skin ? null : sheetInk) ?? t.foreground : t.muted;
       const squeeze = on && narrowTab;
@@ -355,7 +372,7 @@ export default class Tabs extends View {
             cx.stop_propagation();
             if (e?.click_count > 1) return; // the first click may have slid the next tab under the pointer
             if (running(panes(), terminals(), c.id)) openOverlay({ mod: "astrolabe-tab-batch", kind: "dialog", ...END_DIALOG, props: { part: "end", tabs: [c.id], name, names: [name] } });
-            else run("tab.close", { id: c.id });
+            else cx.spawn(() => closeIdle(c.id)); // FORK(blank-shell)
           }).child(svg("mods/workspace-chrome/x.svg").size(12))));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
         .when(Boolean(skin), el => press(el.items_center().pr(4)))

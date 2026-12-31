@@ -11,6 +11,10 @@ use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 /// FORK(browser-tabs): the pages a browser pane holds.
 mod pages;
 
+/// FORK(web-links): how long a link waits for the tabs at launch (20 s), and between looks.
+const LAYOUT_LOOKS: usize = 200;
+const LAYOUT_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// The height of an agent browser's header (`AppWindow::agent_bar`).
 const AGENT_HEADER: f32 = 26.0;
 
@@ -62,6 +66,12 @@ pub(super) struct ForkBrowser {
     /// Whether the Astrolabe review modal was open in this window at the
     /// last render: a change syncs the keyboard (`fork_astrolabe_layer`).
     modal_open: bool,
+    /// FORK(text-menu): the slot of the terminal view whose menu opened last.
+    pub(super) pressed_terminal: Option<String>,
+    /// FORK(row-picks): what `agent.dismiss` last put away on each terminal, for its `undo`.
+    pub(super) dismissals: HashMap<String, fork_attention::Dismissed>,
+    /// FORK(scenes): what each tab's scene is, and what can be taken back.
+    pub(super) scenes: fork_scenes::Scenes,
     /// Inline `Cmd+F` browser find-bar state.
     find_state: FindBarState,
     /// Shared GPUI input state for the inline `Cmd+F` browser find bar.
@@ -81,6 +91,8 @@ pub(super) struct ForkBrowser {
 impl ForkBrowser {
     pub(super) fn new() -> Self {
         Self {
+            dismissals: HashMap::new(),
+            scenes: Default::default(),
             browsers: crate::browser::Browsers::new(),
             layout_page: None,
             control_focus: None,
@@ -94,6 +106,7 @@ impl ForkBrowser {
             taken_checked: None,
             prototype_edited: prototype_edited(),
             modal_open: false,
+            pressed_terminal: None,
             find_state: FindBarState::default(),
             find_input: None,
             #[cfg(all(target_os = "macos", feature = "browser-pane"))]
@@ -202,7 +215,7 @@ fn head_rows(terminal_menu: Option<&str>, content: Option<&Content>) -> bool {
 
 /// Pane mods that draw the two header rows themselves (`toolbar.js` in each), so
 /// on the astrolabe layout they get no header over them.
-const OWN_HEAD: [&str; 4] = ["astrolabe-doc", "astrolabe-diff", "astrolabe-queue", "astrolabe-folio"];
+const OWN_HEAD: [&str; 8] = ["astrolabe-doc", "astrolabe-diff", "astrolabe-queue", "astrolabe-folio", "astrolabe-timeline", "astrolabe-range", "astrolabe-xray", "astrolabe-cost"];
 
 /// Whether a pane holding `content` is one of those on a layout with `terminal_menu`.
 fn own_head(terminal_menu: Option<&str>, content: Option<&Content>) -> bool {
@@ -431,6 +444,29 @@ impl AppWindow {
                 }
             }));
         }
+        self.fork_open_web_links(window, cx);
+    }
+
+    /// FORK(web-links): opens each link macOS hands the app as a tab, in front.
+    fn fork_open_web_links(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let links = crate::browser::web_links::arrivals();
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            while let Ok(url) = links.recv().await {
+                // The link that started the app is here before the tabs are. After the wait it
+                // opens or says why it can't, as any command does.
+                for _ in 0..LAYOUT_LOOKS {
+                    match this.update(cx, |this, _| this.require_document(None).is_ok()) {
+                        Ok(true) => break,
+                        Ok(false) => cx.background_executor().timer(LAYOUT_LOOK).await,
+                        Err(_) => return,
+                    }
+                }
+                let open = mods::Request::Run { name: "browser.open".into(), args: json!({ "url": url, "place": "tab" }) };
+                if this.update_in(cx, |this, window, cx| this.handle(open, window, cx)).is_err() {
+                    return;
+                }
+            }
+        }));
     }
 
     /// keys.json loaded: the key monitor's bindings follow.
@@ -566,6 +602,7 @@ impl AppWindow {
         let shown = self.option_projection.as_ref().map_or(&self.chrome, |p| &p.tree);
         crate::fork::astrolabe_session::reconcile_window(window.window_handle().window_id(), &self.model, shown);
         self.sync_browser_keys(window, cx);
+        self.fork_scenes_publish(); // FORK(scenes)
     }
 
     /// The Astrolabe review modal's layer (`astrolabe_modal::layer`), and a
@@ -574,9 +611,11 @@ impl AppWindow {
     /// button, Escape, Deny, the item going away), so without this a page
     /// would keep the keys under a modal that just opened, or the focused
     /// page wouldn't get them back until the next press.
-    pub(super) fn fork_astrolabe_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let layer = crate::fork::astrolabe_modal::layer(window);
-        let open = crate::fork::astrolabe_modal::open_in(window.window_handle().window_id());
+    pub(super) fn fork_astrolabe_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // The menu last: it can open over the modal's own text.
+        let layer = crate::fork::astrolabe_modal::layer(window).into_iter().chain(crate::fork::text_menu::layer(window)).collect();
+        let here = window.window_handle().window_id();
+        let open = crate::fork::astrolabe_modal::open_in(here) || crate::fork::text_menu::open_in(here);
         if open != self.fork.modal_open {
             self.fork.modal_open = open;
             cx.defer_in(window, |this, window, cx| this.sync_browser_keys(window, cx));
@@ -595,9 +634,11 @@ impl AppWindow {
     /// `restore_focus` picks (never a page, so this ends there).
     pub(super) fn sync_browser_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The Astrolabe review modal is no overlay, but it holds the keyboard the same way.
-        let dialog = crate::fork::astrolabe_modal::holds_keys(self.overlays.iter().any(|o| o.kind.modal_keys()), window.window_handle().window_id());
+        let here = window.window_handle().window_id();
+        let dialog = crate::fork::astrolabe_modal::holds_keys(self.overlays.iter().any(|o| o.kind.modal_keys()), here) || crate::fork::text_menu::open_in(here);
         let control = self.fork.control_focus.as_ref().is_some_and(|f| f.is_focused(window));
-        if !control {
+        // A text menu gives the keyboard back to that control when it closes.
+        if !control && !crate::fork::text_menu::open_in(here) {
             self.fork.control_focus = None;
         }
         // An overlay that holds GPUI's focus (a Window overlay's mod focused its
@@ -1260,7 +1301,13 @@ impl AppWindow {
             }
             "tab" => {
                 let space = target.as_deref().and_then(|p| self.model.space_of(p)).or_else(|| self.model.active_space()).map(|s| s.id.clone());
-                let space = space.ok_or("no space yet: make one first (space.new)")?;
+                // FORK(web-links): with no space open the page gets its own, as a person's new tab does.
+                let Some(space) = space else {
+                    self.require_document(None)?;
+                    let (space, tab, new) = (self.model.fresh_id_on("sp", None), self.model.fresh_id_on("tb", None), self.model.fresh_id_on("p", None));
+                    self.model.add_space(&space, "Web", &mods::home().to_string_lossy(), Tab::with_pane(&tab, "", block(&new)));
+                    return Ok(json!({ "browser": browser, "pane": new, "tab": tab, "space": space, "url": url }));
+                };
                 let machine = self.machine_of(&space);
                 self.require_document(machine.as_deref())?;
                 let (tab, new) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
@@ -1654,9 +1701,12 @@ impl AppWindow {
     }
 
     /// Whether the pane's mod draws the header itself: the window then draws none.
-    /// A zoomed pane keeps the window's, which says so and ends the zoom.
+    /// Also while the pane fills its tab: the fill button (`fork_fill`) says so and ends that.
     pub(super) fn fork_own_head(&self, content: Option<&Content>) -> bool {
-        own_head(self.chrome.terminal_menu.as_deref(), content) && self.model.active_tab().is_none_or(|t| t.zoomed.is_none())
+        let menu = self.chrome.terminal_menu.as_deref();
+        // FORK(mod-kit): so does a mod that takes its rows from the kit.
+        let kit = |name: &str| self.view_mod(name).is_some_and(|m| crate::fork::kit::imports(m, "toolbar.js"));
+        own_head(menu, content) || (menu == Some("astrolabe-menu") && matches!(content, Some(Content::Mod { name, .. }) if kit(name)))
     }
 
     /// The height of a pane's header: room for both rows of a browser pane's.
@@ -1668,7 +1718,8 @@ impl AppWindow {
     /// painted by the window after the bar's mod, into the spot the bar's
     /// `nativeView("address", id)` reports (`element::spot`, inside this
     /// header). The text comes from Herdr's own record (`page_url`) and goes
-    /// only to the screen: `address::painted_text` gives the host while a
+    /// to the screen, and to the bar's own mod when the person opens the box
+    /// (`address::for_bar`): `address::painted_text` gives the host while a
     /// shot renders. None for a pane whose block isn't this window's browser.
     pub(super) fn fork_header_address(&self, n: &Node) -> Option<AnyElement> {
         let b = n.content().and_then(block::block_ref)?;
@@ -1677,6 +1728,7 @@ impl AppWindow {
         }
         let url = self.fork.browsers.page_url(b.browser).filter(|u| !u.is_empty())?;
         let browser = b.browser.to_owned();
+        crate::browser::address::in_header(&browser, &url);
         // Accessibility clients get the host alone (CAM-2562), never the
         // whole address the canvas paints.
         let label = crate::browser::address::a11y_host_label(&url);
@@ -1690,7 +1742,12 @@ impl AppWindow {
                 .child(
                     canvas(|_, _, _| {}, move |header, _, window, cx| {
                         if let Some(spot) = crate::browser::element::spot(crate::browser::element::Kind::Address, &browser, header) {
+                            crate::browser::address::box_closed(&browser);
                             paint_address(&browser, &url, spot, window, cx);
+                        } else if crate::browser::address::cover_box() {
+                            // A shot goes to any control client: the open box, which holds the whole address, is not in it.
+                            // Opaque, whatever the theme's background is: the box is drawn below.
+                            window.paint_quad(gpui::fill(header, Hsla { a: 1.0, ..c("background") }));
                         }
                     })
                     .absolute()
@@ -1731,7 +1788,8 @@ impl AppWindow {
                 .flex_none()
                 .h(settings::z(CHROMELESS_HEADER))
                 .w_full()
-                .px(settings::z(10.0))
+                .pl(settings::z(10.0))
+                .pr(settings::z(self.fork_fill_room(&n.id, 10.0)))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -1921,6 +1979,34 @@ mod tests {
     use crate::browser::block;
     use crate::layout::Content;
     use serde_json::json;
+
+    #[test]
+    fn a_link_from_macos_waits_for_the_tabs_and_opens_one() {
+        crate::window::fork_mods::tests::in_own_process("window::fork_browser::tests", "web_link_opens_a_tab");
+    }
+
+    #[gpui::test]
+    fn web_link_opens_a_tab(cx: &mut gpui::TestAppContext) {
+        if !crate::window::fork_mods::tests::running_alone("web_link_opens_a_tab") || !crate::browser::AVAILABLE {
+            return;
+        }
+        let (view, cx) = crate::window::tests::open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        let pages = |this: &super::AppWindow| this.model.tabs().flat_map(|t| t.root.walk()).filter(|n| crate::browser::block::BrowserNode::browser(*n).is_some()).count();
+        view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = false);
+        crate::browser::web_links::send("about:blank");
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert_eq!(pages(this), 0, "the tabs aren't here yet");
+            this.documents.entry(String::new()).or_default().available = true;
+        });
+        cx.executor().advance_clock(super::LAYOUT_LOOK);
+        cx.run_until_parked();
+        // No space was open: the page has its own. The next link goes there too.
+        view.update(cx, |this, _| assert_eq!((pages(this), this.model.active_space().map(|s| s.name.as_str())), (1, Some("Web"))));
+        crate::browser::web_links::send("about:blank");
+        cx.run_until_parked();
+        view.update(cx, |this, _| assert_eq!((pages(this), this.model.spaces.len()), (2, 1)));
+    }
 
     #[test]
     fn only_a_browser_pane_on_the_astrolabe_layout_has_two_header_rows() {
@@ -2496,6 +2582,19 @@ mod window_tests {
         for unlabelled in [".aria_value(", ".aria_description(", ".accessibility_id(", ".aria_placeholder("] {
             assert!(!body.contains(unlabelled), "{unlabelled} would publish more than the host");
         }
+    }
+
+    /// A shot covers an open address box, with nothing showing through.
+    #[test]
+    fn a_shot_covers_the_open_box_with_an_opaque_header() {
+        let source = include_str!("fork_browser.rs").replace("\r\n", "\n");
+        let start = source.find("fn fork_header_address(").unwrap();
+        let body = &source[start..start + source[start..].find("\n    }\n").unwrap()];
+        let at = |s: &str| body.find(s).unwrap_or_else(|| panic!("{s}"));
+        let (spot, closed, painted) = (at("if let Some(spot)"), at("address::box_closed(&browser)"), at("paint_address("));
+        let (covers, quad) = (at("} else if crate::browser::address::cover_box()"), at("fill(header, Hsla { a: 1.0,"));
+        assert!(spot < closed && closed < painted && painted < covers && covers < quad);
+        assert!(at(".child(\n") < spot, "drawn by the header's own element, after the bar");
     }
 
     /// `Browsers::page_url` hands out a page's whole url, so its callers are

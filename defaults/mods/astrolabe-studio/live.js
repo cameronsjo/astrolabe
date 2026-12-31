@@ -2,7 +2,8 @@
 // `<board>/<part id>`: this pane sets it, and so can the agent (`hc label "$HC_TERMINAL_ID" studio=build-loop/spec`).
 // It ends with the terminal, and every pane sees it. Pure, tested with board.js.
 
-import { LIMITS, cells, isBox, isId, setNode, tidy } from "./board.js";
+import { setNode, tidy } from "./board.js";
+import { LIMITS, cells, isBox, isId } from "./core-board.js";
 
 export const LABEL = "studio";
 const REASONS = { permission: "It's asking for permission.", question: "It has a question for you.", auth: "It needs you to sign in.", error: "It stopped on an error." };

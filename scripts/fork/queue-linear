@@ -21,7 +21,7 @@ The project is matched by name, case ignored, against the repo's folder name.
 
 Mapping: an unstarted state is Ready; a started state is In progress, or In
 review when its name contains "review". A label named "needs-spec" marks a task
-that needs a spec. The first GitHub pull request attachment is its PR.
+that needs a spec. The issue's own page is its url. The first GitHub pull request attachment is its PR.
 """
 import json
 import os
@@ -58,7 +58,7 @@ def gql(query, variables):
 
 LIST = """query($project: String!, $after: String) {
   issues(first: 100, after: $after, filter: {project: {name: {eqIgnoreCase: $project}}, state: {type: {in: ["unstarted", "started"]}}}) {
-    nodes { identifier title state { name type } labels { nodes { name } } attachments { nodes { url } } }
+    nodes { identifier title url state { name type } labels { nodes { name } } attachments { nodes { url } } }
     pageInfo { hasNextPage endCursor }
   }
 }"""
@@ -75,7 +75,7 @@ def list_tasks(project):
     for n in nodes:
         st = n["state"]
         state = "ready" if st["type"] == "unstarted" else "in_review" if "review" in st["name"].lower() else "in_progress"
-        task = {"id": n["identifier"], "title": n["title"], "state": state,
+        task = {"id": n["identifier"], "title": n["title"], "url": n["url"], "state": state,
                 "needs_spec": any(l["name"].lower() == "needs-spec" for l in n["labels"]["nodes"])}
         for a in n["attachments"]["nodes"]:
             m = PR.match(a.get("url") or "")

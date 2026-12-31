@@ -132,7 +132,7 @@ fn the_sidebar_tree_draws_projects_tab_groups_and_agents(cx: &mut TestAppContext
     // The lone agent reads its tab's name, with its task line and warm cache timer.
     assert!(node(&tree, "with-task-d1").contains("\"Docs\""), "{tree}");
     assert!(tree.contains("fix the login test"), "{tree}");
-    assert!(node(&tree, "with-task-d1").contains("\u{23f1}"), "{tree}");
+    assert!(node(&tree, "with-task-d1").contains("cached "), "{tree}");
     // The blocked agent in the folded project: its reason in words, then the Needs you chip (CAM-2610).
     assert!(node(&tree, "ag-o1").contains("\"Approval\""), "{tree}");
     assert!(node(&tree, "needs-o1").contains("\"Needs you\""), "{tree}");
@@ -152,6 +152,58 @@ fn the_sidebar_tree_draws_projects_tab_groups_and_agents(cx: &mut TestAppContext
     assert!(!tree.contains("outside-agents"), "{tree}");
 }
 
+/// FORK(terminal-rows): a plain shell in a tab of its own has one row: under the agent that opened it, or
+/// under Terminals when that agent has no row. One beside an agent stands under it too.
+#[gpui::test]
+fn a_plain_terminal_stands_under_its_agent_or_under_terminals(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let (staged, mut values) = tree_fixture("[]", 268, None);
+    let zsh = json!({"key":"shell","name":"zsh","icon":null,"tint":true,"agent":false,"shell":true});
+    for terminal in values.get_mut("terminals").unwrap().as_array_mut().unwrap() {
+        if terminal["address"] == "z1" {
+            terminal["program"] = zsh.clone();
+            terminal["parent"] = json!("c1"); // the agent that opened it
+        }
+    }
+    values.get_mut("panes").unwrap().as_array_mut().unwrap().push(json!({"pane":"p-z1","terminal":"z1","tab":"empty","title":"zsh","cwd":"/fixture/work/api","branch":null,"status":null,"app":null,"program":zsh,"focused":false,"zoomed":false}));
+    let mut beside = values["terminals"].as_array().unwrap().iter().find(|x| x["address"] == "z1").unwrap().clone();
+    beside["address"] = json!("z2");
+    beside["parent"] = json!(null);
+    beside["argv"] = json!(["bun", "dev"]);
+    beside["program"] = json!(null);
+    values.get_mut("terminals").unwrap().as_array_mut().unwrap().push(beside);
+    let c1_tab = values["agents"].as_array().unwrap().iter().find(|a| a["address"] == "c1").unwrap()["tab"].clone();
+    values.get_mut("panes").unwrap().as_array_mut().unwrap().push(json!({"pane":"p-z2","terminal":"z2","tab":c1_tab.clone(),"title":"bun","cwd":"/fixture/work","branch":null,"status":null,"app":null,"program":null,"focused":false,"zoomed":false}));
+    let nested = describe_with_values(cx, &staged, "", values.clone(), None).unwrap();
+    assert!(at(&nested, "ag-c1") < at(&nested, "term-empty") && at(&nested, "term-empty") < at(&nested, "beside-z2"), "{nested}");
+    assert!(node(&nested, "terms-c1").contains("\"2\"") && node(&nested, "beside-z2").contains("bun dev") && node(&nested, "beside-z2").lines().next().unwrap().contains(".pl[Number(32.0)]"), "{nested}");
+    assert!(node(&nested, "ag-list").contains("\"term-empty\"") && !nested.contains("run-terminals") && !nested.contains("sub-z"), "{nested}");
+
+    // The tab's only agent, crashed, keeps its row and its terminals.
+    let mut crashed = values.clone();
+    crashed.get_mut("agents").unwrap().as_array_mut().unwrap().retain(|a| a["tab"] != c1_tab);
+    // `outside` is spliced into the scene's script, so this sets the shared trouble after it.
+    let trouble = json!({"crashed":{"c1":{"pane":"p-c1","terminal":"c1","space":"s1","tab":c1_tab,"name":"c1"}}});
+    let (troubled, _) = tree_fixture(&format!("[]); setShared('astrolabe.trouble', {trouble}"), 268, None);
+    let kept = describe_with_values(cx, &troubled, "", crashed, None).unwrap();
+    assert!(at(&kept, "ag-c1") < at(&kept, "term-empty") && at(&kept, "term-empty") < at(&kept, "beside-z2"), "{kept}");
+
+    // Its agent gone, the tab's row is at the sidebar's foot.
+    for terminal in values.get_mut("terminals").unwrap().as_array_mut().unwrap() {
+        if terminal["address"] == "z1" {
+            terminal["parent"] = json!("gone");
+        }
+    }
+    let tree = describe_with_values(cx, &staged, "", values, None).unwrap();
+    assert!(at(&tree, "ag-o1") < at(&tree, "run-terminals") && at(&tree, "run-terminals") < at(&tree, "term-empty"), "{tree}");
+    // Their list stands beside the scrolling tree, not in it, so a long one never hides it.
+    assert!(node(&tree, "id[Str(\"terminals\")").contains("\"term-empty\"") && !node(&tree, "ag-list").contains("\"term-empty\""), "{tree}");
+    let row = node(&tree, "term-empty");
+    assert!(row.contains("\"Empty\"") && row.contains("Work · ~/work/api"), "{row}");
+    // Not a name row under its project, nor a helper with no parent.
+    assert!(!tree.contains("grp-empty") && !tree.contains("fold-c1") && !tree.contains("sub-z1") && !tree.contains("\"strays\""), "{tree}");
+}
+
 #[gpui::test]
 fn the_sidebar_tree_marks_the_shown_tab_and_lists_elsewhere_last(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
@@ -166,17 +218,21 @@ fn the_sidebar_tree_marks_the_shown_tab_and_lists_elsewhere_last(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn the_sidebar_rail_numbers_agents_in_tree_order(cx: &mut TestAppContext) {
+fn the_collapsed_sidebar_marks_the_agents_at_work_by_project(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
-    let rail = tree_scene(cx, "[]", 60);
-    let order = ["ag-d1", "ag-c1", "ag-c3", "ag-c4", "ag-x1", "ag-p1", "ag-o1", "ag-o2"];
-    for pair in order.windows(2) {
-        assert!(at(&rail, pair[0]) < at(&rail, pair[1]), "{} before {}: {rail}", pair[0], pair[1]);
+    let strip = tree_scene(cx, "[]", 52);
+    // FORK(sidebar-strip): Home and Search, then each project's color, its marks and how many are idle.
+    for pair in ["strip-home", "strip-search", "strip-proj-s1", "ag-d1", "strip-proj-s2", "ag-o1", "strip-idle-s2"].windows(2) {
+        assert!(at(&strip, pair[0]) < at(&strip, pair[1]), "{} before {}: {strip}", pair[0], pair[1]);
     }
-    assert!(!rail.contains("proj-"), "{rail}");
-    // CAM-2592: d1's helper h1 has no pane and is blocked; the rail draws no helper rows, so d1 takes the mark.
-    assert!(node(&rail, "ag-d1").contains("\"!\""), "{rail}");
-    assert!(rail.contains("\"»\""), "{rail}");
+    // Two idle agents in Other: a count, no marks, and their names are on its card.
+    assert!(!strip.contains("\"ag-o2\"") && !strip.contains("\"ag-p1\"") && node(&strip, "strip-idle-s2").contains("\"+2\""), "{strip}");
+    assert!(strip.contains("Waits for your approval · Other"), "{strip}");
+    // CAM-2592: d1's helper h1 has no pane and is blocked; the strip draws no helper rows, so d1 takes the mark.
+    assert!(node(&strip, "ag-d1").contains("\"!\"") && strip.contains("A helper needs you · Work"), "{strip}");
+    // On Linux the row above has room for the sidebar button; under a Mac's window buttons it has none.
+    let mac = json!({"platform":"macos","titlebar":"none","buttons":true,"maximized":false,"fullscreen":false,"active":true,"visible":true});
+    assert!(!strip.contains("strip-expand") && tree_scene_in(cx, "[]", 52, Some(mac)).contains("strip-expand"));
 }
 
 /// CAM-2608: on macOS outside full screen the window buttons take sheet-side's top row,
@@ -242,6 +298,7 @@ fn a_row_dragged_onto_a_project_moves_its_tab(cx: &mut TestAppContext) {
     };
     let docs = find(&mut visual, &mut click, "pane.focus", json!({"pane":"p-d1"}));
     let other = find(&mut visual, &mut click, "space.select", json!({"id":"s2"}));
+    let agent = find(&mut visual, &mut click, "pane.focus", json!({"pane":"p-o1"}));
 
     let mut drag = |visual: &mut VisualTestContext, path: &[f32]| {
         visual.simulate_mouse_move(point(px(90.), px(docs)), None, none);
@@ -259,4 +316,7 @@ fn a_row_dragged_onto_a_project_moves_its_tab(cx: &mut TestAppContext) {
     assert_eq!(drag(&mut visual, &[docs + 20., docs]), []);
     let moved = drag(&mut visual, &[docs + 20., other, other + 2.]);
     assert_eq!(moved, [("tab.move_to_space".into(), json!({"space":"s2","id":"docs"}))]);
+    // FORK(tab-join): on an agent's row, the tab joins that agent's instead.
+    let joined = drag(&mut visual, &[docs + 20., agent, agent + 2.]);
+    assert_eq!(joined, [("astrolabe-projects.main".into(), json!({})), ("tab.arrange".into(), json!({"id":"queue","from":"docs","how":"side-by-side"}))]);
 }

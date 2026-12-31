@@ -41,6 +41,10 @@ export interface StoppableExec extends Promise<ExecResult | null> {
 /** This copy's number: every pane or popup showing the mod has its own. Copies share one runtime, so a
  *  `const` or `let` outside the class is the same one in each; key what belongs to one copy by this. */
 export function copyId(): number;
+/** Whether this copy is currently shown on screen (false while its tab or stack child is hidden). */
+export function copyShown(): boolean;
+/** Whether `pid` currently has any live child processes, or null when unsupported or unreadable. */
+export function hasChildProcesses(pid: number): boolean | null;
 
 // FORK(mermaid): a Mermaid diagram drawn natively.
 /** Draws Mermaid diagram text (up to 16 KiB, 200 lines, 8 `&` per line, 300 shapes, 80 links, 4 KiB of labels and 64 block columns) as an SVG document, one at a time, off the UI thread.
@@ -55,6 +59,12 @@ export function mermaidSvg(source: string, colors?: { dark?: boolean; fill?: str
  *  take a few seconds on a machine with many fonts); later calls answer at once until fonts
  *  are added. */
 export function monoFonts(): Promise<string[]>;
+
+// FORK(custom-look): Settings' "Add a font file".
+/** Copies a font file (.ttf, .otf or .ttc) into the app home's `fonts/` and loads it, and returns
+ *  the family names that added; none when the app had them already. Throws a line to show when
+ *  the file isn't a font. */
+export function addFont(path: string): string[];
 
 // FORK(review-items): review items a session raised (docs/fork/review-items.md).
 /** Reads one `review_dir` off the UI thread: a row per item folder, with its state
@@ -144,7 +154,7 @@ export function playSound(sound: string): null;
  *   terminal.keep {terminal, place?} (a running one without a pane, e.g. a sub-agent, gets one),
  *   terminal.park {terminal} (its pane goes, it keeps running; the menu's "Send back"),
  *   terminal.peek {terminal} (peek over the tab, with keep-as-tab and close),
- *   terminal.show {terminal?, pane?} (shown in the pane for now, in place of its own), terminal.copy, terminal.paste,
+ *   terminal.show {terminal?, pane?} (shown in the pane for now, in place of its own), terminal.copy {terminal?}, terminal.paste {terminal?}, terminal.search {terminal?},
  *   terminal.send_key {keys: string, terminal?} (one key in keys.json syntax, default: focused terminal, encoded in its current keyboard mode).
  *   terminal.select {terminal?, at?: {row, col} | "cursor", to?: {row, col}, mode?: "cell" | "word" | "line"} (replaces the selection; defaults to cursor and cell).
  *     With to, the view follows the exact moving end. Line mode with to covers whole screen rows,
@@ -339,6 +349,8 @@ export interface PaneInfo {
   zoomed: boolean;
   /** The app's top-center grip can rearrange this pane. False when zoomed or alone. */
   movable: boolean;
+  /** FORK(scenes): true while a scene keeps this pane off screen; what is in it still runs. `pane.focus` shows it. */
+  hidden?: boolean;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
   /** Solid program background as #rrggbb under an opted-in header, including
@@ -412,6 +424,11 @@ export interface BrowserInfo {
 
 /** Every open browser (macOS builds with the `browser` feature; empty elsewhere). Live. */
 export function browsers(): BrowserInfo[];
+
+/** FORK(browser): a page's whole address as its header shows it (no user:password@), for the address
+ *  box the person just opened. null when no header shows it or it is too long, and for every mod but
+ *  sheet-pane, whose box it is. Not live. */
+export function browserAddress(browser: string): string | null;
 
 /** Sets the navigation order for agent.next, agent.prev and agent.select.
  *  Call when rendering the list. The last order stays in memory until another call or app restart.
@@ -632,8 +649,9 @@ export interface OverlaySpec {
   layout?: unknown;
   /** dialog: centered, dims the window. popup: at `at` (default: the pointer).
    *  window: stays open until closed (no dimming, a click beside it doesn't close it, Esc goes to
-   *  the mod); dragged by any press the mod doesn't stop (`cx.stop_propagation()` on its controls'
-   *  mouse down) and stays where dropped; the one pressed last is on top; at `at` (its top left),
+   *  the mod). Selectable text and inputs keep their own drags, so let mouse down propagate there.
+   *  Other presses drag the window unless stopped with `cx.stop_propagation()` on mouse down.
+   *  It stays where dropped; the one pressed last is on top; at `at` (its top left),
    *  else centered; as big as its content unless width/height. It doesn't take the keyboard
    *  when it opens (a mod may focus itself). A layout switch closes windows. */
   kind?: "dialog" | "popup" | "window";

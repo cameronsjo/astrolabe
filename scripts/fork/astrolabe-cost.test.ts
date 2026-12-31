@@ -2,21 +2,23 @@
 // Cost pane's session rows and warnings, and the copies of cost.js in astrolabe-tabs, sheet-pane and astrolabe-asks.
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
-import * as cost from "../../defaults/mods/astrolabe-cost/cost.js";
-import * as Draw from "../../defaults/mods/astrolabe-cost/draw.js";
+import * as cost from "../../defaults/shared/cost.js";
+import * as Draw from "../../defaults/shared/draw.js";
 import * as history from "../../defaults/mods/astrolabe-cost/history.js";
 import * as W from "../../defaults/mods/astrolabe-cost/window.js";
 
 const read = (p: string) => readFile(new URL(`../../defaults/mods/${p}`, import.meta.url), "utf8");
+const readShared = (p: string) => readFile(new URL(`../../defaults/shared/${p}`, import.meta.url), "utf8");
 const term = (address: string, labels: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({ address, labels, parent: null, ...extra });
 const NOON = new Date(2026, 11, 7, 12, 0, 0).getTime();
 const sec = (ms: number) => String(Math.floor(ms / 1000));
 
-test("cost.js is copied byte for byte into astrolabe-tabs, sheet-pane and astrolabe-asks", async () => {
-  const source = await read("astrolabe-cost/cost.js");
-  expect(await read("astrolabe-tabs/cost.js")).toBe(source);
-  expect(await read("sheet-pane/cost.js")).toBe(source);
-  expect(await read("astrolabe-asks/cost.js")).toBe(source);
+test("shared cost.js is imported by astrolabe-cost, astrolabe-tabs, sheet-pane and astrolabe-asks with no local copies", async () => {
+  expect((await readShared("cost.js")).length).toBeGreaterThan(0);
+  for (const [m, f] of [["astrolabe-cost", "main.js"], ["astrolabe-tabs", "main.js"], ["sheet-pane", "context.js"], ["astrolabe-asks", "main.js"]] as const) {
+    expect(await read(`${m}/cost.js`).catch(() => null)).toBeNull();
+    expect(await read(`${m}/${f}`)).toContain('from "astrolabe/cost.js"');
+  }
 });
 
 test("labels count only as plain numbers in range; anything else is not reported", () => {
@@ -178,12 +180,13 @@ test("limits warn once per window and step, and the daily line once per day", as
 test("astrolabe-cost uses only its allowed imports, commands and shared keys", async () => {
   const code = (await read("astrolabe-cost/main.js")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const imports = code.match(/^\s*import\b[^;]*;/gm) ?? [];
-  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./cost.js", "./costlook.js", "./history.js", "./parts.js", "./tokens.js"]);
+  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "astrolabe/cost.js", "astrolabe/actions.js", "./costlook.js", "./history.js", "astrolabe/parts.js", "astrolabe/toolbar.js", "astrolabe/tokens.js"]);
   expect(`${code.match(/\bimport\s*\*|\bimport\s*\(|^\s*export\b[^;\n]*\bfrom\b/m)?.[0] ?? "none"}`).toBe("none");
   const herdr = [...code.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
   expect(herdr).toEqual(["agents", "checking", "focused", "nextCommand", "notify", "panes", "props", "run", "setShared", "settings", "shared", "spendHistory", "spendScan", "terminals", "theme"]);
   // What it draws with reaches nothing: values and callbacks are handed in.
-  for (const f of ["costlook.js", "history.js", "window.js", "draw.js", "parts.js"]) expect(`${f}: ${(await read(`astrolabe-cost/${f}`)).match(/from "herdr[^"]*"|\bimport\s*\(|(?<!\.)\b(run|setShared|exec)\s*\(/)?.[0] ?? "none"}`).toBe(`${f}: none`);
+  for (const f of ["costlook.js", "history.js", "window.js"]) expect(`${f}: ${(await read(`astrolabe-cost/${f}`)).match(/from "herdr[^"]*"|\bimport\s*\(|(?<!\.)\b(run|setShared|exec)\s*\(/)?.[0] ?? "none"}`).toBe(`${f}: none`);
+  for (const f of ["draw.js", "parts.js"]) expect(`${f}: ${(await readShared(f)).match(/from "herdr[^"]*"|\bimport\s*\(|(?<!\.)\b(run|setShared|exec)\s*\(/)?.[0] ?? "none"}`).toBe(`${f}: none`);
   const body = code.replace(/^\s*import\b[^;]*;/gm, "");
   expect(`${body.match(/(^|[=:(,])\s*(run|setShared|notify)\b(?!\s*\()/m)?.[0] ?? "none"}`).toBe("none");
   const COMMANDS = ["pane.focus", "pane.split", "pane.rename", "astrolabe-cost.open"];
@@ -198,7 +201,7 @@ test("astrolabe-cost uses only its allowed imports, commands and shared keys", a
   expect(cost.LEDGER_KEY).toBe("astrolabe.cost.ledger");
   expect(cost.LINE_KEY).toBe("astrolabe.cost.dailyLine");
   expect(history.HISTORY_KEY).toBe("astrolabe.cost.history");
-  expect((await read("astrolabe-cost/history.js")).match(/^import .*$/gm)).toEqual(['import { DASH, money } from "./cost.js";']);
+  expect((await read("astrolabe-cost/history.js")).match(/^import .*$/gm)).toEqual(['import { DASH, money } from "astrolabe/cost.js";']);
 });
 
 // FORK(spend): the history under the live figures (#443).
@@ -287,7 +290,7 @@ test("the pane asks once per range, grouping and new turn, and a late answer nev
   expect(pane.history).toBeNull();
 });
 
-// ---- the Usage dial (costlook.js), under a theme that names the look ----
+// ---- the Usage pane (costlook.js), under a theme that names the look ----
 
 const at = (h: number, m = 0) => new Date(2026, 11, 7, h, m).getTime();
 test("the window: how much has gone, and its hours where they fall", () => {
@@ -296,17 +299,17 @@ test("the window: how much has gone, and its hours where they fall", () => {
   expect(W.windowOf(limit(at(19)), at(12))).toBeNull(); // a longer window: its start is not known
   expect(W.windowOf(limit(at(19)), at(14) - 5000)?.gone).toBe(0); // a clock a little behind
   expect(W.windowOf(null, at(12))).toBeNull();
-  expect(W.hourMarks(at(14))).toEqual([2, 3, 4, 5, 6].map((h, i) => ({ deg: i * 72, label: String(h) })));
-  expect(W.hourMarks(at(10, 30)).map((x: any) => [Math.round(x.deg), x.label])).toEqual([[36, "11"], [108, "12"], [180, "1"], [252, "2"], [324, "3"]]);
+  expect(W.hourMarks(at(14))).toEqual([2, 3, 4, 5, 6].map((h, i) => ({ at: i / 5, label: String(h) })));
+  expect(W.hourMarks(at(10, 30)).map((x: any) => [x.at, x.label])).toEqual([[0.1, "11"], [0.3, "12"], [0.5, "1"], [0.7, "2"], [0.9, "3"]]);
 });
 
 test("the window in words: where the pace leads, and nothing about it too early", () => {
   const say = (pct: number, now: number, reset = at(19)) => W.windowWords({ pct, reset }, now);
-  expect(say(38, at(16, 42))).toBe("At this pace you end at about 70% when it resets at 7:00 pm.");
-  expect(say(80, at(16, 30))).toBe("At this pace you run out at 5:07 pm. It resets at 7:00 pm.");
-  for (const quiet of [say(9, at(14, 10)), say(0, at(17))]) expect(quiet).toBe("It resets at 7:00 pm.");
-  expect(say(100, at(17))).toBe("Used up. It resets at 7:00 pm.");
-  expect(say(12, at(9), at(19) + 2 * 86400000)).toBe("Resets Wednesday at 7:00 pm.");
+  expect(say(38, at(16, 42))).toBe("At this pace you end at about 70% when it resets at 7:00 PM.");
+  expect(say(80, at(16, 30))).toBe("At this pace you run out at 5:07 PM. It resets at 7:00 PM.");
+  for (const quiet of [say(9, at(14, 10)), say(0, at(17))]) expect(quiet).toBe("It resets at 7:00 PM.");
+  expect(say(100, at(17))).toBe("Used up. It resets at 7:00 PM.");
+  expect(say(12, at(9), at(19) + 2 * 86400000)).toBe("Resets Wednesday at 7:00 PM.");
   expect(W.windowWords(null, at(9))).toBe("No agent has reported its limit yet.");
 });
 
@@ -322,8 +325,8 @@ function kit() {
 async function drawLook(over: Record<string, unknown> = {}) {
   const { el, path } = kit();
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
-  const src = strip(await read("astrolabe-cost/tokens.js")) + strip(await read("astrolabe-cost/parts.js")) + strip(await read("astrolabe-cost/costlook.js"));
-  const env = { ...cost, ...W, ...Draw, div: el, h_flex: el, v_flex: el, image: el, svg: el, PathBuilder: { fill: path, stroke: path }, Background: { linear_gradient: () => "gradient" } };
+  const src = strip(await readShared("tokens.js")) + strip(await readShared("parts.js")) + strip(await read("astrolabe-cost/costlook.js"));
+  const env = { ...cost, ...W, ...Draw, plain: (_t: any, id: string, label: string, press: unknown) => el().id(id).on_click(press).child(label), div: el, h_flex: el, v_flex: el, image: el, svg: el, PathBuilder: { fill: path, stroke: path }, Background: { linear_gradient: () => "gradient" } };
   (globalThis as any).window = { ...(globalThis as any).window, paint_path: () => el() };
   const { costLook } = new Function(...Object.keys(env), `${src}\nreturn { costLook };`)(...Object.values(env));
   const t = JSON.parse(await readFile(new URL("../../defaults/themes/astrolabe-dark.json", import.meta.url), "utf8")).colors;
@@ -338,16 +341,36 @@ async function drawLook(over: Record<string, unknown> = {}) {
   const byId = (id: string) => all(view).find((n) => n.calls.some((c: any[]) => c[0] === "id" && c[1] === id));
   return { words, byId, went, t };
 }
-test("the Usage pane: the window, today's spend and a row per agent; a name goes to its pane", async () => {
+test("the Usage pane: the window, today's spend and a row per agent; a row goes to its pane", async () => {
   const { words, byId, went, t } = await drawLook();
-  for (const w of ["38%", "used of this window", "Usage, 38% · Claude Code", "Time, 54%", "$18.40 today", "Yesterday $31.20", "Runs on", "agent t1", "Codex", "81%", "$1.50", "1", "–"]) expect(words).toContain(w);
-  byId("cost-name-t1").calls.find((c: any[]) => c[0] === "on_click")[1]();
+  for (const w of ["38%", "used of this window", "Usage, 38% · Claude Code", "Time, 54%", "2:00 PM", "7:00 PM", "Yesterday $31.20", "Runs on", "agent t1", "Codex", "81%", "$1.50", "1", "–"]) expect(words).toContain(w);
+  byId("cost-row-t1").calls.find((c: any[]) => c[0] === "on_click")[1]();
   expect(went).toEqual(["p-t1"]);
   const fill = byId("cost-ctx-t1").calls.find((c: any[]) => c[0] === "child")[1].calls.find((c: any[]) => c[0] === "bg")[1];
   expect(fill).toBe(t.blocked); // past 80 %
 });
-test("the Usage pane: the dial fits a pane of 260 px, with shallower sides", async () => {
-  const width = (v: any) => v.byId("cost-dial").calls.find((c: any[]) => c[0] === "w")[1];
+test("the Usage pane: agents that report nothing are one line, until asked for", async () => {
+  const { quietLine } = await loadMain(["quietLine"]);
+  const rows = [["a", null, null], ["b", 40, null], ["c", null, 0], ["d", null, null]].map(([name, context, spend]) => ({ name, context, spend }));
+  const say = (rows: any[], all = false) => { const q = quietLine(rows, all); return [q.rows.map((r: any) => r.name).join(""), q.words, q.label]; };
+  expect(say(rows)).toEqual(["bc", "The other agents report no usage", "Show them"]); // $0 is a number
+  expect(say(rows, true)).toEqual(["bcad", "The other agents report no usage", "Hide them"]);
+  expect(say(rows.slice(0, 2))).toEqual(["b", "The other agent reports no usage", "Show it"]);
+  expect(say([rows[0]])).toEqual(["", "Your agent reports no usage", "Show it"]);
+  expect(say([rows[1]])).toEqual(["b", null, undefined]);
+  let shown = 0;
+  const { words, byId } = await drawLook({ rows: [], quiet: { words: "Your agents report no usage", label: "Show them", press: () => shown++ } });
+  expect(words).toContain("Your agents report no usage");
+  expect(words).not.toContain("No agents running.");
+  byId("cost-quiet-show").calls.find((c: any[]) => c[0] === "on_click")[1]();
+  expect(shown).toBe(1);
+});
+test("the Usage pane: the star hides the hour it stands at", async () => {
+  expect((await drawLook()).words).toContain("5");
+  expect((await drawLook({ now: at(17, 5) })).words).not.toContain("5");
+});
+test("the Usage pane: the window fits a pane of 260 px, with shallower sides", async () => {
+  const width = (v: any) => v.byId("cost-window").calls.find((c: any[]) => c[0] === "w")[1];
   expect(width(await drawLook({ width: 260 }))).toBe(228);
   expect(width(await drawLook({ width: 480 }))).toBe(360);
   expect(width(await drawLook({ width: 1180 }))).toBe(400);
@@ -358,7 +381,11 @@ test("the Usage pane: a narrow one moves the program and helpers under the name;
   expect(narrow).toContain("Codex · 1 helper");
   expect(narrow).not.toContain("Runs on");
   const none = await drawLook({ limit: null, spend: null, yesterday: null, line: null, rows: [] });
-  for (const w of ["–", "no limit reported", "No spend reported", "No agents running."]) expect(none.words).toContain(w);
+  for (const w of ["–", "no limit reported", "No agents running."]) expect(none.words).toContain(w);
   expect(none.byId("cost-spend-bar")).toBeUndefined();
+  // A reset days off: its start is not known, so no hours.
+  const week = (await drawLook({ limit: { pct: 12, reset: at(19) + 2 * 86400000 } })).words;
+  expect(week).toContain("12%");
+  expect(week.some((w) => /^\d+(:\d\d [AP]M)?$/.test(w) && w !== "1")).toBe(false); // "1" is a row's helpers
   expect(none.words.some((w) => /^(0%|\$0\.00)/.test(w))).toBe(false);
 });

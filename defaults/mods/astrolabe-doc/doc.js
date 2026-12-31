@@ -293,9 +293,6 @@ export function dropTab(tabs, active, i) {
 // What Read draws, from the doc's text: front matter lifted out as properties (shown as chips
 // above the doc), Obsidian callouts (`> [!note] Title`) given a bold title line, and `==marked==`
 // text as a highlight (`<mark>`, which the view draws). Fenced code and code spans keep their text.
-const CALLOUT_ICONS = { note: "ⓘ", info: "ⓘ", abstract: "≡", summary: "≡", tldr: "≡", todo: "☐", tip: "✦", hint: "✦", important: "!",
-  success: "✓", check: "✓", done: "✓", question: "?", help: "?", faq: "?", warning: "⚠", caution: "⚠", attention: "⚠",
-  failure: "✕", fail: "✕", missing: "✕", danger: "⚠", error: "✕", bug: "✕", example: "▸", quote: "❝", cite: "❝" };
 export const MAX_PROPS = 8;
 export function forReading(markdown) {
   let lines = markdown.replace(/\r\n?/g, "\n").split("\n");
@@ -321,8 +318,9 @@ export function forReading(markdown) {
     const c = /^(\s{0,3}>\s?)\[!([A-Za-z-]+)\][+-]?\s*(.*)$/.exec(line);
     if (c) {
       const type = c[2].toLowerCase();
-      const title = c[3].trim() || type[0].toUpperCase() + type.slice(1);
-      out.push(`${c[1]}**${CALLOUT_ICONS[type] ?? "ⓘ"} ${title}**`, c[1].trimEnd());
+      const kind = type[0].toUpperCase() + type.slice(1), own = c[3].trim();
+      const title = !own || own.toLowerCase() === type ? own || kind : `${kind}: ${own}`; // the kind in words, not a mark
+      out.push(`${c[1]}**${title}**`, c[1].trimEnd());
       continue;
     }
     // An indented code line, and code spans and link addresses in a line, keep their `==`.
@@ -363,7 +361,7 @@ function swapsIn(lines, drawn) {
   fences(lines, (start, end, source) => {
     const d = source.trim() ? drawn(source) : null;
     if (d?.url) swaps.push([start, end, [`![${DIAGRAM_ALT}](${d.url})`]]);
-    else if (d?.error) swaps.push([start, end, [...lines.slice(start, end + 1), "", `*⚠ Diagram didn't draw: ${mdText(d.error)}. Showing the text.*`]]);
+    else if (d?.error) swaps.push([start, end, [...lines.slice(start, end + 1), "", `*Diagram didn't draw: ${mdText(d.error)}. Showing the text.*`]]);
   });
   return swaps;
 }

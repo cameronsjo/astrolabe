@@ -9,12 +9,13 @@
 // the tab bar, the Dock badge and the sidebar draw, is the same sum over the same lists.
 // forgectl's own blocked-worker rows are left out: the agents list already names those.
 
+import { age, ago } from "astrolabe/times.js";
+
 // What a row of each forgectl kind becomes.
 const KINDS = {
   pr: "pr",
   desk: "script",
   ask: "other",
-  drain: "other",
 };
 
 // A row this old folds away with the optional ones: nobody was waiting on it.
@@ -93,7 +94,7 @@ export function sourceNotes(sources, failure, now = Date.now()) {
     if (sources.asks === "remote") notes.push("Desk asks live on another machine and are not listed here.");
     const at = Date.parse(sources.sweepGeneratedAt ?? "");
     if (sources.sweep === "ok" && Number.isFinite(at) && now - at > 24 * 3600 * 1000) {
-      notes.push(`PRs are from a sweep ${Math.floor((now - at) / 3600000)} h ago.`);
+      notes.push(`PRs are from a sweep ${ago(at, now)}.`);
     }
   }
   // The Factory's orders have no source yet (Linear CAM-2364): like everything unbuilt, the
@@ -105,7 +106,7 @@ export function sourceNotes(sources, failure, now = Date.now()) {
 // → { key, kind, group, label, title, detail, at, open }, and a question's { blocking, canWait }
 //   open: { kind: "pr", url, repo, n } | { kind: "script", name } | { kind: "ask", id } | { kind: "pane", pane } | { kind: "desk" }
 export function toAsk(row) {
-  if (!row || typeof row !== "object") return null;
+  if (!row || typeof row !== "object" || !Object.hasOwn(KINDS, row.kind)) return null;
   const group = KINDS[row.kind];
   if (!group || !KEY.test(String(row.key ?? ""))) return null;
   const at = Date.parse(row.at ?? "");
@@ -132,9 +133,7 @@ export function toAsk(row) {
     const detail = [when, id ? "" : "answer in the desk"].filter(Boolean).join(" · ");
     return { ...base, blocking: row.bucket === "now", canWait: CAN_WAIT.has(row.bucket), label: "Question", title: clean(row.text, 120) || "An ask", detail, open: id ? { kind: "ask", id } : { kind: "desk", asks: true } };
   }
-  // drain: forgectl's text is fixed, so nothing a process wrote reaches it. Held launches are
-  // released from the desk too.
-  return { ...base, label: "Workers", title: clean(row.text, 120) || "Worker launches are held", detail: "release them in the desk", open: { kind: "desk" } };
+  return null;
 }
 
 // forgectl's stdout as { raw, sources }, or null when it isn't the JSON forgectl prints.
@@ -182,12 +181,11 @@ export function complete(data) {
 // forgectl's rows in the order they matter: `blocking` (a question its asker needs now), `yours`
 // (the rest), each oldest first, and `later`, which folds into one line and counts nowhere: what
 // its asker called optional or coming up, and a script or question older than OLD_MS. A question
-// needed now never folds, however old: something is stopped on it. Held launches don't either: no
-// worker starts until they are released, though no session waits on them, so they don't count. Nor
-// does a ready PR: its `at` is when forgectl last swept, never how long the PR has waited.
+// needed now never folds, however old: something is stopped on it. Neither does a ready PR: its
+// `at` is when forgectl last swept, never how long the PR has waited.
 // debt: a snoozed question's `at` is when it was asked, so one snoozed past OLD_MS comes back
 // folded; measure from the snooze once forgectl sends it (cameronsjo/forgectl#1765).
-const NEVER_OLD = new Set(["drain", "pr"]);
+const NEVER_OLD = new Set(["pr"]);
 export function arrange(rows, now = Date.now()) {
   const out = { blocking: [], yours: [], later: [] };
   for (const r of Array.isArray(rows) ? rows : []) {
@@ -236,7 +234,7 @@ export function rowVerb(row) {
   if (o?.kind === "pr") return "Review diff";
   if (o?.kind === "script") return "Read and run";
   if (o?.kind === "ask") return "Answer";
-  if (o?.kind === "desk") return row?.kind === "drain" ? "Open the desk" : "Answer";
+  if (o?.kind === "desk") return "Answer";
   if (o?.kind === "pane" || row?.kind === "agent") return PANE_VERBS[row?.reason] ?? "Answer";
   return "Go to";
 }
@@ -309,7 +307,7 @@ export function recapLines(before, agents, now = Date.now(), crashed = null) {
     let text, wait = "", go;
     if (a.status === "blocked") {
       text = askedFor(a);
-      if (since) wait = `Waiting ${minutes(now - since)} min.`;
+      if (since) wait = `Waiting ${minutes(now - since)}m.`;
       go = "Answer";
     } else if (a.status === "done") {
       text = "Finished.";
@@ -363,11 +361,11 @@ export function recapLine(l) {
 // A recap this old is dropped, read or not.
 export const RECAP_TTL_MS = 12 * 3600 * 1000;
 
-// "Since you left · 47 min" for a stretch away.
+// "Since you left · 47m" for a stretch away.
 export function awayLabel(leftAt, backAt) {
   const span = Number(backAt) - Number(leftAt);
   const m = minutes(Number.isFinite(span) ? Math.max(0, span) : 0);
-  return m < 120 ? `Since you left · ${m} min` : `Since you left · ${Math.floor(m / 60)} h ${m % 60} min`;
+  return m < 120 ? `Since you left · ${m}m` : `Since you left · ${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
 // The same stretch for the tray: "47m", "2h 10m".
@@ -404,12 +402,6 @@ export function forgectlError(r) {
   return clean(typeof said === "string" ? said : raw, 240);
 }
 
-// forgectl 0.72 and older have no `desk status --script`: the call exits 2 on the unknown flag, so
-// the detail reads the item again without it and draws all but the script.
-export function noScriptFlag(r) {
-  return r?.code !== 0 && /unknown flag: --script\b/.test(forgectlError(r));
-}
-
 // The detail's failure, as { title, said, desk }: what happened, forgectl's own words, and whether
 // opening the desk could help. `r`: exec's result, or null when forgectl did not start or answer.
 export function readFailure(r) {
@@ -422,7 +414,7 @@ export function readFailure(r) {
 
 // `forgectl desk status NAME --json --script` as the detail draws it, or null when it is not
 // one item. `worker`: the attention row's worker, a label only. `partial`: the answer has no
-// `script` key at all, as an older forgectl's (noScriptFlag) doesn't.
+// `script` key at all.
 export function scriptView(detail, worker, name = detail?.item?.name) {
   const item = detail?.item;
   if (!item || typeof item !== "object" || !DESK_NAME.test(String(item.name ?? "")) || item.name !== name) return null;
@@ -595,9 +587,10 @@ export function tidied(r) {
 // for its kind, its harness or a session the app can't place.
 //
 // An approval is drawn only as the app's native card, named by its id: the card reads the
-// relay's file itself, and only its Review window approves. A form opens the relay's page.
+// relay's file itself, and only its Review window approves. A question (`asks`: how many it holds)
+// has the app's own card too, `questionCard(id)`; any other form opens the relay's page.
 //
-// → { approvals: [{ id }], forms: [{ id, session, title }], read, unreadable }
+// → { approvals: [{ id }], forms: [{ id, session, title, asks }], read, unreadable }
 //   read: the background copy has read the file at least once (or found none);
 //   unreadable: the file is there and won't parse, so nothing here may say "all clear".
 const ID_MAX = 256;
@@ -617,9 +610,23 @@ export function relayAsks(state) {
   for (const f of Array.isArray(s?.forms) ? s.forms : []) {
     if (!ok(f?.id) || seen.has(`f:${f.id}`)) continue;
     seen.add(`f:${f.id}`);
-    forms.push({ id: f.id, session: SESSION.test(String(f.sessionId ?? "")) ? f.sessionId : null, title: clean(f.title, 120) || "Input needed" });
+    const asks = f.inputKind === "question" && Array.isArray(f.questions) ? f.questions.length : 0;
+    // The row is the question's heading, so a question is whole here; several each stand on the card.
+    const title = asks > 1 ? `${asks} questions for you` : clean(asks ? f.questions[0]?.question : f.title, asks ? 2000 : 120);
+    forms.push({ id: f.id, session: SESSION.test(String(f.sessionId ?? "")) ? f.sessionId : null, title: title || "Input needed", ...(asks > 0 && { asks }) });
   }
   return { approvals, forms, read: s !== null, unreadable: s?.unreadable === true };
+}
+
+// Who asked, and where: { who: "Retry fix · Claude Code", open: { command, args } | null }, from the relay's
+// sessions (shared "astrolabe.sessions") and the open panes. A chat already open is shown, not opened twice.
+const HARNESSES = { "claude-code": "Claude Code", pi: "Pi", codex: "Codex", acp: "ACP" };
+export function askedBy(session, sessions, panes) {
+  const s = (Array.isArray(sessions) ? sessions : []).find((x) => session && x?.id === session);
+  const who = [clean(s?.topic, 80), HARNESSES[s?.harness]].filter(Boolean).join(" · ") || "An agent";
+  const pane = (Array.isArray(panes) ? panes : []).find((p) => session && p?.mod === "astrolabe-session" && p.session === session)?.pane;
+  if (pane) return { who, open: { command: "pane.focus", args: { pane } } };
+  return { who, open: session ? { command: "tab.new", args: { mod: "astrolabe-session", props: { session } } } : null };
 }
 
 // How many relay items the Asks row counts: approvals and forms, and one for a state file
@@ -657,14 +664,8 @@ export function waitingRows(state, spaceList = [], now = Date.now()) {
   return rows;
 }
 
-// How long an ask has waited, in a row's detail or the heading: "4 min", "2 h", "3 d".
-export function ageLabel(ms) {
-  const m = Math.max(0, Math.floor((Number(ms) || 0) / 60000));
-  if (m < 1) return "just now";
-  if (m < 60) return `${m} min`;
-  const h = Math.floor(m / 60);
-  return h < 48 ? `${h} h` : `${Math.floor(h / 24)} d`;
-}
+// How long an ask has waited, in a row's detail or the heading: "4m", "2h", "3d".
+export const ageLabel = (ms) => age(ms) || "just now";
 
 // The one count (CAM-2797): every approval, form, waiting agent, blocking review item and forgectl
 // row something is stopped on (`rows`: `arrange`'s blocking ones), plus one for a relay file that won't parse (something may be waiting in it). The

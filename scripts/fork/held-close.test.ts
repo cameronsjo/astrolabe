@@ -14,9 +14,9 @@ test("the footer chip names the held count and the live agents, and hides with n
   const { heldLabel } = await load("sheet-side/held-fork.js", ["heldLabel"]);
   expect(heldLabel(null)).toBeNull();
   expect(heldLabel({ count: 0, agents: 0 })).toBeNull();
-  expect(heldLabel({ count: 1, agents: 0 })).toBe("Held 1");
-  expect(heldLabel({ count: 2, agents: 1 })).toBe("Held 2 · 1 agent");
-  expect(heldLabel({ count: 3, agents: 4 })).toBe("Held 3 · 4 agents");
+  expect(heldLabel({ count: 1, agents: 0 })).toBe("1 closed");
+  expect(heldLabel({ count: 2, agents: 1 })).toBe("2 closed · 1 agent");
+  expect(heldLabel({ count: 3, agents: 4 })).toBe("3 closed · 4 agents");
 });
 
 test("the list dialog reads the shared list and counts down to the deadline", async () => {
@@ -25,7 +25,7 @@ test("the list dialog reads the shared list and counts down to the deadline", as
   expect(heldItems().map((i: any) => i.id)).toEqual(["space-1"]);
   value = null;
   expect(heldItems()).toEqual([]);
-  expect(left(1_000_000 + 4 * 60_000, 1_000_000)).toBe("4 min left");
+  expect(left(1_000_000 + 4 * 60_000, 1_000_000)).toBe("4m left");
   expect(left(1_000_000 + 30_000, 1_000_000)).toBe("under a minute left");
   expect(left(0, 1_000_000)).toBe("under a minute left");
   expect(detail({ kind: "tab", space: "beta", running: 1, agents: 0 })).toBe("tab in beta · 1 running");
@@ -53,7 +53,7 @@ test("the tray's Parked lists and parked-end leave a listed hold's terminals out
   const tray = await readFile(new URL("../../defaults/mods/astrolabe-asks/tray.js", import.meta.url), "utf8");
   expect(tray.match(/parkedRows\(terminals\(\), panes\(\), ending, home\(\), shared\("fork\.held"\)\)/g)?.length).toBe(2);
   expect(tray).not.toMatch(/parkedRows\(terminals\(\), panes\(\), ending, home\(\)\)/);
-  for (const call of ["unheld(terminals()).filter((t) => !ending[idOf(t)])", "shells(unheld(terminals()), panes(), focused())", "planAgents(unheld(terminals()), panes()"]) expect(src).toContain(call);
+  for (const call of ["unheld(every).filter((t) => !ending[idOf(t)])", "shells(unheld(every), panes(), focused(), every)", "planAgents(unheld(every), panes()"]) expect(src).toContain(call);
 });
 
 test("the Held line sits in astrolabe-agents' foot, and sheet-side's chip steps aside where it does", async () => {

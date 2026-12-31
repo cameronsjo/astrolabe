@@ -8,7 +8,7 @@ const mods = new URL("../../defaults/mods/", import.meta.url);
 
 // The direct commands from before actions.js, per file. Numbers only go down.
 const LEFT: Record<string, number> = {
-  "astrolabe-asks/main.js": 6,
+  "astrolabe-asks/main.js": 5,
   "astrolabe-diff/main.js": 1,
   "astrolabe-doc/main.js": 9,
   "astrolabe-projects/main.js": 6,
@@ -16,7 +16,7 @@ const LEFT: Record<string, number> = {
 };
 
 // These read commands in their background copy, which starts no action.
-const OWN_READER = ["astrolabe-needs-you/main.js", "astrolabe-trouble/main.js"];
+const OWN_READER = ["astrolabe-cost/main.js", "astrolabe-needs-you/main.js", "astrolabe-trouble/main.js"];
 
 // The lines (from 1) that run a command directly and give no reason. `go.exec(` is actions.js's own.
 function direct(source: string): number[] {
@@ -56,10 +56,13 @@ test("actions: every Astrolabe pane runs its commands through actions.js", async
 test("actions: a pane that uses actions.js reads its commands through commands()", async () => {
   const bad: string[] = [];
   for (const m of await readdir(mods)) {
-    if (!(await Bun.file(new URL(`${m}/actions.js`, mods)).exists())) continue;
-    for (const f of (await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && f !== "actions.js")) {
+    if (m === "astrolabe-kit") continue;
+    const files = (await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js"));
+    const texts = await Promise.all(files.map(async (f) => [f, await readFile(new URL(`${m}/${f}`, mods), "utf8")] as const));
+    if (!texts.some(([, s]) => /from "astrolabe(?:\/actions(?:\.js)?)?"/.test(s))) continue;
+    for (const [f, src] of texts) {
       if (OWN_READER.includes(`${m}/${f}`)) continue;
-      if (/^(?!\s*\/\/).*\bnextCommand\s*\(/m.test(await readFile(new URL(`${m}/${f}`, mods), "utf8"))) bad.push(`${m}/${f} calls nextCommand(). Use commands(cx, handler) from actions.js.`);
+      if (/^(?!\s*\/\/).*\bnextCommand\s*\(/m.test(src)) bad.push(`${m}/${f} calls nextCommand(). Use commands(cx, handler) from actions.js.`);
     }
   }
   expect(bad).toEqual([]);
@@ -93,9 +96,11 @@ test("mods: a file imports what it calls from the files beside it", async () => 
 test("actions: every pane that uses it reads its keys from init on, or Tab and Stop would do nothing until a run", async () => {
   const deaf: string[] = [];
   for (const m of await readdir(mods)) {
+    if (m === "astrolabe-kit") continue;
     const source = await readFile(new URL(`${m}/main.js`, mods), "utf8").catch(() => "");
-    const shared = await readFile(new URL(`${m}/actions.js`, mods), "utf8").catch(() => null);
-    if (shared !== null && !/^ {4}(if \([^\n]*\) )?commands\(cx[,)]/m.test(source)) deaf.push(m);
+    const files = (await readdir(new URL(`${m}/`, mods)).catch(() => [])).filter((f) => f.endsWith(".js"));
+    const usesActions = (await Promise.all(files.map((f) => readFile(new URL(`${m}/${f}`, mods), "utf8")))).some((s) => /from "astrolabe(?:\/actions(?:\.js)?)?"/.test(s));
+    if (usesActions && !/^ {4}(if \([^\n]*\) )?commands\(cx[,)]/m.test(source)) deaf.push(m);
   }
   expect(deaf).toEqual([]);
 });

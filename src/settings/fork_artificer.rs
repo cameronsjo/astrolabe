@@ -27,9 +27,16 @@ const PREVIOUS: &[(&str, &str)] = &[
     // longer reads as a link.
     ("artificer-dark", include_str!("artificer_previous/artificer-dark.v2.json")),
     ("artificer-light", include_str!("artificer_previous/artificer-light.v2.json")),
+    // Artificer 2.0: the light page became champagne and its gold became brass.
+    ("artificer-light", include_str!("artificer_previous/artificer-light.v3.json")),
     // FORK(astrolabe-home): the pair gained the home view's sky and dial colors.
     ("astrolabe-dark", include_str!("astrolabe_previous/astrolabe-dark.v1.json")),
     ("astrolabe-light", include_str!("astrolabe_previous/astrolabe-light.v1.json")),
+    // FORK(astrolabe-cost): the Usage pane's dial went, and its three colors with it.
+    ("astrolabe-dark", include_str!("astrolabe_previous/astrolabe-dark.v2.json")),
+    ("astrolabe-light", include_str!("astrolabe_previous/astrolabe-light.v2.json")),
+    // FORK(astrolabe-home): the light sky became one plain color, with no fade.
+    ("astrolabe-light", include_str!("astrolabe_previous/astrolabe-light.v3.json")),
 ];
 
 /// Whether `installed` is an unedited earlier shipped copy of theme `name`.

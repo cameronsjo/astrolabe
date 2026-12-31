@@ -3,7 +3,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
-import * as fork from "./fork.js"; // FORK(agents): the fork's sorts, task line and name
+import * as fork from "astrolabe/agents-fork.js"; // FORK(agents): the fork's sorts, task line and name
 
 function find(node, id) {
   if (node?.id === id) return node;

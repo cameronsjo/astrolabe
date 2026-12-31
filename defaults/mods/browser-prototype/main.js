@@ -11,8 +11,8 @@
 import { View, div } from "gpui-kit";
 import { nativeView } from "herdr-native";
 import { browsers, layout, panes, props, run, theme } from "herdr";
-import Strip from "./strip.js";
-import { quiet } from "./tokens.js";
+import Strip from "astrolabe/strip.js";
+import { quiet } from "astrolabe/tokens.js";
 
 /** A saved address without its query, fragment or sign-in (codes and magic
  *  links stay in the layout): what a page that isn't open shows. */

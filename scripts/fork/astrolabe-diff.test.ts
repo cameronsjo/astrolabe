@@ -17,6 +17,17 @@ async function lookModule(env: Record<string, unknown>) {
   const all = { ...env, ...stops };
   return new Function(...Object.keys(all), `${source}; return { checkWords, diffLook, noteBox };`)(...Object.values(all));
 }
+// diffrows.js on rowkeys.js, on the same stand-ins too.
+async function rowsModule(env: Record<string, unknown>) {
+  const sharedDir = new URL("../../defaults/shared/", import.meta.url);
+  const [find, filter, keys, spots, own] = await Promise.all([
+    ...["find.js", "rowfilter.js", "rowkeys.js", "rowplaces.js"].map(async (f) => inlineTokens(await readFile(new URL(f, sharedDir), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "")),
+    inlineTokens(await readFile(new URL("diffrows.js", dir), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, ""),
+  ]);
+  // The pane is the focused one.
+  const all: Record<string, unknown> = { ...env, focused: () => ({ pane: "own", tab: "t" }), panes: () => [{ pane: "own", tab: "t", focused: true, mod: "astrolabe-diff", terminal: null }, { pane: "term", tab: "t", terminal: "t1" }, { pane: "chat", tab: "t", mod: "astrolabe-session", terminal: null }], rowSpot: env.div, svg: env.div, copyId: () => 1, VirtualListScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ y: 0 }), content_size: () => ({ height: 100 }) }) }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) } };
+  return new Function(...Object.keys(all), `const { Find, WIDE } = (() => { ${find}; return { Find, WIDE }; })();\nconst { Filter } = (() => { ${filter}; return { Filter }; })();\n${keys}\nconst { note, places } = (() => { ${spots}; return { note, places }; })();\n${own}; return { diffKeys, fileClick, filePicked, fileRow, lineText, prRow, sideways, startRows };`)(...Object.values(all));
+}
 const SHA_A = "a".repeat(40), SHA_B = "b".repeat(40), SHA_C = "c".repeat(40);
 
 test("astrolabe-diff: diff rows carry the side and number a note binds to", () => {
@@ -177,14 +188,19 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   const pure = code(await readFile(new URL("review.js", dir), "utf8"));
   expect(pure).not.toMatch(/\bimport\b/);
   const imports = main.match(/^\s*import\b[^;]*;/gm) ?? [];
-  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./review.js", "./actions.js", "./tokens.js", "./toolbar.js", "./difflook.js", "./parts.js"]);
+  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./review.js", "astrolabe/actions.js", "astrolabe/tokens.js", "astrolabe/toolbar.js", "./difflook.js", "./diffrows.js", "astrolabe/parts.js"]);
   // The look's drawing has no powers of its own: no host module, no command, no program.
   const drawn = code(await readFile(new URL("difflook.js", dir), "utf8"));
-  expect((drawn.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "./tokens.js", "./stops.js"]);
+  expect((drawn.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "astrolabe/tokens.js", "./stops.js"]);
   expect(drawn).not.toMatch(/\bimport\s*\(|\b(?:run|exec|hc|fetch)\(/);
+  // A row's menu and keys open a file beside, and nothing else.
+  const rows = code(await readFile(new URL("diffrows.js", dir), "utf8"));
+  expect((rows.match(/^\s*import\b[^;]*;/gm) ?? []).map((i) => i.trim())).toEqual(['import { div } from "gpui-kit";', 'import { ScrollHandle, VirtualListScrollHandle } from "gpui-base";', 'import { run } from "herdr";', 'import { githubUrl, visible } from "./review.js";', 'import { Find, WIDE } from "astrolabe/find.js";', 'import { Filter } from "astrolabe/rowfilter.js";', 'import { LINE, copy, copyPaths, item, open, rows } from "astrolabe/rowkeys.js";', 'import { note, places } from "astrolabe/rowplaces.js";']);
+  expect([...rows.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1])).toEqual(["pane.split", "browser.open"]);
+  expect(rows).not.toMatch(/\bimport\s*\(|\b(?:exec|hc|send|fetch|merge)\(/);
   expect(code(await readFile(new URL("stops.js", dir), "utf8"))).not.toMatch(/\bimport\b/);
   const herdr = imports[2].match(/\{([^}]*)\}/)![1].split(",").map((s) => s.trim());
-  expect(herdr).toEqual(["agents", "panes", "focused", "exec", "hc", "run", "shared", "setShared", "theme", "settings", "window", "props"]);
+  expect(herdr).toEqual(["agents", "panes", "focused", "exec", "hc", "run", "shared", "setShared", "theme", "settings", "window", "props", "copyShown"]);
   expect(main).not.toMatch(/\bimport\s*\(|\bopenOverlay\b|\bwriteTextFile\b|\breadTextFile\b|\bfetch\(/);
   // The one command: a PR page in a browser pane. (The space colors are a value it reads.)
   for (const [, , c] of main.replace('shared("space.colors")', "").matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(c).toBe("browser.open");
@@ -212,7 +228,7 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   for (const word of ["approve", "astrolabe-needs-you", "herdr-native", "send_key", "\"approval\""]) expect(`${word}: ${main.toLowerCase().includes(word.toLowerCase())}`).toBe(`${word}: false`);
 });
 
-type Scene = { own?: boolean; agents?: any[]; panes?: any[]; tab?: string; props?: any; exec?: (cmd: string, args: string[], opts?: any) => any };
+type Scene = { own?: boolean; drawn?: (look: any) => void; agents?: any[]; panes?: any[]; tab?: string; props?: any; exec?: (cmd: string, args: string[], opts?: any) => any };
 
 // main.js with stand-ins: every element is a no-op chain; exec, hc and run record their calls.
 async function pane(scene: Scene) {
@@ -234,13 +250,16 @@ async function pane(scene: Scene) {
     window: () => ({ active: true }), props: () => scene.props ?? { bare: true, folder: "/repo" },
     ...review,
   };
-  Object.assign(env, await lookModule(env));
+  Object.assign(env, await lookModule(env), await rowsModule(env));
+  const { diffLook } = env as any;
+  env.diffLook = (t: any, look: any) => { scene.drawn?.(look); return diffLook(t, look); };
   const Diff = new Function(...Object.keys(env), `${source}; return Diff;`)(...Object.values(env));
   const view = new Diff();
+  const hears = (env.diffKeys as any)(view, { focus_handle: () => ({}) }); // some tests draw it without init()
   const tasks: Promise<unknown>[] = [];
-  const cx = { notify() {}, spawn: (f: (cx: any) => Promise<unknown>) => { tasks.push(f(cx)); }, stop_propagation() {}, focus_handle: () => ({ focus() {} }), timer: { every() {} } };
+  const cx = { notify() {}, spawn: (f: (cx: any) => Promise<unknown>) => { tasks.push(f(cx)); }, stop_propagation() {}, sleep: async () => {}, focus_handle: () => ({ focus() {} }), timer: { every() {} } };
   const settle = async () => { while (tasks.length) await tasks.shift(); };
-  return { view, cx, calls, settle, sharedState };
+  return { view, cx, calls, settle, sharedState, hears };
 }
 
 // A view already showing PR 212 whole, as a finished load leaves it.
@@ -746,7 +765,7 @@ async function strictPane(el: () => any, list: (count: number, render: any) => v
     window: () => ({ active: true }), props: () => ({}),
     ...review,
   };
-  Object.assign(env, await lookModule(env));
+  Object.assign(env, await lookModule(env), await rowsModule(env));
   const Diff = new Function(...Object.keys(env), `${source}; return Diff;`)(...Object.values(env));
   return Diff.prototype;
 }
@@ -1259,6 +1278,7 @@ for (const own of [true, false]) test(`astrolabe-diff: the open file's whole pat
   Object.assign(v, { files: [{ path: long, add: 1, del: 0, binary: false }], open: long, range: { from: SHA_A, to: SHA_B } });
   v.setLines(["@@ -1 +1 @@", "+x"]);
   Object.setPrototypeOf(v, await strictPane(el, () => {}, own));
+  v.filter.text = (_t: any, text: string) => text; // it draws with the first pane's stand-ins
   v.render({ notify() {} });
   // Once in the (truncated) list row, once whole above the diff.
   expect(children.filter((c) => c === long).length).toBe(2);
@@ -1324,6 +1344,19 @@ test("astrolabe-diff: a click on a stop reviews that commit alone", async () => 
   expect([p.view.commitIndex, loads]).toEqual([1, 1]);
 });
 
+test("astrolabe-diff: the line gets the commit on screen, and the files their picks, so its stops show", async () => {
+  let look: any;
+  const p = await pane({ drawn: (x) => { look = x; } });
+  p.view.init({}, p.cx);
+  await p.settle();
+  showing(p.view);
+  Object.assign(p.view, { commits: [{ sha: SHA_A, parents: [], subject: "one" }, { sha: SHA_B, parents: [SHA_A], subject: "two" }], lastLook: SHA_A, reloadFiles() {} });
+  const drawn = () => { p.view.render(p.cx); return [look.picked, stops.stopsOf(look.commits, look.lastLook, look.picked, 5).stops.map((s: any) => s.word), look.filePicked("src/a.ts")]; };
+  expect(drawn()).toEqual([null, ["looked", "new"], false]);
+  p.view.pickCommit(1, p.cx);
+  expect(drawn()).toEqual([1, ["looked", "new"], false]);
+});
+
 test("astrolabe-diff: a caller can name the file to start on", async () => {
   const two = [`diff --git a/src/a.ts b/src/a.ts\n@@ -1,1 +1,2 @@\n x\n+y\n`, `diff --git a/src/b.ts b/src/b.ts\n@@ -1,1 +1,2 @@\n x\n+z\n`].join("");
   for (const [file, open] of [["src/b.ts", "src/b.ts"], ["src/gone.ts", "src/a.ts"], [undefined, "src/a.ts"]]) {
@@ -1332,4 +1365,100 @@ test("astrolabe-diff: a caller can name the file to start on", async () => {
     await p.settle();
     expect(p.view.open).toBe(open);
   }
+});
+
+test("astrolabe-diff: a line's menu and keys note, open and copy it, and old lines' do nothing", async () => {
+  const p = await pane({ exec: repoExec() }), copied: string[] = [], cx = { ...p.cx, write_to_clipboard: (t: string) => copied.push(t) };
+  p.view.init({}, p.cx);
+  await p.settle();
+  const names = (id: string) => { p.calls.run.length = 0; p.view.list.at = id; p.view.list.show(false); return p.calls.run[0]?.[1].items.map((x: any) => (x === null ? "-" : x.label)) ?? []; };
+  const press = (key: string) => { p.view.render(p.cx); p.view.list.hear(`row-${key}:${Date.now()}`, cx); };
+  p.view.open = "src/a.ts"; p.view.setLines(["@@ -8,2 +8,2 @@", " keep", "-old", "+new"]); p.view.render(p.cx);
+  const gen = p.view.rowsGen;
+  expect(names(`${gen}:2`)).toEqual(["Add a note", "Open file here", "-", "Copy line", "Copy path and line"]);
+  expect(names(`${gen}:0`)).toEqual([]);
+  expect(names("file:src/a.ts")).toEqual(["Open", "Open file beside", "-", "Copy path", "Copy full path", "Mention in Chat", "Put path in the terminal"]);
+  expect(names("pr")).toEqual(["Open on GitHub", "-", "Copy link"]);
+  p.view.pr = null;
+  expect(names("pr")).toEqual([]);
+  p.view.list.at = null;
+  press("down"); press("copy"); press("down"); press("down"); press("copy"); press("long");
+  expect(copied).toEqual(["keep", "new", "src/a.ts:9"]);
+  p.calls.run.length = 0;
+  p.view.list.items(p.view.list.at)[1].run(cx);
+  p.view.list.items(`${gen}:2`)[1].run(cx); // the old side has no line in the file as it is
+  expect(p.calls.run.map(([c, a]: any) => [c, a.mod, a.props.file, a.props.line])).toEqual([["pane.split", "files", "src/a.ts", 9], ["pane.split", "files", "src/a.ts", undefined]]);
+  press("open"); expect(p.view.editing).toMatchObject({ line: 9, side: "new" });
+  p.view.closeNote(); p.view.range = { from: SHA_A, to: SHA_C }; p.calls.run.length = 0;
+  p.view.list.items(`${gen}:3`)[1].run(cx); // not the commit checked out: its line numbers are another file's
+  expect((p.calls.run[0] as any)[1].props.line).toBeUndefined();
+  p.view.setLines(["@@ -1 +1,2 @@", "+\tif x\t{", "+a\u202eb"]);
+  for (const i of [1, 2]) p.view.list.items(`${p.view.rowsGen}:${i}`)[3].run(cx);
+  expect(copied.splice(3)).toEqual(["\tif x\t{", "a\\u{202e}b"]); // tabs as they are; what can't be seen, spelled out
+  p.view.setLines(["@@ -1 +1 @@", "+x"]); press("copy");
+  expect([copied.length, names(`${gen}:1`)]).toEqual([3, []]);
+});
+
+test("astrolabe-diff: typing filters the files; the arrows and Return go over what is left, and Merge still counts them all", async () => {
+  const p = await pane({ exec: repoExec() }), send = (key: string) => p.hears(`${key}:${Date.now()}`, cx);
+  const timers: any[] = [], cx: any = { ...p.cx, timer: { every() {}, after: (_ms: number, f: any) => timers.push(f) } };
+  p.view.init({}, p.cx);
+  await p.settle();
+  p.view.files = ["src/a.ts", "docs/B.md", "src/b.ts"].map((path) => ({ path, add: 1, del: 0, lines: ["@@ -1 +1 @@", "+x"] }));
+  p.view.open = "src/a.ts"; p.view.setLines(["@@ -8 +8 @@", "+x"]); p.view.render(p.cx);
+  let words = "";
+  p.view.filter.input = { set_value: (s: string) => { words = s; }, value: () => words, focus() {}, set_selected_range() {} };
+  send("find"); expect([p.view.filter.shown, p.view.find.shown]).toEqual([false, true]); p.view.find.shown = false; // Find's
+  send("filter-62"); p.view.render(p.cx); // b
+  expect([p.view.shownFiles.map((f: any) => f.path), p.view.list.at]).toEqual([["docs/B.md", "src/b.ts"], "file:docs/B.md"]);
+  send("row-down"); send("row-open"); p.view.render(p.cx);
+  expect([p.view.open, p.view.list.at, p.view.files.length]).toEqual(["src/b.ts", "file:src/b.ts", 3]); // opening one keeps the place
+  p.view.setLines(["@@ -8 +8,2 @@", "+x", "+y"]); p.view.render(p.cx); const line = p.view.lineIds.ids[0];
+  p.view.list.pressed(line); p.view.render(p.cx); send("row-down"); // a line pressed has the keys, with the filter still on
+  expect([p.view.list.at, p.view.shownFiles.length]).toEqual([p.view.lineIds.ids[1], 2]);
+  p.view.filter.close(cx); p.view.render(p.cx);
+  expect([p.view.shownFiles.length, p.view.list.at]).toEqual([3, null]);
+});
+
+test("astrolabe-diff: several files are picked for one menu, beside the lines the arrows go over", async () => {
+  const p = await pane({ exec: repoExec() }), copied: string[] = [], cx: any = { ...p.cx, write_to_clipboard: (s: string) => copied.push(s) };
+  p.view.init({}, p.cx);
+  await p.settle();
+  p.view.files = ["src/a.ts", "docs/B.md", "diff --git odd", "src/b.ts"].map((path) => ({ path, add: 1, del: 0, lines: ["@@ -1 +1 @@", "+x"] }));
+  p.view.open = "src/a.ts"; p.view.setLines(["@@ -8 +8 @@", "+x"]); p.view.render(p.cx);
+  const { list } = p.view, opened: string[] = [];
+  const click = (path: string, held: any = {}) => { list.click(`file:${path}`, () => opened.push(path))({ modifiers: held }, cx); p.view.render(p.cx); };
+  click("docs/B.md", { platform: true }); click("src/b.ts", { platform: true }); click("diff --git odd", { control: true });
+  expect([list.picks(), opened]).toEqual([["file:docs/B.md", "file:src/b.ts"], []]);
+  p.calls.run.length = 0; list.show(false);
+  expect(p.calls.run[0][1].items.map((x: any) => x.label)).toEqual(["Copy 2 paths", "Copy 2 full paths", "Mention 2 in Chat", "Put 2 paths in the terminal"]);
+  list.menu.items[2].run(cx);
+  expect(p.calls.run[1]).toEqual(["terminal.put_path", { path: ["/repo/docs/B.md", "/repo/src/b.ts"], pane: "chat" }]);
+  p.hears(`row-copy:${Date.now()}`, cx); expect(copied).toEqual(["docs/B.md\nsrc/b.ts"]);
+  click("src/a.ts", { shift: true }); expect(list.picks()).toEqual(["file:src/a.ts", "file:docs/B.md", "file:src/b.ts"]); // never the header
+  click("src/a.ts"); expect([list.picks(), opened]).toEqual([[], ["src/a.ts"]]);
+  // The file a click opened is taken along with the next, and a new reading of the diff keeps the picks.
+  list.pressed("file:src/a.ts"); click("src/a.ts"); p.view.setLines(["@@ -8 +8 @@", "+y"]); p.view.render(p.cx);
+  click("docs/B.md", { platform: true }); p.view.setLines(["@@ -8 +8 @@", "+z"]); p.view.render(p.cx);
+  expect(list.picks()).toEqual(["file:src/a.ts", "file:docs/B.md"]);
+  // On a line, ⇧ and an arrow pick no file, and a click lets go.
+  p.view.clickRow(p.view.lineIds.ids[0], cx); p.view.render(p.cx); expect(list.picks()).toEqual([]);
+  p.hears(`row-grow-down:${Date.now()}`, cx); expect([list.picks(), list.at]).toEqual([[], p.view.lineIds.ids[0]]);
+});
+
+test("astrolabe-diff: ⌘F looks in the open file's lines, scrolls to one and marks it; other keys reach the lines", async () => {
+  const p = await pane({}); showing(p.view);
+  const went: any[] = []; p.view.lineScroll.scroll_to_item = (...a: any[]) => went.push(a);
+  const box: any = { text: "", on(k: string, f: any) { box[k] = f; }, value: () => box.text, focus() {} };
+  const hear = p.hears;
+  expect(hear(`find:${Date.now()}`, p.cx)).toBe(true); expect(p.view.find.shown).toBe(false); // no lines yet
+  p.view.open = "src/a.ts"; p.view.setLines(["@@ -1 +1 @@ total", "-let total = 1;", "+let sum = total + total;"]);
+  p.view.find.input = box; p.view.find.shown = true;
+  box.text = "TOTAL"; p.view.find.typed(p.cx); await p.settle();
+  expect([p.view.find.says(), went]).toEqual(["1 / 4", [[0, "center"]]]);
+  p.view.find.step(-1, p.cx);
+  expect([p.view.find.says(), went.at(-1), p.view.found]).toEqual(["4 / 4", [2, "center"], { line: 2, column: 18 }]);
+  expect(p.view.find.pieces(2, { accent: "#aa0000" }).map((x: any) => x[0])).toEqual(["let sum = ", "total", " + ", "total", ";"]);
+  p.view.render(p.cx);
+  expect([p.view.find.hear("row-down:1", p.cx), hear("row-down:1", p.cx)]).toEqual([false, true]);
 });

@@ -45,7 +45,7 @@ fn output_turn(
 }
 
 fn pad() -> (f32, f32) {
-    let p = crate::settings::get().terminal_padding;
+    let p = crate::fork::custom_look::terminal_padding(crate::settings::get().terminal_padding); // FORK(custom-look)
     let zoom = crate::settings::zoom();
     (p[0] * zoom, p[1] * zoom)
 }
@@ -204,6 +204,8 @@ pub struct TerminalView {
     selecting: bool,
     /// That drag began with Shift+click on a selection: it moves the selection's end.
     extending: bool,
+    /// Alt is held during that drag: it selects a rectangle, as in Ghostty.
+    rectangle: bool,
     published_selection: Option<vt::SelectionPositions>,
     /// A scroll thumb drag is: the px into the thumb it was grabbed at.
     scrollbar_grab: Option<f32>,
@@ -403,8 +405,15 @@ impl TerminalView {
     }
 
     /// Waits for pane layout before replay, bounded so an unpainted view still attaches.
+    #[allow(dead_code)]
     pub fn attach_with_mode(core: Arc<Core>, address: String, size_hint: (u16, u16), resumed: bool, cx: &mut Context<Self>) -> Self {
-        let attach_deadline = cx.background_executor().now() + Duration::from_millis(100);
+        Self::attach_for_slot(core, address, size_hint, resumed, true, cx) // FORK(event-wakeup)
+    }
+
+    /// FORK(event-wakeup): skips the 100 ms `fit_ready` attach wait for unfocused tabs (`!displayed`).
+    pub fn attach_for_slot(core: Arc<Core>, address: String, size_hint: (u16, u16), resumed: bool, displayed: bool, cx: &mut Context<Self>) -> Self {
+        let now = cx.background_executor().now();
+        let attach_deadline = if displayed { now + Duration::from_millis(100) } else { now };
         let mut view = TerminalView {
             address: address.clone(),
             title: address.clone(),
@@ -412,6 +421,7 @@ impl TerminalView {
             lost: false,
             selecting: false,
             extending: false,
+            rectangle: false,
             published_selection: None,
             scrollbar_grab: None,
             selection_pointer: Point::default(),
@@ -433,7 +443,7 @@ impl TerminalView {
                 leads: None,
                 core: core.clone(),
                 channel: None,
-                attach_ready: false,
+                attach_ready: !displayed,
                 fit_ready: None,
                 cell: size(px(9.0), px(18.0)),
                 scale: 1.0,
@@ -673,6 +683,17 @@ impl TerminalView {
             && self.search_input.as_ref().is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
     }
 
+    fn edit_find(name: &str, window: &mut Window, cx: &mut App) -> bool {
+        let action: Box<dyn gpui::Action> = match name {
+            "terminal.copy" => Box::new(gpui_base::input::Copy),
+            "terminal.paste" => Box::new(gpui_base::input::Paste),
+            _ => return false,
+        };
+        window.dispatch_action(action, cx);
+        cx.stop_propagation();
+        true
+    }
+
     pub fn detach(&self) {
         let g = self.grid.borrow();
         if let Some(ch) = g.channel {
@@ -871,7 +892,8 @@ impl TerminalView {
         }
     }
 
-    fn paste_paths(&self, paths: impl IntoIterator<Item = String>) {
+    // FORK(text-menu): pub(crate), for `terminal.put_path`.
+    pub(crate) fn paste_paths(&self, paths: impl IntoIterator<Item = String>) {
         // Inside WSL the shell is a Unix one, whatever the window runs on.
         let local_windows = cfg!(windows) && crate::wsl::active().is_none();
         match drag_paths::quote_paths(paths, &self.address, local_windows) {
@@ -1242,7 +1264,8 @@ impl TerminalView {
             // leak its keystrokes into the shell running in this terminal.
             return;
         }
-        if self.send_key_event(ev, false, cx) {
+        // FORK(text-menu): the Return that went here from a row or a menu types nothing.
+        if crate::fork::text_menu::return_spent(ev) || self.send_key_event(ev, false, cx) {
             cx.stop_propagation();
         }
     }
@@ -1334,7 +1357,8 @@ impl TerminalView {
     }
 
     /// The program tracks the mouse and Shift isn't held (Shift keeps the mouse Herdr's).
-    fn takes_mouse(&self, mods: Modifiers) -> bool {
+    // FORK(text-menu): pub(crate), for the terminal's menu.
+    pub(crate) fn takes_mouse(&self, mods: Modifiers) -> bool {
         self.grid.borrow().vt.mouse_tracking() && !mods.shift
     }
 
@@ -1525,12 +1549,14 @@ impl TerminalView {
         Some((target, hit.spans))
     }
 
-    /// Starts a mouse selection. With `extend` (a single Shift+click) and a selection on
-    /// screen, the press moves that selection's end instead, as in Terminal.app.
-    fn start_selection(&mut self, pos: Point<Pixels>, extend: bool, cx: &mut Context<Self>) {
+    /// Starts a mouse selection. A single Shift+click with a selection on screen moves
+    /// that selection's end instead, as in Terminal.app. With Alt the drag selects a
+    /// rectangle; Shift+Alt starts a new one (Shift is how a program's mouse is bypassed).
+    fn start_selection(&mut self, pos: Point<Pixels>, mods: Modifiers, click_count: usize, cx: &mut Context<Self>) {
         self.selecting = true;
         self.selection_pointer = pos;
-        self.extending = extend && self.selection().is_some();
+        self.rectangle = mods.alt;
+        self.extending = mods.shift && !mods.alt && click_count <= 1 && self.selection().is_some();
         if self.extending {
             // This press bypasses the normal gesture, so end its click sequence.
             self.grid.borrow_mut().vt.reset_selection_gesture();
@@ -1563,6 +1589,7 @@ impl TerminalView {
 
     fn finish_selection(&mut self, pos: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         self.selecting = false;
+        self.rectangle = false;
         let mut g = self.grid.borrow_mut();
         g.buttons_down.retain(|b| *b != MouseButton::Left);
         if let Some(pos) = pos {
@@ -1599,6 +1626,7 @@ impl TerminalView {
         if self.extending {
             g.vt.extend_selection(col, row);
         } else {
+            g.vt.set_rectangle_select(self.rectangle);
             g.vt.select(step, col, row, x, y, cw, height);
         }
         drop(g);
@@ -3571,18 +3599,19 @@ impl Render for TerminalView {
             .relative()
             // Below 1, the layout's background shows through (cells a program colors stay solid).
             .bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity))
+            .on_action(cx.listener(|this, a: &crate::keys::CommandBinding, window, cx| {
+                if this.find_field_focused(window, cx)
+                    && let Ok((name, args)) = a.command()
+                    && args.as_object().is_some_and(|args| args.is_empty())
+                    && Self::edit_find(&name, window, cx)
+                {
+                    return;
+                }
+                cx.propagate();
+            }))
             .on_action(cx.listener(|this, a: &herdr_shell::action::ShellAction, window, cx| {
-                if this.find_field_focused(window, cx) {
-                    let action: Option<Box<dyn gpui::Action>> = match a.id() {
-                        "terminal.copy" => Some(Box::new(gpui_base::input::Copy)),
-                        "terminal.paste" => Some(Box::new(gpui_base::input::Paste)),
-                        _ => None,
-                    };
-                    if let Some(action) = action {
-                        window.dispatch_action(action, cx);
-                        cx.stop_propagation();
-                        return;
-                    }
+                if this.find_field_focused(window, cx) && Self::edit_find(a.id(), window, cx) {
+                    return;
                 }
                 // `send:<text>` bindings from keys.json type into this terminal.
                 match a.id().strip_prefix("send:") {
@@ -3633,7 +3662,7 @@ impl Render for TerminalView {
                     // The program took the click: Herdr's old selection ends, so a copy can't repeat it.
                     this.clear_selection(cx);
                 } else {
-                    this.start_selection(ev.position, ev.modifiers.shift && ev.click_count <= 1, cx);
+                    this.start_selection(ev.position, ev.modifiers, ev.click_count, cx);
                 }
             }))
             // Right-click is Herdr's menu, even when the program tracks the mouse
@@ -3725,6 +3754,8 @@ impl Render for TerminalView {
                                     if this.selecting {
                                         this.selection_pointer = ev.position;
                                         if ev.pressed_button == Some(MouseButton::Left) {
+                                            // Pressing or letting go of Alt mid-drag switches shape, as in Ghostty.
+                                            this.rectangle = ev.modifiers.alt;
                                             this.select(Select::Drag, ev.position, cx);
                                         } else {
                                             this.selection_scroll = None;
@@ -3774,6 +3805,11 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
+            // FORK(drag-files)
+            .child({
+                let address = self.address.clone();
+                crate::fork::drop_hint::drop_hint("drop-hint", move |paths| drag_paths::drop_says(paths, &address), window, cx)
+            })
             .when(show_fit, |d| {
                 use crate::settings::color;
                 d.child(
@@ -4406,6 +4442,75 @@ mod tests {
     }
 
     #[gpui::test]
+    fn alt_drag_selects_a_rectangle(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
+            let terminal = super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx);
+            terminal.grid.borrow_mut().vt.write(b"alpha beta gamma\r\nsecond row here\r\nthird row");
+            terminal
+        })));
+        cx.run_until_parked();
+        let at = |cx: &mut gpui::VisualTestContext, col: f32, row: f32| root.read_with(cx, |root, cx| {
+            let g = root.0.read(cx).grid.borrow();
+            point(g.origin.x + g.cell.width * (col + 0.25), g.origin.y + g.cell.height * (row + 0.5))
+        });
+        let selected = |cx: &mut gpui::VisualTestContext| root.read_with(cx, |root, cx| {
+            root.0.read(cx).grid.borrow().vt.selection_text()
+        });
+        let none = Modifiers::default();
+        let alt = Modifiers { alt: true, ..Default::default() };
+        let shift_alt = Modifiers { shift: true, alt: true, ..Default::default() };
+        // Each drag starts away from the last press: a press in the same place is a double-click.
+        let (top_left, middle, bottom_right) = (at(cx, 0., 0.), at(cx, 2.5, 1.), at(cx, 4.5, 2.));
+
+        cx.simulate_mouse_down(top_left, MouseButton::Left, none);
+        cx.simulate_mouse_move(bottom_right, Some(MouseButton::Left), none);
+        cx.simulate_mouse_up(bottom_right, MouseButton::Left, none);
+        assert_eq!(selected(cx).as_deref(), Some("alpha beta gamma\nsecond row here\nthird"), "a plain drag takes whole rows between");
+
+        cx.simulate_mouse_down(bottom_right, MouseButton::Left, alt);
+        cx.simulate_mouse_move(top_left, Some(MouseButton::Left), alt);
+        cx.simulate_mouse_up(top_left, MouseButton::Left, alt);
+        assert_eq!(selected(cx).as_deref(), Some("alpha\nsecon\nthird"), "Alt+drag takes the same columns on every row");
+        root.update(cx, |root, cx| root.0.update(cx, |terminal, cx| assert!(terminal.copy(cx))));
+        cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some("alpha\nsecon\nthird")));
+
+        // Letting go of Alt mid-drag goes back to a plain selection, as in Ghostty.
+        cx.simulate_mouse_down(top_left, MouseButton::Left, alt);
+        cx.simulate_mouse_move(middle, Some(MouseButton::Left), alt);
+        assert_eq!(selected(cx).as_deref(), Some("alp\nsec"));
+        cx.simulate_mouse_move(bottom_right, Some(MouseButton::Left), none);
+        cx.simulate_mouse_up(bottom_right, MouseButton::Left, none);
+        assert_eq!(selected(cx).as_deref(), Some("alpha beta gamma\nsecond row here\nthird"));
+
+        // A program that tracks the mouse gets Alt+drags; Shift+Alt keeps the drag Herdr's.
+        root.update(cx, |root, cx| root.0.update(cx, |t, _| t.grid.borrow_mut().vt.write(b"\x1b[?1000h\x1b[?1006h")));
+        cx.simulate_mouse_down(bottom_right, MouseButton::Left, alt);
+        cx.simulate_mouse_move(top_left, Some(MouseButton::Left), alt);
+        cx.simulate_mouse_up(top_left, MouseButton::Left, alt);
+        assert_eq!(selected(cx), None, "the program took the Alt+drag");
+        cx.simulate_mouse_down(bottom_right, MouseButton::Left, shift_alt);
+        cx.simulate_mouse_move(top_left, Some(MouseButton::Left), shift_alt);
+        cx.simulate_mouse_up(top_left, MouseButton::Left, shift_alt);
+        assert_eq!(selected(cx).as_deref(), Some("alpha\nsecon\nthird"));
+
+        // Shift+Alt with a selection on screen starts a new rectangle instead of extending it.
+        let (from, to) = (at(cx, 1., 0.), at(cx, 2.5, 1.));
+        cx.simulate_mouse_down(from, MouseButton::Left, shift_alt);
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), shift_alt);
+        cx.simulate_mouse_up(to, MouseButton::Left, shift_alt);
+        assert_eq!(selected(cx).as_deref(), Some("lp\nec"));
+    }
+
+    #[gpui::test]
     fn each_terminal_keeps_its_find_bar_inside_its_own_pane(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
@@ -4679,6 +4784,11 @@ mod tests {
             assert_eq!(root.input.read(app).value().as_str(), "pastedtext");
             assert!(root.terminal.read(app).typed_at.get().is_none(), "paste reached the terminal behind the field");
         });
+        // FORK(text-menu)
+        cx.dispatch_action(menu_action("Select All"));
+        cx.dispatch_action(menu_action("Copy"));
+        cx.run_until_parked();
+        cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some("pastedtext"), "Select All took the field, not the terminal"));
 
         for from_menu in [true, false] {
             cx.update(|window, app| root.update(app, |root, app| {
@@ -4772,26 +4882,29 @@ mod tests {
         } else {
             &[("ctrl-shift-v", "ctrl-shift-c"), ("shift-insert", "ctrl-insert")]
         };
-        for &(paste, copy) in aliases {
+        let custom = r#"{"terminal":{"f2":{"command":"terminal.paste"},"f3":{"command":"terminal.copy","args":{}}}}"#;
+        cx.update(|_, app| app.bind_keys(crate::keys::parse(custom, app).unwrap()));
+        for (paste, copy) in aliases.iter().copied().chain([("f2", "f3")]) {
+            let needle = format!("needle-{paste}");
             cx.update(|window, app| {
                 root.update(app, |root, app| {
                     root.0.update(app, |terminal, cx| terminal.open_search(window, cx));
                 });
-                app.write_to_clipboard(ClipboardItem::new_string("needle".into()));
+                app.write_to_clipboard(ClipboardItem::new_string(needle.clone()));
             });
             cx.run_until_parked();
             cx.simulate_keystrokes(paste);
             cx.run_until_parked();
             root.read_with(cx, |root, cx| {
                 let terminal = root.0.read(cx);
-                assert_eq!(terminal.search_query, "needle", "{paste}");
+                assert_eq!(terminal.search_query, needle, "{paste}");
                 assert!(terminal.typed_at.get().is_none(), "{paste} sent terminal input");
             });
             cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" });
             cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("unchanged".into())));
             cx.simulate_keystrokes(copy);
             cx.run_until_parked();
-            cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some("needle"), "{copy}"));
+            cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some(needle.as_str()), "{copy}"));
             root.read_with(cx, |root, cx| assert!(root.0.read(cx).typed_at.get().is_none(), "{copy} sent terminal input"));
         }
     }
@@ -4900,6 +5013,12 @@ mod tests {
         assert_eq!(selected_row(cx), vec![0], "the second press up is the older match");
         click(cx, "find-down");
         assert_eq!(selected_row(cx), vec![2]);
+
+        let keys = r#"{"terminal":{"enter":"terminal.copy"}}"#;
+        cx.update(|_, app| app.bind_keys(crate::keys::parse(keys, app).unwrap()));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(selected_row(cx), vec![0], "Enter still navigates matches in the field");
     }
 
     #[gpui::test]

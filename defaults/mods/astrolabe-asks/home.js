@@ -5,6 +5,8 @@
 // state is any mod's to write, so each field is checked, and a start still goes through the
 // background copy's own checks (astrolabe-projects.start).
 
+import { age } from "astrolabe/times.js";
+
 // Copies of astrolabe-projects/projects.js' own (mods can't import across folders;
 // scripts/fork/astrolabe-projects.test.ts holds them equal).
 export function expandHome(folder, homeDir) {
@@ -38,14 +40,7 @@ const clip = (v, n = 80) => {
   return chars.length > n ? `${chars.slice(0, n - 1).join("").trimEnd()}…` : s;
 };
 
-// "40s", "14m", "3h", "2d".
-export function span(ms) {
-  const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
-  return `${Math.floor(s / 86400)}d`;
-}
+export const span = age;
 
 // Why a blocked agent waits, in a word or two, from its reason (as the inbox reads it).
 const WHY = { permission: "Approval", approval: "Approval", network: "Network", question: "Question", input: "Input", error: "Error" };
@@ -100,7 +95,8 @@ export function metaOf(status, since, spend, now) {
 // - projects: shared "astrolabe.projects" `projects` records.
 // - spaces, agents, panes, terminals: the host's lists. chats: shared "astrolabe.sessions" (raw).
 // - spendOf(address): one session's spend today, or null. last: the last finished session.
-// → [{ project, space, rows: [{ key, name, why, status, needs, click, meta }], more, last, actions }]
+// → [{ project, space, rows: [{ key, name, why, status, needs, click, meta }], agents, more, last, actions }],
+// `agents` every row, as { key, name, status, needs, click }, for the sky.
 // A row's `click` and an action's `run` are {command, args}; a row that needs you has
 // `needs: true` and its Review runs the same click (focus the agent, or open its chat, where the
 // approval card is).
@@ -162,7 +158,7 @@ export function cards({ projects, spaces, agents, panes, chats, terminals = [], 
     const local = p.machine === null;
     const folder = local && typeof p.folder === "string" ? expandHome(p.folder, homeDir) : null;
     const lastHere = last && folder && typeof last.folder === "string" && expandHome(last.folder, homeDir) === folder ? last : null;
-    out.push({ project: p, space: mine[0] ?? null, rows: shown, more: rows.length - shown.length, last: lastHere, actions: actionsOf(p, mine[0] ?? null, folder, lastHere) });
+    out.push({ project: p, space: mine[0] ?? null, rows: shown, agents: rows.map(({ key, name, status, needs, click }) => ({ key, name, status, needs, click })), more: rows.length - shown.length, last: lastHere, actions: actionsOf(p, mine[0] ?? null, folder, lastHere) });
   }
   return out;
 }

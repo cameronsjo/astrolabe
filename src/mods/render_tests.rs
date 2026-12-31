@@ -23,6 +23,8 @@ mod fork_queue_pane;
 mod fork_sidebar_tree;
 // FORK(astrolabe-doc): the Doc pane, in render_tests/fork_doc_pane.rs.
 mod fork_doc_pane;
+// FORK(mod-kit): the starter, drawn from the kit, in render_tests/fork_kit.rs.
+mod fork_kit;
 // FORK(app-update): What's new names fork builds, in render_tests/fork_whatsnew.rs.
 mod fork_whatsnew;
 use super::*;
@@ -107,6 +109,101 @@ fn mod_text_selection_stays_in_its_shell_root(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn mod_clipboard_shortcuts_follow_focus_and_reload(cx: &mut TestAppContext) {
+    use gpui::*;
+    use gpui_base::{TextView, TextViewState, input::{Input, InputState}};
+    use herdr_shell::ShellRoot;
+
+    struct Content {
+        input: Entity<InputState>,
+        text: Entity<TextViewState>,
+        plain: FocusHandle,
+    }
+    impl Render for Content {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().flex().flex_col().size_full()
+                .child(Input::new(&self.input))
+                .child(TextView::new(&self.text).scrollable(false).selectable(true))
+                .child(div().track_focus(&self.plain).child("plain"))
+        }
+    }
+    struct Root(Entity<ShellRoot>);
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().key_context("Herdr layout=main").size_full()
+                .on_action(|action: &herdr_shell::action::ShellAction, _, app| {
+                    assert_eq!(action.id(), "app.help");
+                    app.write_to_clipboard(ClipboardItem::new_string("override".into()));
+                })
+                .child(div().key_context("Mod mod=test").size_full().child(self.0.clone()))
+        }
+    }
+    let install = |keys: &str, app: &mut App| crate::keys::install(crate::keys::parse(keys, app).unwrap(), app);
+    cx.update(herdr_shell::init);
+    cx.update(|app| install(crate::keys::DEFAULTS, app));
+    let text = cx.new(|cx| TextViewState::markdown("selected", cx));
+    let plain = cx.update(|app| app.focus_handle());
+    let mut field = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        field = Some(input.clone());
+        let content = cx.new(|_| Content { input, text: text.clone(), plain: plain.clone() });
+        Root(cx.new(|cx| ShellRoot::new(content.into(), window, cx)))
+    });
+    cx.run_until_parked();
+    let input = field.unwrap();
+    let (copy, paste, select) = if cfg!(target_os = "macos") { ("cmd-c", "cmd-v", "cmd-a") } else { ("ctrl-c", "ctrl-v", "ctrl-a") };
+    let check_copy = |key: &str, expected: &str, cx: &mut VisualTestContext| {
+        cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("unchanged".into())));
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        let actual = cx.update(|_, app| app.read_from_clipboard().unwrap().text().unwrap());
+        assert_eq!(actual, expected, "{key}");
+    };
+    let shipped = if cfg!(target_os = "macos") {
+        vec![(copy, paste)]
+    } else {
+        vec![(copy, paste), ("ctrl-shift-c", "ctrl-shift-v"), ("ctrl-insert", "shift-insert")]
+    };
+    let custom = r#"{
+        "terminal":{"alt-c":"terminal.copy","alt-v":"terminal.paste","f8":"terminal.copy","f9":"terminal.copy"},
+        "global":{"f6":"terminal.copy","f7":{"command":"terminal.paste"}},
+        "layout:main":{"f2":"terminal.copy","f3":"terminal.paste"},
+        "mod:test":{"f4":{"command":"terminal.copy"},"f5":"terminal.paste","f8":"terminal","f9":"app.help"}
+    }"#;
+    for (reload, aliases) in [(None, shipped), (Some(custom), vec![("alt-c", "alt-v"), ("f2", "f3"), ("f4", "f5"), ("f6", "f7")])] {
+        if let Some(keys) = reload {
+            cx.update(|_, app| install(keys, app));
+        }
+        for (c, v) in aliases {
+            cx.update(|window, app| input.update(app, |input, cx| {
+                input.set_value("field", window, cx);
+                input.focus(window, cx);
+                input.select_all(window, cx);
+            }));
+            cx.run_until_parked();
+            check_copy(c, "field", cx);
+            cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("pasted".into())));
+            cx.simulate_keystrokes(v);
+            cx.run_until_parked();
+            input.read_with(cx, |input, _| assert_eq!(input.value().as_str(), "pasted", "{v}"));
+            check_copy(c, "unchanged", cx);
+
+            cx.update(|window, app| text.read(app).focus_handle().clone().focus(window, app));
+            cx.run_until_parked();
+            cx.simulate_keystrokes(select);
+            check_copy(c, "selected", cx);
+            cx.update(|window, app| plain.focus(window, app));
+            cx.run_until_parked();
+            check_copy(c, "selected", cx);
+            check_copy(copy, "selected", cx);
+        }
+    }
+    check_copy("f8", "unchanged", cx);
+    check_copy("f9", "override", cx);
+}
+
 struct Staged(PathBuf);
 impl Staged {
     fn new() -> Self {
@@ -118,7 +215,8 @@ impl Staged {
         ));
         std::fs::create_dir_all(&path).unwrap();
         let staged = Self(path);
-        for (folder, files) in [("mods", DEFAULT_MODS), ("frame", FRAME_MODS)] {
+        crate::fork::kit::install(&staged.0.join("mods")); // FORK(mod-kit): mods here import this copy's kit
+        for (folder, files) in [("mods", DEFAULT_MODS), ("frame", FRAME_MODS), ("shared", SHARED_MODS)] { // FORK(shared-js)
             for (name, bytes) in files {
                 let path = staged.0.join(folder).join(name);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -134,6 +232,7 @@ impl Staged {
                 let entry = entry.unwrap();
                 // FORK(browser-links): a link handler alone has no view to describe.
                 if entry.path().join("link.js").is_file() && !entry.path().join("main.js").is_file() { continue; }
+                if entry.file_name() == "astrolabe-kit" { continue; } // FORK(mod-kit): parts to import, no view
                 assert!(entry.path().join("main.js").is_file(), "missing main.js: {:?}", entry.path());
                 entries.push(format!("{folder}/{}", entry.file_name().to_str().unwrap()));
             }
@@ -265,8 +364,12 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("mermaidSvg", |a| Ok(crate::fork::mermaid::svg_future(a.string(0)?.to_owned(), crate::fork::mermaid::Colors::from_host(a.get(1))))); // FORK(mermaid)
     module = module.async_function("monoFonts", |_| Ok(async { Ok(HostValue::Array(vec![])) })); // FORK(font-picker)
+    module = module.function("addFont", |_| Ok(HostValue::Array(vec![]))); // FORK(custom-look)
     module = module.cancellable_async_function("execStoppable", HostValue::Null, |_| Ok(std::future::pending::<herdr_shell::HostResult>())); // FORK(exec-stop)
+    module = module.function("browserAddress", |_| Ok(HostValue::Null)); // FORK(browser)
     module = module.function("copyId", |_| Ok(HostValue::Number(1.))); // FORK(copy-id)
+    module = module.function("copyShown", |_| Ok(HostValue::Bool(true))); // FORK(poll-scope)
+    module = module.function("hasChildProcesses", |_| Ok(HostValue::Null)); // FORK(proc-children)
     module = module.async_function("reviewItems", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
     module = module.async_function("reviewFile", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
     module = module.async_function("reviewAnswer", |_| Ok(async { Ok(HostValue::Null) })); // FORK(review-items)
@@ -289,6 +392,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                         || first == "/fixture/.local/state/astrolabe/folio/index.json" // FORK(astrolabe-folio)
                         || first == "/fixture/.local/state/astrolabe/folio/open.json" // FORK(astrolabe-folio)
                         || first == "/fixture/app/astrolabe/docs-read.json" // FORK(astrolabe-doc-picker)
+                        || first == "/fixture/app/astrolabe/range/calls.json" // FORK(astrolabe-range)
                         || first == "/fixture/.local/state/astrolabe/state.json" => // FORK(astrolabe)
                 {
                     Some(Value::Null)
@@ -443,7 +547,7 @@ fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx:
     for started in [false, true] {
         for reload in [false, true] {
             let staged = Staged::new();
-            let runtime = ShellRuntime::new_isolated().unwrap();
+            let runtime = ShellRuntime::new_isolated_with_components(crate::browser::element::components()).unwrap(); // FORK(text-menu): Files draws rowSpot
             let files_entry = staged.0.join("mods/files/main.js");
             let files_source = std::fs::read_to_string(&files_entry).unwrap();
             // GPUI advances the timers, so use the same clock for scan timestamps.
@@ -845,9 +949,9 @@ fn windows_tab_buttons_use_matching_vector_icons(cx: &mut TestAppContext) {
 fn font_pickers_contain_scroll_on_the_wrapper(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
-    for which in ["font", "ui_font"] {
+    for which in ["font", "ui_font", "look.title_font"] {
         let mut p = props();
-        p["section"] = json!("look");
+        p["section"] = json!("fonts"); // FORK(custom-look): fonts have their own page
         let tree = describe(
             cx, &staged, "frame/settings", true, p, updates("current", "current"),
             Some(&format!("this.picking = '{which}';")),
@@ -866,7 +970,7 @@ fn font_picker_lists_every_installed_font(cx: &mut TestAppContext) {
     let staged = Staged::new();
     let names: Vec<String> = (0..300).map(|i| format!("Font {i:03}")).collect();
     let mut p = props();
-    p["section"] = json!("look");
+    p["section"] = json!("fonts"); // FORK(custom-look): fonts have their own page
     let mut values = fixture(true, p, updates("current", "current"));
     values.insert("fonts".into(), json!(names));
     let tree = describe_with_values(cx, &staged, "frame/settings", values.clone(), Some("this.picking = 'font';")).unwrap();
@@ -1485,14 +1589,14 @@ fn option_key_settings_are_only_shown_on_macos(cx: &mut TestAppContext) {
     let staged = Staged::new();
     for platform in ["linux", "windows", "macos"] {
         let mut p = props();
-        p["section"] = json!("keyboard");
+        p["section"] = json!("keyboard"); // FORK(custom-look): the old page's name opens Terminal
         let mut values = fixture(true, p, updates("current", "current"));
         values.insert("window".into(), json!({"platform":platform}));
-        let tree = describe_with_values(cx, &staged, "frame/settings", values, None).unwrap();
-        for value in ["auto", "on", "off", "left", "right"] {
-            assert_eq!(tree.contains(&format!("st-option-{value}")), platform == "macos", "{platform}: {tree}");
+        let tree = describe_with_values(cx, &staged, "frame/settings", values, Some("this.picking = 'option_as_alt';")).unwrap();
+        assert!(tree.contains("Copy when I select"), "{platform}: {tree}");
+        for value in 0..5 {
+            assert_eq!(tree.contains(&format!("st-mi-option_as_alt-{value}")), platform == "macos", "{platform}: {tree}");
         }
-        assert_eq!(tree.contains("st-s-keyboard"), platform == "macos", "{platform}: {tree}");
     }
 }
 
@@ -1501,7 +1605,7 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let start = Instant::now();
     let staged = Staged::new();
-    for section in ["look", "alerts", "browser", "privacy", "updates"] { // FORK(browser-links): browser
+    for section in ["look", "fonts", "terminal", "tabs", "alerts", "browser", "privacy", "updates"] { // FORK(browser-links): browser
         let mut p = props();
         p["section"] = json!(section);
         describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), None).unwrap();
@@ -1839,11 +1943,13 @@ fn duplicate_element_negative_control(cx: &mut TestAppContext) {
 #[gpui::test]
 fn shipped_layouts_and_keys(cx: &mut gpui::TestAppContext) {
     let staged = Staged::new();
-    let mods: BTreeSet<_> = staged
+    let mut mods: BTreeSet<_> = staged
         .entries()
         .into_iter()
         .filter_map(|p| p.strip_prefix("mods/").map(str::to_owned))
         .collect();
+    #[cfg(not(feature = "win98"))]
+    mods.insert("win98".to_owned()); // FORK(win98-gate): win98 mod assets are feature-gated out of default builds
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("defaults/layouts");
     let mut layouts = BTreeSet::new();
     fn references(v: &Value, mods: &BTreeSet<String>) {
@@ -1875,7 +1981,7 @@ fn shipped_layouts_and_keys(cx: &mut gpui::TestAppContext) {
         layouts.insert(path.file_stem().unwrap().to_str().unwrap().to_owned());
     }
     assert_eq!(layouts, crate::window::shipped_layouts().into_iter().map(str::to_owned).collect());
-    let mod_commands = ["ribbon.next", "astrolabe-needs-you.oldest-ask", "sheet-pane.focus-address", "astrolabe-doc.bigger-text", "astrolabe-doc.smaller-text", "astrolabe-doc.reset-text-size"]; // FORK(astrolabe, browser, astrolabe-doc): shipped keys naming mod commands
+    let mod_commands = ["ribbon.next", "astrolabe-needs-you.oldest-ask", "sheet-pane.focus-address", "astrolabe-doc.bigger-text", "astrolabe-doc.smaller-text", "astrolabe-doc.reset-text-size", "astrolabe-say.talk"]; // FORK(astrolabe, browser, astrolabe-doc, say): shipped keys naming mod commands
     for text in [
         include_str!("../../defaults/keys.json"),
         include_str!("../../defaults/keys.macos.json"),

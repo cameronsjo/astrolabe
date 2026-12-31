@@ -26,11 +26,9 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, focused, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { lastText, lookAt, parseLast, sessionOf } from "./firstopen.js";
+import { lastText, lookAt, parseLast, sessionOf } from "astrolabe/firstopen.js";
 import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, clipCheck, clipCommand, clipMessage, clipPath, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, remove, restore, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
-import { TEXT, RADIUS, fade, riseSoon, lift, sink } from "./tokens.js";
-import { look } from "./parts.js"; // FORK(astrolabe-home)
-import { DAY_KEY, nextDay } from "./dial.js"; // FORK(astrolabe-home)
+import { TEXT, RADIUS, fade, riseSoon, lift, sink } from "astrolabe/tokens.js";
 
 const KEY = "astrolabe.projects";
 // A thought the Capture box hands to a new agent ({terminal, thought, at}), used once within CAPTURED_MS.
@@ -48,7 +46,7 @@ const DIR = "astrolabe";
 const FILE = "projects.json";
 const SHIPPED = ["projects.schema.json", "projects.sample.json"];
 const STACK = "work-main";
-// Whether the person closed Home's tab (astrolabe-tabs/screens.js reads it). Launch lands on Home, so it opens then.
+// Whether the person closed Home's tab (astrolabe-tabs/screens.js reads it). Kept over a restart.
 const HOME_CLOSED = "astrolabe-projects.home_closed";
 // The first look waits this long after start (as outside-agents), which also
 // keeps a window still loading its spaces from flashing first-open.
@@ -61,8 +59,6 @@ const REREAD_MS = 300;
 // How often the background copy looks at the tabs, and at the space order.
 const STACK_TICK_MS = 500;
 const ORDER_TICK_MS = 1000;
-// FORK(astrolabe-home): the dial's record is shared at most this often.
-const DAY_SHARE_MS = 15000;
 // A file problem shows on the first-open view at once, and as a toast only once
 // it has lasted this long (an autosaving editor passes through broken states).
 const TOAST_AFTER_MS = 2000;
@@ -138,7 +134,8 @@ function commandOf(text) {
 }
 
 // How long Undo stays on a toast (docs/fork/interactions.md), and a failure that waits to be dismissed.
-const UNDO_MS = 8000;
+const UNDO_MS = 20_000; // docs/fork/interactions.md
+const UNDO_KEY = "astrolabe.undo", UNDO_FOR = 600_000; // astrolabe-agents/undo.js: the sidebar foot offers it for 10 min
 const STAYS_MS = 86_400_000;
 
 // The stack child the tabs call for: `first-open` (the home view) while it is held, `main`
@@ -236,11 +233,11 @@ export default class Projects extends View {
     this.problem = null; // {text, since, toasted}
     this.sent = null;
     this.removed = new Map(); // name -> the entry a remove took out, for Undo
+    if (shared(UNDO_KEY)?.action?.startsWith?.("astrolabe-projects.")) setShared(UNDO_KEY, null); // an earlier copy's went with it
     this.order = []; // the names as they stood, removed ones included
     this.started = Date.now();
     this.noTabTicks = 0;
-    setShared(HOME_CLOSED, false);
-    this.held = undefined; // the focus the home view was held at (undefined: not looked yet; null: let go)
+    this.held = null; // the focus the home view was held at (null: let go, so launch lands on the tabs)
     this.pending = null; // {wanted, at, tries}: moves that may not have taken yet
     cx.spawn(async () => {
       for (;;) {
@@ -374,20 +371,6 @@ export default class Projects extends View {
     setShared(LAST, this.last);
   }
 
-  // FORK(astrolabe-home): today's runs for the home view's dial, kept only while a theme draws one.
-  dayTick() {
-    if (!look(theme())) return;
-    const now = Date.now();
-    this.day ??= shared(DAY_KEY);
-    const next = nextDay(this.day, (agents() ?? []).filter((a) => typeof a?.address === "string"), now);
-    if (next) { this.day = next; this.dayDirty = true; }
-    // An agent that flips every few seconds redraws the view a few times a minute, not each time.
-    if (!this.dayDirty || now - (this.dayShared ?? 0) < DAY_SHARE_MS) return;
-    this.dayDirty = false;
-    this.dayShared = now;
-    setShared(DAY_KEY, this.day);
-  }
-
   // One look at this computer's agents: an agent that left, or one done or idle, may be a newer
   // finished session. Only a newer one is written (compare-and-swap, once more after losing to
   // another window's write) and published.
@@ -396,7 +379,6 @@ export default class Projects extends View {
     // While this computer's layout loads, agents are missing, not gone.
     const local = (machines() ?? []).find((m) => m.name == null);
     if (local && local.layout !== "ready") return;
-    this.dayTick(); // FORK(astrolabe-home)
     const ps = panes() ?? [];
     const now = (agents() ?? [])
       .filter((a) => typeof a?.address === "string" && !a.address.includes("/"))
@@ -445,23 +427,23 @@ export default class Projects extends View {
   // The stack follows the tabs: main once any space has one, first-open after two looks with none.
   stackTick() {
     const stack = astrolabeStack(layout());
-    if (!stack || Date.now() - this.started < START_MS) {
+    // The first looks can miss tabs still loading, so only Home waits them out. Tabs already there show
+    // at once: the app restores the view it quit on, which can be Home.
+    if (!stack || (Date.now() - this.started < START_MS && !anyTab(spaces() ?? []))) {
       this.noTabTicks = 0;
-      // Home is where launch lands: a window that starts on another layout never holds it.
-      if (!stack && Date.now() - this.started >= START_MS && this.held === undefined) this.held = null;
       return;
     }
     const local = (machines() ?? []).find((m) => m.name == null);
     if (local && local.layout !== "ready") return;
     const tab = anyTab(spaces() ?? []);
     this.noTabTicks = tab ? 0 : this.noTabTicks + 1;
-    // Launch lands on home (CAM-2799); it stays until the focused pane or tab changes (a click in
-    // the sidebar, a new tab) or a home button lets go.
-    // No focus yet (a restart, an overlay open): wait for one rather than hold an empty one.
+    // Launch lands on the tab that was shown last. Home opens only when asked for, and stays until the
+    // focused pane or tab changes (a click in the sidebar, a new tab) or a home button lets go.
+    // No focus yet (an overlay open): wait for one rather than hold an empty one.
     const f = focused();
     const at = f && (f.tab || f.pane) ? focusKey(f) : null;
     if (at !== null) {
-      if (this.held === undefined || this.held === HOLD_NEXT) this.held = at;
+      if (this.held === HOLD_NEXT) this.held = at;
       else if (this.held !== null && this.held !== at) this.held = null;
     }
     const want = wantedChild(tab, this.noTabTicks, this.held !== null);
@@ -827,13 +809,14 @@ export default class Projects extends View {
     this.open({ openable: true, machine: null, folder: last.folder, name: last.name });
   }
 
-  // Removes at once: Undo, on the toast for 8 s, puts the entry back where it was. The entry is
+  // Removes at once: Undo, on the toast for 20 s and in the sidebar foot for 10 min, puts the entry back where it was. The entry is
   // kept here, not in shared state, so what goes back is what was taken out.
   async removeNamed(name) {
     const res = await this.rewrite((text) => remove(text, name, this.order));
     if (res.error) return this.unsaved(`${name} wasn't removed`, res, `remove:${name}`);
     this.removed.set(name, res);
     this.order = res.order;
+    setShared(UNDO_KEY, { label: `Removed ${name}`, action: `astrolabe-projects.restore:${name}`, until: Date.now() + UNDO_FOR });
     notify({ title: `Removed ${name}`, body: "Click to put it back in the list.", level: "success", timeout: UNDO_MS, verb: "Undo", action: { name: `astrolabe-projects.restore:${name}` } });
   }
 
@@ -843,6 +826,7 @@ export default class Projects extends View {
     const res = await this.rewrite((text) => restore(text, was));
     if (res.error) return this.unsaved(`${name} wasn't put back`, res, `restore:${name}`);
     this.removed.delete(name);
+    if (shared(UNDO_KEY)?.action === `astrolabe-projects.restore:${name}`) setShared(UNDO_KEY, null);
   }
 
   // Writes what `change(text)` makes of projects.json. writeTextFile replaces an existing file only

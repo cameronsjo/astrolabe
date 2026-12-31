@@ -54,7 +54,7 @@ impl TextLook {
 
     /// The box around the text: its size, font and line height.
     pub fn frame(&self, mut el: Div) -> Div {
-        el = el.text_size(crate::settings::z(self.size));
+        el = el.text_size(crate::settings::z(self.size * herdr_shell::fork_custom_look::text_scale()));
         if let Some(family) = &self.family {
             el = el.font_family(family.clone());
         }

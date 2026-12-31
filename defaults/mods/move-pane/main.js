@@ -35,6 +35,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { run, props, closeOverlay, notify, theme, panes, spaces, focused, exec, checking, home } from "herdr";
+import { TEXT, RADIUS, lift, sink } from "astrolabe/tokens.js";
 
 // Ranking (this machine only): which tab belongs with the pane, from folders alone.
 // One shell per distinct folder prints $HOME, the real path, and git's common dir
@@ -96,6 +97,8 @@ const LATE_MS = 10000;
 const POLL_MS = 80;
 
 async function waitFor(cx, ok, ms = STEP_MS) {
+  if (ok()) return true;
+  await Promise.resolve();
   for (let left = ms; left > 0; left -= POLL_MS) {
     if (ok()) return true;
     await cx.sleep(POLL_MS);
@@ -509,33 +512,33 @@ export default class MovePane extends View {
     const mark = (st, i) => {
       const slot = div().w(14).flex_none().flex().items_center().justify_center();
       if (st === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").id(`mp-spin-${i}`).size(12).text_color(t.working ?? t.dim).spin(900));
-      if (st === "blocked") return slot.child(div().size(7).rounded(4).bg(t.accent));
-      if (st === "done") return slot.child(div().size(7).rounded(4).bg(t.done ?? t.dim));
-      if (st === "idle") return slot.child(div().size(7).rounded(4).border(1.5).border_color(t.idle ?? t.dim));
+      if (st === "blocked") return slot.child(div().size(7).rounded(RADIUS.pill).bg(t.accent));
+      if (st === "done") return slot.child(div().size(7).rounded(RADIUS.pill).bg(t.done ?? t.dim));
+      if (st === "idle") return slot.child(div().size(7).rounded(RADIUS.pill).border(1.5).border_color(t.idle ?? t.dim));
       return slot;
     };
     const base = (i) =>
-      h_flex().id(`mp-${i}`).mx(4).px(10).h(32).flex_none().rounded(7).gap(10).items_center();
+      h_flex().id(`mp-${i}`).mx(4).px(8).h(32).flex_none().rounded(RADIUS.control).gap(8).items_center();
     const pick = (el, r, i) => el
       .cursor_pointer()
       .when(i === this.at, (e) => e.bg(t.selected))
-      .hover((st) => st.bg(t.hover))
+      .hover(lift(t)).active(sink)
       .on_click((e, cx) => this.go(r, e?.modifiers?.shift ? "down" : "right", cx));
 
     let n = 0;
     const action = (a) => {
-      const icon = svg(`mods/workspace-chrome/${a.kind === "new-tab" ? "plus" : "folder-plus"}.svg`).size(14).flex_none().text_color(a.off ? t.dim : t.accent);
+      const icon = svg(`mods/workspace-chrome/${a.kind === "new-tab" ? "plus" : "folder-plus"}.svg`).size(14).flex_none().text_color(t.dim);
       if (a.off) {
         return base(`off-${a.kind}`).text_color(t.dim).child(icon)
           .child(div().flex_1().truncate().child(`${a.name} · ${a.off}`));
       }
       const i = n++;
       return pick(base(i), a, i).text_color(t.foreground).child(icon)
-        .child(h_flex().flex_1().min_w(0).gap(5).child(div().flex_none().child(a.name)).child(div().flex_1().truncate().text_color(t.dim).child(a.where)));
+        .child(h_flex().flex_1().min_w(0).gap(4).child(div().flex_none().child(a.name)).child(div().flex_1().truncate().text_color(t.dim).child(a.where)));
     };
 
     // Tab rows under a label per group: Suggested, then each space (this one first).
-    const label = (text, note) => h_flex().px(14).pt(8).pb(3).flex_none().gap(5).text_size(11).text_color(t.dim)
+    const label = (text, note) => h_flex().px(16).pt(8).pb(4).flex_none().gap(4).text_size(TEXT.meta).text_color(t.dim)
       .child(div().font_semibold().text_color(t.muted).child(text))
       .when(Boolean(note), (el) => el.child(div().child(`· ${note}`)));
     const list = [];
@@ -548,24 +551,24 @@ export default class MovePane extends View {
         list.push(r.suggested ? label("Suggested") : label(r.spaceName, r.here ? "this space" : ""));
       }
       const meta = [r.suggested ? r.spaceName : "", r.panes ? `${r.panes} pane${r.panes === 1 ? "" : "s"}` : "", r.zoomed ? "zoomed" : ""].filter(Boolean).join(" · ");
-      list.push(pick(base(i), r, i).when(!r.suggested, (el) => el.pl(22)).text_color(t.foreground)
+      list.push(pick(base(i), r, i).when(!r.suggested, (el) => el.pl(24)).text_color(t.foreground)
         .child(mark(r.status, i))
         .child(div().flex_1().truncate().when(Boolean(r.active), (d) => d.font_semibold()).child(r.name))
-        .when(Boolean(meta), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(meta))));
+        .when(Boolean(meta), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(meta))));
     });
 
-    const kbd = (k) => div().px(6).h(18).flex_none().flex().items_center().rounded(5).border_1().border_color(t.border).text_size(10.5).text_color(t.muted).child(k);
-    const hint = (k, what) => h_flex().gap(5).items_center().child(kbd(k)).child(div().child(what));
+    const kbd = (k) => div().px(8).h(18).flex_none().flex().items_center().rounded(RADIUS.control).border_1().border_color(t.border).text_size(TEXT.meta).text_color(t.muted).child(k);
+    const hint = (k, what) => h_flex().gap(4).items_center().child(kbd(k)).child(div().child(what));
 
     return v_flex()
       .id("move-pane")
       .track_focus(this.handle)
       .size_full()
       .min_h(0)
-      .p(18)
-      .gap(10)
+      .p(16)
+      .gap(8)
       .bg(t.popover)
-      .text_size(13)
+      .text_size(TEXT.body)
       .on_key_down((e, cx) => {
         if (this.busy) return cx.stop_propagation();
         const k = e.key;
@@ -580,16 +583,16 @@ export default class MovePane extends View {
       })
       .child(
         h_flex().items_center().gap(8)
-          .child(div().flex_none().text_size(15).font_semibold().text_color(t.foreground).child("Move pane"))
-          .child(div().flex_1().truncate().text_size(12).text_color(t.dim).child(s.error ? "" : `${s.title || s.terminal} · ${s.terminal}`))
+          .child(div().flex_none().text_size(TEXT.title).font_semibold().text_color(t.foreground).child("Move pane"))
+          .child(div().flex_1().truncate().text_size(TEXT.meta).text_color(t.dim).child(s.error ? "" : `${s.title || s.terminal} · ${s.terminal}`))
           .child(kbd("esc")),
       )
       .child(
-        h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
+        h_flex().h(36).flex_none().px(8).gap(8).items_center().rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background)
           .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))
-          .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground)),
+          .child(Input.new(this.input).flex_1().h_full().text_size(TEXT.body).text_color(t.foreground)),
       )
-      .when(Boolean(this.busy), (el) => el.child(div().px(10).text_color(t.muted).child(`Moving to ${this.busy}…`)))
+      .when(Boolean(this.busy), (el) => el.child(div().px(8).text_color(t.muted).child(`Moving to ${this.busy}…`)))
       .when(!this.busy, (el) =>
         el
           .child(v_flex().flex_none().gap(1).children(acts.map(action)))
@@ -597,11 +600,11 @@ export default class MovePane extends View {
           .child(
             tabs.length
               ? v_flex().flex_1().min_h(0).gap(1).overflow_y_scrollbar().children(list)
-              : div().flex_1().px(14).text_color(t.dim).child(this.filter ? "No tab matches." : "No other tab on this machine."),
+              : div().flex_1().px(16).text_color(t.dim).child(this.filter ? "No tab matches." : "No other tab on this machine."),
           ),
       )
       .child(
-        h_flex().flex_none().gap(14).items_center().text_size(11).text_color(t.dim)
+        h_flex().flex_none().gap(16).items_center().text_size(TEXT.meta).text_color(t.dim)
           .child(hint("↵", "right"))
           .child(hint("⇧↵", "below"))
           .child(hint("↑↓", "pick"))

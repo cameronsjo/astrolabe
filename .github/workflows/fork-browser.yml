@@ -16,8 +16,9 @@ permissions:
   contents: read
 
 concurrency:
-  # Master: one group per commit, so no run is cancelled; app-latest
-  # needs this run passed on the commit it points the app at.
+  # Master: one group per commit, so no push cancels a run by itself; app-latest
+  # needs this run passed on the commit it points the app at. FORK(mac-queue):
+  # fork-mac-queue.yml cancels those of older commits whose macOS job never started.
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
@@ -246,7 +247,7 @@ jobs:
       - name: Native view spike
         if: env.BROWSER == 'true'
         env:
-          HERDR_NATIVE_VIEW_TEST: "1"
+          ASTROLABE_NATIVE_VIEW_TEST: "1"
         run: cargo test --locked --features browser-webkit --config 'profile.dev.package."*".opt-level=0' --test fork_native_view
       - name: Upload the spike's screen capture
         if: always() && env.BROWSER == 'true'

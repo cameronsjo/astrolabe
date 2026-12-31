@@ -125,12 +125,13 @@ test("parked agents: a record goes when its session runs again, and a second pre
   expect(bringBack(ended, [agent()], S, 60_000)).toMatchObject({ act: "show", terminal: "t1" }); // the end was refused
   expect(bringBack([], [], S, 0).act).toBe("none");
   expect(commandOf(`restore:${S}`)).toEqual({ action: "restore", session: S });
-  expect(commandOf("end:t9")).toEqual({ action: "end", terminal: "t9" });
-  expect(commandOf("undo:t9")).toEqual({ action: "undo", terminal: "t9" });
-  expect(commandOf(`unforget:${S}`)).toEqual({ action: "unforget", session: S });
+  expect(commandOf("end:t9")).toEqual({ action: "end", ids: ["t9"] });
+  expect(commandOf("end:t9,t8,t9")).toEqual({ action: "end", ids: ["t9", "t8"] });
+  expect(commandOf("undo:t9")).toEqual({ action: "undo", ids: ["t9"] });
+  expect(commandOf(`unforget:${S}`)).toEqual({ action: "unforget", ids: [S] });
   expect(commandOf("sweep")).toEqual({ action: "sweep", by: null });
   expect(commandOf("sweep:1700000000000")).toEqual({ action: "sweep", by: 1700000000000 });
-  for (const bad of ["sweep:t1", "sweep:", "restore:x", `restore:${S};rm`, "end:vps/t9", "kill:t9", null]) expect(commandOf(bad)).toBeNull();
+  for (const bad of ["sweep:t1", "sweep:", "restore:x", `restore:${S};rm`, "end:vps/t9", "kill:t9", "end:t9,", "end:t9,vps/t8", "end:", "constructor:x", `forget:${S},x`, null]) expect(commandOf(bad)).toBeNull();
 });
 
 function app(over: any = {}) {
@@ -299,6 +300,45 @@ test("parked agents: End by hand waits for Undo, and one that can't come back is
   expect([w.runs, w.store[ENDED], w.store["parked-end.ending"]]).toEqual([[], [], {}]);
 });
 
+test("parked agents: several end with one notice and one Undo, and the ones that can't come back stay", async () => {
+  const other = "1b9d3f52-1111-4222-8333-444455556666";
+  const second = agent({ address: "t2", pid: 11, labels: { transcript_path: path.replace(S, other) }, foreground: { pid: 21, argv: ["claude"], cwd: "/h/code/my.app" } });
+  const w = app({ all: [agent(), second, agent({ address: "t3", report: { app: "codex" } })] });
+  w.env.exec = async () => w.look; // any session's
+  const [v] = await views(w);
+  let wake = () => {};
+  const cx = { sleep: () => new Promise<void>((r) => { wake = r; }) };
+  const end = v.endNow(["t1", "t2", "t3"], cx);
+  await Bun.sleep(0);
+  expect(w.notes).toMatchObject([{ title: "Kept 1 that couldn't be brought back" }, { title: "Ended 2 agents", verb: "Undo", action: { name: "parked-end.undo:t1,t2" } }]);
+  expect([w.store[ENDED].length, w.store["parked-end.cant"]]).toEqual([2, undefined]);
+  v.undo("t1");
+  wake(); await end;
+  expect(w.runs).toEqual([["terminal.kill", { terminal: "t2" }]]);
+  // One that comes to a question is no longer ended with others: at once, or while Undo is open.
+  w.notes.length = w.runs.length = 0; w.store[ENDED] = []; w.store["parked-end.ending"] = {};
+  const one = agent({ status: "blocked" }), two = { ...second };
+  w.all = [one, two];
+  const both = v.endNow(["t1", "t2"], cx);
+  await Bun.sleep(0);
+  expect(w.notes.map((n: any) => n.title)).toEqual(["Kept 1 waiting for you", "Ended Fix login"]);
+  two.status = "blocked"; wake(); await both;
+  expect([w.runs, w.store[ENDED], w.store["parked-end.ending"], w.notes.at(-1).title]).toEqual([[], [], {}, "Kept Fix login: it is waiting for you"]);
+  // The last one left of several is still one of them, and a helper that waits would end with it.
+  two.status = "idle"; w.notes.length = 0;
+  const last = v.endNow(["t2"], cx, true);
+  await Bun.sleep(0);
+  w.all = [two, { address: "h1", parent: "t2", status: "blocked" }]; wake(); await last;
+  expect([w.runs, w.notes.length]).toEqual([[], 2]);
+  await v.endNow(["t2"], cx, true); expect([w.notes.at(-1).title, w.store[ENDED]]).toEqual(["Kept 1 waiting for you", []]);
+  // Forgotten together, and back together.
+  w.store[ENDED] = [S, other].map((session) => ({ ...comeback(agent()).record, session, at: 7 }));
+  v.forget([S, other]);
+  expect([w.store[ENDED], w.notes.at(-1).title, w.notes.at(-1).action.name]).toEqual([[], "Forgot 2 agents", `parked-end.unforget:${S},${other}`]);
+  v.unforget([S, other]);
+  expect(w.store[ENDED]).toHaveLength(2);
+});
+
 test("parked agents: Forget can be undone, and End all ends the idle shells alone", async () => {
   const shell = (address: string, over = {}) => ({ address, state: "live", pid: 5, status: null, program: { shell: true }, foreground: { pid: 5, argv: ["-zsh"] }, ...over });
   const w = app({ all: [agent(), shell("t5"), shell("t6"), shell("t7", { foreground: { pid: 9, argv: ["bun", "dev"] } }), shell("t8"), shell("t9", { pid: 10, foreground: { pid: 10, argv: ["zsh"] } })] }), [v] = await views(w);
@@ -317,6 +357,37 @@ test("parked agents: Forget can be undone, and End all ends the idle shells alon
   expect(w.runs).toEqual([["terminal.kill", { terminal: "t5" }], ["terminal.kill", { terminal: "t6" }]]);
   expect(w.store["parked-end.since"]).toEqual({ t8: { at: 50 }, t9: { at: 0 }, t1: { at: 0 } });
   expect(w.notes.at(-1).title).toBe("Kept 1 shell with a job in the background");
+});
+
+test("parked agents: a helper whose tab was just closed still keeps what started it", async () => {
+  const shell = (address: string, over = {}) => ({ address, state: "live", pid: 5, status: null, program: { shell: true }, foreground: { pid: 5, argv: ["-zsh"] }, ...over });
+  const helper = (parent: string, over = {}) => agent({ address: `${parent}-helper`, parent, status: "blocked", ...over });
+  const held = (...terminals: string[]) => ({ count: 1, items: [{ id: "tab-1", terminals }] });
+  // End all: t5's helper waits for an answer in a tab that is only held, and ending t5 would end it.
+  const w = app({ all: [shell("t5"), helper("t5"), shell("t6")] }), [v] = await views(w);
+  w.store["fork.held"] = held("t5-helper");
+  w.store["parked-end.since"] = { t5: { at: 0 }, t6: { at: 0 } };
+  await v.sweep(49);
+  expect(w.runs).toEqual([["terminal.kill", { terminal: "t6" }]]);
+  // By itself, after the hours in Settings: the shell and the agent with a held helper stay, the others go.
+  const e = app({ all: [shell("t5"), helper("t5"), shell("t6"), agent(), helper("t1")] }), [x] = await views(e);
+  e.store["fork.held"] = held("t5-helper", "t1-helper");
+  x.tick(e.cx); e.now = 4 * H; x.tick(e.cx);
+  await e.settle();
+  expect(e.runs).toEqual([["terminal.kill", { terminal: "t6" }]]);
+  // Closed while the hour's check ran.
+  const c = app(), [y] = await views(c);
+  c.during = () => { c.all = [agent(), helper("t1")]; c.store["fork.held"] = held("t1-helper"); };
+  y.tick(c.cx); c.now = H; y.tick(c.cx);
+  await c.settle();
+  expect([c.runs, c.store[ENDED]]).toEqual([[], undefined]);
+  // One in the seconds its own End can be undone counts too.
+  const u = app({ all: [shell("t5"), helper("t5")] }), [z] = await views(u);
+  u.store["parked-end.ending"] = { "t5-helper": { session: S, at: 4 * H } };
+  u.store["parked-end.since"] = { t5: { at: 0, pid: 5 } };
+  z.prev = new Set(["t5"]); u.now = 4 * H; z.tick(u.cx);
+  await u.settle();
+  expect(u.runs).toEqual([]);
 });
 
 test("parked agents: an ended one is listed once, after its terminal is gone", () => {

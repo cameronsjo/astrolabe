@@ -6,6 +6,7 @@
 use crate::approvals::{
     ApprovalBinding, ApprovalQueue, Decision, PendingApproval, approval_response_frame,
     check_shown, deny_reason_delivered, deny_response_frame, deny_response_frame_with,
+    question_answer_frame,
 };
 use crate::auth::{PaneAuthStore, PaneScope};
 use crate::backfill;
@@ -20,7 +21,7 @@ use crate::runtime::{
 use crate::error::{ErrorCode, RelayError};
 use crate::session_sock;
 use crate::writer::{FileWriter, write_atomic};
-use crate::sessions::{SessionManager, TerminalHandoffSpec, TrackedSession};
+use crate::sessions::{SessionManager, SessionSettings, TerminalHandoffSpec, TrackedSession};
 use astrolabe_protocol::{
     ApprovalScope, ClientCommand, EgressRequest, EgressResponse, HarnessKind, HookRequest,
     HookRequester, HookResponse, NeedsYouItem, OperatorRequest, OperatorResponse, RelayEvent,
@@ -65,7 +66,9 @@ pub struct RelayConfig {
     pub spawn_approval_ticker: bool,
     /// Keep one idle `pi --mode rpc` process warm so a Terminal to Rich UI handoff of a Pi
     /// session skips Pi's start-up. Always true in the relay binary; off in tests that do not
-    /// exercise it, so no extra child is spawned.
+    /// exercise it, so no extra child is spawned. Even when true, the pool stays off until
+    /// the relay has a Pi session: one in `sessions.json` at start, or the first Pi spawn
+    /// ([`want_warm_pi_pool`]), so someone who never uses Pi gets no idle Node process.
     pub warm_pi_pool: bool,
     /// Bind `<state_dir>/session.sock` (0600, peer-auth verified). Always true in the relay
     /// binary; off in tests that use long `temp_dir()` paths exceeding `SUN_LEN` and do not
@@ -146,14 +149,22 @@ pub struct RelayState {
     pub port: u16,
     pub approver_policy: ApproverPolicy,
     pub approval_ttl_override: Option<Duration>,
+    /// Lists Claude's questions as forms ([`crate::questions::QUESTION_CARDS`]; a test may
+    /// turn it on).
+    pub question_cards: bool,
     pub event_log: Option<Arc<Mutex<EventLog>>>,
     pub event_log_state: EventLogState,
     pub fallback_seq: Arc<AtomicU64>,
     pub events_tx: EventBus,
     pub default_cwd: PathBuf,
     pub allowed_roots: Vec<PathBuf>,
+    /// Folders the person allowed in the app, resolved (`allowed-folders.json`).
+    pub allowed_folders: Vec<PathBuf>,
+    allowed_folders_file: PathBuf,
     approval_wake: Arc<Notify>,
     pool_wake: Arc<Notify>,
+    /// [`RelayConfig::warm_pi_pool`]: the warm Pi pool may be turned on.
+    warm_pi_pool: bool,
     /// Test seam: see [`PreSpawnBarrier`]. Absent from release builds.
     #[cfg(any(test, feature = "test-seams"))]
     pub pre_spawn_barrier: Option<PreSpawnBarrier>,
@@ -353,6 +364,9 @@ fn without_countdowns(mut snap: StateSnapshot) -> StateSnapshot {
     for item in &mut snap.needs_you {
         item.remaining_awake_ms = 0;
     }
+    for form in &mut snap.forms {
+        form.remaining_awake_ms = None;
+    }
     snap
 }
 
@@ -439,9 +453,6 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
     let (notice_tx, notice_rx) = mpsc::unbounded_channel();
     let mut session_runtime = SessionRuntime::new(config.harness_bins, notice_tx);
     session_runtime.set_state_dir(config.state_dir.clone());
-    if config.warm_pi_pool {
-        session_runtime.enable_warm_pool();
-    }
     let runtime = Arc::new(Mutex::new(session_runtime));
     let blocked_pids = Arc::new(Mutex::new(HashSet::from([std::process::id()])));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -492,6 +503,18 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
             }
         }
     }
+    let allowed_folders_file = config
+        .state_dir
+        .join(crate::start_policy::ALLOWED_FOLDERS_FILE);
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let (allowed_folders, folders_problem) =
+        crate::start_policy::load_allowed_roots(&allowed_folders_file, unsafe { libc::geteuid() });
+    if let Some(problem) = folders_problem {
+        crate::relay_log!(
+            "[astrolabe-relay] allowed-folders refused; no folder allowed in the app counts. Reason: {}",
+            log_text(&problem)
+        );
+    }
     // Rows an earlier relay registered: their grant lists are unknown until respawned here.
     let network = NetworkLedger::new(
         sessions.list().into_iter().map(|s| s.session_id),
@@ -517,14 +540,18 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         port: config.port,
         approver_policy: config.approver_policy,
         approval_ttl_override: config.approval_ttl_override,
+        question_cards: crate::questions::QUESTION_CARDS,
         event_log,
         event_log_state,
         fallback_seq,
         events_tx,
         default_cwd: config.default_cwd,
         allowed_roots: config.allowed_roots,
+        allowed_folders,
+        allowed_folders_file,
         approval_wake: Arc::new(Notify::new()),
         pool_wake: Arc::new(Notify::new()),
+        warm_pi_pool: config.warm_pi_pool,
         #[cfg(any(test, feature = "test-seams"))]
         pre_spawn_barrier: None,
         #[cfg(any(test, feature = "test-seams"))]
@@ -543,6 +570,12 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         (st.state_writer.path().to_path_buf(), bytes)
     };
     write_atomic(&first_path, &first_bytes)?;
+    {
+        let st = lock(&state);
+        if st.sessions.list().iter().any(|s| s.harness == HarnessKind::Pi) {
+            want_warm_pi_pool(&st);
+        }
+    }
 
     let conns = ConnTasks::default();
     let mut tasks = vec![
@@ -983,6 +1016,21 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 harness_timeout_ms,
                 ApprovalContext { cwd, last_lines },
             ),
+            RuntimeNotice::Withdrawn {
+                session_id,
+                generation,
+                harness_request_id,
+            } => {
+                let withdrawn =
+                    lock(&state)
+                        .approvals
+                        .withdraw(&session_id, generation, &harness_request_id);
+                // Nothing is written: the child ignores an answer to a request it withdrew. Not a
+                // deny: a hook or another client may have answered it, and the tool ran.
+                if let Some(p) = withdrawn {
+                    record_resolution(&state, &p, Decision::None, ResolvedBy::RequesterGone, None);
+                }
+            }
             RuntimeNotice::Ended {
                 session_id,
                 generation,
@@ -994,8 +1042,8 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                     record_resolution(&state, p, Decision::Deny, ResolvedBy::ChildExit, None);
                 }
                 end_child_network(&state, &(session_id.clone(), generation));
-                if is_current_child(&state, &session_id, generation, true) {
-                    let mut st = lock(&state);
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, true) {
                     st.sessions.observe(&session_id, Observed::Gone);
                     st.write_state_file();
                 }
@@ -1005,9 +1053,30 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 generation,
                 state: next,
             } => {
-                if is_current_child(&state, &session_id, generation, false) {
-                    let mut st = lock(&state);
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false) {
                     st.sessions.observe(&session_id, Observed::Reported(next));
+                    st.write_state_file();
+                }
+            }
+            RuntimeNotice::ModeRefused {
+                session_id,
+                generation,
+            } => {
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false) {
+                    st.sessions.forget_ask(&session_id);
+                }
+            }
+            RuntimeNotice::Settings {
+                session_id,
+                generation,
+                settings,
+            } => {
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false)
+                    && st.sessions.child_settings(&session_id, settings)
+                {
                     st.write_state_file();
                 }
             }
@@ -1016,11 +1085,11 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 generation,
                 identity,
             } => {
-                if is_current_child(&state, &session_id, generation, false) {
-                    let mut st = lock(&state);
-                    if st.sessions.set_identity(&session_id, identity) {
-                        st.write_state_file();
-                    }
+                let mut st = lock(&state);
+                if is_current_child(&st, &session_id, generation, false)
+                    && st.sessions.set_identity(&session_id, identity)
+                {
+                    st.write_state_file();
                 }
             }
         }
@@ -1073,14 +1142,15 @@ fn end_child_network(state: &SharedRelay, key: &ChildKey) {
 /// a State or Identity notice already queued from the killed child is dropped.
 /// `ensure_session` inserts the child under the runtime lock before any notice from it can
 /// be read here, so a new child is never missing.
+/// The caller keeps the state lock while it writes: a replacement's settings are read and its
+/// asks recorded under that lock.
 fn is_current_child(
-    state: &SharedRelay,
+    st: &RelayState,
     session_id: &str,
     generation: u64,
     missing_is_current: bool,
 ) -> bool {
-    let runtime = Arc::clone(&lock(state).runtime);
-    let current = lock_runtime(&runtime).generation_of(session_id);
+    let current = lock_runtime(&st.runtime).generation_of(session_id);
     match current {
         Some(g) => g == generation,
         None => missing_is_current,
@@ -1097,7 +1167,7 @@ struct ApprovalContext {
 
 fn enqueue_harness_approval(
     state: &SharedRelay,
-    binding: ApprovalBinding,
+    mut binding: ApprovalBinding,
     mut event: RelayEvent,
     harness_timeout_ms: Option<u64>,
     context: ApprovalContext,
@@ -1119,6 +1189,14 @@ fn enqueue_harness_approval(
     };
     let sid = session_id.clone();
     let mut st = lock(state);
+    let questions = std::mem::take(&mut binding.questions);
+    let asks = st.question_cards && !questions.is_empty();
+    if asks {
+        *title = questions[0].question.clone();
+        detail.clear();
+        options.clear();
+        binding.ask(questions);
+    }
     // A session handed off to a terminal, or any session once the relay is stopping, raises
     // nothing here. Its child is answered with a deny at once, so a child that is still
     // running (it is being killed) fails closed instead of waiting on an answer that never
@@ -1177,6 +1255,20 @@ fn enqueue_harness_approval(
                 return;
             }
         }
+    }
+    if asks {
+        // Says only that one waits, as `approval.request` does for a client that answers from
+        // `state.json`, where the choices are.
+        event = RelayEvent::FormRequest {
+            id: id.clone(),
+            session_id: sid.clone(),
+            harness: *harness,
+            title: title.clone(),
+            input_kind: astrolabe_protocol::FORM_QUESTION.into(),
+            placeholder: None,
+            schema: None,
+            awake_ttl_ms: *awake_ttl_ms,
+        };
     }
     st.sessions.observe(&sid, Observed::ApprovalAsked);
     st.write_state_file();
@@ -1415,18 +1507,18 @@ pub async fn handoff_to_ui(
         st.write_state_file();
     }
     if eager_resume {
-        let (default_cwd, allowed_roots) = {
+        let (default_cwd, allowed_roots, allowed_folders) = {
             let st = lock(state);
-            (st.default_cwd.clone(), st.allowed_roots.clone())
+            (st.default_cwd.clone(), st.allowed_roots.clone(), st.allowed_folders.clone())
         };
         // SAFETY: geteuid has no preconditions and cannot fail.
         let euid = unsafe { libc::geteuid() };
         if let Err(e) =
-            crate::start_policy::check_folder(&sess.cwd, &default_cwd, &allowed_roots, euid)
+            crate::start_policy::check_folder(&sess.cwd, &default_cwd, &allowed_roots, &allowed_folders, euid)
         {
             crate::relay_log!(
                 "[astrolabe-relay] handoff_to_ui respawn refused by folder policy. SessionId: {session_id}, Reason: {}",
-                log_text(&e)
+                log_text(&e.message)
             );
             {
                 let mut st = lock(state);
@@ -1458,7 +1550,7 @@ pub async fn handoff_to_ui(
                 elapsed_ms: None,
             },
         );
-        let plan = spawn_plan_for(state, &runtime, session_id).await;
+        let mut plan = spawn_plan_for(state, &runtime, session_id).await;
         let spawn_res = {
             let st = lock(state);
             if st
@@ -1473,6 +1565,7 @@ pub async fn handoff_to_ui(
                 // Shutdown's `kill_all` may already have run: start no child (CAM-2823).
                 Err(format!("session {session_id} not resumed: the relay is stopping"))
             } else {
+                refresh_settings(&st, session_id, &mut plan);
                 let mut rt = lock_runtime(&runtime);
                 rt.ensure_session(
                     session_id,
@@ -1735,6 +1828,18 @@ fn lock_runtime(runtime: &Mutex<SessionRuntime>) -> MutexGuard<'_, SessionRuntim
     }
 }
 
+/// Turns the warm Pi pool on, once, when the config allows it and the relay is not stopping,
+/// and wakes the maintainer to fill it. Called at start when `sessions.json` has a Pi row and
+/// before every Pi spawn, so a relay that never runs Pi never spawns a warm process.
+pub fn want_warm_pi_pool(st: &RelayState) {
+    if !st.warm_pi_pool || st.stopping {
+        return;
+    }
+    if lock_runtime(&st.runtime).enable_warm_pool() {
+        st.pool_wake.notify_one();
+    }
+}
+
 /// Keeps one warm `pi --mode rpc` process ready: fills the pool at start and refills it
 /// after a handoff consumed it. A failed spawn, a dead process, or a failed switch backs the
 /// next attempt off (see `pool::refill_backoff`) rather than respawning every tick.
@@ -1820,7 +1925,7 @@ async fn spawn_plan_for(
     runtime: &Arc<Mutex<SessionRuntime>>,
     session_id: &str,
 ) -> SpawnPlan {
-    let (session_file, harness_session_id, model, permission_mode, preset, space, session_cwd) = {
+    let (session_file, harness_session_id, model, permission_mode, effort, preset, space, session_cwd) = {
         let st = lock(state);
         match st.sessions.get(session_id) {
             Some(s) => (
@@ -1830,11 +1935,12 @@ async fn spawn_plan_for(
                     .filter(|id| crate::sessions::filter_harness_session_id(s.harness, id)),
                 s.model.clone(),
                 s.permission_mode.clone(),
+                s.effort.clone(),
                 s.preset.clone(),
                 s.space.clone(),
                 s.cwd.clone(),
             ),
-            None => (None, None, None, None, None, None, st.default_cwd.clone()),
+            None => (None, None, None, None, None, None, None, st.default_cwd.clone()),
         }
     };
     let mut plan = SpawnPlan {
@@ -1842,6 +1948,7 @@ async fn spawn_plan_for(
         harness_session_id,
         model,
         permission_mode,
+        effort,
         preset,
         space,
         ..SpawnPlan::default()
@@ -1849,6 +1956,8 @@ async fn spawn_plan_for(
     if SessionRuntime::infer_harness(session_id) != HarnessKind::Pi {
         return plan;
     }
+    // The first Pi spawn of this relay runs cold; it turns the pool on for the next one.
+    want_warm_pi_pool(&lock(state));
     // A row the start policy refuses never takes the warm process: `ensure_session` refuses
     // it anyway, and the warm process would be spent switching to it.
     if let Err(e) = crate::start_policy::check_start(
@@ -1999,16 +2108,19 @@ async fn dispatch_client_command(
     // Re-check folder policy whenever respawning an existing registered session so a changed
     // allowed-roots file, symlink swap, or loosened permission cannot slip past start_policy.
     if is_respawn && let Some(sid) = &spawning {
-        let allowed_roots = lock(state).allowed_roots.clone();
+        let (allowed_roots, allowed_folders) = {
+            let st = lock(state);
+            (st.allowed_roots.clone(), st.allowed_folders.clone())
+        };
         // SAFETY: geteuid has no preconditions and cannot fail.
         let euid = unsafe { libc::geteuid() };
         if let Err(e) =
-            crate::start_policy::check_folder(&cwd, &default_cwd, &allowed_roots, euid)
+            crate::start_policy::check_folder(&cwd, &default_cwd, &allowed_roots, &allowed_folders, euid)
         {
             let msg = format!("respawn refused by folder policy: {e}");
             crate::relay_log!(
                 "[astrolabe-relay] respawn refused by folder policy: {}. SessionId: {sid}",
-                log_text(&e)
+                log_text(&e.message)
             );
             {
                 let mut st = lock(state);
@@ -2027,7 +2139,7 @@ async fn dispatch_client_command(
             return Err(RelayError::new(ErrorCode::StartRefused, msg));
         }
     }
-    let plan = plan_spawn(state, &runtime, &cmd).await;
+    let mut plan = plan_spawn(state, &runtime, &cmd).await;
     #[cfg(any(test, feature = "test-seams"))]
     {
         let barrier = lock(state).pre_spawn_barrier.clone();
@@ -2061,6 +2173,9 @@ async fn dispatch_client_command(
                 ErrorCode::Stopping,
                 "the relay is stopping; send the message again",
             ));
+        }
+        if let Some(sid) = &spawning {
+            refresh_settings(&st, sid, &mut plan);
         }
         let mut rt = lock_runtime(&runtime);
         let res = rt.handle_command(
@@ -2110,6 +2225,30 @@ async fn dispatch_client_command(
                     };
                     st.sessions.observe(sid, event);
                 }
+                (ClientCommand::SetPermissionMode { mode, .. }, true)
+                    if res.is_ok() && SessionRuntime::infer_harness(sid) == HarnessKind::ClaudeCode =>
+                {
+                    st.sessions.ask_mode(sid, mode);
+                }
+                // No child to ask: the next one starts with it, and the panes hear it now.
+                (_, false) if res.is_ok() => {
+                    if let Some(new) = settings_of(&cmd)
+                        && SessionRuntime::infer_harness(sid) == HarnessKind::ClaudeCode
+                        && st.sessions.get(sid).is_some()
+                    {
+                        st.sessions.pick_settings(sid, new.clone());
+                        // What the row holds now: a value the start policy refuses was not kept.
+                        if let Some(row) = st.sessions.get(sid) {
+                            let event = crate::adapters::settings_now(
+                                sid,
+                                new.model.and(row.model.clone()),
+                                new.effort.and(row.effort.clone()),
+                                new.permission_mode.and(row.permission_mode.clone()),
+                            );
+                            emit_event_locked(&st, sid, event);
+                        }
+                    }
+                }
                 _ => {}
             }
             st.write_state_file();
@@ -2127,6 +2266,27 @@ async fn dispatch_client_command(
         }
     }
     cmd_res.map_err(RelayError::from)
+}
+
+/// Puts the settings as they are now in a plan made before the state lock was taken: one picked
+/// since then has been announced, so the child must start with it.
+fn refresh_settings(st: &RelayState, session_id: &str, plan: &mut SpawnPlan) {
+    if let Some(s) = st.sessions.get(session_id) {
+        plan.model.clone_from(&s.model);
+        plan.permission_mode.clone_from(&s.permission_mode);
+        plan.effort.clone_from(&s.effort);
+    }
+}
+
+/// The settings a command changes, if that is what it does.
+fn settings_of(cmd: &ClientCommand) -> Option<SessionSettings> {
+    let none = SessionSettings::default();
+    match cmd {
+        ClientCommand::SetModel { model, .. } => Some(SessionSettings { model: Some(model.clone()), ..none }),
+        ClientCommand::SetEffort { effort, .. } => Some(SessionSettings { effort: Some(effort.clone()), ..none }),
+        ClientCommand::SetPermissionMode { mode, .. } => Some(SessionSettings { permission_mode: Some(mode.clone()), ..none }),
+        _ => None,
+    }
 }
 
 /// The session id of a prompt or abort aimed at a session handed off to a terminal.
@@ -2271,9 +2431,9 @@ pub async fn read_request_line<R: AsyncBufRead + Unpin>(
 // ---------------------------------------------------------------------------------------
 
 /// The connecting process's pid, read from the socket at accept, before any request byte.
-/// `None` when it cannot be read (and on every non-macOS build): the ask is unattributed.
+/// `None` when it cannot be read (and outside macOS/Linux): the ask is unattributed.
 fn read_egress_peer(stream: &UnixStream) -> Option<EgressPeer> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         match peer_auth::egress_peer(stream) {
             Ok(peer) => Some(peer),
@@ -2285,22 +2445,22 @@ fn read_egress_peer(stream: &UnixStream) -> Option<EgressPeer> {
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = stream;
         None
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use peer_auth::EgressPeer;
 
-/// Off macOS no egress peer can be identified, so every ask is unattributed.
-#[cfg(not(target_os = "macos"))]
+/// Outside macOS/Linux no egress peer can be identified, so every ask is unattributed.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 #[derive(Debug, Clone, Copy)]
 struct EgressPeer;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 impl EgressPeer {
     fn pid(&self) -> u32 {
         0
@@ -2420,7 +2580,7 @@ async fn requester_gone<R: tokio::io::AsyncRead + Unpin>(mut reader: R) {
 
 pub async fn handle_egress_conn(stream: UnixStream, state: SharedRelay) -> std::io::Result<()> {
     let peer = read_egress_peer(&stream);
-    let peer_pid = peer.map(|p| p.pid());
+    let peer_pid = peer.as_ref().map(|p| p.pid());
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     let deadline = lock(&state).egress_request_deadline;
@@ -2961,6 +3121,17 @@ pub fn parse_operator_line(line: &str) -> Result<(u32, OperatorRequest), serde_j
     Ok((protocol, req))
 }
 
+/// Verifies that `peer_pid` is not the relay itself, any active agent, or a descendant of one.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn check_not_agent_descendant(state: &SharedRelay, peer_pid: u32) -> Result<(), String> {
+    let st = lock(state);
+    let blocked = match st.blocked_pids.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    peer_auth::verify_not_agent_descendant(peer_pid, &blocked, peer_auth::parent_pid)
+}
+
 /// One `operator.sock` request from a peer identified at connect time.
 pub async fn handle_operator_request(
     state: &SharedRelay,
@@ -2970,7 +3141,7 @@ pub async fn handle_operator_request(
 ) -> OperatorResponse {
     match req {
         // A start is a grant: gated by the same exact-executable check as Approve, so only
-        // the herdr-app GUI may start a session. Off macOS no peer can be identified, so
+        // the herdr-app GUI may start a session. Off macOS/Linux no peer can be identified, so
         // every start is refused, as every approval is.
         req @ OperatorRequest::SessionNew { .. } => {
             let policy = lock(state).approver_policy.clone();
@@ -2980,18 +3151,31 @@ pub async fn handle_operator_request(
                 );
                 return refusal(ErrorCode::NotAllowed, reason);
             }
+            #[cfg(target_os = "linux")]
+            if let Err(reason) = check_not_agent_descendant(state, peer) {
+                crate::relay_log!(
+                    "[astrolabe-relay] session_new refused. PeerPid: {peer}, Reason: {reason}"
+                );
+                return refusal(ErrorCode::NotAllowed, reason);
+            }
             handle_other_request(state, peer, req).await
         }
-        // Approve and Deny: the approver check, and nothing else, decides who may resolve.
+        // Approve, Deny and AnswerForm: the approver check, and nothing else, decides who may
+        // resolve.
         // The operator-supplied scope is ignored; scope comes from the relay's own options.
         OperatorRequest::Approve {
             id,
             option_id,
             shown,
             ..
-        } => resolve_by_operator(state, identity, id, Some(option_id), shown, None).await,
+        } => resolve_by_operator(state, identity, id, Given::Choice { option_id, shown }).await,
         OperatorRequest::Deny { id, reason } => {
-            resolve_by_operator(state, identity, id, None, None, reason).await
+            resolve_by_operator(state, identity, id, Given::Deny { reason }).await
+        }
+        // What the person picked or typed goes to the agent as theirs, so only the app may
+        // send it, as with an Approve.
+        OperatorRequest::AnswerForm { id, value } => {
+            resolve_by_operator(state, identity, id, Given::Answer(value)).await
         }
         other => {
             #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -3002,16 +3186,7 @@ pub async fn handle_operator_request(
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
-                let auth_err = {
-                    let st = lock(state);
-                    let blocked = match st.blocked_pids.lock() {
-                        Ok(g) => g,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    peer_auth::verify_not_agent_descendant(peer, &blocked, peer_auth::parent_pid)
-                        .err()
-                };
-                if let Some(reason) = auth_err {
+                if let Err(reason) = check_not_agent_descendant(state, peer) {
                     crate::relay_log!(
                         "[astrolabe-relay] operator request refused. PeerPid: {peer}, Reason: {reason}"
                     );
@@ -3023,21 +3198,32 @@ pub async fn handle_operator_request(
     }
 }
 
-/// Approve or Deny from `operator.sock`. Order: approver check, claim (removes the item so
+/// What an operator request resolves an item with.
+enum Given {
+    Choice {
+        option_id: String,
+        shown: Option<ShownText>,
+    },
+    Deny {
+        reason: Option<String>,
+    },
+    /// An `answer_form` value.
+    Answer(serde_json::Value),
+}
+
+/// Approve, Deny or AnswerForm from `operator.sock`. Order: approver check, claim (removes the item so
 /// it resolves once; an expired or unknown id writes nothing), build the frame, release the
 /// lock, write and await the child's ack, then record the outcome.
 async fn resolve_by_operator(
     state: &SharedRelay,
     identity: Result<PeerIdentity, String>,
     id: String,
-    requested: Option<String>,
-    shown: Option<ShownText>,
-    reason: Option<String>,
+    given: Given,
 ) -> OperatorResponse {
-    let verb = if requested.is_some() {
-        "approve"
-    } else {
-        "deny"
+    let (verb, requested, shown, reason, value) = match given {
+        Given::Choice { option_id, shown } => ("approve", Some(option_id), shown, None, None),
+        Given::Deny { reason } => ("deny", None, None, reason, None),
+        Given::Answer(value) => ("answer", None, None, None, Some(value)),
     };
     // The id is the peer's own text; every log line below shows it escaped.
     let id_log = log_text(&id);
@@ -3051,6 +3237,11 @@ async fn resolve_by_operator(
             return refusal(ErrorCode::NotAllowed, reason);
         }
     };
+    #[cfg(target_os = "linux")]
+    if let Err(reason) = check_not_agent_descendant(state, peer.pid) {
+        crate::relay_log!("[astrolabe-relay] {verb} refused. ApprovalId: {id_log}, Reason: {reason}");
+        return refusal(ErrorCode::NotAllowed, reason);
+    }
     // A Deny's reason, checked here and refused under the lock below (before the claim), so
     // a bad one leaves the item pending.
     let reason = astrolabe_protocol::deny_reason(reason.as_deref());
@@ -3060,6 +3251,7 @@ async fn resolve_by_operator(
     //    leaves the item pending and writes nothing. Then claim, and look up where the
     //    answer goes, all under one lock.
     let now = Instant::now();
+    let mut answers = None;
     let claimed = {
         let mut st = lock(state);
         st.last_activity = now;
@@ -3099,29 +3291,37 @@ async fn resolve_by_operator(
                     ),
                 });
             }
-            // A session handed off to a terminal allows nothing. This is the same lock that
-            // a handoff marks the session under, so an Approve landing between the mark and
-            // the handoff's drain is refused here, and the drain denies the item.
-            let session_id = pending.item.session_id.clone();
-            if st
-                .sessions
-                .get(&session_id)
-                .is_some_and(|s| s.mode == SessionMode::Terminal)
-            {
-                let ev = RelayEvent::ApprovalRefused {
-                    approval_id: id.clone(),
-                    reason: "session_in_terminal".into(),
-                    field: "session_id".into(),
-                    peer_pid: peer.pid,
-                };
-                emit_event_locked(&st, &session_id, ev);
-                crate::relay_log!(
-                    "[astrolabe-relay] approve refused: session is handed off to a terminal. ApprovalId: {id_log}, SessionId: {session_id}, PeerPid: {}",
-                    peer.pid
-                );
-                return refusal(ErrorCode::InTerminal, format!(
-                    "approval {id} refused (session_in_terminal): session {session_id} is handed off to a terminal; nothing was allowed"
-                ));
+            if let Some(refused) = refuse_in_terminal(&st, &id, peer.pid, verb) {
+                return refused;
+            }
+        } else if let Some(value) = &value {
+            let Some(pending) = st.approvals.get(&id) else {
+                return refusal(ErrorCode::Gone, format!("question {id} not found or already resolved"));
+            };
+            let asked = pending.binding.as_ref().map(|b| b.questions.as_slice()).unwrap_or_default();
+            match crate::questions::claude_answers(asked, value) {
+                Ok(given) => answers = Some(given),
+                Err(crate::questions::AnswerRefusal { code, field, message: why }) => {
+                    let session_id = pending.item.session_id.clone();
+                    let ev = RelayEvent::ApprovalRefused {
+                        approval_id: id.clone(),
+                        reason: "form_answer".into(),
+                        field: field.into(),
+                        peer_pid: peer.pid,
+                    };
+                    emit_event_locked(&st, &session_id, ev);
+                    crate::relay_log!(
+                        "[astrolabe-relay] answer refused; question stays pending. ApprovalId: {id_log}, Field: {field}, PeerPid: {}",
+                        peer.pid
+                    );
+                    return refusal(code, format!(
+                        "answer to {id} refused (form_answer): {}; the question stays pending",
+                        log_text(&why)
+                    ));
+                }
+            }
+            if let Some(refused) = refuse_in_terminal(&st, &id, peer.pid, verb) {
+                return refused;
             }
         } else if let Err(e) = &reason {
             let Some(pending) = st.approvals.get(&id) else {
@@ -3165,9 +3365,10 @@ async fn resolve_by_operator(
     let mut reason_delivered = false;
     let (decision, resolved_by, error) = match &pending.binding {
         Some(binding) => {
-            let (line, decision) = match &requested {
-                Some(option_id) => approval_response_frame(binding, option_id),
-                None => (
+            let (line, decision) = match (&requested, answers) {
+                (Some(option_id), _) => approval_response_frame(binding, option_id),
+                (None, Some(answers)) => (question_answer_frame(binding, answers), Decision::Allow),
+                (None, None) => (
                     deny_response_frame_with(binding, reason.as_deref()),
                     Decision::Deny,
                 ),
@@ -3289,6 +3490,32 @@ async fn resolve_by_operator(
         Some(error) => OperatorResponse::failed(operator_error_code(resolved_by), error, data),
         None => OperatorResponse::success(data),
     }
+}
+
+/// The refusal of an Approve or an answer for an item whose session is handed off to a
+/// terminal, which allows nothing. Called under the lock a handoff marks the session under,
+/// so one landing between the mark and the handoff's drain is refused here, and the drain
+/// denies the item.
+fn refuse_in_terminal(st: &RelayState, id: &str, peer_pid: u32, verb: &str) -> Option<OperatorResponse> {
+    let session_id = st.approvals.get(id)?.item.session_id.clone();
+    let in_terminal = |s: &crate::sessions::TrackedSession| s.mode == SessionMode::Terminal;
+    if !st.sessions.get(&session_id).is_some_and(in_terminal) {
+        return None;
+    }
+    let ev = RelayEvent::ApprovalRefused {
+        approval_id: id.into(),
+        reason: "session_in_terminal".into(),
+        field: "session_id".into(),
+        peer_pid,
+    };
+    emit_event_locked(st, &session_id, ev);
+    crate::relay_log!(
+        "[astrolabe-relay] {verb} refused: session is handed off to a terminal. ApprovalId: {}, SessionId: {session_id}, PeerPid: {peer_pid}",
+        log_text(id)
+    );
+    Some(refusal(ErrorCode::InTerminal, format!(
+        "approval {id} refused (session_in_terminal): session {session_id} is handed off to a terminal; nothing was allowed"
+    )))
 }
 
 /// What an operator answer is recorded as, from its frame's write result. A frame never
@@ -3419,6 +3646,7 @@ async fn handle_other_request(
             permission_mode,
             preset,
             worktree,
+            allow_folder,
         } => {
             let req = NewSession {
                 harness,
@@ -3428,6 +3656,7 @@ async fn handle_other_request(
                 permission_mode,
                 preset,
                 worktree,
+                allow_folder,
             };
             match session_new(state, req).await {
                 Ok(data) => OperatorResponse {
@@ -3436,7 +3665,7 @@ async fn handle_other_request(
                     error: None,
                     ..Default::default()
                 },
-                Err(e) => refusal(e.code, e.message),
+                Err(e) => OperatorResponse::failed(e.code, e.message, e.data),
             }
         }
         other => handle_sync_request(&mut lock(state), peer, other),
@@ -3487,6 +3716,8 @@ pub struct NewSession {
     pub permission_mode: Option<String>,
     pub preset: Option<String>,
     pub worktree: bool,
+    /// The resolved folder the person allowed for chats, as the refusal named it.
+    pub allow_folder: Option<String>,
 }
 
 fn non_empty(v: Option<String>) -> Option<String> {
@@ -3534,9 +3765,9 @@ pub async fn session_new(
             crate::acp::resolve_preset_on_path(preset.as_deref()).map_err(refused)?;
         }
     }
-    let (default_cwd, allowed_roots) = {
+    let (default_cwd, allowed_roots, allowed_folders) = {
         let st = lock(state);
-        (st.default_cwd.clone(), st.allowed_roots.clone())
+        (st.default_cwd.clone(), st.allowed_roots.clone(), st.allowed_folders.clone())
     };
     // An absent or blank folder means the default; any other value is checked as sent.
     let requested = match req.folder {
@@ -3545,8 +3776,48 @@ pub async fn session_new(
     };
     // SAFETY: geteuid has no preconditions and cannot fail.
     let euid = unsafe { libc::geteuid() };
-    let cwd = crate::start_policy::check_folder(&requested, &default_cwd, &allowed_roots, euid)
-        .map_err(refused)?;
+    let cwd = match crate::start_policy::check_folder(
+        &requested,
+        &default_cwd,
+        &allowed_roots,
+        &allowed_folders,
+        euid,
+    ) {
+        Ok(cwd) => cwd,
+        Err(e) => match e.could_allow {
+            // The person allowed exactly the folder this resolves to now, so a link moved
+            // since they were asked allows nothing.
+            Some(folder) if req.allow_folder.as_deref().is_some_and(|a| std::path::Path::new(a) == folder) => {
+                // Written without the state lock: no fsync runs under it.
+                let file = lock(state).allowed_folders_file.clone();
+                let folders = crate::start_policy::allow_folder(&file, &folder, euid)
+                    .map_err(refused)?;
+                {
+                    let mut st = lock(state);
+                    for f in folders {
+                        if !st.allowed_folders.contains(&f) {
+                            st.allowed_folders.push(f);
+                        }
+                    }
+                }
+                crate::relay_log!(
+                    "[astrolabe-relay] the operator allowed a folder for chats. Folder: {}",
+                    log_text(&folder.display().to_string())
+                );
+                folder
+            }
+            Some(folder) => {
+                return Err(RelayError {
+                    data: Some(serde_json::json!({ "folder": folder })),
+                    ..RelayError::new(
+                        ErrorCode::FolderNotAllowed,
+                        format!("session_new: {}", e.message),
+                    )
+                });
+            }
+            None => return Err(refused(e.message)),
+        },
+    };
 
     let (session_id, tracked) = {
         let mut st = lock(state);
@@ -4615,6 +4886,7 @@ mod tests {
                 permission_mode: None,
                 preset: Some("codex-acp".into()),
                 worktree: false,
+                allow_folder: None,
             },
         )
         .await

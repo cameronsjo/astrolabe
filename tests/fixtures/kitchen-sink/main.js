@@ -110,7 +110,11 @@ import {
   mermaidSvg, // FORK(mermaid)
   execStoppable, // FORK(exec-stop)
   copyId, // FORK(astrolabe-actions)
+  copyShown, // FORK(poll-scope)
+  hasChildProcesses, // FORK(proc-children)
+  browserAddress, // FORK(browser)
   monoFonts, // FORK(font-picker)
+  addFont, // FORK(custom-look)
   reviewItems, // FORK(review-items)
   reviewFile, // FORK(review-items)
   reviewAnswer, // FORK(review-items)
@@ -332,6 +336,9 @@ export default class KitchenSink extends View {
     this.editor.set_tab_size(2, false);
     this.editor.set_soft_wrap(true);
     this.editor.mark_lines([[1, 1], [1, 0]], "#d79aa3");
+    this.editor.find("a", 1);
+    this.editor.find("");
+    if (this.editor.scroll_y() > 0) this.editor.scroll_y(0);
     this.editor.set_selected_range({ start: 0, end: 0 });
     this.editor.selected_range();
     this.editor.replace("// ");
@@ -513,6 +520,10 @@ export default class KitchenSink extends View {
     this.watch.cancel();
     execStoppable("sleep", ["30"], { timeout: 5000 }).cancel(); // FORK(exec-stop)
     copyId(); // FORK(astrolabe-actions)
+    copyShown(); // FORK(poll-scope)
+    hasChildProcesses(1); // FORK(proc-children)
+    browserAddress("b1"); // FORK(browser)
+    addFont("/fixture/Mine.ttf"); // FORK(custom-look)
 
     this.asyncTask = cx.spawn(async (acx) => {
       await acx.sleep(1);
@@ -986,6 +997,8 @@ export default class KitchenSink extends View {
             TextView.markdown("ks-md-scroll", "# Top\n\nbody")
               .scrollable(true)
               .scroll_to_offset(7, "center", 1)
+              .find_words("text")
+              .on_find((found, cx) => { if (found.more && found.places.length > 0) cx.notify(); })
               .on_scroll_change((position, cx) => { if (position.at_end && position.offset >= 0) cx.notify(); }),
           )
           .child(TextView.html("ks-html", "<span>html</span>").scrollable(false)),

@@ -11,10 +11,10 @@
 // `action` may name it in `verb` ("Undo", "Try again"): it gets that button and a ✕. The window
 // opens it frameless (src/window/fork_agent_toasts.rs), so the card is all drawn here.
 
-import { View, div, image } from "gpui-kit";
+import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, theme } from "herdr";
-import { TEXT, RADIUS, MOTION, RISE_PX, calm, lift, liftText, sink, dim, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, MOTION, RISE_PX, calm, lift, liftText, sink, dim, dimMore } from "astrolabe/tokens.js";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 // An agent's toast colors by what happened: needing you is the accent (as the
@@ -108,7 +108,7 @@ export default class Toast extends View {
         .child(div().id("toast-close").flex_none().size(24).flex().items_center().justify_center().rounded(RADIUS.control)
           .text_size(TEXT.meta).text_color(t.muted).cursor_pointer().tooltip("Dismiss").hover(liftText(t)).active(sink)
           .on_click((_e, cx) => { cx.stop_propagation(); closeOverlay(p.overlay); })
-          .child("✕")));
+          .child(svg("mods/workspace-chrome/x.svg").size(12))));
   }
 
   // An agent's toast: the quiet one-line card, centered in its frameless slot.

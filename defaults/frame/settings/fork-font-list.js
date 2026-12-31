@@ -16,10 +16,14 @@
 import { div } from "gpui-kit";
 import { Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { fonts, monoFonts } from "herdr";
+import { at, put } from "./fork-rows.js"; // FORK(custom-look)
 
 // The "Default" row's key: no font family is named with a NUL.
 const DEFAULT_KEY = "\u0000default";
 const ROW_H = 28;
+
+// `which` names the setting: a field, or a path to one ("look.title_font").
+const pathOf = (which) => which.split(".");
 
 const keyOf = (name) => (name === null ? DEFAULT_KEY : name);
 
@@ -32,7 +36,7 @@ export function pickerFonts(view, which) {
 // Called as a picker opens: start at the font in use, remember it for Escape,
 // and ask which fonts are monospace (kept by the app after the first time).
 export function fontPickerOpened(view, which, cx) {
-  const current = view.person?.[which] ?? null;
+  const current = at(view.person, pathOf(which)) ?? null;
   view.fontWas = { which, name: current, moved: false };
   view.fontAt = keyOf(current);
   // Made here, not in render: a scroll handle can't be created while drawing.
@@ -60,11 +64,8 @@ export function fontPickerOpened(view, which, cx) {
   });
 }
 
-function apply(view, which, name, cx) {
-  view.change((p) => {
-    if (name === null) delete p[which];
-    else p[which] = name;
-  }, cx, which);
+export function saveFont(view, which, name, cx) {
+  view.change((p) => put(p, pathOf(which), name ?? undefined), cx, which);
 }
 
 // Scrolls the open list to the highlighted row.
@@ -85,7 +86,7 @@ function keep(view, which, rows, cx) {
   // Enter reaches both the search field's submit and the list's key handler.
   if (!view.picking) return;
   const at = rows.findIndex((name) => keyOf(name) === view.fontAt);
-  if (at < 0 && view.filter && rows.length) apply(view, which, rows[0], cx);
+  if (at < 0 && view.filter && rows.length) saveFont(view, which, rows[0], cx);
   close(view, cx);
 }
 
@@ -108,7 +109,7 @@ export function fontKeys(view, which, rows, e, cx) {
     view.fontAt = keyOf(rows[next]);
     if (view.fontWas) view.fontWas.moved = true;
     view.fontScroll?.scroll_to_item(next, "center");
-    apply(view, which, rows[next], cx);
+    saveFont(view, which, rows[next], cx);
     cx.notify();
   } else if (e.key === "enter") {
     cx.stop_propagation();
@@ -117,7 +118,7 @@ export function fontKeys(view, which, rows, e, cx) {
     cx.stop_propagation();
     // Saves run in order, so this lands after any the arrows queued (`person` lags behind them).
     const was = view.fontWas;
-    if (was?.which === which && was.moved) apply(view, which, was.name, cx);
+    if (was?.which === which && was.moved) saveFont(view, which, was.name, cx);
     close(view, cx);
   }
 }

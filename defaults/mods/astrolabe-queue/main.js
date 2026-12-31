@@ -9,16 +9,17 @@
 // so each reads its own tracker, and the tracker's key stays with that command.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, appHome, checking, focused, props, readTextFile, run, settings, shared, theme } from "herdr";
+import { agents, appHome, checking, copyShown, focused, props, readTextFile, run, settings, shared, theme } from "herdr";
 import {
   HARNESS_LABEL, HARNESS_MODE, STATES, STATE_LABEL, agentFor, agentWords, counts, fill, handOff, ordered, parseConfig, parseTasks,
   prWords, projectFrom, projectOf, stateWords, tidy,
 } from "./queue.js";
-import { look, spaceHue } from "./parts.js";
+import { look, spaceHue } from "astrolabe/parts.js";
 import { QUEUE_CUTS, queueLook } from "./queuelook.js";
-import { actions, commands, failure, load } from "./actions.js";
-import { headRow, mainButton, paneName, segments, toolRow } from "./toolbar.js";
-import { TEXT, RADIUS, lift, sink, dimMore, STATE, brighten, quiet, widthFits } from "./tokens.js";
+import { queueKeys, taskRows } from "./queuerows.js";
+import { actions, commands, failure, load } from "astrolabe/actions.js";
+import { headRow, mainButton, paneName, segments, toolRow } from "astrolabe/toolbar.js";
+import { TEXT, RADIUS, lift, sink, dimMore, STATE, brighten, quiet, widthFits } from "astrolabe/tokens.js";
 
 // Column widths. A narrow pane shrinks the State and "Hand to" columns (the buttons wrap) before the title,
 // which keeps a floor so it never squeezes to nothing.
@@ -30,7 +31,7 @@ const HARNESSES = ["claude", "pi", "codex"];
 
 export default class Queue extends View {
   init(_props, cx) {
-    commands(cx); // Tab and ⌘. reach it from the start
+    commands(cx, queueKeys(this, cx)); // Tab, ⌘. and the rows' keys reach it from the start
     const p = props() ?? {};
     this.folder = typeof p.folder === "string" && ABSOLUTE.test(p.folder) ? p.folder : null;
     this.on = typeof p.on === "string" && p.on ? p.on : null;
@@ -49,7 +50,7 @@ export default class Queue extends View {
     } });
     if (checking()) return;
     this.refresh(cx);
-    cx.timer.every(60000, (cx) => this.refresh(cx));
+    cx.timer.every(60000, (cx) => { if (typeof copyShown !== "function" || copyShown()) this.refresh(cx); });
   }
 
   path() { return `${appHome()}/astrolabe/queue.json`; }
@@ -198,10 +199,10 @@ export default class Queue extends View {
 
   cells(t, id, task, state, hand) {
     return h_flex().id(id).gap(12).px(16).py(12).items_center().border_b(1).border_color(t.border)
-      .child(div().w(90).flex_none().font_family("monospace").text_size(TEXT.mono).child(task.id))
-      .child(div().flex_1().min_w(COL.title).truncate().child(task.title))
+      .child(div().w(90).flex_none().font_family("monospace").text_size(TEXT.mono).child(this.filter.text(t, task.id)))
+      .child(div().flex_1().min_w(COL.title).child(this.filter.text(t, task.title)))
       .child(div().w(COL.state).min_w(COL.stateMin).flex_shrink(1).truncate().when(state.tone === "need", (el) => el.text_color(t.blocked).font_semibold())
-        .when(state.tone === "work", (el) => el.text_color(t.accent)).child(state.text))
+        .when(state.tone === "work", (el) => el.text_color(t.working)).child(state.text))
       .child(h_flex().w(COL.hand).min_w(COL.handMin).flex_shrink(1).flex_wrap().gap(8).items_center().overflow_hidden().children(hand));
   }
 
@@ -234,8 +235,8 @@ export default class Queue extends View {
     } else if (agent) {
       hand = [this.link(t, `${id}-agent`, agentWords(task, agent), () => this.openAgent(agent))];
     }
-    const el = this.cells(t, id, task, state, hand);
-    return task.state === "ready" ? el : el.bg(t.surface);
+    const el = this.cells(t, id, task, state, hand).on_click(this.list.click(task.id));
+    return this.list.row(t, task.id, task.state === "ready" ? el : el.bg(t.surface));
   }
 
   empty(t) {
@@ -250,24 +251,29 @@ export default class Queue extends View {
   }
 
   render(_cx) {
+    this.list.start(this.project ?? "");
+    this.filter.keep(this.project ?? ""); // FORK(filter)
+    this.places.clear();
     const t = theme(), own = look(t);
     const skipped = this.dropped > 0 ? `${this.dropped} task${this.dropped === 1 ? "" : "s"} skipped: no id or a state this pane doesn't show.` : null;
+    const { shown, bar } = this.tasks === null ? {} : taskRows(this, t);
     if (own && this.tasks !== null) {
       const fits = widthFits((this.width ?? 720) / (settings().zoom || 1), QUEUE_CUTS, this.fits);
       if (this.width) this.fits = fits; // a guess before the first layout is no answer to hold to
-      return v_flex().id("astrolabe-queue").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
+      return this.filter.area(v_flex().id("astrolabe-queue")).size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body)
         .on_size_change(({ width }, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } })
         .child(queueLook(t, {
+          shown, bar, filter: this.filter, list: this.list, places: this.places, scroll: this.scroll,
           rows: this.rows(t), tasks: this.tasks, only: this.only, all: agents(), foot: skipped,
           fits, mono: settings().font_family ?? "monospace", hue: spaceHue(t, focused()?.space, shared("space.colors")) ?? own.hues[0],
           notes: [this.status && { id: "queue-status", text: this.status.text, error: this.status.level === "error" }].filter(Boolean), stale: this.reads.stale(t),
           offers: (task) => this.offers(t, task, ["claude", "codex", "pi"]), prLabel: prWords, agentTip: agentWords, onPr: (task) => this.openPr(task), onAgent: (agent) => this.openAgent(agent),
         }));
     }
-    const root = v_flex().id("astrolabe-queue").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).children(this.rows(t));
+    const root = this.filter.area(v_flex().id("astrolabe-queue")).size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).children(this.rows(t));
     if (this.tasks === null) return root.child(this.empty(t));
     const all = agents(), stale = this.reads.stale(t);
-    const rows = ordered(this.tasks, this.only);
+    shown.forEach((task, i) => this.places.set(task.id, i));
     return root
       .when(Boolean(this.status), (el) => el.child(div().id("queue-status").flex_none().px(16).py(8).text_size(TEXT.meta)
         .text_color(this.status.level === "error" ? t.blocked : t.dim).child(this.status.text)))
@@ -275,8 +281,9 @@ export default class Queue extends View {
       .child(h_flex().id("queue-cols").gap(12).px(16).py(12).border_b(1).border_color(t.border).text_size(TEXT.meta).text_color(t.dim)
         .child(div().w(90).flex_none().child("Task")).child(div().flex_1().min_w(COL.title).child("Title"))
         .child(div().w(COL.state).min_w(COL.stateMin).flex_shrink(1).child("State")).child(div().w(COL.hand).min_w(COL.handMin).flex_shrink(1).child("Hand to")))
-      .child(v_flex().id("queue-rows").flex_1().min_h(0).overflow_y_scrollbar()
-        .children(rows.length ? rows.map((task) => this.row(t, task, all)) : [div().p(16).text_color(t.dim).child(this.only ? `Nothing ${STATE_LABEL[this.only].toLowerCase()}.` : "No tasks for this project.")])
+      .children(bar)
+      .child(this.list.area(v_flex().id("queue-rows")).track_scroll(this.scroll).flex_1().min_h(0).overflow_y_scrollbar()
+        .children(shown.length ? shown.map((task) => this.row(t, task, all)) : this.filter.words ? [this.filter.none(t, "name or number")] : [div().p(16).text_color(t.dim).child(this.only ? `Nothing ${STATE_LABEL[this.only].toLowerCase()}.` : "No tasks for this project.")])
         .when(skipped !== null, (el) => el.child(div().px(16).py(8).text_size(TEXT.meta).text_color(t.dim).child(skipped))));
   }
 }

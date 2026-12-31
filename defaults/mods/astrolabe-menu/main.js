@@ -1,16 +1,19 @@
 // Astrolabe's context menus: cloned from menu at 1397d95; re-port upstream menu changes on merge
 // (scripts/fork-mods.test.ts records the hash it came from and fails when it moves).
 // Adds "Move to…" (the move-pane dialog), an agent's Pin or Unpin, and Dismiss (FORK(attention):
-// the sidebar's target says `dismissable` for an error or attention note) to the pane menu. Opened as a popup with
+// the sidebar's target says `dismissable` for an error or attention note) to the pane menu, and offers "Send
+// right-clicks to pane" only where a program would use them. Opened as a popup with
 // props { tab: "pane" | "tab" | "space" | "global", target }.
-// ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args].
+// ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args, off?]; `off` is dim and can't
+// be picked. A line goes between groups (`group`), and what closes something is last, in red
+// (docs/fork/interactions.md § Right-click menus).
 // Upstream's checkout entries (New, Open and Remove worktree) are left out on purpose:
 // docs/fork/CHANGES.md § Astrolabe layout (Linear CAM-2383).
 
-import { View, div, svg } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, panes } from "herdr";
-import { TEXT, RADIUS, lift, sink } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink } from "astrolabe/tokens.js";
 
 function items(p) {
   p = p ?? {};
@@ -25,33 +28,49 @@ function items(p) {
       const toProgram = term?.labels?.["herdr.right-click"] === "program";
       // A terminal shown outside a tab (a layout terminal block, a window) has
       // no pane to split, zoom or close: its pane is the block's id.
-      const inTab = panes().some((pane) => pane.pane === tg.pane);
+      const here = panes().find((pane) => pane.pane === tg.pane);
+      const inTab = Boolean(here);
+      const beside = panes().filter((pane) => inTab && pane.tab === here.tab && !pane.hidden).length > 1;
       const relaySession = typeof term?.labels?.["astrolabe.session"] === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(term.labels["astrolabe.session"].trim())
         ? term.labels["astrolabe.session"].trim()
         : null;
       return [
         // FORK(attention): put away an error the person can't answer in the agent (agent.dismiss refuses the rest).
         ...(term && tg.dismissable === true ? [["Dismiss", "agent.dismiss", { terminal: term.address }]] : []),
+        // FORK(text-menu): `text` is the app saying the press was on the terminal itself, not on its row.
+        ...(term && tg.text === true
+          ? [
+              ["Copy", "terminal.copy", { terminal: term.address }, !term.selection],
+              ["Paste", "terminal.paste", { terminal: term.address }],
+              ["Select all", "terminal.select_all", { terminal: term.address }],
+              ["Find…", "terminal.search", { terminal: term.address }],
+            ]
+          : []),
         ...(inTab
           ? [
-              ["Rename", "pane.rename", { pane: tg.pane }],
               ["Split right", "pane.split", { direction: "right", pane: tg.pane }],
               ["Split down", "pane.split", { direction: "down", pane: tg.pane }],
+              // FORK(arrange): the tab's panes the same size; nothing to even out in a tab of one.
+              ...(beside ? [["Equalize splits", "tab.arrange", { how: "equal", id: here.tab }]] : []),
               ["Zoom", "pane.zoom", { pane: tg.pane }],
             ]
           : []),
         ...(inTab && relaySession ? [["Flip to Chat", "session.flip", { pane: tg.pane, session: relaySession }]] : []),
-        ...(term
+        ...(inTab ? [["Rename", "pane.rename", { pane: tg.pane }]] : []),
+        ...(term ? [["Move to…", "move-pane", { target: { pane: tg.pane, terminal: term.address } }]] : []),
+        // The sidebar rows have no pin button (CAM-2610): an agent pins from its pane's menu.
+        ...(term?.program?.agent === true
+          ? [term.labels?.["herdr.pinned"] ? ["Unpin", "terminal.pin", { terminal: term.address, pinned: false }] : ["Pin to the top of its tab", "terminal.pin", { terminal: term.address, pinned: true }]]
+          : []),
+        // FORK(text-menu): only where it does something. `mouse` is the app saying that the program pressed takes the
+        // mouse. An agent takes it for clicks and scrolling, not for a menu, so it isn't offered there. While it is on,
+        // the way back shows in every case.
+        ...(term && (toProgram || (tg.mouse === true && term.program?.agent !== true))
           ? [
               toProgram
                 ? ["Use Herdr right-click menu", "terminal.right_click", { terminal: term.address, to: "menu" }]
                 : ["Send right-clicks to pane", "terminal.right_click", { terminal: term.address, to: "program" }],
             ]
-          : []),
-        ...(term ? [["Move to…", "move-pane", { target: { pane: tg.pane, terminal: term.address } }]] : []),
-        // The sidebar rows have no pin button (CAM-2610): an agent pins from its pane's menu.
-        ...(term?.program?.agent === true
-          ? [term.labels?.["herdr.pinned"] ? ["Unpin", "terminal.pin", { terminal: term.address, pinned: false }] : ["Pin to the top of its tab", "terminal.pin", { terminal: term.address, pinned: true }]]
           : []),
         ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: term.address }]] : []),
         ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
@@ -82,9 +101,21 @@ function items(p) {
   }
 }
 
-function menuIcon(command, args) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "move-pane" ? "layers" : command === "agent.dismiss" ? "circle-check" : command === "terminal.pin" ? (args?.pinned ? "pin" : "pin-off") : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
-  return `mods/workspace-chrome/${name}.svg`;
+// Items of one group stand together; a line goes where the group changes.
+function group(command) {
+  if (command === "agent.dismiss" || command.startsWith("app.")) return command;
+  if (["terminal.copy", "terminal.paste", "terminal.select_all", "terminal.search"].includes(command)) return "text";
+  if (["pane.split", "tab.arrange", "pane.zoom", "session.flip"].includes(command)) return "view";
+  return command.endsWith(".close") ? "close" : "rest";
+}
+
+// The next item that can run, round and round.
+function next(list, at, by) {
+  for (let n = 1; n <= list.length; n++) {
+    const i = (at + by * n + list.length * n) % list.length;
+    if (!list[i][3]) return i;
+  }
+  return at;
 }
 
 function formatShortcut(keys, mac) {
@@ -139,20 +170,23 @@ function shortcut(name, args) {
   if (name === "move-pane") name = "mod.open:move-pane";
   // `pane.split:right` binds pane.split with { direction: "right" }.
   const value = args && Object.values(args)[0];
-  const k = keys().find((b) => b.section === "global" && (b.action === name || b.action === `${name}:${value}`));
+  // A terminal's own keys (copy, paste, find) are in its section.
+  const sections = name.startsWith("terminal.") ? ["terminal", "global"] : ["global"];
+  const k = keys().find((b) => sections.includes(b.section) && (b.action === name || b.action === `${name}:${value}`));
   return formatShortcut(k?.keys, window()?.platform === "macos");
 }
 
 export default class Menu extends View {
   init(_props, cx) {
-    this.at = 0;
+    // The first item that can run: Copy is off with nothing selected.
+    this.at = Math.max(0, items(props()).findIndex((it) => !it[3]));
     this.handle = cx.focus_handle();
     this.handle.focus();
   }
 
   choose(i, cx) {
     const it = items(props())[i];
-    if (!it) return;
+    if (!it || it[3]) return;
     closeOverlay(props()?.overlay);
     if (it[1] === "move-pane") openOverlay({ mod: "move-pane", kind: "dialog", width: 520, height: 420, props: it[2] });
     else run(it[1], it[2]);
@@ -170,8 +204,8 @@ export default class Menu extends View {
       .bg(t.popover)
       .text_size(TEXT.meta)
       .on_key_down((e, cx) => {
-        if (e.key === "down") this.at = (this.at + 1) % list.length;
-        else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
+        if (e.key === "down") this.at = next(list, this.at, 1);
+        else if (e.key === "up") this.at = next(list, this.at, -1);
         else if (e.key === "enter") this.choose(this.at, cx);
         else if (e.key === "escape") closeOverlay(props().overlay);
         else return;
@@ -180,7 +214,7 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || list[i - 1][1] === "agent.dismiss" || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(8).my(4).h(1).bg(t.border)))
+            .when(i > 0 && group(it[1]) !== group(list[i - 1][1]), el => el.child(div().mx(8).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
             .h(31)
@@ -189,11 +223,11 @@ export default class Menu extends View {
             .rounded(RADIUS.card)
             .items_center()
             .justify_between()
-            .text_color(t.foreground)
-            .when(i === this.at, (el) => el.bg(t.selected))
-            .hover(lift(t)).active(sink)
-            .on_click((_e, cx) => this.choose(i, cx))
-            .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
+            .text_color(it[3] ? t.dim : it[1].endsWith(".close") ? t.blocked : t.foreground)
+            .when(!it[3], (el) => el
+              .when(i === this.at, (el) => el.bg(t.selected))
+              .hover(lift(t)).active(sink)
+              .on_click((_e, cx) => this.choose(i, cx)))
             .child(div().flex_1().child(it[0]))
             .child(div().text_size(TEXT.meta).text_color(t.dim).child(shortcut(it[1], it[2])))),
         ),

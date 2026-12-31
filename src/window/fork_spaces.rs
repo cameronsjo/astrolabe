@@ -122,9 +122,18 @@ impl AppWindow {
     /// as changing until its label is written, as for `terminal.park`: no park,
     /// move or adoption overtakes it. A failed write is logged.
     fn relabel_space(&mut self, terminals: Vec<String>, space: &str, cx: &mut Context<Self>) {
+        self.relabel(terminals, space, None, cx);
+    }
+
+    /// [`Self::relabel_space`], with the tab too for terminals that change tabs (FORK(arrange): a join).
+    pub(super) fn relabel(&mut self, terminals: Vec<String>, space: &str, tab: Option<&str>, cx: &mut Context<Self>) {
         for addr in terminals {
             let machine = addr.split_once('/').map(|(m, _)| m);
-            let params = json!({ "terminal": addr, "labels": { "herdr.space": crate::mirror::local(space, machine) } });
+            let mut labels = json!({ "herdr.space": crate::mirror::local(space, machine) });
+            if let Some(tab) = tab {
+                labels["herdr.tab"] = json!(crate::mirror::local(tab, machine));
+            }
+            let params = json!({ "terminal": addr, "labels": labels });
             let core = self.core.clone();
             self.changing_terminals.insert(addr.clone());
             cx.spawn(async move |this, cx| {

@@ -1,0 +1,5 @@
+{
+  "place": "none",
+  "title": "Skill X-ray",
+  "palette": [{ "title": "Skill X-ray: what relies on this line", "command": "tab.new", "args": { "mod": "astrolabe-xray", "name": "Skill X-ray" }, "words": "skills cadence edit rules agree duplicate copies restated blast radius" }]
+}

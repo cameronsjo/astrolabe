@@ -7,11 +7,12 @@
 
 import { PathBuilder, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { TEXT, RADIUS, STATE, dim, dimMore, lift, liftText, sink } from "./tokens.js";
-import { look, star } from "./parts.js";
-import { ENDS, FAMILIES, LINES, PARTS, ROUTES, STATES, VERBS, partOf, stateLabel, tidy, twoLines, wireLook } from "./board.js";
+import { TEXT, RADIUS, STATE, dim, dimMore, lift, liftText, sink } from "astrolabe/tokens.js";
+import { look, star } from "astrolabe/parts.js";
+import { FAMILIES, PARTS, partOf, stateLabel, tidy, twoLines } from "./board.js";
+import { ENDS, LINES, ROUTES, STATES, VERBS, wireLook } from "./core-board.js";
 import { lit } from "./live.js";
-import { BOX_HEAD, CELL, PART, bounds, knobsOf, placeOf, route } from "./plan.js";
+import { BOX_HEAD, CELL, PART, bounds, knobsOf, placeOf, waysOf } from "./plan.js";
 
 const ART = "mods/astrolabe-studio/icons";
 const WIRE = { "hands-to": { width: 4 }, calls: { width: 3, dash: [9, 8] }, blocks: { width: 4, dash: [4, 7] }, "waits-for": { width: 3, dash: [14, 6, 3, 6] } };
@@ -143,11 +144,11 @@ function part(t, n, p, { board, view, picks, hovered, extra, hue, live, hueOf },
 export const hintColor = (t, hue) => { const hues = look(t)?.hues; return hues ? (hues[1] === hue ? hues[2] : hues[1]) : t.accent; };
 export const hintId = (id) => `hint:${id}`;
 export function hintPlaces(board, hints) {
-  const node = (id) => board.nodes.find((n) => n.id === id);
+  const node = (id) => board.nodes.find((n) => n.id === id), stands = (id) => { const n = node(id); return Boolean(n && placeOf(n)); };
   return hints.flatMap((hint) => {
-    if (hint.wire) { const [a, b] = [placeOf(node(hint.wire.from) ?? {}), placeOf(node(hint.wire.to) ?? {})]; return a && b ? [{ hint, ways: [route(a, b, { between: true })] }] : []; }
-    const p = placeOf(hint.at), [a, b] = (hint.between ?? []).map((id) => placeOf(node(id) ?? {}));
-    return [{ hint, p, ways: [a && route(a, p), b && route(p, b)].filter(Boolean) }];
+    if (hint.wire) { const { from, to } = hint.wire; return stands(from) && stands(to) ? [{ hint, ways: waysOf(board, [{ from, to }]) }] : []; }
+    const p = placeOf(hint.at), [a, b] = hint.between ?? [];
+    return [{ hint, p, ways: waysOf(board, [...(stands(a) ? [{ from: a, to: p }] : []), ...(stands(b) ? [{ from: p, to: b }] : [])]) }];
   });
 }
 function ghosts(t, held, boxes) {
@@ -307,7 +308,7 @@ export function hintCard(t, { hint, more, color, roomy, extra, act }) {
     .child(h_flex().gap(8).items_center().text_size(TEXT.body).font_semibold()
       .when(Boolean(hint.part), (el) => el.child(svg(partOf(hint.part.kind, extra).icon).size(28).flex_none().text_color(color))).child(div().min_w(0).child(hint.title)))
     .when(Boolean(hint.why), (el) => el.child(div().text_size(TEXT.meta).line_height("18px").text_color(t.dim).child(hint.why)))
-    .child(h_flex().gap(4).items_center().child(button(t, "studio-keep", "Keep it", act.keep, { solid: true })).child(button(t, "studio-drop", "No thanks", act.drop))
+    .child(h_flex().gap(4).items_center().child(button(t, "studio-keep", "Add it", act.keep, { solid: true })).child(button(t, "studio-drop", "Skip it", act.drop))
       .when(more > 0, (el) => el.child(div().px(8).text_size(TEXT.meta).text_color(t.dim).child(`${more} more`))));
 }
 
@@ -324,8 +325,9 @@ export function wireCard(t, { link, roomy, input, act }) {
 }
 
 // The head: which board, and what acts on all of it.
+//   tidy: what Tidy says, null while there is nothing to tidy.
 //   send: null without an agent, else { label, busy, onClick }. start: the same, while live and a part is free.
-export function head(t, { title, open, undo, fit, start, send, live, narrow, onBoards, onUndo, onFit, onLive }) {
+export function head(t, { title, open, undo, tidy: tidyLabel, fit, start, send, live, narrow, onBoards, onUndo, onTidy, onFit, onLive }) {
   const quiet = (id, label, onClick, on = true) => div().id(id).flex_none().h(28).px(8).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta).font_semibold().text_color(t.dim)
     .when(on, (el) => el.cursor_pointer().hover(liftText(t)).active(sink).on_click((_e, cx) => onClick(cx))).when(!on, (el) => el.opacity(STATE.disabled)).child(label);
   return h_flex().id("studio-head").flex_none().h(44).px(8).gap(4).items_center().border_b(1).border_color(t.border)
@@ -337,6 +339,7 @@ export function head(t, { title, open, undo, fit, start, send, live, narrow, onB
         .on_click((_e, cx) => onLive(on, cx)).child(label)))))
     .child(div().flex_1())
     .when(fit !== null && !live && !(narrow && !undo), (el) => el.child(quiet("studio-undo", "Undo", onUndo, undo)))
+    .when(Boolean(tidyLabel), (el) => el.child(quiet("studio-tidy", narrow ? "Tidy" : tidyLabel, onTidy)))
     .when(fit !== null && !(narrow && !fit), (el) => el.child(quiet("studio-fit", "Fit", onFit, fit)))
     .when(Boolean(start), (el) => el.child(start.busy ? button(t, "studio-start", start.label, () => {}).opacity(STATE.disabled) : button(t, "studio-start", start.label, start.onClick)))
     .when(Boolean(send), (el) => el.child(send.busy ? button(t, "studio-send", send.label, () => {}, { solid: true }).opacity(STATE.disabled) : button(t, "studio-send", send.label, send.onClick, { solid: true })));
@@ -357,6 +360,7 @@ export function boardList(t, { boards, file, archived, input, height, act }) {
 
 // One line over the board: a failed save, a board that changed elsewhere.
 //   note: { text, error, actions: [{ id, label, onClick }] }.
-export const noteBar = (t, note) => panel(t, h_flex()).id("studio-note").left(12).top(12).max_w(440).px(12).py(8).gap(8).items_center().flex_wrap().text_size(TEXT.meta)
+// `most`: how wide it may be, so it ends before the card at the right.
+export const noteBar = (t, note, most = 440) => panel(t, h_flex()).id("studio-note").left(12).top(12).max_w(Math.min(440, most)).px(12).py(8).gap(8).items_center().flex_wrap().text_size(TEXT.meta)
   .when(note.error, (el) => el.child(div().size(6).flex_none().rounded(RADIUS.pill).bg(t.blocked)))
   .child(div().min_w(0).child(note.text)).children(note.actions.map((a) => button(t, `studio-note-${a.id}`, a.label, a.onClick)));

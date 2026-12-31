@@ -143,8 +143,8 @@ export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
 // The "By state" view: runs of tabs, each drawn under a heading, with its tabs grouped by project
 // (Cameron, 2026-12-21, from a mock; 2026-12-11's one flat list had neither). Each tab with an agent goes in one run: Pinned, then Needs you (blocked, a crash, or a
 // blocked helper), Working, Idle (done and idle together, done first: done is a finish nobody has
-// looked at), then two for tabs whose agents are all idle: Frozen (each has a cold prompt cache, the
-// row's snowflake; Cameron, 2026-12-21) and Stale (last changed over `staleMs` ago, cold or not).
+// looked at), then two for tabs whose agents are all idle: Frozen (each has a cold prompt cache;
+// Cameron, 2026-12-21) and Stale (last changed over `staleMs` ago, cold or not).
 // The shown tab and a finish nobody has looked at go in neither.
 // A tab takes its most urgent agent's run (a sub-agent drawn under its parent counts for the
 // parent's tab; a status the sidebar doesn't know counts as idle). In a run, projects go in tree
@@ -157,7 +157,7 @@ export const STALE_MS = 8 * 3600000;
 export const RUNS = ["pinned", "blocked", "working", "idle", "frozen", "stale"];
 const LIST_RANK = { blocked: 4, crashed: 4, working: 3, done: 2, idle: 1 };
 const RUN_OF = { 4: "blocked", 3: "working", 2: "idle", 1: "idle" };
-export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => [], { now = Date.now(), staleMs = STALE_MS, isCold = () => false } = {}) {
+export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => [], { now = Date.now(), staleMs = STALE_MS, isCold = () => false, folded = null } = {}) {
   const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
   // A split group's own top and needing, so a folded tab describes only the agents it holds here.
   const part = (whole, members) => ({
@@ -183,10 +183,12 @@ export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf 
   }
   items.sort((a, b) => a.p - b.p || b.rank - a.rank || b.at - a.at || a.i - b.i);
   for (const x of items) {
-    // The shown tab never leaves Idle: it would hide in a folded run.
-    const resting = x.rank === LIST_RANK.idle && x.group.shown !== true;
     const old = x.at > 0 && now - x.at > staleMs;
-    const run = resting && old ? "stale" : resting && x.all.every(isCold) ? "frozen" : RUN_OF[x.rank] ?? "idle";
+    const rests = x.rank !== LIST_RANK.idle ? null : old ? "stale" : x.all.every(isCold) ? "frozen" : null;
+    // The shown tab waits in Idle while the run it belongs in is folded (`folded`), where it would hide.
+    // In an open run it stays put: a click on an old row must not move that row (Cameron, 2026-12-27).
+    const hides = x.group.shown === true && (folded === null || folded.has(rests));
+    const run = rests && !hides ? rests : RUN_OF[x.rank] ?? "idle";
     runs[run].push({ project: x.project, group: x.group });
   }
   return RUNS.map((status) => ({ status, items: runs[status] })).filter((r) => r.items.length > 0);
@@ -467,7 +469,7 @@ export function spacelessProjects(shown, spaces, panes, homeDir) {
 // FORK(astrolabe-sessions) field the window adds), else opens one in a new tab
 // (chatActionFor's Open in Chat); a session in a terminal the app doesn't hold opens nothing.
 // Order: Needs you, Done, Working, Idle, newest first; at most CHATS_MAX rows.
-// → [{ id, title, status, harness, where, inTerminal, click }]
+// → [{ id, title, used, status, harness, where, inTerminal, click }]; used: someone has written in it
 export const CHATS_MAX = 12;
 const CHAT_STATUS = { starting: "working", working: "working", blocked: "blocked", done: "done", idle: "idle" };
 const HARNESS_NAMES = { "claude-code": "Claude Code", pi: "Pi", codex: "Codex", acp: "ACP" };
@@ -503,6 +505,7 @@ export function relayChats(sessions, panes, terminals, spaces) {
     rows.push({
       id,
       title: chatText(s.topic) || "New chat",
+      used: chatText(s.topic) !== "",
       status: CHAT_STATUS[s.state] ?? "idle",
       harness: HARNESS_NAMES[s.harness] ?? "",
       where: chatText(space !== null && names.has(space) ? names.get(space) : "", 24),

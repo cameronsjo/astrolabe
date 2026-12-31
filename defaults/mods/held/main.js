@@ -15,11 +15,11 @@ export function heldItems() {
   return Array.isArray(items) ? items : [];
 }
 
-// "4 min left" / "under a minute left".
+// "4m left" / "under a minute left".
 export function left(deadline, now = Date.now()) {
   const s = Math.max(0, Math.round((Number(deadline) - now) / 1000));
   if (s < 60) return "under a minute left";
-  return `${Math.ceil(s / 60)} min left`;
+  return `${Math.ceil(s / 60)}m left`;
 }
 
 export function detail(it) {

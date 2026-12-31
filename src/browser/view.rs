@@ -103,6 +103,10 @@ define_class!(
                 unsafe {
                     let _: () = msg_send![super(self), viewDidMoveToWindow];
                 }
+                #[cfg(all(feature = "browser-webkit", not(feature = "browser")))]
+                if let Some(content) = self.window().and_then(|w| w.contentView()) {
+                    super::page_a11y::show(&content, engine::pages_in);
+                }
                 if let Some(id) = id_of_container(self) {
                     sync_parking(&id);
                 }

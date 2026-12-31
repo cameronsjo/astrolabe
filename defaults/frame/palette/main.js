@@ -11,6 +11,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
 import { appHome, commands, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
 import * as fork from "./fork.js"; // FORK(palette): mod commands and the direction chooser
+import * as allow from "./allow.js"; // FORK(palette-chats): the question before the first chat in a folder
 import * as tidy from "./tidy.js"; // FORK(palette-tidy): the astrolabe layout's own arrangement and look
 
 // The list keeps one height while you move: rows and group titles have fixed
@@ -147,13 +148,12 @@ function entryId(name, args) {
 }
 
 // Every entry for the state we're in now.
-function entries(mods = []) {
+function entries(mods = [], shown = layouts()) { // FORK(layout-cache)
   const known = new Map(commands().map((c) => [c.name, c]));
   const mac = win()?.platform === "macos";
   const list = NAMED.filter(([n]) => known.has(n))
     .filter(([n]) => !(mac && n.startsWith("window.")))
     .map(([name, args, group, title, words]) => ({ name, args, group, title, words }));
-  const shown = layouts();
   for (const l of shown) {
     const t = { main: "Herdr", terminals: "Terminals", win98: "Herdr 98" }[l] ?? l.charAt(0).toUpperCase() + l.slice(1);
     list.push({ name: "layout.switch", args: { name: l }, group: "Layout", title: `Layout: ${t}`, words: `look ${l}` });
@@ -278,6 +278,7 @@ function fuzzy(q, text) {
 
 export default class Palette extends View {
   init(_props, cx) {
+    if (allow.asked()) return allow.init(this, cx); // FORK(palette-chats)
     this.query = "";
     this.input = InputState.new({ placeholder: fork.liveSearchWords() ?? "Type a command…" }); // FORK(astrolabe-palette): "Search or run"
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); this.at = 0; cx.notify(); });
@@ -289,6 +290,7 @@ export default class Palette extends View {
     this.scroll = 0;
     this.recent = JSON.parse(localStorage.getItem("recent") ?? "[]");
     this.handle = cx.focus_handle();
+    this.shownLayouts = layouts(); // FORK(layout-cache): read once on palette open instead of per render frame
     this.mods = [];
     cx.spawn(async (cx) => {
       const mods = await modPalettes(appHome());
@@ -297,7 +299,7 @@ export default class Palette extends View {
       cx.notify();
     });
     this.recent = fork.withPicked(this.recent); cx.spawn(async (cx) => fork.load(() => cx.notify())); // FORK(palette): a picked direction joins Recent; read mods' commands
-    tidy.bindTab(cx); // FORK(palette-chats)
+    tidy.bindTab(cx); tidy.openFor(this); // FORK(palette-chats)
   }
 
   close() {
@@ -321,7 +323,7 @@ export default class Palette extends View {
 
   // The rows to show: grouped when empty, ranked while typing.
   rows() {
-    const all = fork.entries(entries(this.mods), this.query, this.recent); // FORK(palette)
+    const all = fork.entries(entries(this.mods, this.shownLayouts ?? layouts()), this.query, this.recent); // FORK(palette)
     if (tidy.on()) return tidy.rows(this, all, fuzzy); // FORK(palette-tidy)
     const q = this.query.trim().toLowerCase().replace(/\s+/g, "");
     if (!q) {
@@ -361,6 +363,7 @@ export default class Palette extends View {
   }
 
   render() {
+    if (this.asking) return allow.render(this); // FORK(palette-chats)
     const t = theme();
     const rows = this.rows();
     const bound = keys();

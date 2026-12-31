@@ -314,6 +314,7 @@ for (const [label, entries, opts] of [
   [".github/workflows/fork-mods.yml", [".github/workflows/fork-mods.yml"], undefined],
   [".github/workflows/fork-sync-paths.yml", [".github/workflows/fork-sync-paths.yml"], undefined],
   [".github/workflows/fork-mac-build.yml", [".github/workflows/fork-mac-build.yml"], undefined],
+  [".github/workflows/fork-mac-queue.yml", [".github/workflows/fork-mac-queue.yml"], undefined],
   [".github/workflows/fork-browser.yml", [".github/workflows/fork-browser.yml"], undefined],
   ["astrolabe/tests/fixtures/state-sessions.json", ["astrolabe/tests/fixtures/state-sessions.json"], undefined],
   ["rename defaults/mods/decisions/main.js -> docs/foo.md", [{ filename: "docs/foo.md", previous_filename: "defaults/mods/decisions/main.js" }], undefined],

@@ -5,9 +5,11 @@
 #
 #   scripts/fork/app-latest
 #
-# It looks at master's newest commits (HERDR_APP_LATEST_SCAN, default 10),
-# newest first, and moves app-latest to the first build that passes every
-# check below and is newer than what app-latest holds. Looking at the last
+# It looks at the newest builds of master, the pushes whose fork-mac-build run
+# passed (ASTROLABE_LATEST_SCAN of them, default 10), newest first, and moves
+# app-latest to the first that passes every check below and is newer than what
+# app-latest holds. Builds, not commits: one merge brings a whole branch's commits
+# with it, so a build that took an hour was out of reach behind them. Looking at the last
 # few, not one given commit, means any run converges: a run that GitHub
 # dropped from the concurrency queue, or a manual one, still catches up.
 # A build qualifies when (the gate runs here in CI, so every Mac gets it without
@@ -38,8 +40,8 @@ set -uo pipefail
 # The repo's name before 2026-12-25. A build from then names it in its manifest and
 # its attestation, for good. Nothing else may be built under it.
 repo_was=${REPO_WAS:-cameronsjo/herdr-app}
-scan=${HERDR_APP_LATEST_SCAN:-10}
-[[ $scan =~ ^[1-9][0-9]?$ ]] || { echo "app-latest: HERDR_APP_LATEST_SCAN must be 1 to 99" >&2; exit 1; }
+scan=${ASTROLABE_LATEST_SCAN:-10}
+[[ $scan =~ ^[1-9][0-9]?$ ]] || { echo "app-latest: ASTROLABE_LATEST_SCAN must be 1 to 99" >&2; exit 1; }
 required=(.github/workflows/ci.yml .github/workflows/fork-browser.yml .github/workflows/fork-mac-build.yml .github/workflows/fork-astrolabe.yml)
 # Path-filtered on push: a run whose jobs all skipped counts as a pass, and a commit
 # with no run takes the result of the newest earlier one (relay_before).
@@ -162,7 +164,8 @@ check() {
     { echo "::error::$tag's tarball has no attestation from fork-mac-build.yml on master at $sha"; return 2; }
 }
 
-shas=$(gh api "repos/$REPO/commits?sha=master&per_page=$scan" --jq '.[].sha') || { echo "app-latest: could not list master's commits" >&2; exit 1; }
+shas=$(gh api "repos/$REPO/actions/workflows/fork-mac-build.yml/runs?event=push&branch=master&status=success&per_page=$scan" --jq '.workflow_runs[].head_sha') ||
+  { echo "app-latest: could not list master's builds" >&2; exit 1; }
 for sha in $shas; do
   [[ $sha =~ ^[0-9a-f]{40}$ ]] || continue
   echo "app-latest: ${sha:0:8}"

@@ -60,6 +60,20 @@ fn astrolabe_tabs_show_agent_squares_and_the_name_and_nothing_else(cx: &mut Test
 }
 
 #[gpui::test]
+fn astrolabe_tabs_call_a_tab_with_only_a_mod_pane_after_the_pane(cx: &mut TestAppContext) {
+    let only_queue = |named: bool| move |values: &mut BTreeMap<String, Value>| {
+        let tab = &mut values.get_mut("spaces").unwrap()[0]["tabs"][0];
+        tab["named"] = json!(named);
+        tab["name"] = json!(if named { "Mine" } else { "1" });
+        values.insert("panes".into(), json!([{"pane":"p1","terminal":null,"mod":"astrolabe-queue","tab":"tab1","title":"Work queue","name":null,"cwd":null,"branch":null,"status":null,"app":null,"focused":true,"zoomed":false}]));
+    };
+    let tab = subtree(&tab_row(cx, "macos", json!([]), only_queue(false)), "tab-tab1").join("\n");
+    assert!(tab.contains("\"Work queue\"") && tab.contains("Close Work queue") && !tab.contains("Terminal"), "{tab}");
+    let tab = subtree(&tab_row(cx, "macos", json!([]), only_queue(true)), "tab-tab1").join("\n");
+    assert!(tab.contains("\"Mine\"") && !tab.contains("Work queue"), "a name the person gave stays: {tab}");
+}
+
+#[gpui::test]
 fn astrolabe_tabs_show_the_built_toggles_and_light_the_open_ones_with_a_fill(cx: &mut TestAppContext) {
     let files = json!([{"pane":"p4","terminal":null,"mod":"files","tab":"tab1","title":"files","cwd":null,"branch":null,"status":null,"app":null,"program":{"key":"program","name":"files","icon":null,"tint":false,"tile":null,"color":null,"shell":false,"agent":false},"focused":false,"zoomed":false}]);
     let tree = tab_row(cx, "macos", files, |_| {});

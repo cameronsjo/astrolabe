@@ -22,13 +22,14 @@
 // write: `forgectl desk tidy`, once an hour, withdraws questions whose pull requests have merged.
 
 import { View, div } from "gpui-kit";
-import { approvalCard } from "herdr-native";
+import { approvalCard, questionCard } from "herdr-native";
 import { v_flex, h_flex, InputState, Input, ScrollHandle, TextView } from "gpui-base";
 import { agents, askAnswer, askAnswerReady, checking, closeOverlay, exec, layout, nextCommand, notify, openOverlay, panes, props, reviewAnswer, reviewFile, run, settings, setShared, shared, spaces, theme, window } from "herdr";
-import { arrange, countRows, listedRows, restLine, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, snapshot, recapLines, scriptView, readFailure, noScriptFlag, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, relayAsks, waitingRows, inboxCount, ageLabel, agentName, askView, askLinkConfirm, typedAnswer, answerHint, answerResult, tidied, clean, reviewRows, openReviews, reviewVerb } from "./rows.js";
-import { LEDGER_KEY, spentToday } from "./cost.js";
-import { TEXT, RADIUS, rise, riseSoon, lift, sink, dim, dimMore } from "./tokens.js";
-import { look, star } from "./parts.js"; // FORK(astrolabe-parts)
+import { arrange, countRows, listedRows, restLine, rowVerb, deskTab, DESK_TAB, ASKS_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, snapshot, recapLines, scriptView, readFailure, forgectlError, skipArgv, askTarget, deskName, prPane, awaySpend, relayAsks, waitingRows, inboxCount, ageLabel, agentName, askView, askLinkConfirm, typedAnswer, answerHint, answerResult, tidied, clean, reviewRows, openReviews, reviewVerb } from "./rows.js";
+import { LEDGER_KEY, spentToday } from "astrolabe/cost.js";
+import { TEXT, RADIUS, rise, riseSoon, lift, liftText, sink, dim, dimMore } from "astrolabe/tokens.js";
+import { look, star } from "astrolabe/parts.js"; // FORK(astrolabe-parts)
+import { named } from "astrolabe/card.js"; // FORK(sidebar-strip)
 import { Tray, TRAY_W, TRAY_H } from "./tray.js";
 import { HomeView, homeInFront, homeStack } from "./homeview.js"; // FORK(astrolabe-home)
 
@@ -186,6 +187,14 @@ export default class Asks extends View {
     if (checking()) return;
     if (this.role === "panel" || this.role === "home") this.tray = new Tray(this, cx, this.role === "home");
     if (this.role === "home") this.home = new HomeView(this);
+    // FORK(text-menu): the rows' keys and what was picked in a row's menu.
+    if (this.role !== "background" && this.role !== "row") cx.spawn(async (cx) => {
+      for (;;) {
+        const text = String(await nextCommand());
+        // One failed item must not end the reader. The script detail has no menu; ↑ and ↓ go over its scripts.
+        try { if (this.tray) this.tray.hear(text, cx); else this.step?.(/^row-(up|down):/.exec(text)?.[1], cx); } catch (e) { console.log(`${text}: ${e?.message ?? e}`); }
+      }
+    });
     if (this.role === "script") {
       this.sel = String(props().name ?? "");
       this.view = null;
@@ -310,7 +319,7 @@ export default class Asks extends View {
 
   // The sidebar's Needs you row (CAM-2797): a dot, "Needs you" and the one count; "· N changes
   // while away" after an absence; "· 10 can wait", quiet, when only uncounted rows are listed;
-  // "· all clear" with nothing listed above the folded line. On the rail, the count alone.
+  // "· all clear" with nothing listed above the folded line. On the collapsed sidebar, the count alone.
   row(t) {
     const { data, relay, uncounted, n, recap } = this.inbox();
     const rest = restLine(uncounted);
@@ -328,14 +337,20 @@ export default class Asks extends View {
     const pill = (el) => el.child(div().id("asks-count").flex_none().h(18).px(8).rounded(RADIUS.card).flex().items_center().bg(t.accent).text_color(ink).text_size(TEXT.meta).font_semibold().child(String(n)));
 
     if (narrow) {
-      const tip = `Needs you: ${[n, why, rest || (!why && known && n === 0 ? "all clear" : "")].filter((w) => w !== "").join(", ")}`;
-      return h_flex().size_full().bg(t.chrome).items_center().justify_center().child(
-        div().id("asks-rail").size(22).rounded(RADIUS.control).flex().items_center().justify_center().cursor_pointer()
-          .bg(n > 0 ? look(t)?.fill ?? t.accent : t.raised).text_color(n > 0 ? look(t)?.ink ?? ink : t.dim).text_size(TEXT.meta).font_semibold()
-          .tooltip(tip)
+      // FORK(sidebar-strip): the count, filled while something waits, with the look's star.
+      const own = look(t), on = n > 0;
+      const line = [why, rest || (!why && known && n === 0 ? "all clear" : "")].filter(Boolean).join(", ");
+      const ink = own?.ink ?? t.accent_foreground ?? t.background;
+      return h_flex().size_full().bg(t.chrome).items_center().justify_center().child(named(t, "asks-rail",
+        div().id("asks-rail").w(36).h(32).gap(2).rounded(RADIUS.control).flex().items_center().justify_center().cursor_pointer()
+          .text_size(TEXT.meta).font_semibold().accessibility_label(`Needs you, ${known || on ? n : "not known yet"}`)
+          .when(on, (el) => el.bg(own?.fill ?? t.accent).text_color(ink).hover(dim).active(dimMore))
+          .when(!on, (el) => el.text_color(t.dim).hover(liftText(t)).active(sink))
           .on_click(() => toggleNeeds())
-          .child(known || n > 0 ? String(n) : "?"),
-      );
+          .when(on && Boolean(own), (el) => el.child(star(ink, 12)))
+          .child(known || on ? String(n) : "?"),
+        on ? `${n} ${n === 1 ? "needs" : "need"} you` : "Needs you",
+        line ? line[0].toUpperCase() + line.slice(1) : "Opens Home"));
     }
 
     const own = look(t); // the look's own colors: the row that waits on you is filled, with a star
@@ -415,8 +430,7 @@ export default class Asks extends View {
     }
     const row = this.scripts().find((r) => r.open.name === name);
     try {
-      let r = await exec("forgectl", ["desk", "status", name, "--json", "--script"], { timeout: STATUS_TIMEOUT_MS });
-      if (noScriptFlag(r)) r = await exec("forgectl", ["desk", "status", name, "--json"], { timeout: STATUS_TIMEOUT_MS });
+      const r = await exec("forgectl", ["desk", "status", name, "--json", "--script"], { timeout: STATUS_TIMEOUT_MS });
       if (name !== this.sel) return;
       let parsed = null;
       try { parsed = r.code === 0 ? JSON.parse(r.stdout) : null; } catch { parsed = null; }
@@ -473,6 +487,7 @@ export default class Asks extends View {
       const next = list[Math.max(0, Math.min(list.length - 1, (i < 0 ? 0 : i + d)))];
       this.select(next.open.name, cx);
     };
+    this.step = (key, cx) => { if (key) move(key === "down" ? 1 : -1, cx); };
     const side = v_flex().id("script-list").w(LIST_W).flex_none().min_h(0).gap(4).pr(16)
       .child(div().text_size(TEXT.title).font_semibold().mb(8).child(`Scripts · ${list.length}`))
       .child(v_flex().id("script-rows").flex_1().min_h(0).gap(4).overflow_y_scrollbar()
@@ -605,6 +620,12 @@ export default class Asks extends View {
   // A relay approval, as the app's own card, named by id and nothing else.
   approval(a) {
     return div().id(`asks-apr-${a.id}`).w_full().min_w(0).flex_none().my(4).child(approvalCard(a.id));
+  }
+
+  // An agent's question: the app's native card, by its id alone. `chat`: the link to its conversation.
+  question(id, chat) {
+    const card = questionCard(id);
+    return div().w_full().min_w(0).child(chat ? card.child(chat) : card);
   }
 
   // Asks the needs-you copy to open the relay's page for a form's session.

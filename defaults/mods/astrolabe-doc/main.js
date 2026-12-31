@@ -9,7 +9,7 @@
 // (review.js).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popover, ScrollHandle } from "gpui-base";
-import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared, spaces } from "herdr";
+import { props, copyShown, home, appHome, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run, shared, setShared, spaces } from "herdr";
 import {
   outline, sameHeading, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, placeTab, dropTab, journalsOf, withJournal, forReading,
@@ -20,20 +20,40 @@ import { LEVELS, SAYS, fold, foldTarget, readingTime, samePlace, withoutFolds } 
 import { toHtml } from "./html.js";
 import { BODY, CHAT_KEY, LOOK_KEY, OPTIONS, STEP_KEY, STYLES, activeWordColors, answered, chatText, columnWidth, lookOf, codeColors, sizeCommand, stepSize, styleOf, textBox, textParts, tint, toggleKind, wordColors } from "./look.js";
 import { STOCK_PHRASES } from "./phrases.js";
-import { PICKS_ARGV, parsePicks, picksCover, picksInput } from "./picks.js";
+import { icon, spot } from "./icons.js";
+import { MODELS, MODEL_KEY, keptPicks, modelOf, parseKept, parsePicks, picksArgv, picksCover, picksFile, picksFit, picksInput, withPicks } from "./picks.js";
 import { byteLength, cut, reviewItemOf, sourceText, wholeText } from "./plan.js";
 import { Marks, OtherTabs } from "./marks.js";
 import { Picker } from "./picker.js";
-import { HEADLINE, look, spaceHue } from "./parts.js"; // FORK(astrolabe-parts)
+import { HEADLINE, look, spaceHue } from "astrolabe/parts.js"; // FORK(astrolabe-parts)
 import { Review } from "./review.js";
-import { action, actions, commands, failure, plain, pulse, waiting } from "./actions.js";
-import { headRow, segments, toolButton, toolRow, topTab } from "./toolbar.js";
-import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet, reaches, widthClass } from "./tokens.js";
+import { Find } from "astrolabe/find.js";
+import { action, actions, commands, failure, plain, pulse, waiting } from "astrolabe/actions.js";
+import { headRow, segments, toolButton, toolRow, topTab } from "astrolabe/toolbar.js";
+import { TEXT, RADIUS, lift, brighten, sink, dim, dimMore, STATE, quiet, reaches, widthClass } from "astrolabe/tokens.js";
 
 const LIMIT = 400000;
 const cutOff = (text) => (text.length > LIMIT ? text.slice(0, LIMIT) + "\n\n… (file truncated)" : text);
 const PICKS_TIMEOUT = 180000, PICKED_DOCS = 20;
-const picked = new Map(); // Claude's picks by doc, for every Doc pane until the app restarts
+const picked = new Map(); // Claude's picks by doc, for every Doc pane until the app restarts; picksFile has them after that
+function hold(key, picks) {
+  picked.delete(key); picked.set(key, picks);
+  if (picked.size > PICKED_DOCS) picked.delete(picked.keys().next().value);
+}
+// The picks an earlier run of the app got for doc `key`, or null.
+async function earlierPicks(key) {
+  try {
+    const had = parseKept(await readTextFile(picksFile(appHome()))).find((d) => d.key === key);
+    return had ? keptPicks(had.rows, had.by) : null;
+  } catch { return null; }
+}
+// Another pane may write the file meanwhile: it is read again. Picks that can't be kept last until the app restarts.
+async function keepPicks(key, picks) {
+  const file = picksFile(appHome());
+  for (let tries = 0; tries < 3; tries++) {
+    try { const now = await readTextFile(file), next = withPicks(parseKept(now), key, picks); if (next) await writeTextFile(file, next, now); return; } catch { /* again */ }
+  }
+}
 // Split (editor and drawing side by side) needs about 360 px for each half.
 const SPLIT_W = 720;
 const PINCH = 0.25; // the change in scale that moves one zoom level
@@ -101,7 +121,7 @@ export default class Doc extends View {
     this.claude = false; this.choosing = new Map(); // a fold keeps Claude's picks; the docs Claude is reading, and whether to show its picks when it is done
     this.reading = null; // when the shown doc began to load
     // What the pane runs for the person (actions.js). Claude's picks are one per doc.
-    this.picksFor = actions({ id: "doc-picks", label: "Claude's picks", doing: "Claude is reading", limit: PICKS_TIMEOUT, stopped: "Nothing was picked.", failed: "Claude didn't pick.", run: (go, key) => this.askPicks(go, key) });
+    this.picksFor = actions({ id: "doc-picks", label: "Claude's picks", doing: "Claude is reading", limit: PICKS_TIMEOUT, stopped: "Nothing was picked.", failed: "Claude didn't pick.", run: (go, key, again) => this.askPicks(go, key, again) });
     this.pdfText = action({ id: "doc-pdf-extract", label: "Extract text here", doing: "Extracting", limit: 60000, stopped: "Nothing was extracted.", run: (go, options) => this.readPdfText(go, options) });
     const sent = { alone: true, doing: "Sending", done: "Sent", limit: 60000, stopped: "Nothing was sent.", failed: "Not sent.", run: (go, ...message) => this.deliverNow(go, ...message) };
     // One per doc, so what failed for one doc is never tried again on another.
@@ -111,6 +131,7 @@ export default class Doc extends View {
     this.pinched = 0; // how far the fingers have moved since the last level a pinch changed
     this.handle = cx.focus_handle?.() ?? null; // Read's own: a level's click leaves the keys on the text
     this.top = null; // where Read is scrolled, as the view reports it
+    this.find = new Find({ can: () => this.canFind(), code: () => (this.shownMode() === "Edit" ? this.editor : null), go: (offset, cx) => this.jumpTo(offset, "center", cx), top: () => this.top?.offset ?? 0, back: () => this.handle?.focus() });
     this.jump = null; this.jumps = 0; // where the drawn text was last sent, and how many times (each runs once)
     this.comment = InputState.new({ placeholder: COMMENT_HINT });
     this.hint = COMMENT_HINT;
@@ -137,6 +158,7 @@ export default class Doc extends View {
     // While a local folder watch is active, only run the fallback file read every 6th tick (60 s).
     this.pollTicks = 0;
     cx.timer.every(this.on ? 5000 : 10000, (cx) => {
+      if (typeof copyShown === "function" && !copyShown()) return;
       this.pollTicks = (this.pollTicks + 1) % 6;
       if (this.file && !isEpub(this.file) && !isPdf(this.file) && (this.on || !this.watching || this.pollTicks === 0)) this.load(cx);
       this.findJournal(cx);
@@ -559,7 +581,7 @@ export default class Doc extends View {
           if (opened) this.keepSplit(cx);
         }
         this.error = null;
-        if (this.editor && !this.dirty) { this.saved = next; this.editor.set_value(next); this.dirty = false; }
+        if (this.editor && !this.dirty) { this.saved = next; this.editor.set_value(next); this.dirty = false; this.find.changed(); }
       }
       cx.notify();
     });
@@ -652,8 +674,11 @@ export default class Doc extends View {
   docKey() { return JSON.stringify([this.on ?? null, this.file]); }
   picks() { return this.claude ? picked.get(this.docKey()) ?? null : null; }
 
+  // The Claude that reads a doc when asked: one choice for every Doc pane, kept by the app.
+  model() { return modelOf(shared(MODEL_KEY)); }
+
   // First sentences or Claude's. Claude reads the doc only when asked here, and once: its picks are
-  // kept until `again`. The doc can change meanwhile; a paragraph it no longer has is just not found.
+  // kept, across a restart too, until `again`. The doc can change meanwhile; a paragraph it no longer has is just not found.
   choose(claude, cx, again = false) {
     const key = this.docKey(), doc = this.whole;
     const show = (cx) => { this.preview(this.previewed, cx); cx.notify(); };
@@ -668,21 +693,26 @@ export default class Doc extends View {
     if (this.picksFor.of(key).busy()) return;
     if (!picksInput(doc)) { this.status = { level: "info", text: "This doc is too long for Claude's picks, or has nothing to choose from." }; cx.notify(); return; }
     this.status = null;
-    this.picksFor.of(key).start(cx, key);
+    this.picksFor.of(key).start(cx, key, again);
   }
 
   // Asks Claude about the doc as it is now, and shows its picks unless First ones was pressed since.
-  async askPicks(go, key) {
+  async askPicks(go, key, again) {
     const doc = this.whole, input = this.docKey() === key ? picksInput(doc) : null;
     if (!input) throw failure("This doc is too long for Claude's picks, or has nothing to choose from.");
     this.choosing.set(key, true);
     let wanted;
     try {
-      const r = await go.must(PICKS_ARGV[0], PICKS_ARGV.slice(1), { cwd: home(), stdin: input }, "Claude didn't pick.");
-      const picks = parsePicks(r.stdout, doc);
-      if (!picks?.size) throw failure("Claude's answer named no sentences.", clean(r.stdout));
-      picked.delete(key); picked.set(key, picks);
-      if (picked.size > PICKED_DOCS) picked.delete(picked.keys().next().value);
+      const kept = again ? null : await earlierPicks(key);
+      if (kept && picksFit(kept, doc)) hold(key, kept);
+      else {
+        const by = this.model(), [claude, ...args] = picksArgv(by), r = await go.must(claude, args, { cwd: home(), stdin: input }, "Claude didn't pick.");
+        const picks = parsePicks(r.stdout, doc);
+        if (!picks?.size) throw failure("Claude's answer named no sentences.", clean(r.stdout));
+        picks.by = by;
+        hold(key, picks);
+        await keepPicks(key, picks);
+      }
     } finally {
       wanted = this.choosing.get(key);
       this.choosing.delete(key);
@@ -833,6 +863,7 @@ export default class Doc extends View {
     state.on("change", (_e, cx) => {
       const value = state.value();
       const wasDirty = this.dirty;
+      this.find.changed();
       this.dirty = value !== this.saved;
       this.foldRefused = false;
       if (this.mode === "Split") {
@@ -1239,6 +1270,9 @@ export default class Doc extends View {
     return Boolean(this.file) && !this.picking && this.text !== null && this.shownMode() !== "Edit" && !this.listsChanges();
   }
 
+  // Whether Find has something to look in: the text drawn, or the editor alone in Edit.
+  canFind() { return this.drawsText() || Boolean(this.file && this.text !== null && this.editor && !this.picking && this.shownMode() === "Edit"); }
+
   // Scrolls the drawn text to `offset` in it, once: the reader can scroll away again.
   jumpTo(offset, align, cx) {
     this.jump = { offset, align, request: ++this.jumps };
@@ -1341,20 +1375,18 @@ export default class Doc extends View {
         .on_open_change((open, cx) => { if (open) this.menuTab = i; else if (this.menuTab === i) this.menuTab = null; cx.notify(); })
         .trigger(div().id(`doc-tab-open-${i}`).min_w(0).h(26).pl(10).pr(4).flex().items_center().tooltip(shown(file, this.root))
           .when(!on, (el) => el.cursor_pointer().on_click((_e, cx) => this.open(file, cx, "new")))
-          .when(journal, (el) => el.child(svg("mods/astrolabe-doc/journal.svg").size(12).flex_none().mr(6).text_color(t.accent)))
+          .when(journal, (el) => el.child(svg("mods/astrolabe-doc/journal.svg").size(12).flex_none().mr(6).text_color(t.dim)))
           .child(div().min_w(0).truncate().child(name))
           .when(this.others.has(file), (el) => el.child(this.others.dot(t, `doc-tab-dot-${i}`).ml(6))))
         .content(this.tabMenu(t, file, i, journal))))
-      .when(!journal, (el) => el.child(div().id(`doc-tab-close-${i}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
-        .hover(liftText(t)).active(sink).on_click((_e, cx) => this.closeTab(i, cx)).child("✕")))
+      .when(!journal, (el) => el.child(spot(div().id(`doc-tab-close-${i}`)).hover(lift(t)).active(sink).on_click((_e, cx) => this.closeTab(i, cx)).child(icon(t, "close", 12))))
       .when(journal, (el) => el.pr(6));
   }
 
   // The tab the docs to open are listed in. Its ✕ goes back to the open doc.
   pickTab(t) {
     return topTab(t, "doc-tab-pick", true).pl(12).child(div().min_w(0).truncate().child("Open a doc"))
-      .when(Boolean(this.file), (el) => el.child(div().id("doc-tab-pick-close").flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
-        .hover(liftText(t)).active(sink).on_click((_e, cx) => this.stopPicking(cx)).child("✕")))
+      .when(Boolean(this.file), (el) => el.child(spot(div().id("doc-tab-pick-close")).hover(lift(t)).active(sink).on_click((_e, cx) => this.stopPicking(cx)).child(icon(t, "close", 12))))
       .when(!this.file, (el) => el.pr(12));
   }
 
@@ -1407,7 +1439,9 @@ export default class Doc extends View {
   // ⌘+, ⌘− and ⌘0 (ctrl off a Mac) while a Doc pane has the keyboard (keys.json, "mod:astrolabe-doc").
   sizeKeys(cx) {
     const me = Math.random().toString(36).slice(2);
-    commands(cx, (command) => {
+    commands(cx, (command, cx) => {
+      if (this.find.hear(command, cx)) return;
+      if (command === "comment") return this.comment.focus(); // "Add a comment" in the right-click menu (mod.json)
       const now = Date.now();
       const next = answered(shared(STEP_KEY), me, now) ? null : sizeCommand(this.look(), command);
       if (!next) return;
@@ -1519,12 +1553,20 @@ export default class Doc extends View {
     if (!this.folded) return [levels];
     const { shown, total } = this.folded, picks = Boolean(this.using), asking = this.picksFor.of(this.docKey());
     const short = narrow || !this.splitRoom; // under 720 px or so the star stands alone
+    const model = MODELS.find(([id]) => id === this.model());
     const star = svg("mods/astrolabe-doc/picks.svg").size(12).flex_none().text_color(tint(t));
     // Off means the first sentence of each paragraph.
     const claude = asking.busy() ? asking.button(t, { small: true })
-      : toolButton(t, "doc-picks-claude", picks).tooltip(picks ? "Claude picked these sentences. Press for the first ones instead" : "Sends this doc to Claude, which picks the sentences")
+      : toolButton(t, "doc-picks-claude", picks).tooltip(picks ? `${MODELS.find(([id]) => id === this.using.by)?.[1] ?? "Claude"} picked these sentences. Press for the first ones instead` : `Claude picks the sentences. Sends this doc to ${model[1]}, unless its picks are saved`)
         .on_click((_e, cx) => this.choose(!picks, cx)).child(star).when(!short, (el) => el.child("Claude's picks"));
-    return [levels, claude,
+    // A model picked here is used from the next ask on; the picks shown stay until Pick again.
+    const menu = Popover.new("doc-picks-pop").anchor("top_left").open(this.modelOpen)
+      .on_open_change((open, cx) => { this.modelOpen = open; cx.notify(); })
+      .trigger(spot(div().id("doc-picks-model"), 24).ml(-8).tooltip(`${model[1]} reads the doc when you ask. Press to change it`).hover(lift(t)).active(sink).child(icon(t, "down", 12)))
+      .content(this.menuBox(t, "doc-picks-models", 230).children([
+        ...MODELS.map(([id, name, says]) => this.checkItem(t, `doc-picks-model-${id}`, name, id === model[0], () => setShared(MODEL_KEY, id), { mark: id === model[0] ? `${says} ✓` : says })),
+        ...(picks && !asking.busy() ? [this.menuRule(t, "doc-picks-rule"), this.checkItem(t, "doc-picks-again-item", "Pick again", false, (cx) => { this.modelOpen = false; this.choose(true, cx, true); })] : [])]));
+    return [levels, claude, menu,
       ...(picks && !asking.busy() && this.uncovered ? [toolButton(t, "doc-picks-again", false).tooltip("The doc changed since Claude read it").on_click((_e, cx) => this.choose(true, cx, true)).child("Pick again")] : []),
       div().id("doc-fold").flex_shrink(1).min_w(0).truncate().font_normal().text_color(t.dim).tooltip(`${shown} of ${total} words · ${readingTime(shown)}`).child(this.layout === "wide" ? `${shown} of ${total} words · ${readingTime(shown)}` : `${shown} of ${total}`)];
   }
@@ -1580,9 +1622,8 @@ export default class Doc extends View {
   header(t) {
     if (this.layout === "narrow") return headRow(t, "doc-head").child(this.tabSwitcher(t));
     const where = this.layout === "wide" ? this.where() : "", asks = this.picking || !this.file;
-    const add = div().id("doc-tab-add").flex_none().px(6).py(2).rounded(RADIUS.control).cursor_pointer()
-      .text_color(t.dim).hover(lift(t)).active(sink)
-      .tooltip("Open another doc").on_click((_e, cx) => this.addTab(cx)).child("+");
+    const add = spot(div().id("doc-tab-add"), 24).mt(6).hover(lift(t)).active(sink) // level with the tabs' names, which stand on the row's lower edge
+      .tooltip("Open another doc").on_click((_e, cx) => this.addTab(cx)).child(icon(t, "plus"));
     this.revealTab();
     return headRow(t, "doc-head")
       .child(h_flex().id("doc-tabs").h_full().flex_shrink(1).min_w(0).gap(2).items_end().overflow_x_scroll().track_scroll(this.tabScroll)
@@ -1614,15 +1655,14 @@ export default class Doc extends View {
       .child(div().id(`doc-tab-open-${i}`).flex_1().min_w(0).truncate().cursor_pointer().tooltip(shown(f, this.root))
         .on_click((_e, cx) => { close(); this.open(f, cx, "new"); }).child(f === this.journal ? "Journal" : f.split("/").pop()))
       .when(this.others.has(f), (el) => el.child(this.others.dot(t, `doc-tab-dot-${i}`)))
-      .when(f !== this.journal, (el) => el.child(div().id(`doc-tab-close-${i}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
-        .hover(liftText(t)).active(sink).on_click((_e, cx) => { close(); this.closeTab(i, cx); }).child("✕")));
+      .when(f !== this.journal, (el) => el.child(spot(div().id(`doc-tab-close-${i}`)).hover(lift(t)).active(sink).on_click((_e, cx) => { close(); this.closeTab(i, cx); }).child(icon(t, "close", 12))));
     const trigger = h_flex().id("doc-tab-switch").h(26).min_w(0).flex_shrink(1).px(10).gap(6).items_center().rounded(RADIUS.control).cursor_pointer()
       .bg(t.selected).text_color(t.foreground).hover(lift(t)).active(sink)
-      .when(journal, (el) => el.child(svg("mods/astrolabe-doc/journal.svg").size(12).flex_none().text_color(t.accent)))
+      .when(journal, (el) => el.child(svg("mods/astrolabe-doc/journal.svg").size(12).flex_none().text_color(t.dim)))
       .child(div().min_w(0).truncate().child(name))
       .when(this.dirty, (el) => el.child(div().id("doc-unsaved-dot").size(6).flex_none().rounded(RADIUS.pill).bg(t.accent).tooltip("Unsaved")))
       .when(this.others.any(), (el) => el.child(this.others.dot(t, "doc-tabs-dot", "Another open doc changed since you last read it")))
-      .child(div().flex_none().text_color(t.dim).child("⌄"));
+      .child(icon(t, "down", 12));
     return this.shrinking("doc-tab-switch-slot", Popover.new("doc-tab-switch-pop").anchor("top_left").open(this.tabsOpen)
       .on_open_change((open, cx) => { this.tabsOpen = open; cx.notify(); })
       .trigger(trigger)
@@ -1638,7 +1678,7 @@ export default class Doc extends View {
     const file = this.file, narrow = this.layout === "narrow";
     return Popover.new("doc-more-pop").anchor("top_right").open(this.moreOpen)
       .on_open_change((open, cx) => { this.moreOpen = open; this.lookPage = "main"; cx.notify(); })
-      .trigger(toolButton(t, "doc-more", this.moreOpen).tooltip("More").child("⋯"))
+      .trigger(toolButton(t, "doc-more", this.moreOpen).tooltip("More").child(icon(t, "more", 16)))
       .content(this.menuBox(t, "doc-more-items", LOOK_W)
         .when(narrow && this.modes().length > 1, (el) => el.children(this.modeItems(t, close, "more-mode")).child(this.menuRule(t, "doc-more-rule-0")))
         .when(narrow && this.readable(), (el) => el.children(this.lookItems(t)).child(this.menuRule(t, "doc-more-rule-look")))
@@ -1745,8 +1785,8 @@ export default class Doc extends View {
     const line = div().id("doc-comment-on").min_w(0).text_size(TEXT.meta).text_color(t.dim).truncate();
     if (!text) return line.child(label);
     return h_flex().gap(4).items_center().child(line.child(`${label} · on “${cut(text, 60)}${cut(text, 60) === text ? "" : "…"}”`))
-      .child(div().id("doc-comment-off").flex_none().px(4).rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.dim).cursor_pointer().tooltip("Clear the highlight")
-        .hover(liftText(t)).active(sink).on_click((_e, cx) => { this.selection = null; cx.notify(); }).child("✕"));
+      .child(spot(div().id("doc-comment-off")).tooltip("Clear the highlight")
+        .hover(lift(t)).active(sink).on_click((_e, cx) => { this.selection = null; cx.notify(); }).child(icon(t, "close", 12)));
   }
 
   // The markdown source, at the size the doc is read at.
@@ -1766,14 +1806,15 @@ export default class Doc extends View {
     }
     const { family, line } = textBox(look, settings().font_family);
     if (look.code) for (const [name, color] of codeColors(t)) view = view.code_color(name, color);
-    // Word colors and stock phrases are for reading closely. A shorter level is for a quick look, so it goes without.
-    if (!this.folded) for (const [kind, color] of activeWordColors(t, look)) view = view.word_color(kind, color);
+    for (const [kind, color] of activeWordColors(t, look)) view = view.word_color(kind, color);
+    // For reading closely: a shorter level is for a quick look, so it goes without.
     if (look.stock && !this.folded) view = view.mark_phrases(STOCK_PHRASES, t.ansi1);
     if (this.untrusted) view = view.raw_html(false);
     if (isEpub(this.file) || isPdf(this.file)) view = view.raw_html(false);
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
     if (this.review?.holds(this.file)) view = this.review.mark(view, t); else if (this.marks) view = this.marks.mark(view, t);
     if (track) view = view.page_track(track.line, track.ring, track.ground, HEADLINE.face, t.working, look.size * (HEADS[look.head] ?? 1));
+    view = this.find.mark(view, t, `${this.on ?? ""} ${this.file}`);
     if (this.jump) view = view.scroll_to_offset(this.jump.offset, this.jump.align, this.jump.request);
     const props = this.props ?? [];
     const column = v_flex().id("doc-read").flex_1().min_w(0).min_h(0).gap(12)
@@ -1858,7 +1899,7 @@ export default class Doc extends View {
       .when(plan && Boolean(agent), (el) => el.child(this.approveButton(t, refusal).justify_center()));
   }
 
-  render(_cx) {
+  render(cx) {
     const t = theme();
     // The view forgets which jumps it made once it isn't drawn, so an old one would run again.
     if (!this.drawsText()) this.jump = null;
@@ -1900,7 +1941,7 @@ export default class Doc extends View {
         .when(this.layout === "wide" && this.railOpen, (el) => el.child(this.nav(t)))
         .child(v_flex().flex_1().min_w(0).h_full()
           .when(this.layout === "medium" && this.railOver, (el) => el.on_mouse_down("left", (_e, cx) => { this.railOver = false; cx.notify(); }))
-          .child(body).when(says !== null, (el) => el.child(div().id("doc-send-says").flex_none().px(16).py(8).border_t(1).border_color(t.border).child(says))).child(this.foot(t)))
+          .child(this.find.area(v_flex().flex_1().min_w(0).min_h(0).child(body), t, cx)).when(says !== null, (el) => el.child(div().id("doc-send-says").flex_none().px(16).py(8).border_t(1).border_color(t.border).child(says))).child(this.foot(t)))
         // Medium: the rail opens over the text, so the text keeps its width. Opening a linked note,
         // a press on the text or the rail button closes it.
         .when(this.layout === "medium" && this.railOver, (el) => el.child(this.nav(t).absolute().top(0).left(0).bottom(0).shadow_md()
