@@ -4653,6 +4653,8 @@ test("astrolabe-agents: a tab's panes fold into a count on its agent's row, and 
   const chain = await treeScene({ ...base, helpers: [shell("s0", null), shell("s1", "s0"), child], extraPanes: [on("tB", "s0"), on("tB", "s1")], stored: { panes: '{"all":true}' } });
   expect(paneIds(chain.nodes).filter((id) => /^pane-p-s/.test(id)).sort()).toEqual(["pane-p-s0", "pane-p-s1"]);
   expect(paneIds((await holds("d1")).nodes)).not.toContain("pane-p-s1");
+  // An agent of another tab may be out of sight in its folded project, so its shell here is listed here.
+  expect(paneIds((await holds("c1")).nodes)).toContain("pane-p-s1");
 
   // Pick all stays while the pointer is on the heading, however often the sidebar draws.
   const hover = await treeScene({ ...base, stored: { panes: '{"not":["others"]}' } });
