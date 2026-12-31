@@ -332,6 +332,11 @@ pub fn mod_word(name: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
+/// A command as a failure's title says it: its id, but a scene is a pane setup on screen.
+pub fn said(command: &str) -> &str {
+    if command.starts_with("scene.") { "Pane setup" } else { command }
+}
+
 fn word(p: &Part) -> Option<String> {
     match &p.what {
         What::Terminal => Some("Terminal".into()),
@@ -529,6 +534,7 @@ mod tests {
         assert_eq!(name_for(&all[1].view, &[]), "Diff and web");
         assert_eq!(name_for(&Part::new(What::Agent), &[]), "Agent");
         assert_eq!(["astrolabe-studio", "astrolabe-folio", "astrolabe-diff", "files"].map(mod_word), ["Diagram", "Results", "Diff", "Files"]);
+        assert_eq!([said("scene.show"), said("tab.close")], ["Pane setup", "tab.close"]);
         assert_eq!(free_name("build", &all), "build 2");
         assert_eq!(project(None, "/code/kiln/", "s1"), ":/code/kiln");
         assert_eq!(project(Some("mini"), "", "s1"), "mini:s1");

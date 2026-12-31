@@ -50,7 +50,7 @@ export function offLine(off) {
   for (const o of off) if (o.kind === "mod" && o.word && !words.includes(o.word.toLowerCase())) words.push(o.word.toLowerCase());
   if (!words.length) return null;
   const shown = words.length > 3 ? [...words.slice(0, 2), `${words.length - 2} more`] : words;
-  const one = shown.length === 1 && !shown[0].endsWith("s"); // "2 terminals", "files", "results"
+  const one = shown.length === 1 && terminals < 2 && pages < 2 && !["files", "results"].includes(shown[0]);
   const line = list(shown);
   // Only a terminal runs something. A page or a document waits as it was left.
   const how = terminals ? (one ? "is off screen and still running" : "are off screen and still running") : one ? "is off screen, as you left it" : "are off screen, as you left them";
