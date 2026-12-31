@@ -141,12 +141,7 @@ export default class Settings extends View {
   }
 
   navigation(t, compact) {
-    let u = updates();
-    // TEMP: one UI smoke run shows the header before and after with a fork build's version.
-    if (this.section !== this.shotNow) { this.shotLast = this.shotNow; this.shotNow = this.section; }
-    const before = this.shotNow === "updates" && this.shotLast === "browser";
-    if (this.shotNow === "fonts") compact = true;
-    u = { ...u, app: { ...u.app, version: { spacing: "0.1.21-fork-999999", alerts: "1.0.0-nightly.20261231.a1b2c3d" }[this.shotNow] ?? "0.1.21-fork-000623" } };
+    const u = updates();
     const waiting = Boolean(u.app.ready || (u.app.available && !(u.mode === "auto" && u.app.downloading)) || (u.core.ready && !u.core.managed));
     return v_flex().id("st-nav").flex_none().w(compact ? 144 : 188).h_full().min_h(0)
       .bg(t.rail).border_r(1).border_color(t.subtleBorder)
@@ -155,7 +150,7 @@ export default class Settings extends View {
         .child(h_flex().gap(7).items_center()
           .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
           .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Settings")))
-        .children(before ? [div().text_size(10.5).font_family("JetBrains Mono").text_color(t.dim).child(u.app.version)] : headerVersion(t, u.app.version, compact))) // FORK(app-update): a fork build's version is wider than the list
+        .children(headerVersion(t, u.app.version, compact))) // FORK(app-update): a fork build's version is wider than the list
       .child(div().id("st-nav-scroll").flex_1().min_h(0).overflow_y_scrollbar()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(v_flex().min_h_full().px(8).pb(8).gap(2).child(this.searchField(t)).children(sections().map(({ id, title, icon }) => {
