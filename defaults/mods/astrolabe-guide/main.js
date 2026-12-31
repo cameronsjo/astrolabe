@@ -45,8 +45,8 @@ const SECTIONS = [
   { title: "Taking things away", hint: "Do it at once and offer Undo, instead of asking first.", cells: [
     ["Can be put back", "Undo stays for 20 s. The sidebar's foot can keep it 10 min more. When it sends something out, the send waits 8 s.", (t) => h_flex().gap(12).items_center().text_size(TEXT.meta)
       .child(div().text_color(t.muted).child("Cleared")).child(plain(t, "guide-undo", "Undo", () => {}))],
-    ["Can't be put back", "Ask in place, name the thing, and put the verb on both buttons.", (t) => v_flex().gap(8).items_center().text_size(TEXT.body)
-      .child("End auth-fix? Its shell closes.").child(h_flex().gap(8).child(plain(t, "guide-end", "End it", () => {})).child(plain(t, "guide-keep", "Keep it", () => {}, true)))],
+    ["Can't be put back", "Ask in place, name the thing, and put the verb on both buttons. The yes goes where the first button was.", (t) => v_flex().gap(8).items_center().text_size(TEXT.body)
+      .child("End auth-fix? Its shell closes.").child(h_flex().gap(8).child(plain(t, "guide-keep", "Keep it", () => {}, true)).child(plain(t, "guide-end", "End it", () => {})))],
   ] },
 ];
 

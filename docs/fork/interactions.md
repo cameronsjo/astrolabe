@@ -78,6 +78,7 @@ How it answers the mouse:
 
 - A row that opens something is clickable over its whole width and lights up under the pointer.
 - Nothing moves when a value loads, a row is hovered or a button changes its word. Keep the room.
+- A button that asks first in its own place puts the yes where it stood, so the pointer stays. The second click of a double click is not that yes.
 - Scrollbars are the app's (`src/fork/scrollbar.rs`): thin, round, beside the text and never over it.
 
 What moves:
