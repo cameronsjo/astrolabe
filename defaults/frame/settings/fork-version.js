@@ -12,11 +12,10 @@ export function buildLabel(version) {
   return m ? `Build ${Number(m[1])}` : null;
 }
 
-// What goes after the title: a list, for .children(). A small window's list has no room for
-// "Build 623", so it leaves that out.
+// What goes after the title: a list, for .children(). A small window's list has room for neither
+// "Build 623" nor "0.1.21", so it shows no version.
 export function headerVersion(t, version, compact) {
-  const build = buildLabel(version);
-  if (!version || (compact && build)) return [];
+  if (!version || compact) return [];
   return [div().id("st-version").min_w(0).truncate().text_size(10.5).font_family(MONO).text_color(t.dim)
-    .tooltip(version).child(build ?? version)];
+    .tooltip(version).child(buildLabel(version) ?? version)];
 }

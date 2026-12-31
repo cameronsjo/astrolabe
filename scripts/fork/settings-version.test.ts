@@ -39,9 +39,9 @@ test("a version of any length shrinks to the room left and is cut short", () => 
   expect(draw("0.1.21")[0]).toContainEqual(["child", ["0.1.21"]]);
 });
 
-test("a small window leaves a fork build out, and no version draws nothing", () => {
+test("a small window shows no version, and no version draws nothing", () => {
   expect(draw(FORK, true)).toEqual([]);
-  expect(draw("0.1.21", true)).toHaveLength(1);
+  expect(draw("0.1.21", true)).toEqual([]);
   for (const v of [undefined, null, ""]) expect(draw(v)).toEqual([]);
 });
 
