@@ -613,7 +613,8 @@ close_overlays
 step browser-zoom mod.open '{"name":"browser-zoom"}'
 close_overlays
 # FORK(parked-end): parking a shell nobody used closes it, so Home's Parked list has the server alone.
-# Its buttons show under the pointer, and End asks in the row's place.
+# Its buttons show under the pointer, and End asks in the row's place. A double click leaves the question open; a click
+# on the same spot then ends it.
 setup tab.new "{\"name\":\"scratch\",\"folder\":\"$beta\"}"  # with an argv the app runs it inside a shell of its own
 sleep "$settle"
 setup mod.open '{"name":"park-pane"}'
@@ -624,7 +625,12 @@ step park-notice mod.open '{"name":"park-pane"}'
 setup astrolabe-asks.parked
 sleep 1
 step parked-list - move 500 700 520 787
-step parked-end-asks - click 1042 787
+if [[ $is_macos == true ]]; then
+  step parked-end-asks - click 1042 787
+else
+  step parked-end-asks - sequence '[["click",1042,787],["sleep",0.1],["press"],["sleep",0.05],["lift"]]'
+fi
+step parked-ended - click 1042 787
 setup astrolabe-projects.main
 # The chat pane: the conversation the stand-in relay seeds in CI (a local run shows its frame only).
 step chat-pane tab.new '{"mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'

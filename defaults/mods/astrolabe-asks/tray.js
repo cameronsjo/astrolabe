@@ -24,6 +24,10 @@ const AT_ONCE = 10;
 
 // How soon after a question comes up as the open row it is read.
 const TICK_MS = 400;
+// A question that came up by itself is read before a click answers it: that click was meant for what stood there.
+const READ_MS = 1000;
+// Whether this click is a later one of a double click. A key's click never is.
+const doubled = (e) => (e?.click_count ?? 1) > 1;
 // What stands above the lists in Home's scroll (homelook.js): the heading and its line.
 const HOME_ABOVE = 2;
 // How many Parked rows the Parked command brings into view with their line.
@@ -479,8 +483,9 @@ export class Tray {
     const several = this.picked(r.id) && this.list.picked.size > 1; // its own buttons would act on it alone
     const m = r.ended ? mark(div().size(8).rounded(RADIUS.pill).border_1().border_dashed().border_color(t.dim))
       : r.status === "working" || r.status === "blocked" ? mark(statusMark(t, { status: r.status, address: r.id }, { compact: true })) : spot(t.dim);
-    const buttons = () => h_flex().flex_none().gap(8)
-      .child(this.button(t, `pk-back-${r.id}`, "Bring back", () => this.back(r)))
+    const back = (e) => { if (!doubled(e)) this.back(r); }; // the first click may have been Keep it, or ended the row above
+    const buttons = () => this.verbs()
+      .child(this.button(t, `pk-back-${r.id}`, "Bring back", back))
       .child(r.ended ? this.button(t, `pk-forget-${r.id}`, "Forget", () => run(`parked-end.forget:${r.id}`))
         : this.button(t, `pk-end-${r.id}`, "End", (_e, cx) => this.end(r, cx)));
     return this.menued(t, r.id, this.head(t, { key: r.id, mark: m, title: r.title, sub: r.sub, end: on && !several ? buttons() : meta }))
@@ -491,8 +496,11 @@ export class Tray {
         else if (this.over === r.id) this.over = null;
         cx.notify();
       })
-      .on_click(this.click(r.id, () => this.back(r)));
+      .on_click(this.click(r.id, back));
   }
+
+  // The room for a Parked row's buttons: at the same height when a question's words need more lines than the row's did.
+  verbs() { return h_flex().flex_none().self_start().h(Math.max(40, tall(40))).gap(8); }
 
   // FORK(row-picks): the question over the picked ones, when some can't come back.
   endThese(t, rows) {
@@ -532,14 +540,17 @@ export class Tray {
         const still = why && refusal(shared("parked-end.cant"), r.id, terminals()); // else parked-end looks again
         forget();
         run(...(r.status && !still ? [`parked-end.end:${r.id}`] : ["terminal.kill", { terminal: r.id }]));
-      }, forget);
+      }, forget, why ? shared("parked-end.cant")?.at : 0);
   }
 
-  // A question in a row's place, with verbs for answers.
-  ask(t, key, { title, says }, yes, no, end, keep) {
+  // A question in a row's place, with verbs for answers. The yes stands at the end, where the button that asked
+  // was, so the pointer stays. A double click there is no answer, nor is a click as the question comes up by
+  // itself (`since`).
+  ask(t, key, { title, says }, yes, no, end, keep, since = 0) {
     const done = (act) => (_e, cx) => { act(); this.asking = null; cx.notify(); };
-    return this.head(t, { key, mark: spot(t.dim), title, sub: says, open: true, wrap: true, end: h_flex().flex_none().gap(8)
-      .child(this.button(t, `pk-yes-${key}`, yes, done(end), "bad")).child(this.button(t, `pk-no-${key}`, no, done(keep))) }).border_1().border_color("#00000000").bg(t.hover);
+    const sure = (e, cx) => { if (!doubled(e) && Date.now() - since >= READ_MS) done(end)(e, cx); };
+    return this.head(t, { key, mark: spot(t.dim), title, sub: says, open: true, wrap: true, end: this.verbs()
+      .child(this.button(t, `pk-no-${key}`, no, done(keep))).child(this.button(t, `pk-yes-${key}`, yes, sure, "bad")) }).border_1().border_color("#00000000").bg(t.hover);
   }
 
   // An agent that can come back ends at once, with Undo; anything else asks first.

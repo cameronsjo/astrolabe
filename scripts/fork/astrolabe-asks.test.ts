@@ -1175,6 +1175,72 @@ test("several of Home's rows have one menu, and an approval is never picked with
   pick("p1", "p2"); tray.click("p1", () => ran.push(["went"]))({}, cx); expect([tray.list.picks(), ran]).toEqual([[], [["went"]]]);
 });
 
+// End, then End it, without moving the mouse.
+test("the yes of a Parked question stands where the button that asked was, and a double click is no answer", async () => {
+  const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
+  const [keys, own] = await Promise.all(["shared/rowkeys.js", "mods/astrolabe-asks/tray.js"].map(async (f) => strip(await readFile(here(f), "utf8"))));
+  const parkedJs = await import("../../defaults/mods/astrolabe-asks/parked.js");
+  // An element that keeps its children and what was set on it.
+  const make = (): any => {
+    const node: any = { kids: [], set: {} };
+    const el: any = new Proxy(node, { get: (_n, k: string) => (k === "kids" || k === "set" ? node[k] : k === "child" ? (c: any) => (node.kids.push(c), el) : k === "children" ? (c: any[]) => (node.kids.push(...c), el)
+      : k === "when" ? (on: any, f: any) => (on ? f(el) : el) : (...a: any[]) => { node.set[k] = a.length > 1 ? a : a[0] ?? true; return el; }) });
+    return el;
+  };
+  const ran: any[] = [], store: any = {}, live: any[] = [];
+  const env: any = { div: make, h_flex: make, v_flex: make, svg: make, TEXT: {}, RADIUS: {}, tall: (h: number) => h, lift: () => null, liftText: () => null, sink: null, dim: null, brighten: () => null, dimMore: null, statusMark: make, look: () => null,
+    copyId: () => 1, rowSpot: () => null, agents: () => [], panes: () => [], spaces: () => [{ id: "s1" }], focused: () => ({ space: "s1" }), terminals: () => live, home: () => "/h", layoutOptions: () => ({}), notify() {},
+    run: (...a: any[]) => ran.push(a), shared: (k: string) => store[k], setShared: (k: string, v: any) => { store[k] = v; }, ...parkedJs };
+  const Tray = new Function(...Object.keys(env), `const { LINE, copy, item: entry, open: first, rows: rowKeys } = (() => { ${keys}; return { LINE, copy, item, open, rows }; })(); ${own}; return Tray;`)(...Object.values(env));
+  const cx: any = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {}, is_focused: () => true }), timer: { every() {}, after() {} } };
+  const tray = new Tray({ rowsAt: { scroll_to_item() {} }, closePanel() {} }, cx, true);
+  const shell = { id: "sh", title: "bash", sub: "shell", status: null, shell: true, kids: false }, agent = { id: "ag", title: "docs", sub: "Claude", status: "idle", shell: false, kids: false };
+  // The group of buttons at the end of what a row or a question drew.
+  const group = (el: any): any => (el.kids?.some((k: any) => /^pk-/.test(k?.set?.id)) ? el : (el.kids ?? []).map(group).find(Boolean));
+  const buttons = (el: any) => group(el).kids.map((b: any) => ({ id: b.set.id, says: b.kids[0], click: (n?: number) => b.set.on_click(n === undefined ? {} : { click_count: n }, cx) }));
+  const words = (el: any) => buttons(el).map((b: any) => b.says);
+
+  tray.over = "sh";
+  const row = tray.row({}, shell, "");
+  expect(words(row)).toEqual(["Bring back", "End"]);
+  buttons(row)[1].click(1);
+  expect([tray.asking, ran]).toEqual(["sh", []]);
+  const asks = tray.confirm({}, shell, null);
+  expect(words(asks)).toEqual(["Keep it", "End it"]);
+  // Both at the same height, however many lines the question takes.
+  expect([group(asks).set.self_start, group(asks).set.h]).toEqual([group(row).set.self_start, group(row).set.h]);
+  // The second click of a double on End, and a third, leave the question open.
+  buttons(asks)[1].click(2); buttons(asks)[1].click(3);
+  expect([tray.asking, ran]).toEqual(["sh", []]);
+  buttons(asks)[1].click(1);
+  expect([tray.asking, ran.splice(0)]).toEqual([null, [["terminal.kill", { terminal: "sh" }]]]);
+  // A click from a key counts none.
+  tray.asking = "sh"; buttons(tray.confirm({}, shell, null))[1].click();
+  expect(ran.splice(0)).toEqual([["terminal.kill", { terminal: "sh" }]]);
+  // Keep it stands over Bring back, which a double click on it doesn't press.
+  tray.asking = "sh"; buttons(tray.confirm({}, shell, null))[0].click(1);
+  const again = tray.row({}, shell, "");
+  buttons(again)[0].click(2); again.set.on_click({ click_count: 2 }, cx);
+  expect([tray.asking, ran]).toEqual([null, []]);
+  buttons(again)[0].click(1);
+  expect(ran.splice(0)).toEqual([["terminal.keep", { terminal: "sh", place: "tab" }]]);
+
+  // An agent that can't come back is asked about when its session has been read, maybe under a second press on End.
+  live.push({ address: "ag", state: "live", foreground: { pid: 1 }, labels: { transcript_path: "/t" } });
+  const cant = (ago: number) => { store["parked-end.cant"] = { terminal: "ag", why: "its session was never saved", at: Date.now() - ago, agent: 1, path: "/t" }; return tray.confirm({}, agent, "its session was never saved"); };
+  buttons(cant(100))[1].click(1);
+  expect([ran, Boolean(store["parked-end.cant"])]).toEqual([[], true]);
+  buttons(cant(5000))[1].click(1);
+  expect([ran.splice(0), store["parked-end.cant"]]).toEqual([[["terminal.kill", { terminal: "ag" }]], null]);
+
+  // The question over picked rows, and the one for all idle shells.
+  expect(words(tray.endThese({}, [shell, agent]))).toEqual(["Keep them", "End them"]);
+  const idle = ["a", "b", "c"].map((id) => ({ ...shell, id }));
+  store["parked-end.since"] = Object.fromEntries(idle.map((r) => [r.id, { at: 0 }]));
+  tray.asking = "*"; tray.rows = [];
+  expect(words(tray.parked({}, idle, {})[0])).toEqual(["Keep them", "End them"]);
+});
+
 test("a row that came back while you were away goes to its agent from its menu", async () => {
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
   const [keys, own] = await Promise.all(["shared/rowkeys.js", "mods/astrolabe-asks/tray.js"].map(async (f) => strip(await readFile(here(f), "utf8"))));
