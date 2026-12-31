@@ -23,3 +23,25 @@ fn whats_new_names_fork_builds_by_number(cx: &mut TestAppContext) {
     assert!(!tree.contains("Herdr 0.1.21-fork"), "{tree}");
     assert!(tree.contains("Herdr 0.1.20"), "upstream's versions keep their name: {tree}");
 }
+
+/// Settings' header names the build and keeps the full version in its tooltip
+/// (`defaults/frame/settings/fork-version.js`); the Updates page has it in full.
+#[gpui::test]
+fn settings_header_names_fork_builds_by_number(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut tree = |section: &str, version: &str| {
+        let mut update = updates("current", "current");
+        update["app"]["version"] = json!(version);
+        let mut p = props();
+        p["section"] = json!(section);
+        describe(cx, &staged, "frame/settings", true, p, update, None).unwrap()
+    };
+    let fork = tree("look", "0.1.21-fork-000623");
+    assert!(fork.contains("Build 623"), "{fork}");
+    assert_eq!(fork.matches("0.1.21-fork-000623").count(), 1, "the tooltip alone has it in full: {fork}");
+    let page = tree("updates", "0.1.21-fork-000623");
+    assert_eq!(page.matches("0.1.21-fork-000623").count(), 2, "the tooltip and the Updates page: {page}");
+    let upstream = tree("look", "0.1.21");
+    assert!(upstream.contains("0.1.21") && !upstream.contains("Build "), "{upstream}");
+}

@@ -1,7 +1,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { theme, settings, updates, props, run, closeOverlay, nextCommand, window } from "herdr";
-import { MONO, palette, ui } from "./ui.js";
+import { palette, ui } from "./ui.js"; // FORK(app-update): MONO is in fork-version.js
 import { store } from "./store.js";
 import { lookPage } from "./pages/look.js";
 import { herdEnabled, herdPage } from "./pages/herd.js";
@@ -12,6 +12,7 @@ import { linksPage } from "./fork-links.js"; // FORK(browser-links)
 import { forkPages } from "./fork-pages.js"; // FORK(custom-look)
 import { searchPage } from "./fork-search.js"; // FORK(custom-look)
 import { colorsFor } from "./fork-rows.js"; // FORK(custom-look)
+import { headerVersion } from "./fork-version.js"; // FORK(app-update)
 
 const sections = () => [
   { id: "look", title: "Look", icon: "palette" },
@@ -149,7 +150,7 @@ export default class Settings extends View {
         .child(h_flex().gap(7).items_center()
           .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
           .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Settings")))
-        .when(Boolean(u.app.version), el => el.child(div().text_size(10.5).font_family(MONO).text_color(t.dim).child(u.app.version))))
+        .children(headerVersion(t, u.app.version, compact))) // FORK(app-update): a fork build's version is wider than the list
       .child(div().id("st-nav-scroll").flex_1().min_h(0).overflow_y_scrollbar()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(v_flex().min_h_full().px(8).pb(8).gap(2).child(this.searchField(t)).children(sections().map(({ id, title, icon }) => {
