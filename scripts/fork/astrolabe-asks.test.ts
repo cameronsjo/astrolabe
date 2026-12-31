@@ -1197,7 +1197,7 @@ test("the yes of a Parked question stands where the button that asked was, and a
   const shell = { id: "sh", title: "bash", sub: "shell", status: null, shell: true, kids: false }, agent = { id: "ag", title: "docs", sub: "Claude", status: "idle", shell: false, kids: false };
   // The group of buttons at the end of what a row or a question drew.
   const group = (el: any): any => (el.kids?.some((k: any) => /^pk-/.test(k?.set?.id)) ? el : (el.kids ?? []).map(group).find(Boolean));
-  const buttons = (el: any) => group(el).kids.map((b: any) => ({ id: b.set.id, says: b.kids[0], click: (n?: number) => b.set.on_click(n === undefined ? {} : { click_count: n }, cx) }));
+  const buttons = (el: any) => group(el).kids.filter((k: any) => k.set.id).map((b: any) => ({ id: b.set.id, says: b.kids[0], click: (n?: number) => b.set.on_click(n === undefined ? {} : { click_count: n }, cx) }));
   const words = (el: any) => buttons(el).map((b: any) => b.says);
 
   tray.over = "sh";
@@ -1208,7 +1208,7 @@ test("the yes of a Parked question stands where the button that asked was, and a
   const asks = tray.confirm({}, shell, null);
   expect(words(asks)).toEqual(["Keep it", "End it"]);
   // From the row's top, so more lines of words don't move them down.
-  expect([group(asks).set.self_start, group(asks).set.h]).toEqual([true, 40]);
+  expect([group(asks).set.self_start, group(asks).set.min_h, group(asks).kids[0].kids.length]).toEqual([true, 38, 2]);
   // The second click of a double on End, and a third, leave the question open.
   buttons(asks)[1].click(2); buttons(asks)[1].click(3);
   expect([tray.asking, ran]).toEqual(["sh", []]);

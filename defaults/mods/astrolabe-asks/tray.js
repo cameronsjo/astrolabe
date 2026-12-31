@@ -549,7 +549,8 @@ export class Tray {
     const done = (act) => (_e, cx) => { act(); this.asking = null; cx.notify(); };
     const sure = (e, cx) => { if (!doubled(e) && Date.now() - since >= READ_MS) done(end)(e, cx); };
     return this.head(t, { key, mark: spot(t.dim), title, sub: says, open: true, wrap: true, end: h_flex().flex_none().gap(8)
-      .self_start().h(Math.max(40, tall(48) - 2 * tall(4) - 2)) // what `head` leaves inside its padding and border
+      .self_start().min_h(tall(48) - 2 * tall(4) - 2) // what `head` leaves inside its padding and border
+      .child(v_flex().child(" ").child(div().text_size(TEXT.meta).child(" "))) // as tall as the row's two lines, at any text size
       .child(this.button(t, `pk-no-${key}`, no, done(keep))).child(this.button(t, `pk-yes-${key}`, yes, sure, "bad")) }).border_1().border_color("#00000000").bg(t.hover);
   }
 
