@@ -1855,7 +1855,9 @@ Added 2026-12-31, from Cameron: "just use plain english names". Eight names said
 
 - Only words a person reads changed, so saved diagrams, results, pane setups, keys and settings keep working. Older sections here keep the first names.
 - Rejected: "Helper chat" for Study chat, because a helper is already an agent's own sub-agent here; "Layouts" for Scenes, because a layout is already the whole window's look.
-- The palette still finds a pane by its old word (`words` in each `mod.json`), and Talk still takes "the review scene".
+- The palette still finds a pane by its old word (`words` in each `mod.json`), and Talk still takes "the review scene". Diagram has no palette row, as before: it opens from the tab row.
+- Results already had a kind called Diagram, for one an agent made. It keeps the word: both are diagrams.
+- A new pane setup is called after its panes, so `mod_word` (`src/fork/scenes.rs`) has the new names too. One saved before keeps its name.
 - `study-folio`'s tool descriptions say Results as well as Study Folio, so an agent told to "put it in Results" finds the tool.
 - The palette listed `scene.*`, `held.reopen`, `session.flip` and `pane.stop` by their ids turned around ("Back scene", "Reopen held"). They have names in `tidy.js` now. `scene.name` is left out there: it needs a name, which "Pane setups: rename this one" asks for.
 - Tabs opened before this keep the name they were given ("Guard Range") until they are closed.

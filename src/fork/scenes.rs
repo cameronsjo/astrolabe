@@ -317,8 +317,16 @@ pub fn put_back(was: &Node, now: &Node) -> Option<Node> {
     (!on_screen(&out).is_empty()).then_some(out)
 }
 
-/// A pane mod's name as the pane buttons word it.
+/// A pane mod's name as the pane buttons word it. Four folders keep the pane's first name
+/// (docs/fork/CHANGES.md, "Plain names on screen"); the words are their `mod.json` titles.
 pub fn mod_word(name: &str) -> String {
+    match name {
+        "astrolabe-studio" => return "Diagram".into(),
+        "astrolabe-folio" => return "Results".into(),
+        "astrolabe-range" => return "Guard test".into(),
+        "astrolabe-xray" => return "Skill editor".into(),
+        _ => {}
+    }
     let word = name.strip_prefix("astrolabe-").unwrap_or(name).replace('-', " ");
     let mut c = word.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
@@ -520,6 +528,7 @@ mod tests {
         assert_eq!(name_for(&all[0].view, &[]), "Terminal");
         assert_eq!(name_for(&all[1].view, &[]), "Diff and web");
         assert_eq!(name_for(&Part::new(What::Agent), &[]), "Agent");
+        assert_eq!(["astrolabe-studio", "astrolabe-folio", "astrolabe-diff", "files"].map(mod_word), ["Diagram", "Results", "Diff", "Files"]);
         assert_eq!(free_name("build", &all), "build 2");
         assert_eq!(project(None, "/code/kiln/", "s1"), ":/code/kiln");
         assert_eq!(project(Some("mini"), "", "s1"), "mini:s1");

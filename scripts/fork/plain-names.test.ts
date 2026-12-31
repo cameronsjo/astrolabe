@@ -59,4 +59,7 @@ test("the tab row, the pane header and Settings use one name for a pane", async 
   const label = (key: string) => (TOGGLES as any[]).find((t) => t.key === key).label;
   expect([label("studio"), label("folio")]).toEqual([await own("astrolabe-studio"), await own("astrolabe-folio")]);
   expect(await read("mods/sheet-pane/fork.js")).toContain(`"astrolabe-studio": "${label("studio")}"`);
+  // A pane setup saved with no name is called after its panes (src/fork/scenes.rs, mod_word).
+  const rust = await readFile(new URL("../src/fork/scenes.rs", root), "utf8");
+  for (const mod of ["astrolabe-studio", "astrolabe-folio", "astrolabe-range", "astrolabe-xray"]) expect(rust).toContain(`"${mod}" => return "${await own(mod)}".into()`);
 });

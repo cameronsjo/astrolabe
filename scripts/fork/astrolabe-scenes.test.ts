@@ -34,6 +34,7 @@ test("offLine: what is off screen, and that a terminal there still runs", () => 
   expect(offLine([term, term])).toBe("2 terminals are off screen and still running.");
   expect(offLine([term, mod("Diff")])).toBe("The terminal and diff are off screen and still running.");
   expect(offLine([mod("Doc")])).toBe("The doc is off screen, as you left it.");
+  expect(offLine([mod("Results")])).toBe("The results are off screen, as you left them.");
   expect(offLine([web, mod("Doc")])).toBe("The web page and doc are off screen, as you left them.");
   expect(offLine([term, web, mod("Doc"), mod("Diff"), mod("Files")])).toBe("The terminal, web page and 3 more are off screen and still running.");
   expect(offLine([])).toBeNull();

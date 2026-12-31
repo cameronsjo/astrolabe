@@ -398,6 +398,14 @@ test("pane: with no boards it offers one, and the new board is a file with its n
   expect(JSON.parse(p.d.files["/h/astrolabe/studio/boards/new-diagram.json"]!).board).toMatchObject({ id: "new-diagram", title: "Build loop" });
 });
 
+test("pane: a second new diagram has a title of its own", async () => {
+  const p = await pane({});
+  for (const title of ["New diagram", "New diagram 2"]) {
+    p.view.create(p.cx); await new Promise((done) => setTimeout(done, 0));
+    expect(p.view.open.board.board.title).toBe(title);
+  }
+});
+
 // ---- what review found ----
 
 test("board: an edit that changes nothing is no step; a wire needs both ends; a shrunk box makes room", () => {

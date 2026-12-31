@@ -336,7 +336,7 @@ export default class Studio extends View {
     cx.spawn(async (cx) => {
       if (!(await this.leave(cx))) return;
       await this.relist(cx); // another pane or an agent may have taken the name
-      const taken = new Set(this.boards.map((b) => b.file)), n = this.boards.filter((b) => /^New board(?: \d+)?$/.test(b.title)).length;
+      const taken = new Set(this.boards.map((b) => b.file)), n = this.boards.filter((b) => /^New diagram(?: \d+)?$/.test(b.title)).length;
       const title = n ? `New diagram ${n + 1}` : "New diagram", file = boardId(title, taken);
       try {
         await writeTextFile(`${this.folder}/${file}.json`, boardText(newBoard(file, title)), null);
