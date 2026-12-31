@@ -584,6 +584,10 @@ step tab-apart tab.arrange "{\"id\":\"$into\",\"from\":\"$from\",\"how\":\"apart
 step settings app.settings
 # FORK(browser-links): Settings > Browser, where web links from terminals open.
 step settings-browser app.settings '{"section":"browser"}'
+step settings-updates-before app.settings '{"section":"updates"}' # TEMP
+setup app.settings '{"section":"privacy"}' # TEMP
+sleep "$settle" # TEMP
+step settings-updates-after app.settings '{"section":"updates"}' # TEMP
 # FORK(custom-look): the pages made of rows.
 step settings-fonts app.settings '{"section":"fonts"}'
 step settings-spacing app.settings '{"section":"spacing"}'

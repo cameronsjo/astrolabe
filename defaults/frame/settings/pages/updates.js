@@ -22,7 +22,7 @@ export const updatesPage = {
 
   updates(t) {
     const u = updates();
-    const a = u.app;
+    const a = { ...u.app, version: "0.1.21-fork-000623" }; // TEMP
     const c = u.core;
     const checks = !u.off_because && u.checks !== false;
     const at = (secs) => {
