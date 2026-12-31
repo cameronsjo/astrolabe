@@ -486,7 +486,7 @@ export class Tray {
     // The second click of a double on Keep it, or on End it in the row above, lands here and is meant for neither.
     const once = (act) => (e, cx) => { if (!doubled(e)) act(cx); };
     const back = once(() => this.back(r));
-    const buttons = () => this.verbs()
+    const buttons = () => h_flex().flex_none().gap(8)
       .child(this.button(t, `pk-back-${r.id}`, "Bring back", back))
       .child(r.ended ? this.button(t, `pk-forget-${r.id}`, "Forget", once(() => run(`parked-end.forget:${r.id}`)))
         : this.button(t, `pk-end-${r.id}`, "End", once((cx) => this.end(r, cx))));
@@ -500,10 +500,6 @@ export class Tray {
       })
       .on_click(this.click(r.id, back));
   }
-
-  // The room for a Parked row's buttons, what `head` leaves inside its padding and border: at the same height when
-  // a question's words need more lines than the row's did.
-  verbs() { return h_flex().flex_none().self_start().h(Math.max(40, tall(48) - 2 * tall(4) - 2)).gap(8); }
 
   // FORK(row-picks): the question over the picked ones, when some can't come back.
   endThese(t, rows) {
@@ -548,11 +544,12 @@ export class Tray {
 
   // A question in a row's place, with verbs for answers. The yes stands at the end, where the button that asked
   // was, so the pointer stays. A double click there is no answer, nor is a click as the question comes up by
-  // itself (`since`).
+  // itself (`since`). They stay at a two-line row's height when the words need more lines.
   ask(t, key, { title, says }, yes, no, end, keep, since = 0) {
     const done = (act) => (_e, cx) => { act(); this.asking = null; cx.notify(); };
     const sure = (e, cx) => { if (!doubled(e) && Date.now() - since >= READ_MS) done(end)(e, cx); };
-    return this.head(t, { key, mark: spot(t.dim), title, sub: says, open: true, wrap: true, end: this.verbs()
+    return this.head(t, { key, mark: spot(t.dim), title, sub: says, open: true, wrap: true, end: h_flex().flex_none().gap(8)
+      .self_start().h(Math.max(40, tall(48) - 2 * tall(4) - 2)) // what `head` leaves inside its padding and border
       .child(this.button(t, `pk-no-${key}`, no, done(keep))).child(this.button(t, `pk-yes-${key}`, yes, sure, "bad")) }).border_1().border_color("#00000000").bg(t.hover);
   }
 

@@ -1207,8 +1207,8 @@ test("the yes of a Parked question stands where the button that asked was, and a
   expect([tray.asking, ran]).toEqual(["sh", []]);
   const asks = tray.confirm({}, shell, null);
   expect(words(asks)).toEqual(["Keep it", "End it"]);
-  // Both at the same height, however many lines the question takes.
-  expect([group(asks).set.self_start, group(asks).set.h]).toEqual([group(row).set.self_start, group(row).set.h]);
+  // From the row's top, so more lines of words don't move them down.
+  expect([group(asks).set.self_start, group(asks).set.h]).toEqual([true, 40]);
   // The second click of a double on End, and a third, leave the question open.
   buttons(asks)[1].click(2); buttons(asks)[1].click(3);
   expect([tray.asking, ran]).toEqual(["sh", []]);
