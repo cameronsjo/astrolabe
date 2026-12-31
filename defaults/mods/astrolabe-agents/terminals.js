@@ -1,6 +1,6 @@
-// FORK(terminal-rows): the sidebar's Terminals list (Cameron, 2026-12-27): a row per tab that holds a
-// terminal and no agent, so a plain shell is found on the left and not by reading the tab row. What each
-// row says is worked out here, from the lists main.js reads once a render; main.js draws it. Pure, no imports.
+// FORK(terminal-rows): what the sidebar says of a plain terminal (Cameron, 2026-12-27), so a shell is found on
+// the left and not by reading the tab row: what it runs or its folder, and for how long, from the lists main.js
+// reads once a render. Which rows there are is panes.js's; main.js draws them. Pure, no imports.
 
 // A command shorter than this never shows: `ls` in a shell would make its row blink.
 const SETTLE_MS = 1500;
@@ -15,7 +15,7 @@ const RUNNERS = /^(node|bun|deno|python[\d.]*|ruby|perl|bash|zsh|sh|fish)$/;
 
 const baseName = (s) => s.split("/").filter(Boolean).at(-1) ?? s;
 const UNSEEN = /[\p{Cc}\p{Cf}]/gu;
-const plain = (s, max = 80) => {
+export const plain = (s, max = 80) => {
   const chars = Array.from(String(s ?? "").slice(0, max * 4).replace(UNSEEN, " ").replace(/\s+/g, " ").trim());
   return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("");
 };
@@ -65,55 +65,6 @@ export function folderText(path, home) {
   const parts = (h && (path === h || path.startsWith(`${h}/`)) ? `~${path.slice(h.length)}` : path).split("/").filter((x, i) => x || i === 0);
   if (parts.length === 1) return plain(parts[0] || "/");
   return plain(parts.length > 3 ? `${parts[0]}/…/${parts.at(-1)}` : parts.join("/"));
-}
-
-// The tabs with a terminal and no agent, in the projects' and tabs' own order (the tab row's, so a row never
-// jumps): [{ tab, space, shown, terminals }]. `held(tab)`: whether an agent, crashed ones too, is in it.
-export function terminalTabs(spaces, panes, terminals, held) {
-  const byAddress = new Map((terminals ?? []).map((t) => [t?.address, t]));
-  const byTab = new Map();
-  for (const p of panes ?? []) {
-    const t = p?.terminal ? byAddress.get(p.terminal) : null;
-    if (!t || t.state === "exited" || t.program?.agent === true) continue;
-    const cwd = p.cwd || t.foreground?.cwd || t.cwd || "";
-    if (!byTab.has(p.tab)) byTab.set(p.tab, []);
-    byTab.get(p.tab).push({ t, cwd, pane: p.pane });
-  }
-  return (spaces ?? []).flatMap((space) => (space.tabs ?? [])
-    .filter((tab) => byTab.has(tab.id) && !held(tab.id))
-    .map((tab) => ({ tab, space, shown: space.active === true && tab.active === true, terminals: byTab.get(tab.id) })));
-}
-
-// Which terminals sit under which agent: agent address -> [{ row, at }], `at` the one terminal of a row
-// that shares the agent's tab, null for a tab of its own. own: terminalTabs with no agent in them, each
-// under the agent that opened it. shared: terminalTabs with agents, each terminal under the agent that
-// opened it when that is in the tab, else under the tab's first. rows: the agents that have a row; a helper
-// hands its terminals up to the nearest one. agentsIn(tab): the tab's agents. parentOf(address).
-export function underAgents(own, shared, { rows, parentOf, agentsIn }) {
-  const climb = (address) => {
-    for (let i = 0, a = address; a && i < 32; i++, a = parentOf(a)) if (rows.has(a)) return a;
-    return null;
-  };
-  const under = new Map();
-  const put = (agent, item) => {
-    if (agent) under.set(agent, [...(under.get(agent) ?? []), item]);
-  };
-  for (const row of own) put(row.terminals.map((x) => climb(parentOf(x.t.address))).find(Boolean) ?? null, { row, at: null });
-  for (const row of shared) {
-    const hosts = agentsIn(row.tab.id).map(climb).filter(Boolean);
-    row.terminals.forEach((x, at) => {
-      const opener = climb(parentOf(x.t.address));
-      put(hosts.includes(opener) ? opener : hosts[0] ?? null, { row, at });
-    });
-  }
-  return under;
-}
-
-// The agents whose terminals are folded, once `address` folds or opens. Those whose terminal is gone (`live`:
-// every terminal by address, a crashed agent's too) drop out; another machine's stay, as it can be away for now.
-export function foldTerms(folded, address, fold, live) {
-  const next = new Set([...folded].filter((x) => x !== address && (x.includes("/") || live.has(x))));
-  return fold ? next.add(address) : next;
 }
 
 // How long each terminal has been at what it does now. The core keeps no times, so the sidebar notes
@@ -178,13 +129,15 @@ export class Clocks {
   }
 }
 
+// Of several terminals a tab's row speaks for one that runs something, else for the first: its place.
+export const speaks = (looks) => Math.max(0, looks.findIndex((l) => l.runs !== null));
+
 // A row's words: { title, detail, tip, age }, `age` the short one a row under its agent shows ("2h", "idle 3h"). The tab's own name leads when someone gave it one that says
 // something; else what runs, or the folder of a shell at its prompt. `opener`: the agent that opened it;
 // `ended`: that agent's name when it is gone.
 export function rowWords(row, looks, { home = "", opener = null, ended = null, now = 0, duration, kept = false } = {}) {
   const { tab, space, terminals } = row;
-  // Of several terminals the row speaks for one that runs something, else for the first.
-  const at = Math.max(0, looks.findIndex((l) => l.runs !== null));
+  const at = speaks(looks);
   const { runs, since } = looks[at];
   const does = runs ?? (folderText(terminals[at].cwd, space.machine ? "" : home) || "Terminal");
   const name = plain(tab.name);

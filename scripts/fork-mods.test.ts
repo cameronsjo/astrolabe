@@ -4564,6 +4564,127 @@ test("astrolabe-agents: Elsewhere follows the projects only when an outside agen
 });
 
 // FORK(sidebar-strip): the collapsed sidebar, from Cameron's pick of 2026-12-27.
+// FORK(pane-rows): Cameron, 2026-12-31: every pane in the sidebar, with only the agents showing until a tab is opened.
+test("astrolabe-agents: a tab's panes fold into a count on its agent's row, and each is listed once", async () => {
+  const theme = JSON.parse(await readFile(new URL("../defaults/themes/astrolabe-dark.json", import.meta.url), "utf8")).colors;
+  const cx = { stop_propagation() {}, notify() {} };
+  const shell = (address: string, parent: string | null = null) => ({ address, state: "live", status: null, program: { name: "zsh", key: "shell", shell: true, agent: false }, cwd: `/home/me/${address}`, parent });
+  const on = (tab: string, terminal: string) => ({ pane: `p-${terminal}`, terminal, tab });
+  const web = (tab: string, id: string, title: string) => ({ pane: `p-${id}`, terminal: null, tab, browser: id, title, url: "https://docs.test", name: null, pages: [{ browser: id, title, url: "https://docs.test", loading: false, failed: null, shown: true }] });
+  const mod = (tab: string, name: string, title: string) => ({ pane: `p-${name}-${tab}`, terminal: null, tab, mod: name, title, name: null });
+  // tA holds two agents, tB one; tE and tW hold none, and d1 opened tW's shell.
+  const base = {
+    theme, noBlocked: true, folded: [] as string[], front: "tB",
+    helpers: [shell("s1"), shell("s2"), shell("s3", "d1")],
+    extraPanes: [on("tA", "s1"), mod("tA", "astrolabe-diff", "Diff"), web("tB", "b1", "Search docs"), on("tE", "s2"), web("tE", "b2", "Orders"), mod("tP", "astrolabe-timeline", "Timeline")],
+  };
+  const paneIds = (nodes: any[]) => nodes.map((n) => n.id).filter((id: string) => /^(ag|grp|pane|other)-/.test(id) && !/^(ag|other)-list$|^other-tabs$/.test(id));
+  const by = (nodes: any[], id: string) => nodes.find((n) => n.id === id);
+  const press = (view: any, nodes: any[], id: string) => { by(nodes, id).handlers.on_click({}, cx); return view.redraw().nodes; };
+
+  const scene = await treeScene(base);
+  // Folded: agents only, a count on the lone agent's row and on the shared tab's, and no pane.
+  expect(paneIds(scene.nodes).sort()).toEqual(["ag-c1", "ag-d1", "ag-o1", "ag-o2", "ag-p1", "ag-x1", "grp-tA", "grp-tO"]);
+  expect(["panes-tA", "panes-tB", "panes-tP"].map((id) => textOf(by(scene.nodes, id)).trim())).toEqual(["2", "1", "1"]);
+  expect([by(scene.nodes, "panes-tA").tooltip, by(scene.nodes, "panes-tB").tooltip]).toEqual(["Show 1 shell, Diff", "Show 1 web page"]);
+  expect(by(scene.nodes, "panes-c1")).toBeUndefined();
+  // Other tabs is folded too, with its count.
+  expect(textOf(by(scene.nodes, "run-others")).replace(/\s+/g, " ").trim()).toBe("Other tabs 1");
+  expect(by(scene.nodes, "other-list")).toBeUndefined();
+
+  // One opened: its panes stand under it, after the tab's agents, and a click on one goes to it.
+  let nodes = press(scene, scene.nodes, "panes-tA");
+  const at = paneIds(nodes);
+  expect(at.slice(at.indexOf("grp-tA"), at.indexOf("grp-tA") + 5)).toEqual(["grp-tA", "ag-c1", "ag-x1", "pane-p-s1", "pane-p-astrolabe-diff-tA"]);
+  expect(at.filter((id) => id.startsWith("pane-")).length).toBe(2);
+  const before = scene.runs.length;
+  by(nodes, "pane-p-astrolabe-diff-tA").handlers.on_click({}, cx);
+  expect(scene.runs.slice(before)).toEqual([["astrolabe-projects.main", {}], ["pane.focus", { pane: "p-astrolabe-diff-tA" }]]);
+  // Kept over a restart.
+  expect(paneIds((await treeScene({ ...base, stored: { panes: scene.store.get("panes")! } })).nodes)).toEqual(at);
+  // Opening Other tabs: a line for the tab, its shell's folder, and a count of what else it holds.
+  nodes = press(scene, nodes, "run-others");
+  expect(textOf(by(nodes, "other-tE"))).toContain("Empty");
+  expect(by(nodes, "other-tE").tooltip).toContain("Work · ~/s2");
+  expect(textOf(by(nodes, "panes-tE")).trim()).toBe("1");
+  nodes = press(scene, nodes, "panes-tE");
+  expect(textOf(by(nodes, "pane-p-b2")).trim()).toBe("Orders");
+
+  // The footer's button opens every tab, and again folds every one, also those opened by hand.
+  const all = await treeScene({ ...base, commands: ["panes"] });
+  await new Promise((done) => setTimeout(done, 0));
+  nodes = all.redraw().nodes;
+  const ids = paneIds(nodes).filter((id) => id.startsWith("pane-"));
+  expect(ids.sort()).toEqual(["pane-p-astrolabe-diff-tA", "pane-p-astrolabe-timeline-tP", "pane-p-b1", "pane-p-b2", "pane-p-s1"]);
+  expect(all.written["astrolabe.sidebar"]).toEqual({ view: "projects", names: true, panes: true });
+  const none = await treeScene({ ...base, stored: { panes: '{"all":true,"not":["tA"]}' }, commands: ["panes"] });
+  expect(paneIds(none.nodes)).not.toContain("pane-p-s1");
+  await new Promise((done) => setTimeout(done, 0));
+  expect(paneIds(none.redraw().nodes).filter((id) => id.startsWith("pane-"))).toEqual([]);
+
+  // The tab on screen stays in sight in folded Other tabs.
+  const shown = await treeScene(base);
+  for (const x of shown.sp[0].tabs) x.active = x.id === "tE";
+  expect(paneIds(shown.redraw().nodes).filter((id) => id.startsWith("other-"))).toEqual(["other-tE"]);
+
+  // A shell an agent opened in a tab of its own counts with that agent's panes, and is not in Other tabs.
+  const opened = await treeScene({ ...base, workers: [{ address: "w1", space: "s1", tab: "tW", parent: "" }], helpers: [shell("s3", "w1")], extraPanes: [on("tE", "s3"), web("tE", "b2", "Orders")] });
+  expect([textOf(by(opened.nodes, "panes-tW")).trim(), by(opened.nodes, "run-others")]).toEqual(["2", undefined]);
+  nodes = press(opened, opened.nodes, "panes-tW");
+  const under = paneIds(nodes);
+  expect(under.slice(under.indexOf("ag-w1"), under.indexOf("ag-w1") + 3)).toEqual(["ag-w1", "other-tE", "pane-p-b2"]);
+
+  // A chat's pane has its row under Chats, so it is no tab's other pane.
+  const chat = { pane: "p-chat", terminal: null, tab: "tB", mod: "astrolabe-session", session: "sess", title: "Chat", name: null };
+  const session = { id: "sess", live: true, state: "idle", harness: "claude-code", topic: "Plan", createdAtMs: 1 };
+  expect(by((await treeScene({ ...base, extraPanes: [chat], sessions: [session] })).nodes, "panes-tB")).toBeUndefined();
+  expect(textOf(by((await treeScene({ ...base, extraPanes: [chat] })).nodes, "panes-tB")).trim()).toBe("1");
+
+  // A folded project keeps its rows for the agents that need you, with no count and no pane.
+  const shut = await treeScene({ ...base, folded: ["s1", "s2"], stored: { panes: '{"all":true}' } });
+  expect(paneIds(shut.nodes).filter((id) => id.startsWith("pane-"))).toEqual(["pane-p-b2"]);
+  expect(by(shut.nodes, "panes-tP")).toBeUndefined();
+});
+
+test("astrolabe-agents: by state, a tab's panes open with it, and the project names can go", async () => {
+  const theme = JSON.parse(await readFile(new URL("../defaults/themes/astrolabe-dark.json", import.meta.url), "utf8")).colors;
+  const cx = { stop_propagation() {}, notify() {} };
+  const diff = (tab: string) => ({ pane: `p-diff-${tab}`, terminal: null, tab, mod: "astrolabe-diff", title: "Diff", name: null });
+  const base = { theme, noBlocked: true, folded: [] as string[], extraPanes: [diff("tA"), diff("tB")] };
+  const by = (nodes: any[], id: string) => nodes.find((n) => n.id === id);
+  const names = (nodes: any[]) => nodes.map((n) => n.id).filter((id: string) => id.startsWith("in-"));
+  const scene = await treeScene({ ...base, stored: { view: "state" }, commands: ["names"] });
+  expect(names(scene.nodes).length).toBeGreaterThan(1);
+  // A shared tab starts folded and says nothing of its panes until it is open.
+  expect([by(scene.nodes, "panes-tA"), Boolean(by(scene.nodes, "panes-tB"))]).toEqual([undefined, true]);
+  const press = (id: string, nodes: any[]) => { by(nodes, id).handlers.on_click({}, cx); return scene.redraw().nodes; };
+  let nodes = press("open-tab-tA", scene.nodes);
+  nodes = press("panes-tA", nodes);
+  expect(Boolean(by(nodes, "pane-p-diff-tA"))).toBe(true);
+  // Folding the panes keeps the tab open; folding the tab folds both.
+  nodes = press("panes-tA", nodes);
+  expect([Boolean(by(nodes, "ag-c1")), by(nodes, "pane-p-diff-tA")]).toEqual([true, undefined]);
+  nodes = press("open-tab-tA", press("panes-tA", nodes));
+  expect([by(nodes, "ag-c1"), by(nodes, "pane-p-diff-tA"), by(nodes, "panes-tA")]).toEqual([undefined, undefined, undefined]);
+  // The names: gone at a press, kept over a restart, and the rows stay where they were.
+  await new Promise((done) => setTimeout(done, 0));
+  const rows = (nodes: any[]) => nodes.map((n) => n.id).filter((id: string) => /^(run|ag|grp)-/.test(id) && id !== "ag-list");
+  const bare = scene.redraw().nodes;
+  expect([names(bare), rows(bare)]).toEqual([[], rows(nodes)]);
+  expect(scene.written["astrolabe.sidebar"]).toEqual({ view: "state", names: false, panes: false });
+  const again = await treeScene({ ...base, stored: { view: "state", stateNames: "off" }, commands: ["names"] });
+  expect(names(again.nodes)).toEqual([]);
+  await new Promise((done) => setTimeout(done, 0));
+  expect(names(again.redraw().nodes).length).toBeGreaterThan(1);
+  // Every tab open: the shared one shows its agents and its panes.
+  const all = (await treeScene({ ...base, stored: { view: "state", panes: '{"all":true}' } })).nodes;
+  expect([Boolean(by(all, "ag-c1")), Boolean(by(all, "pane-p-diff-tA")), Boolean(by(all, "pane-p-diff-tB"))]).toEqual([true, true, true]);
+  // From the other view the command goes to this one.
+  const from = await treeScene({ ...base, commands: ["names"] });
+  await new Promise((done) => setTimeout(done, 0));
+  expect(from.written["astrolabe.sidebar"]).toEqual({ view: "state", names: true, panes: false });
+});
+
 test("astrolabe-agents: the collapsed sidebar marks agents at work, counts the idle ones and the loose terminals, and opens again", async () => {
   const theme = JSON.parse(await readFile(new URL("../defaults/themes/astrolabe-dark.json", import.meta.url), "utf8")).colors;
   const cx = { stop_propagation() {}, notify() {} };
@@ -4591,11 +4712,11 @@ test("astrolabe-agents: the collapsed sidebar marks agents at work, counts the i
   await new Promise((done) => setTimeout(done, 0));
   expect(wide.runs).toContainEqual(["layout.resize", { id: "sidebar", px: 52 }]);
   expect(wide.written['["sidebar.width","astrolabe"]']).toBe(300);
-  // No terminals of their own: no count. One in a tab with no agent: a count that opens the sidebar.
-  expect(at("strip-terminals")).toBeUndefined();
+  // No tab with panes and no agent: no count. A shell in one: a count that opens the sidebar.
+  expect(at("strip-others")).toBeUndefined();
   const shell = { address: "sh1", state: "live", status: null, program: null, parent: null };
   const terms = await treeScene({ width: 52, helpers: [shell], extraPanes: [{ pane: "p-sh1", terminal: "sh1", tab: "tE" }] });
-  expect(textOf(terms.nodes.find((n) => n.id === "strip-terminals")).trim()).toBe("1");
+  expect(textOf(terms.nodes.find((n) => n.id === "strip-others")).trim()).toBe("1");
   // An idle agent whose helper works is at work. A project names its machine.
   const busy = await treeScene({ width: 52, otherMachine: "vps", helpers: [{ address: "h9", parent: "o2", state: "live", status: "working", program: null }] });
   const card = (id: string) => textOf(busy.nodes.find((n) => n.id === `card-${id}`).children[1]).replace(/\s+/g, " ").trim();
@@ -5300,7 +5421,7 @@ test("astrolabe-agents main.js: Quit to update runs app.update, What's new runs 
 test("astrolabe-agents: each file uses only its allowed imports, commands and shared keys", async () => {
   const { readdir } = await import("node:fs/promises");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
-  expect((await readdir(dir)).sort()).toEqual(["chats.js", "drag.js", "held.js", "logo.svg", "main.js", "mod.json", "star-outline.svg", "star.svg", "steps.js", "strip.js", "terminals.js", "tree.js", "trouble.js", "undo.js", "update.js"]);
+  expect((await readdir(dir)).sort()).toEqual(["chats.js", "drag.js", "held.js", "logo.svg", "main.js", "mod.json", "panes.js", "star-outline.svg", "star.svg", "steps.js", "strip.js", "terminals.js", "tree.js", "trouble.js", "undo.js", "update.js"]);
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const read = async (f: string) => code(await readFile(new URL(f, dir), "utf8"));
   const [main, tree, fork, trouble, update] = await Promise.all(["main.js", "tree.js", "../../shared/agents-fork.js", "trouble.js", "update.js"].map(read));
@@ -5325,7 +5446,7 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(imports(await read("undo.js")).map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "astrolabe/tokens.js"]);
   // main.js: these sources, and from herdr only these names.
   const sources = imports(main).map((i) => i.match(/"([^"]+)";$/)?.[1]);
-  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "astrolabe/agents-fork.js", "./tree.js", "./trouble.js", "astrolabe/tokens.js", "astrolabe/parts.js", "./update.js", "./drag.js", "./steps.js", "./held.js", "./undo.js", "./chats.js", "./strip.js", "./terminals.js"]);
+  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "astrolabe/agents-fork.js", "./tree.js", "./trouble.js", "astrolabe/tokens.js", "astrolabe/parts.js", "./update.js", "./drag.js", "./steps.js", "./held.js", "./undo.js", "./chats.js", "./strip.js", "./terminals.js", "./panes.js"]);
   // FORK(sidebar-strip): strip.js and shared card.js only draw: main.js runs every click.
   for (const f of ["strip.js", "../../shared/card.js"]) expect(herdrNames(await read(f))).toEqual([]);
   // FORK(astrolabe-sessions): chats.js ends one chat and nothing else: its one command is `astrolabe-ctl kill <id>`.
@@ -5335,6 +5456,8 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect([...new Set([...chats.matchAll(/(?<![.\w])run\(\s*([^\s,)]+)/g)].map((m) => m[1]))].sort()).toEqual(['"astrolabe-projects.main"', '"pane.close"', '"pane.focus"', '"pane.menu"', '"tab.new"']);
   // FORK(terminal-rows): terminals.js is pure too.
   expect(imports(await read("terminals.js"))).toEqual([]);
+  // FORK(pane-rows): so is panes.js, but for the words it shares with it.
+  expect(imports(await read("panes.js"))).toEqual(['import { plain } from "./terminals.js";']);
   // FORK(tab-batch): drag.js moves tabs between spaces, or joins them (FORK(tab-join)), and says so, nothing more.
   const drag = await read("drag.js");
   expect(herdrNames(drag).sort()).toEqual(["notify", "panes", "run", "setShared", "settings", "shared", "spaces"]);
@@ -5365,7 +5488,8 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   // astrolabe.asks.open: read only, whether the tray is open on Parked.
   // fork.update_ready: read only, the build waiting for the app to quit (update.js, CAM-2829).
   // fork.held: read only, the held spaces and tabs, which the foot's Held line counts (FORK(held-close)).
-  const KEYS = ["parked-end.ending", "astrolabe.asks.open", "space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "astrolabe.sessions", "name-sync.kept", "fork.updated", "fork.update_ready", "astrolabe.picked", "parked-end.ended", "fork.held"];
+  // astrolabe.sidebar: FORK(pane-rows) which of the footer's sidebar buttons are on (sheet-side look-fork.js reads it).
+  const KEYS = ["astrolabe.sidebar", "parked-end.ending", "astrolabe.asks.open", "space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "astrolabe.sessions", "name-sync.kept", "fork.updated", "fork.update_ready", "astrolabe.picked", "parked-end.ended", "fork.held"];
   for (const [f, src] of Object.entries({ main, tree })) {
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
   }
@@ -5376,7 +5500,7 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(tree).not.toContain("mod.open");
   // Shared keys written: the space colors, the rail flag, this layout's sidebar width, the
   // cleared update line, the picked rows (PICKS_KEY, FORK(tab-batch)) and the used or stale undo (UNDO_KEY, null).
-  expect([...main.matchAll(/\bsetShared\(\s*([^,]+),/g)].map((m) => m[1].trim()).sort()).toEqual(['"fork.updated"', '"sidebar.collapsed"', '"space.colors"', "PICKS_KEY", "PICKS_KEY", "STEPS_KEY", "UNDO_KEY", "UNDO_KEY", "key"]);
+  expect([...main.matchAll(/\bsetShared\(\s*([^,]+),/g)].map((m) => m[1].trim()).sort()).toEqual(['"astrolabe.sidebar"', '"fork.updated"', '"sidebar.collapsed"', '"space.colors"', "PICKS_KEY", "PICKS_KEY", "STEPS_KEY", "UNDO_KEY", "UNDO_KEY", "key"]);
   expect(main).toContain('const widthKey = () => JSON.stringify(["sidebar.width", shared("layout")]);');
   // The overlays: the picked tabs' menu and, last, its dialogs (FORK(tab-batch)), sheet-side's space menu, the layout's pane menu, and astrolabe-projects' remove menu on a spaceless project's right-click (CAM-2610, herdr-app#235).
   expect([...main.matchAll(/\bopenOverlay\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['{ mod: "astrolabe-tab-batch", kind: "popup", width: 280, height: BATCH_MENU_H, props: { part: "menu", tabs: batch, pane, name } }', '{ kind: "popup", ...paneMenu(a', '{ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }', '{ mod: "astrolabe-projects", kind: "popup", width: 200, height: 84, props: { part: "project-menu", name: q.name } }', '{ mod: "astrolabe-tab-batch", kind: "dialog", ...size, modal: true, props: { part, tabs: inSight, name: inSight.length === 1 ? reads(inSight[0]']);

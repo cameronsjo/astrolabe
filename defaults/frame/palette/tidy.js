@@ -89,6 +89,8 @@ const NAMES = {
   "astrolabe-projects.main": ["Show tabs", "Tab", "home back"],
   "astrolabe-needs-you.oldest-ask": ["Go to the oldest ask", "Agent", "jump needs you blocked waiting"],
   "astrolabe-agents.view": ["Group agents by project or state", "Tools", "sidebar view switch"],
+  "astrolabe-agents.panes": ["Show or fold every tab's panes", "Tools", "sidebar panes shells terminals browsers list"],
+  "astrolabe-agents.names": ["Show or hide project names by state", "Tools", "sidebar state toggle"],
   "astrolabe-agents.fold": ["Collapse or expand the sidebar", "Tools", "toggle hide show narrow"],
   "astrolabe-asks.show": ["Open Needs you", "Tools", "asks panel approvals"],
   "astrolabe-asks.parked": ["Open Parked", "Tools", "parked terminals ended bring back"],

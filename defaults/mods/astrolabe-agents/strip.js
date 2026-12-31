@@ -7,6 +7,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { TEXT, RADIUS, tall, lift, liftText, sink, dim, dimMore } from "astrolabe/tokens.js";
 import { dash } from "astrolabe/parts.js";
 import { named } from "astrolabe/card.js";
+import { PANE_ICON } from "./panes.js";
 
 // The strip's width (px): a 36 px button with 8 px at each side.
 export const STRIP_W = 52;
@@ -93,10 +94,11 @@ export function stripProject(t, p, expand) {
       `${p.idle.length} idle`, listed(p.idle))));
 }
 
-// The plain terminals with no agent's row to stand under, as a count. shown: one of them is in front.
-export function stripTerminals(t, n, shown, expand) {
-  return h_flex().flex_none().justify_center().py(4).child(named(t, "strip-terminals",
-    button("strip-terminals", `${n} terminal${n === 1 ? "" : "s"}`, expand).w(WIDE).h(tall(32)).gap(2).text_size(TEXT.meta).text_color(t.dim).when(shown, (el) => el.bg(t.selected)).hover(liftText(t)).active(sink)
-      .child(svg("mods/workspace-chrome/terminal.svg").size(14).flex_none()).child(String(n)),
-    `${n} terminal${n === 1 ? "" : "s"}`, "Not tied to an agent. Opens the sidebar."));
+// FORK(pane-rows): the tabs with no agent, as a count. shown: one of them is in front.
+export function stripOthers(t, n, shown, expand) {
+  const words = `${n} other tab${n === 1 ? "" : "s"}`;
+  return h_flex().flex_none().justify_center().py(4).child(named(t, "strip-others",
+    button("strip-others", words, expand).w(WIDE).h(tall(32)).gap(2).text_size(TEXT.meta).text_color(t.dim).when(shown, (el) => el.bg(t.selected)).hover(liftText(t)).active(sink)
+      .child(svg(PANE_ICON).size(14).flex_none()).child(String(n)),
+    words, "No agent in them. Opens the sidebar."));
 }

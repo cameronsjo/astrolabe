@@ -1,26 +1,13 @@
-// FORK(terminal-rows): what the sidebar's Terminals list says about each plain terminal
-// (defaults/mods/astrolabe-agents/terminals.js). main.js draws it.
+// FORK(terminal-rows): what the sidebar says about each plain terminal
+// (defaults/mods/astrolabe-agents/terminals.js). panes.js says which rows there are, main.js draws them.
 import { expect, test } from "bun:test";
 // @ts-ignore: a plain JS mod file
-import { atPrompt, Clocks, folderText, foldTerms, rowWords, terminalTabs, underAgents, whatRuns } from "../../defaults/mods/astrolabe-agents/terminals.js";
+import { atPrompt, Clocks, folderText, rowWords, whatRuns } from "../../defaults/mods/astrolabe-agents/terminals.js";
 
 const zsh = { key: "shell", name: "zsh", shell: true, agent: false };
 const shell = (address: string, over: any = {}) => ({ address, state: "live", pid: 10, argv: ["/bin/zsh"], program: zsh, foreground: { pid: 10, argv: ["-zsh"] }, cwd: "/h/me/code", ...over });
 const running = (address: string, argv: string[], pid = 20) => shell(address, { program: { key: "program", name: argv[0], shell: false }, foreground: { pid, argv } });
-const pane = (tab: string, terminal: string | null, over: any = {}) => ({ pane: `p-${terminal}`, tab, terminal, cwd: "/h/me/code/api", ...over });
 const duration = (ms: number) => `${Math.floor(ms / 60000)}m`;
-
-test("terminal rows: a tab with a terminal and no agent has one, in the tab row's order", () => {
-  const spaces = [
-    { id: "s1", name: "beta", active: true, tabs: [{ id: "a", name: "1" }, { id: "b", name: "2", active: true }, { id: "doc", name: "3" }, { id: "mix", name: "4" }] },
-    { id: "s2", name: "relay", active: false, tabs: [{ id: "c", name: "1", active: true }] },
-  ];
-  const terms = [shell("t1"), shell("t2"), shell("t3"), running("t4", ["bun", "dev"])];
-  const panes = [pane("c", "t4"), pane("a", "agent"), pane("b", "t1"), pane("b", "t2"), pane("doc", null), pane("mix", "t3"), pane("mix", "agent2")];
-  const rows = terminalTabs(spaces, panes, terms, (tab: string) => tab === "a" || tab === "mix");
-  expect(rows.map((r: any) => [r.tab.id, r.space.id, r.shown, r.terminals.map((x: any) => x.t.address)])).toEqual([["b", "s1", true, ["t1", "t2"]], ["c", "s2", false, ["t4"]]]);
-  expect(terminalTabs(null, null, null, () => false)).toEqual([]);
-});
 
 test("terminal rows: a shell waiting reads as its folder, anything else as what a person typed", () => {
   expect(atPrompt(shell("t"))).toBe(true);
@@ -70,28 +57,6 @@ test("terminal rows: the words say the project, who opened it and for how long; 
   // Two terminals: the one that runs something speaks for the tab. Another machine is named, its home isn't known.
   expect(say(row({ name: "1" }, [shell("t"), running("u", ["bun", "dev"])], { name: "beta", machine: "vps" }), [waits, dev])).toMatchObject({ title: "bun dev", detail: "beta · vps · +1 more · running 5m" });
   expect(say(row({ name: "1" }, [shell("t")], { name: "beta", machine: "vps" }), [waits]).title).toBe("/…/api");
-});
-
-test("terminal rows: a terminal stands under the agent that opened it, or whose tab it shares", () => {
-  const tab = (id: string, ...on: string[]) => ({ tab: { id }, terminals: on.map((x) => ({ t: shell(x), cwd: "" })) });
-  const parents: Record<string, string | null> = { mine: "a", viaHelper: "help", help: "a", orphan: "gone", lone: null, loop: "loop2", loop2: "loop", beside: null, opened: "b", elsewhere: "a" };
-  const say = (own: any[], shared: any[], rows = ["a", "b"], tabs: Record<string, string[]> = { both: ["a", "b"], kid: ["help"] }) =>
-    Object.fromEntries([...underAgents(own, shared, { rows: new Set(rows), parentOf: (x: string) => parents[x] ?? null, agentsIn: (id: string) => tabs[id] ?? [] })]
-      .map(([k, v]: any) => [k, v.map((i: any) => (i.at === null ? i.row.tab.id : i.row.terminals[i.at].t.address))]));
-  // Opened by it, or by a helper of its. None opened it, its agent is gone, or a loop: under none.
-  expect(say([tab("t1", "mine"), tab("t2", "viaHelper"), tab("t3", "orphan"), tab("t4", "lone"), tab("t5", "loop")], [])).toEqual({ a: ["t1", "t2"] });
-  // In a tab of two agents: under the one that opened it, else the first. One opened from another tab stays with its own.
-  expect(say([], [tab("both", "beside", "opened")])).toEqual({ a: ["beside"], b: ["opened"] });
-  expect(say([], [tab("both", "elsewhere")], ["b"])).toEqual({ b: ["elsewhere"] });
-  expect(terminalTabs([{ id: "s", tabs: [{ id: "t" }] }], [pane("t", "x")], [shell("x")], () => false)[0].terminals[0].pane).toBe("p-x");
-  // A helper's tab: its parent has the row.
-  expect(say([], [tab("kid", "beside")])).toEqual({ a: ["beside"] });
-});
-
-test("terminal rows: a fold stays while its agent's terminal is there, or on another machine", () => {
-  const live = new Map([["a", 1], ["crashed", 1]]);
-  expect([...foldTerms(new Set(["gone", "vps/t7", "a"]), "crashed", true, live)]).toEqual(["vps/t7", "a", "crashed"]);
-  expect([...foldTerms(new Set(["a", "crashed"]), "a", false, live)]).toEqual(["crashed"]);
 });
 
 test("terminal rows: a command too short to read never shows, and times survive a restart without the command", () => {
