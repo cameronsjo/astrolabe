@@ -196,8 +196,6 @@ printf '{"frame.welcomed":"ui-smoke"}\n' >"$root/home/shared.json"
 printf '{"tracker":"Tracker","list":["tracker"]}\n' >"$root/home/astrolabe/queue.json"
 mkdir -p "$root/home/astrolabe/studio/boards"
 cp "$fixtures/studio-board.json" "$root/home/astrolabe/studio/boards/build-loop.json"
-cp "$fixtures/studio-suggest.json" "$root/home/astrolabe/studio/boards/build-loop.suggest.json"
-cp "$fixtures/studio-looks.json" "$root/home/astrolabe/studio/boards/studio-looks.json"
 cat >"$root/home/astrolabe/projects.json" <<JSON
 {
   "defaults": {"harness": "claude", "model": "opus", "mode": "manual"},
@@ -854,14 +852,11 @@ if [[ $(grep -l "get a short plan before the pull request" "$desk/wrap-up/SKILL.
 fi
 python3 "$fixtures/xray.py" "$user/Projects/desk"                               # as it was, for the later shots
 setup tab.close
-step astrolabe-dark-studio tab.new '{"mod":"astrolabe-studio","props":{"bare":true}}'  # FORK(astrolabe-studio): a board of parts and wires
+step astrolabe-dark-studio tab.new '{"mod":"astrolabe-studio","props":{"bare":true}}'  # FORK(astrolabe-studio): no page known yet, so it asks which
 setup tab.close
-step astrolabe-dark-studio-wires tab.new '{"mod":"astrolabe-studio","props":{"bare":true,"board":"studio-looks"}}'  # FORK(astrolabe-studio): every way a wire is drawn
-setup tab.close
-# Two agents on the board's parts, by the label Live reads: one waits, one works.
-setup tab.new "{\"name\":\"retry backoff\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"claude\",\"@blocked:kind=permission\",\"--labels=studio=build-loop/review\",\"retry backoff\"]}"
-setup tab.new "{\"name\":\"outline jump\",\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"codex\",\"@working\",\"--labels=studio=build-loop/spec\",\"outline jump\"]}"
-step astrolabe-dark-studio-live tab.new '{"mod":"astrolabe-studio","props":{"bare":true,"live":true}}'  # FORK(astrolabe-studio): which agent is on which part
+# FORK(astrolabe-studio): a page is known, and a board from the old pane waits to be brought over.
+printf '{"url":"https://claude.ai/artifact/ui-smoke-page"}\n' >"$root/home/astrolabe/studio/page.json"
+step astrolabe-dark-studio-boards tab.new '{"mod":"astrolabe-studio","props":{"bare":true}}'
 setup tab.close
 # FORK(astrolabe-widths): each pane at about 320 px, half the window with its divider dragged over.
 folio=$user/.local/state/astrolabe/folio

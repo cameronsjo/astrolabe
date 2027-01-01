@@ -51,7 +51,7 @@ shots and `steps.tsv` are numbered through all parts, in this order.
 | Agent tabs | `scripts/fork/ui-smoke-fixtures/fake-agent`, copied as `claude`, `codex` and `pi`: prints and sleeps. A first word like `@working` or `@blocked:kind=permission` is the status it reports over OSC 7501, so the sidebar shows working, blocked, done and idle agents. |
 | Work queue | `<app home>/astrolabe/queue.json` lists with `scripts/fork/ui-smoke-fixtures/tracker`, a stand-in that prints fixed tasks |
 | Timeline pane | `scripts/fork/ui-smoke-fixtures/transcript.py` writes a small Claude Code transcript under the sandbox user's `.claude/projects/`. The stand-in's `--transcript=<path>` sets its terminal's `transcript_path` label with `hc label`, as a status line does |
-| Studio pane | `scripts/fork/ui-smoke-fixtures/studio-board.json`, copied to `<app home>/astrolabe/studio/boards/build-loop.json`, and `studio-suggest.json`, what an agent suggested for it |
+| Studio pane | `scripts/fork/ui-smoke-fixtures/studio-board.json`, copied to `<app home>/astrolabe/studio/boards/` as a board saved before Studio was a web page. The page itself needs a sign-in, so no step opens it |
 | Guard Range pane | `scripts/fork/ui-smoke-fixtures/range.py` writes three old sessions and a plugin whose hooks name the guards; `cadence-hooks` beside it is a stand-in for the real program, on the window's PATH |
 | Skill X-ray pane | `scripts/fork/ui-smoke-fixtures/xray.py` writes a small project of made-up skills whose rules repeat |
 | Add your phone | `scripts/fork/ui-smoke-fixtures/astrolabe-ctl` answers `phone code` with a made-up code and waits on `phone wait`; every other verb fails, as with no relay |

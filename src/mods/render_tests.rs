@@ -388,7 +388,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                 "readTextFile"
                     if first == "/fixture/app/settings.json"
                         || first == "/fixture/.ssh/config"
-                        || first == "/fixture/.claude/plugins/installed_plugins.json" // FORK(astrolabe-studio)
+                        || first == "/fixture/.claude/cadence/studio.json" // FORK(astrolabe-studio)
+                        || first == "/fixture/app/astrolabe/studio/page.json" // FORK(astrolabe-studio)
                         || first == "/fixture/.local/state/astrolabe/folio/index.json" // FORK(astrolabe-folio)
                         || first == "/fixture/.local/state/astrolabe/folio/open.json" // FORK(astrolabe-folio)
                         || first == "/fixture/app/astrolabe/docs-read.json" // FORK(astrolabe-doc-picker)
@@ -425,8 +426,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                 "exec" if first == "forgectl" && fork_asks::desk_ask(a.get(1).map(from_host)).is_some() => fork_asks::desk_ask(a.get(1).map(from_host)),
                 // FORK(palette): the palette lists mods/ with ls when the app home is outside home.
                 "exec" if first == "ls" && a.get(1).map(from_host) == Some(json!(["-1A", "--", "/fixture/app/mods"])) => Some(json!({"code":0,"stdout":"","stderr":""})),
-                // FORK(astrolabe-studio): the pane lists its boards; none yet.
-                "exec" if matches!(first.as_str(), Some("find" | "cmd")) && a.get(1).map(from_host).is_some_and(|v| v.to_string().replace("\\\\", "/").contains("astrolabe/studio/boards")) => {
+                // FORK(astrolabe-studio): the pane looks for boards saved before, and other Claude profiles; none.
+                "exec" if matches!(first.as_str(), Some("find" | "cmd")) && a.get(1).map(from_host).is_some_and(|v| { let v = v.to_string().replace("\\\\", "/"); v.contains("astrolabe/studio/boards") || v.contains(".claude*") }) => {
                     Some(json!({"code":0,"stdout":"","stderr":""}))
                 }
                 // The files panel lists a folder with sh: kind and name pairs.

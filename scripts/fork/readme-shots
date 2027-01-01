@@ -39,7 +39,7 @@ finish() {
 "$sandbox" down >/dev/null 2>&1 || true
 mkdir -p "$out"
 trap finish EXIT
-mkdir -p "$root/bin" "$root/shim" "$root/screens" "$root/home/astrolabe/studio/boards" "$root/home/astrolabe/recaps"
+mkdir -p "$root/bin" "$root/shim" "$root/screens" "$root/home/astrolabe/recaps"
 
 # scripts/sandbox starts a 1400x900 display, too small for the window at twice the size.
 cat >"$root/shim/weston" <<SH
@@ -131,7 +131,6 @@ for agent in claude codex pi; do cp "$fixtures/fake-agent" "$root/bin/$agent"; d
 cp "$(command -v sleep)" "$root/bin/vite" # the dev server: the Parked list names its program
 printf '{"frame.welcomed":"readme-shots"}\n' >"$root/home/shared.json"
 printf '{"tracker":"Tracker","list":["tracker"]}\n' >"$root/home/astrolabe/queue.json"
-cp "$fixtures/studio-board.json" "$root/home/astrolabe/studio/boards/build-loop.json"
 cat >"$root/home/astrolabe/projects.json" <<JSON
 {
   "defaults": {"harness": "claude", "model": "opus", "mode": "manual"},
@@ -270,7 +269,7 @@ run app.theme '{"name":"astrolabe-dark"}'
 reset=$(($(date +%s) + 8280)) # 54 % of a five-hour window has gone
 space guide "$guide" "search index" codex @idle --labels=context_pct=22,cost_usd=0.90
 space api "$api" "retry backoff" claude @working "--transcript=$retry" "--review=$api/.review" --labels=context_pct=41,cost_usd=2.35
-agent "rate limits" "$api" pi @blocked:kind=permission --labels=context_pct=29,cost_usd=1.45,studio=build-loop/review
+agent "rate limits" "$api" pi @blocked:kind=permission --labels=context_pct=29,cost_usd=1.45
 space web "$web" "login fix" claude @working "--transcript=$login" "--screen=$root/screens/login" "--labels=context_pct=62,cost_usd=4.10,limit_pct=38,limit_reset=$reset"
 agent "release notes" "$web" codex @done --labels=context_pct=35,cost_usd=1.20
 agent "theme picker" "$web" claude @working "--transcript=$theme" --labels=context_pct=18,cost_usd=0.75
@@ -328,10 +327,6 @@ shoot queue
 run tab.close
 run tab.new '{"name":"usage","mod":"astrolabe-cost","props":{"view":"pane"}}'
 shoot usage
-run tab.close
-agent "outline jump" "$api" codex @working --labels=studio=build-loop/spec
-run tab.new '{"name":"studio","mod":"astrolabe-studio","props":{"bare":true,"live":true}}'
-shoot studio
 run tab.close
 
 echo "readme-shots: $n shots, $failed problems; in $out"
