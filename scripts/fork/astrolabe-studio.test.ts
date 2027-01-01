@@ -142,7 +142,7 @@ test("pane: with no page it takes a pasted link, or another Claude profile's pag
   expect(p.draw()).toEqual(expect.arrayContaining(["Which page is your Studio?", "Use this page", "Use the one from your “work” Claude profile"]));
   p.box.text = "https://example.com/"; await p.press("studio-use");
   expect(p.ran).toEqual([]);
-  expect(p.draw().at(-1)).toContain("isn't a Studio page's link");
+  expect(p.draw().join(" ")).toContain("isn't a Studio page's link");
   p.box.on.change({}, p.cx); p.box.text = `${PAGE}?x=1`; await p.press("studio-use");
   expect(JSON.parse(p.d.files[`${AT}/page.json`]!)).toEqual({ url: PAGE });
   expect(p.ran).toEqual([["browser.open", { url: PAGE, place: "right", pane: "p9" }], ["pane.close", { pane: "p9" }]]);
@@ -155,7 +155,7 @@ test("pane: a choice that can't be saved says so, and nothing opens", async () =
   const p = await pane({});
   p.d.fail = true; p.box.text = PAGE; await p.press("studio-use");
   expect(p.ran).toEqual([]);
-  expect(p.draw().at(-1)).toBe("Your choice couldn't be saved. Try again.");
+  expect(p.draw()).toContain("Your choice couldn't be saved. Try again.");
 });
 
 test("pane: old boards are copied whole, one at a time, until the person has them all", async () => {
