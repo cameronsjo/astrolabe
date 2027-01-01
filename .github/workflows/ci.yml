@@ -6,7 +6,7 @@ name: ci
 
 on:
   push:
-    branches: [master]
+    branches: [master, claude/studio-pane-shots]
   # No paths-ignore here: CI is required to merge, so every PR needs it.
   pull_request:
 
