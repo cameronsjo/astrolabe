@@ -1,6 +1,7 @@
 // FORK(background-mods): the fork's own mods: the background ones (defaults/mods/open-folder,
 // space-groups, name-sync, auto-sort, threads, outside-agents, needs-you), agents/fork.js, and browser-prototype, a browser block's page.
 // FORK(move): move-pane's tab ranking and its park, move and rollback steps.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { inlineTokens } from "./fork/astrolabe-tokens-inline.ts";
@@ -2817,7 +2818,7 @@ test("astrolabe-tabs: opening splits beside the tab's focused pane with that pan
   expect(toggleAction("files", panes, [], space, "t-empty")).toBeNull();
 });
 
-test("astrolabe-tabs: Doc, Timeline and Studio open tied to the tab's focused agent, else its first, and only they carry one", async () => {
+test("astrolabe-tabs: Doc and Timeline open tied to the tab's focused agent, else its first, and only they carry one", async () => {
   const { toggleAction } = await tabsModule("toggles.js");
   const claude = { agent: true, key: "claude" }, shell = { agent: false, key: "shell" };
   const panes = [tp("p1", "t1", { terminal: "1", cwd: "/a", program: shell, focused: true }), tp("p2", "t1", { terminal: "2", cwd: "/a", program: claude }), tp("p3", "t1", { terminal: "3", program: claude })];
@@ -2826,7 +2827,7 @@ test("astrolabe-tabs: Doc, Timeline and Studio open tied to the tab's focused ag
   expect(toggleAction("doc", [tp("p1", "t1", { terminal: "1", program: shell, focused: true })], [], null, "t1")?.args.props.agent).toBeNull();
   expect(toggleAction("files", panes, [], null, "t1")?.args.props).not.toHaveProperty("agent");
   expect(toggleAction("timeline", panes, [], null, "t1")?.args).toMatchObject({ mod: "astrolabe-timeline", props: { agent: "2" } });
-  expect(toggleAction("studio", panes, [], null, "t1")?.args).toMatchObject({ mod: "astrolabe-studio", props: { agent: "2" } });
+  expect(toggleAction("studio", panes, [], null, "t1")?.args.props).not.toHaveProperty("agent");
 });
 
 // FORK(session-timeline): the Timeline pane's rules.
@@ -3152,7 +3153,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
   for (const f of ["sidebar.js", "cost.js", "parts.js", "blank.js"]) files[f] = code(await readShared(f));
 
   const SOURCES: Record<string, string[]> = {
-    "main.js": ["gpui-kit", "gpui-base", "herdr", "astrolabe/sidebar.js", "./toggles.js", "./marks.js", "astrolabe/cost.js", "astrolabe/tokens.js", "astrolabe/parts.js", "./idle.js", "astrolabe/blank.js", "./screens.js"],
+    "main.js": ["gpui-kit", "gpui-base", "herdr", "astrolabe/sidebar.js", "./toggles.js", "./marks.js", "astrolabe/cost.js", "astrolabe/tokens.js", "astrolabe/parts.js", "astrolabe/studio.js", "./idle.js", "astrolabe/blank.js", "./screens.js"],
     "sidebar.js": ["herdr"],
     "parts.js": ["gpui-kit", "./tokens.js"], // FORK(astrolabe-parts)
     "idle.js": [], // FORK(astrolabe-tabs): whether a tab has anything running, pure
@@ -3164,7 +3165,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     "cost.js": [],
   };
   const HERDR: Record<string, string[]> = {
-    "main.js": ["spaces", "panes", "browsers", "run", "notify", "openOverlay", "theme", "window", "shared", "setShared", "layout", "layoutOptions", "settings", "terminals", "exec", "hc", "hasChildProcesses"],
+    "main.js": ["spaces", "panes", "browsers", "run", "notify", "openOverlay", "theme", "window", "shared", "setShared", "layout", "layoutOptions", "settings", "terminals", "exec", "hc", "hasChildProcesses", "home", "appHome", "readTextFile"],
     "sidebar.js": ["layout", "layoutOptions", "run", "setShared", "shared", "window"],
   };
   const COMMANDS = [
@@ -3221,7 +3222,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
 
 // The tab row's main.js and sidebar.js, imports replaced by stand-ins: every element records its id
 // and the handlers it is given, and run() records each call with the element whose handler made it.
-async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown>; scroll?: { viewport: number; content: number; offset?: number }; tabs?: any[]; zoom?: number; stack?: "main" | "first-open"; terminals?: any[]; screen?: string; ps?: string; shared?: Record<string, unknown> }) {
+async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown>; scroll?: { viewport: number; content: number; offset?: number }; tabs?: any[]; zoom?: number; stack?: "main" | "first-open"; terminals?: any[]; screen?: string; ps?: string; shared?: Record<string, unknown>; files?: Record<string, string> }) {
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export default class (\w+)/m, "class $1").replace(/^export /gm, "");
   const nodes: { id: string | null; handlers: [string, Function][]; texts: string[] }[] = [];
@@ -3240,7 +3241,7 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
     return p;
   };
   const calls: { from: string; command: string; args: any }[] = [];
-  let from = "render";
+  const by = new AsyncLocalStorage<string>(); // whose handler made a call, also after it waited for a file
   const notes: any[] = [];
   const overlays: any[] = [];
   const herdr = {
@@ -3249,7 +3250,7 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
     browsers: () => scene.browsers ?? [],
     run: (command: string, args: any) => {
       if (command === scene.fail) throw new Error("refused");
-      calls.push({ from, command, args });
+      calls.push({ from: by.getStore() ?? "render", command, args });
       return null;
     },
     notify: (n: any) => notes.push(n),
@@ -3265,19 +3266,21 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
     terminals: () => scene.terminals ?? [],
     hc: async () => ({ code: 0, stdout: scene.screen ?? "❯ make\nok\n❯\n" }),
     exec: async () => ({ code: 0, stdout: scene.ps ?? " 1\n" }),
+    home: () => "/u", appHome: () => "/h", readTextFile: async (p: string) => scene.files?.[p] ?? null,
   };
   const sidebarNames = ["SIDEBAR", "DEFAULT_SIDEBAR_WIDTH", "expanded", "findNode", "railWidth", "sidebarMode", "sidebarWidthKey", "resizeSidebar", "rememberWidth", "toggleSidebar", "hideSidebar", "showSidebar"];
   const sidebar = new Function(...Object.keys(herdr), `${strip(await readFile(new URL("../defaults/shared/sidebar.js", import.meta.url), "utf8"))}; return { ${sidebarNames.join(", ")} };`)(...Object.values(herdr));
   const toggles = await tabsModule("toggles.js");
   const marks = await tabsModule("marks.js");
   const cost = await import(new URL("../defaults/shared/cost.js", import.meta.url).href);
+  const studio = await import(new URL("../defaults/shared/studio.js", import.meta.url).href);
   const screens = await tabsModule("screens.js"), idle = await tabsModule("idle.js"), blank = await import(new URL("../defaults/shared/blank.js", import.meta.url).href);
   const ui = { View: class {}, div: el, svg: el, Button: { new: (id: string) => el().id(id) }, h_flex: el, Scrollbar: { horizontal: el }, ScrollHandle: { new: () => scene.scroll
     ? { viewport_size: () => ({ width: scene.scroll!.viewport, height: 35 }), content_size: () => ({ width: scene.scroll!.content, height: 35 }), offset: () => ({ x: scene.scroll!.offset ?? 0, y: 0 }), scroll_to_item() {} }
     : el() },
     // The fades' gradient: mods paint it through the window global, which main.js reads as globalThis.window.
     Background: { linear_gradient: () => null }, PathBuilder: { fill: el }, globalThis: { window: { paint_path: el } } };
-  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ...screens, ...idle, ...blank, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, lastTerminals: toggles.lastTerminals, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, modName: marks.modName, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
+  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ...screens, ...idle, ...blank, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, lastTerminals: toggles.lastTerminals, opened: toggles.opened, openPanes: toggles.openPanes, ...studio, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, modName: marks.modName, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
   const Tabs = new Function(...Object.keys(env), `${strip(inlineTokens(await read("main.js")))}; return Tabs;`)(...Object.values(env));
   const row = new Tabs();
   let task: ((cx: any) => Promise<unknown>) | null = null;
@@ -3289,8 +3292,7 @@ async function tabRowScene(scene: { theme?: Record<string, string>; panes: any[]
   const cx = { stop_propagation() {}, notify() {}, spawn: (f: any) => jobs.push(f(cx)) };
   const event = { click_count: scene.clickCount ?? 1, pressed_button: "left", delta: { y: 0 }, delta_lines: null, touch_phase: "ended", width: 1400, ...(scene.event ?? {}) };
   for (const node of nodes.slice()) for (const [, handler] of node.handlers) {
-    from = node.id ?? "<no id>";
-    handler(event, cx);
+    by.run(node.id ?? "<no id>", () => handler(event, cx));
   }
   await Promise.all(jobs);
   return { calls, notes, row, task: () => task, ids: nodes.map((n) => n.id), nodes, overlays, clicks: (id: string) => nodes.filter((n) => n.id === id).flatMap((n) => n.handlers.filter(([k]) => k === "on_click")),
@@ -3623,10 +3625,32 @@ test("astrolabe-tabs: the row's other states (sidebar hidden, Windows, narrow, a
   }
 });
 
+// FORK(astrolabe-studio): the chip opens the Studio page where there is one, and asks first where there isn't.
+test("astrolabe-tabs: Studio opens its page beside the tab's pane, or its own pane while there is something to settle", async () => {
+  const url = "https://claude.ai/artifact/AbCdEf_123-xyz", files = { "/u/.claude/cadence/studio.json": JSON.stringify({ url }) };
+  const panes = [tp("p1", "t1", { terminal: "1", cwd: "/a", focused: true })];
+  const sent = async (scene: any) => (await tabRowScene({ panes, ...scene })).calls.filter((c: any) => c.from === "toggle-studio").map((c: any) => [c.command, c.args]);
+  expect(await sent({ files })).toEqual([["browser.open", { url, place: "right", pane: "p1" }]]);
+  expect(await sent({ files, platform: "linux" })).toEqual([["browser.open_link", { url }]]);
+  expect(await sent({})).toMatchObject([["pane.split", { mod: "astrolabe-studio", pane: "p1" }]]);
+  const old = { ...files, "/h/astrolabe/studio/boards/b.json": '{"board":{"title":"B"},"nodes":[{"id":"a"}]}' };
+  expect(await sent({ files: old, ps: "/h/astrolabe/studio/boards/b.json\n" })).toMatchObject([["pane.split", { mod: "astrolabe-studio" }]]);
+  // Presses in a row open one page, and once it is there the next press closes it, title or not.
+  const scene: any = { panes: [...panes], browsers: [], files }, { row, calls } = await tabRowScene(scene);
+  const studio = { key: "studio", kind: "studio", label: "Studio", mod: "astrolabe-studio" }, press = async () => { const jobs: any[] = []; row.toggle(studio, null, "t1", { spawn: (f: any) => jobs.push(f()) }); await Promise.all(jobs); };
+  calls.length = 0;
+  await Promise.all([press(), press()]);
+  expect(calls).toEqual([]); // the scene's own press opened it a moment ago
+  scene.panes.push(tp("p2", "t1", { browser: "b1" })); scene.browsers.push({ ...person("b1"), url: "https://claude.ai", title: "" });
+  row.render({ notify() {} });
+  await press();
+  expect(calls.map((c: any) => [c.command, c.args])).toEqual([["browser.close", { browser: "b1" }]]);
+});
+
 test("astrolabe-tabs: a toggle the host refuses says so in a toast", async () => {
   const { calls, notes } = await tabRowScene({ panes: [tp("p1", "t1", { terminal: "1", focused: true })], fail: "pane.split" });
   expect(calls.filter((c) => c.command === "pane.split")).toEqual([]);
-  expect(notes.map((n) => [n.title, n.level])).toEqual([["Doc: the pane did not change", "error"], ["Diff: the pane did not change", "error"], ["Files: the pane did not change", "error"], ["Queue: the pane did not change", "error"], ["Timeline: the pane did not change", "error"], ["Studio: the pane did not change", "error"], ["Folio: the pane did not change", "error"]]);
+  expect(notes.map((n) => [n.title, n.level])).toEqual([["Doc: the pane did not change", "error"], ["Diff: the pane did not change", "error"], ["Files: the pane did not change", "error"], ["Queue: the pane did not change", "error"], ["Timeline: the pane did not change", "error"], ["Folio: the pane did not change", "error"], ["Studio: the pane did not change", "error"]]);
 });
 
 test("astrolabe-tabs: a Files or Changes pane a toggle opened stays on the folder it was opened for", async () => {
@@ -8355,7 +8379,7 @@ test("astrolabe motion: spinners only as the sidebar's working mark, no frames; 
     const src = await readFile(url, "utf8");
     expect(src, label).not.toMatch(/\.frames\(/);
     // The home view's rows are sidebar rows, so a working one spins the same (CAM-2799).
-    for (const m of src.matchAll(/\.spin\(([^)]*)\)/g)) expect(["shared/parts.js: 900", "astrolabe-asks/homeview.js: 900", "astrolabe-studio/boardlook.js: 900", "shared/actions.js: 900"]).toContain(`${label}: ${m[1]}`);
+    for (const m of src.matchAll(/\.spin\(([^)]*)\)/g)) expect(["shared/parts.js: 900", "astrolabe-asks/homeview.js: 900", "shared/actions.js: 900"]).toContain(`${label}: ${m[1]}`);
     for (const m of src.matchAll(/\.(loop|transition|spring)\("(\w+)"/g)) {
       expect(["opacity", "width", "height", "left", "top"], `${label}: ${m[0]}`).toContain(m[2]);
     }

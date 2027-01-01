@@ -12,7 +12,6 @@ const LEFT: Record<string, number> = {
   "astrolabe-diff/main.js": 1,
   "astrolabe-doc/main.js": 9,
   "astrolabe-projects/main.js": 6,
-  "astrolabe-studio/main.js": 2,
 };
 
 // These read commands in their background copy, which starts no action.

@@ -10,7 +10,7 @@ export const TOGGLES = [
   { key: "files", label: "Files", icon: "mods/files/file.svg", kind: "mod", mod: "files", width: 66 },
   { key: "queue", label: "Queue", icon: "mods/astrolabe-queue/queue.svg", kind: "mod", mod: "astrolabe-queue", width: 70 },
   { key: "timeline", label: "Timeline", icon: "mods/astrolabe-timeline/timeline.svg", kind: "mod", mod: "astrolabe-timeline", agent: true, width: 84 }, // what the agent was asked, live
-  { key: "studio", label: "Studio", icon: "mods/astrolabe-studio/studio.svg", kind: "mod", mod: "astrolabe-studio", agent: true, width: 74 }, // boards of parts and wires (CAM-2996)
+  { key: "studio", label: "Studio", icon: "mods/astrolabe-studio/studio.svg", kind: "studio", mod: "astrolabe-studio", width: 74 }, // the Cadence Studio page (CAM-2996)
   { key: "folio", label: "Folio", icon: "mods/astrolabe-folio/folio.svg", kind: "mod", mod: "astrolabe-folio", width: 66 }, // Study deliverables shelf (CAM-3631)
 ];
 export const ICON_WIDTH = 30;
@@ -25,13 +25,26 @@ export const shownToggles = (platform, options) => TOGGLES.filter((t) => (t.kind
 // A browser the person opened: never an agent-profile page or a chromeless relay session page.
 const personBrowser = (browsers, id) => browsers.some((b) => b.browser === id && b.profile === "person" && b.chrome === "full");
 
+// FORK(astrolabe-studio): the Studio page, by its title or as one the chip opened (`known`: ids). A mod reads a
+// page's host and title, never its address.
+export const studioPage = (b, known = null) => b?.profile === "person" && b.url === "https://claude.ai" && (/^Cadence Studio\b/.test(b.title ?? "") || known?.has(b.browser) === true);
+// The pages in a tab that came after a press on the chip, which has no title yet to know them by.
+export const opened = (panes, browsers, { tab, before }) => panes.filter((p) => p.tab === tab && p.browser && !before.has(p.browser))
+  .filter((p) => browsers.some((b) => b.browser === p.browser && b.profile === "person" && b.url === "https://claude.ai")).map((p) => p.browser);
+
+const shows = (toggle, p, browsers, known) => {
+  if (toggle.kind === "mod") return p.mod === toggle.mod;
+  const studio = Boolean(p.browser) && studioPage(browsers.find((b) => b.browser === p.browser), known);
+  return toggle.kind === "studio" ? studio || p.mod === toggle.mod : Boolean(p.browser) && !studio && personBrowser(browsers, p.browser);
+};
+
 // The panes a toggle stands for in one tab. FORK(scenes): `off`: the ones a scene put off screen
 // instead, which the button brings back.
-export function openPanes(toggle, panes, browsers, tab, off = false) {
-  return panes.filter((p) => p.tab === tab && (p.hidden === true) === off && (toggle.kind === "mod" ? p.mod === toggle.mod : Boolean(p.browser) && personBrowser(browsers, p.browser)));
+export function openPanes(toggle, panes, browsers, tab, off = false, known = null) {
+  return panes.filter((p) => p.tab === tab && (p.hidden === true) === off && shows(toggle, p, browsers, known));
 }
 
-export const litToggles = (toggles, panes, browsers, tab) => tab ? toggles.filter((t) => openPanes(t, panes, browsers, tab).length > 0).map((t) => t.key) : [];
+export const litToggles = (toggles, panes, browsers, tab, known = null) => tab ? toggles.filter((t) => openPanes(t, panes, browsers, tab, false, known).length > 0).map((t) => t.key) : [];
 
 // The tab's only pane: closing it would close the tab, and a space's last tab takes the space.
 export const lonePane = (panes, tab) => panes.filter((p) => p.tab === tab && p.hidden !== true).length <= 1;
@@ -40,21 +53,23 @@ export const lonePane = (panes, tab) => panes.filter((p) => p.tab === tab && p.h
 // terminal pane, else its first pane); close takes the focused one of that kind, else the last.
 // `lastTerminal`: the tab's terminal pane focused last (lastTerminals), whose folder a new pane
 // pins when a non-terminal pane has focus (CAM-2591).
-export function toggleAction(key, panes, browsers, space, tab, lastTerminal = null) {
+// `studio`: for the Studio chip, { known, page }: `page` is the command that opens it, null when the pane has to ask first.
+export function toggleAction(key, panes, browsers, space, tab, lastTerminal = null, studio = null) {
   const toggle = TOGGLES.find((t) => t.key === key);
   if (!toggle || !tab) return null;
   const inTab = panes.filter((p) => p.tab === tab);
-  const open = openPanes(toggle, panes, browsers, tab);
+  const open = openPanes(toggle, panes, browsers, tab, false, studio?.known);
   if (open.length) {
     if (lonePane(panes, tab)) return null;
     const pane = open.find((p) => p.focused) ?? open[open.length - 1];
     // browser.close takes one page: a browser pane with several closes as a pane.
-    return toggle.kind === "mod" || pane.pages?.length > 1 ? { command: "pane.close", args: { pane: pane.pane } } : { command: "browser.close", args: { browser: pane.browser } };
+    return pane.mod || pane.pages?.length > 1 ? { command: "pane.close", args: { pane: pane.pane } } : { command: "browser.close", args: { browser: pane.browser } };
   }
-  const away = openPanes(toggle, panes, browsers, tab, true);
+  const away = openPanes(toggle, panes, browsers, tab, true, studio?.known);
   if (away.length) return { command: "pane.focus", args: { pane: away[away.length - 1].pane } };
   const target = inTab.find((p) => p.focused) ?? inTab.find((p) => p.terminal) ?? inTab[0];
   if (!target) return null;
+  if (studio?.page) return studio.page(target.pane);
   if (toggle.kind === "browser") return { command: "browser.open", args: { url: "about:blank", place: "right", pane: target.pane } };
   // A new pane takes focus, and a mod or browser pane has no folder: pin the tab's terminal's
   // folder (the focused terminal, else the one focused last, else the first), else the space's.

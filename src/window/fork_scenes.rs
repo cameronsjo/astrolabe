@@ -15,7 +15,7 @@ const NOW: &str = "astrolabe.scenes.now";
 const PLACES: &str = "astrolabe.scenes.at";
 /// Pane mods that report to an agent: a new one is tied to the tab's agent, as its button in the
 /// tab row does it (`defaults/mods/astrolabe-tabs/toggles.js`).
-const FOR_AGENT: [&str; 3] = ["astrolabe-doc", "astrolabe-timeline", "astrolabe-studio"];
+const FOR_AGENT: [&str; 2] = ["astrolabe-doc", "astrolabe-timeline"];
 
 /// The scene a tab shows.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -4,13 +4,14 @@
 // the right, then the cost chip (CAM-2386). Home stands first, as a tab with a ✕ (screens.js). On the space's tabs: a ✕ that asks first when something is running. No +, done dot, spinner, panel buttons or Needs you button: those stay in upstream's sheet-tabs for the main layout.
 import { View, div, svg, Background, PathBuilder } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, browsers, run, notify, openOverlay, theme, window, shared, setShared, layout, layoutOptions, settings, terminals, exec, hc, hasChildProcesses } from "herdr";
+import { spaces, panes, browsers, run, notify, openOverlay, theme, window, shared, setShared, layout, layoutOptions, settings, terminals, exec, hc, hasChildProcesses, home, appHome, readTextFile } from "herdr"; // the last three: FORK(astrolabe-studio)
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "astrolabe/sidebar.js";
-import { ICON_WIDTH, chipShown, costAction, costPane, lastTerminals, litToggles, lonePane, shownToggles, toggleAction } from "./toggles.js";
+import { ICON_WIDTH, chipShown, costAction, costPane, lastTerminals, litToggles, lonePane, opened, openPanes, shownToggles, toggleAction } from "./toggles.js";
 import { agentMarks, modName } from "./marks.js";
 import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "astrolabe/cost.js";
 import { TEXT, RADIUS, lift, liftText, sink } from "astrolabe/tokens.js";
 import { dash, look, spaceHue } from "astrolabe/parts.js"; // FORK(astrolabe-parts)
+import { hostIo, opens, studio } from "astrolabe/studio.js"; // FORK(astrolabe-studio)
 import { running } from "./idle.js";
 import { idleTerminal, unused } from "astrolabe/blank.js"; // FORK(blank-shell)
 import { SCREEN_ICON_WIDTH, SCREEN_WIDTH, screenTabs } from "./screens.js";
@@ -94,6 +95,7 @@ export default class Tabs extends View {
     this.pressed = null;
     // Each tab's terminal pane focused last: a toggle pins its folder while a mod pane has focus.
     this.lastTerminal = new Map();
+    this.studioPages = new Set(); this.studioOpening = null; this.studioAsking = false; // FORK(astrolabe-studio)
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     this.overflow = false;
@@ -199,10 +201,35 @@ export default class Tabs extends View {
 
   // The toggle's or the cost chip's one command; the only run() whose command is not a literal in this file. run()
   // throws only when the host refuses the arguments' shape: say so. A command that fails later shows nothing here.
-  toggle(toggle, space, tab) {
+  toggle(toggle, space, tab, cx) {
     const all = panes();
     this.lastTerminal = lastTerminals(this.lastTerminal, all).last;
+    if (toggle.kind === "studio") return cx.spawn(() => this.toggleStudio(toggle, space, tab));
     this.act(toggleAction(toggle.key, all, browsers(), space, tab, this.lastTerminal.get(tab) ?? null), toggle.label);
+  }
+
+  // FORK(astrolabe-studio): Studio is a web page. The chip opens it in a browser pane, or, while there is no page yet
+  // or old boards are still to bring over, the small pane that settles that.
+  async toggleStudio(toggle, space, tab) {
+    const known = this.studioPages, all = panes(), last = this.lastTerminal.get(tab) ?? null;
+    const go = (page) => this.act(toggleAction(toggle.key, panes(), browsers(), space, tab, last, { known, page }), toggle.label);
+    if ([false, true].some((off) => openPanes(toggle, all, browsers(), tab, off, known).length)) return go(null);
+    if (this.studioAsking || Date.now() - (this.studioOpening?.at ?? 0) < 3_000) return; // a second press while the first one opens it
+    this.studioAsking = true;
+    try {
+      const is = await studio(hostIo({ home, appHome, readTextFile, exec, window }));
+      if (!is.url || is.old.length) return go(null);
+      this.studioOpening = { tab, before: new Set(browsers().map((b) => b.browser)), at: Date.now() };
+      go((pane) => opens(is.url, window()?.platform, pane));
+    } finally { this.studioAsking = false; }
+  }
+
+  // The page the chip just opened, once it is there.
+  noteStudio(all) {
+    if (!this.studioOpening) return;
+    const ids = opened(all, browsers(), this.studioOpening);
+    for (const id of ids) this.studioPages.add(id);
+    if (ids.length || Date.now() - this.studioOpening.at > 20_000) this.studioOpening = null;
   }
 
   act(action, label) {
@@ -313,7 +340,8 @@ export default class Tabs extends View {
     const tabRoom = baseRoom - screens.length * (narrowScreens ? SCREEN_ICON_WIDTH : SCREEN_WIDTH);
     // Keep room for the active tab before giving any of it to the toggles: labels, then icons only.
     const toggles = selected && !covered ? shownToggles(w?.platform, options) : [];
-    const lit = litToggles(toggles, allPanes, browsers(), selected);
+    this.noteStudio(allPanes); // FORK(astrolabe-studio)
+    const lit = litToggles(toggles, allPanes, browsers(), selected, this.studioPages);
     const labelWidths = toggles.reduce((sum, toggle) => sum + toggle.width, 0);
     const toggleLabels = tabRoom >= 110 + labelWidths;
     const toggleIcons = toggleLabels || tabRoom >= 110 + toggles.length * ICON_WIDTH;
@@ -401,7 +429,7 @@ export default class Tabs extends View {
         .text_size(TEXT.meta).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
         .when(last, el => el.opacity(0.55))
         .when(!on, el => el.hover(lift(t)).active(sink)).on_mouse_down("left", stop)
-        .when(!last, el => el.on_click(() => this.toggle(toggle, space, selected)))
+        .when(!last, el => el.on_click((_e, cx) => this.toggle(toggle, space, selected, cx)))
         .when(!skin || !toggleLabels, el => el.child(svg(toggle.icon).size(14))).when(toggleLabels, el => el.child(toggle.label));
     };
     const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(windows && !compact ? 16 : 14);
