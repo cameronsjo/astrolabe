@@ -16,8 +16,8 @@ export interface SaveDeps {
  * that was written. A save asked for while another is being written runs after it, on the hash that
  * one gives back: sent at once, it would name the old version and be refused as a conflict.
  *
- * A save that got no answer may still have been written. When a later one is refused and the file
- * holds the text of such a save, that is this editor's own version, so it writes over it.
+ * A save that got no answer may still have been written. When one is refused and the file holds its
+ * text, or that of an unanswered save, the version on disk is this editor's own, not a conflict.
  */
 export function createSaver(deps: SaveDeps): { opened(sha256: string): void; save(): Promise<void> } {
   let sha256 = "";
@@ -25,28 +25,33 @@ export function createSaver(deps: SaveDeps): { opened(sha256: string): void; sav
   let again = false;
   let unanswered: string[] = [];
   const write = async (): Promise<void> => {
+    let resend: string | null = null;
     for (;;) {
-      again = false;
+      if (resend === null) again = false;
       deps.status("warn", "saving");
-      const sent = deps.content();
-      const outcome = await deps.send(sent, sha256).catch((): SaveOutcome => {
+      const sent: string = resend ?? deps.content();
+      resend = null;
+      let outcome = await deps.send(sent, sha256).catch((): SaveOutcome => {
         unanswered.push(sent);
         return { error: "offline" };
       });
-      if ("error" in outcome) {
-        if (outcome.error === "conflict" && unanswered.length > 0) {
-          const disk = await deps.read().catch(() => null);
-          if (disk && unanswered.includes(disk.content)) {
-            sha256 = disk.sha256;
-            unanswered = [];
-            continue;
-          }
+      if ("error" in outcome && outcome.error === "conflict") {
+        const disk = await deps.read().catch(() => null);
+        if (disk?.content === sent) {
+          outcome = { sha256: disk.sha256 };
+        } else if (disk && unanswered.includes(disk.content)) {
+          sha256 = disk.sha256;
+          unanswered = [];
+          resend = sent;
+          continue;
         }
+      }
+      if ("error" in outcome) {
         deps.status("err", outcome.error);
         if (again) continue;
         return;
       }
-      // Once the version has moved on, a save still on its way names an old one and is refused.
+      // The version has moved on, so a save still on its way names an old one and is refused.
       if (outcome.sha256 !== sha256) unanswered = [];
       sha256 = outcome.sha256;
       if (deps.content() === sent) {

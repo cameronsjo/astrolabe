@@ -4,7 +4,7 @@ import { createSaver, lineEnding, type SaveOutcome } from "../src/save.ts";
 /** A document, and a server whose answers the test gives one by one. */
 function setup(text: string) {
   const doc = { text };
-  const disk = { content: "someone else's", sha256: "theirs" };
+  const disk = { content: "someone else's", sha256: "theirs", down: false };
   const sent: { content: string; expected: string }[] = [];
   const shown: string[] = [];
   const answers: { ok(outcome: SaveOutcome): void; fail(e: Error): void }[] = [];
@@ -14,7 +14,10 @@ function setup(text: string) {
       sent.push({ content, expected });
       return new Promise((ok, fail) => answers.push({ ok, fail }));
     },
-    read: async () => ({ ...disk }),
+    read: async () => {
+      if (disk.down) throw new TypeError("fetch failed");
+      return { content: disk.content, sha256: disk.sha256 };
+    },
     status: (tone, label) => shown.push(`${tone} ${label}`),
   });
   saver.opened("v1");
@@ -85,6 +88,8 @@ test("a save that was written but never answered doesn't turn every later one in
   Object.assign(disk, { content: "one", sha256: "v2" });
   doc.text = "two";
   const save = saver.save();
+  // Typed after Save was pressed, so not part of this save.
+  doc.text = "two and a half";
   answers[1].ok({ error: "conflict" });
   await settle();
   expect(sent[2]).toEqual({ content: "two", expected: "v2" });
@@ -92,6 +97,27 @@ test("a save that was written but never answered doesn't turn every later one in
   answers[2].ok({ error: "conflict" });
   await save;
   expect(sent.length).toBe(3);
+  expect(shown.at(-1)).toBe("err conflict");
+});
+
+test("a save refused because its own text is already on disk is saved", async () => {
+  const { doc, disk, sent, shown, answers, saver } = setup("one");
+  Object.assign(disk, { content: "one", sha256: "v2" });
+  const save = saver.save();
+  answers[0].ok({ error: "conflict" });
+  await save;
+  expect(shown.at(-1)).toBe("ok saved");
+  doc.text = "two";
+  void saver.save();
+  expect(sent[1]).toEqual({ content: "two", expected: "v2" });
+});
+
+test("a refused save whose file can't be read back says conflict", async () => {
+  const { disk, shown, answers, saver } = setup("one");
+  disk.down = true;
+  const save = saver.save();
+  answers[0].ok({ error: "conflict" });
+  await save;
   expect(shown.at(-1)).toBe("err conflict");
 });
 
