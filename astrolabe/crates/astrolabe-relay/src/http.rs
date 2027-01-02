@@ -387,6 +387,21 @@ async fn api_put_file(
     }
 }
 
+/// A path as a URL query value: every byte but letters, digits, `/` and `-._~` is escaped, so a
+/// `#`, `&`, `%` or line break in a file's name stays part of the name.
+fn query_encode(path: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut out = String::new();
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 async fn api_get_textfold(
     State(state): State<HttpState>,
     Query(query): Query<FilePathQuery>,
@@ -418,9 +433,10 @@ async fn api_get_textfold(
             .into_response();
     };
 
-    let encoded_path = resolved.display().to_string().replace(' ', "%20");
+    // HTTP/1.0, so the answer is never sent in chunks.
     let req = format!(
-        "GET /api/doc?path={encoded_path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        "GET /api/doc?path={} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        query_encode(&resolved),
         state.textfold_addr
     );
     if stream.write_all(req.as_bytes()).await.is_err() {
@@ -431,7 +447,11 @@ async fn api_get_textfold(
         return (StatusCode::BAD_GATEWAY, "textfold read error").into_response();
     }
     let text = String::from_utf8_lossy(&raw);
-    let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    // "HTTP/1.1 200 OK"
+    if head.split(' ').nth(1) != Some("200") {
+        return (StatusCode::BAD_GATEWAY, "textfold sidecar refused").into_response();
+    }
     let mut resp = (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
@@ -690,6 +710,10 @@ mod tests {
     use tower::ServiceExt;
 
     fn test_state(roots: Vec<PathBuf>) -> (Router, Arc<Mutex<PaneAuthStore>>) {
+        test_state_with(roots, "127.0.0.1:1".into())
+    }
+
+    fn test_state_with(roots: Vec<PathBuf>, textfold_addr: String) -> (Router, Arc<Mutex<PaneAuthStore>>) {
         let auth = Arc::new(Mutex::new(PaneAuthStore::default()));
         let events_tx = EventBus::new(16);
         let router = build_router(HttpState {
@@ -700,7 +724,7 @@ mod tests {
             event_log: None,
             allowed_roots: roots,
             web_dist_dir: PathBuf::from("/tmp"),
-            textfold_addr: "127.0.0.1:1".into(),
+            textfold_addr,
         });
         (router, auth)
     }
@@ -947,6 +971,68 @@ mod tests {
             .unwrap();
         assert_eq!(trav.status(), StatusCode::FORBIDDEN);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn textfold_asks_for_the_exact_file_and_passes_no_failure_on_as_an_answer() {
+        use tokio::io::AsyncBufReadExt as _;
+        let dir = std::env::temp_dir().join(format!("astrolabe-http-textfold-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let name = "R&D #2 100%+?\r\nX-Evil: 1 \u{e9}.md";
+        fs::write(dir.join(name), "# Hello\n").unwrap();
+
+        // Stands in for the sidecar: gives back the request's lines, and answers each status in turn.
+        let sidecar = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = sidecar.local_addr().unwrap().to_string();
+        let seen = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for status in ["200 OK", "404 Not Found"] {
+                let (stream, _) = sidecar.accept().await.unwrap();
+                let mut stream = tokio::io::BufReader::new(stream);
+                let mut lines = Vec::new();
+                loop {
+                    let mut line = String::new();
+                    stream.read_line(&mut line).await.unwrap();
+                    if line.trim_end().is_empty() {
+                        break;
+                    }
+                    lines.push(line.trim_end().to_owned());
+                }
+                seen.push(lines);
+                let answer = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\r\n{{\"sections\":[]}}");
+                stream.get_mut().write_all(answer.as_bytes()).await.unwrap();
+            }
+            seen
+        });
+
+        let (app, auth) = test_state_with(vec![dir.clone()], addr.clone());
+        let nonce = auth.lock().unwrap().mint_nonce(PaneScope::Doc, "doc.md".into(), Instant::now()).unwrap();
+        let redeemed = auth.lock().unwrap().redeem_nonce(&nonce, Instant::now()).unwrap();
+        let cookie = redeemed.set_cookie_header.split(';').next().unwrap().to_string();
+        let encoded = "R%26D%20%232%20100%25%2B%3F%0D%0AX-Evil%3A%201%20%C3%A9.md";
+        for want in [StatusCode::OK, StatusCode::BAD_GATEWAY] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/textfold?path={}/{encoded}", dir.display()))
+                        .header(header::HOST, "127.0.0.1:48110")
+                        .header(header::COOKIE, &cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), want);
+        }
+        let real = fs::canonicalize(&dir).unwrap();
+        for lines in seen.await.unwrap() {
+            assert_eq!(lines.len(), 3, "{lines:?}");
+            assert_eq!(lines[0], format!("GET /api/doc?path={}/{encoded} HTTP/1.0", real.display()));
+            assert_eq!(lines[1], format!("Host: {addr}"));
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }
