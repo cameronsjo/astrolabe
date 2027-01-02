@@ -9,9 +9,10 @@ use crate::adapters::{
     extract_claude_tool_result_output, extract_text_content, is_filtered_claude_user_frame,
     parse_todo_items,
 };
+use crate::claude_tasks::ClaudeTasks;
 use crate::peer_auth::passwd_home_dir;
 use crate::sessions::{TrackedSession, is_uuid};
-use astrolabe_protocol::{HarnessKind, RelayEvent};
+use astrolabe_protocol::{HarnessKind, RelayEvent, TodoItem};
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
@@ -97,14 +98,16 @@ pub fn snapshot_offset(path: &Path) -> Option<u64> {
 /// Refuses symlinks (checked via `symlink_metadata` and opened with `O_NOFOLLOW`), requires a
 /// regular file, falls back to offset `0` if the file was truncated/compacted
 /// (`file_len < since_offset`), caps total bytes read at [`MAX_BACKFILL_BYTES`] from the tail,
-/// and skips any trailing incomplete line without `\n`.
+/// and skips any trailing incomplete line without `\n`. `plan` is the session's plan before
+/// these lines, which Claude's task tools go on from.
 pub fn read_backfill_events(
     harness: HarnessKind,
     session_id: &str,
     path: &Path,
     since_offset: u64,
+    plan: Vec<TodoItem>,
 ) -> Vec<RelayEvent> {
-    read_backfill_events_with_cap(harness, session_id, path, since_offset, MAX_BACKFILL_BYTES)
+    read_backfill_events_with_cap(harness, session_id, path, since_offset, MAX_BACKFILL_BYTES, plan)
 }
 
 fn read_backfill_events_with_cap(
@@ -113,6 +116,7 @@ fn read_backfill_events_with_cap(
     path: &Path,
     since_offset: u64,
     max_bytes: u64,
+    plan: Vec<TodoItem>,
 ) -> Vec<RelayEvent> {
     let Ok(sym_meta) = fs::symlink_metadata(path) else {
         return Vec::new();
@@ -184,6 +188,7 @@ fn read_backfill_events_with_cap(
     }
 
     let mut out = Vec::new();
+    let mut tasks = ClaudeTasks::new(plan);
     loop {
         if line_buf.capacity() > MAX_RETAINED_LINE_CAP {
             line_buf = Vec::new();
@@ -225,7 +230,12 @@ fn read_backfill_events_with_cap(
             continue;
         };
         match harness {
-            HarnessKind::ClaudeCode => normalize_claude_transcript_line(session_id, &frame, &mut out),
+            HarnessKind::ClaudeCode => {
+                normalize_claude_transcript_line(session_id, &frame, &mut out);
+                if let Some(items) = tasks.observe(&frame) {
+                    out.push(RelayEvent::TodoUpdate { session_id: session_id.into(), items });
+                }
+            }
             HarnessKind::Pi => normalize_pi_transcript_line(session_id, &frame, &mut out),
             HarnessKind::Codex | HarnessKind::Acp => {}
         }
@@ -695,7 +705,7 @@ mod tests {
             ],
         );
 
-        let evs = read_backfill_events(HarnessKind::ClaudeCode, "cc-1", &path, 0);
+        let evs = read_backfill_events(HarnessKind::ClaudeCode, "cc-1", &path, 0, Vec::new());
         assert_eq!(evs.len(), 11, "events: {evs:#?}");
 
         assert!(matches!(
@@ -802,7 +812,7 @@ mod tests {
             ],
         );
 
-        let evs = read_backfill_events(HarnessKind::Pi, "pi-1", &path, 0);
+        let evs = read_backfill_events(HarnessKind::Pi, "pi-1", &path, 0, Vec::new());
         assert_eq!(evs.len(), 6, "events: {evs:#?}");
         assert!(matches!(
             &evs[0],
@@ -878,7 +888,7 @@ mod tests {
         }
 
         // Only the complete line after `offset` is returned; old turn and incomplete trailing line are skipped.
-        let evs = read_backfill_events(HarnessKind::Pi, "pi-1", &path, offset);
+        let evs = read_backfill_events(HarnessKind::Pi, "pi-1", &path, offset, Vec::new());
         assert_eq!(evs.len(), 1, "events: {evs:#?}");
         assert!(matches!(
             &evs[0],
@@ -895,7 +905,7 @@ mod tests {
                 "message": { "role": "user", "content": "post-compact" }
             })],
         );
-        let after_compact = read_backfill_events(HarnessKind::Pi, "pi-1", &path, offset + 500);
+        let after_compact = read_backfill_events(HarnessKind::Pi, "pi-1", &path, offset + 500, Vec::new());
         assert_eq!(after_compact.len(), 1);
         assert!(matches!(
             &after_compact[0],
@@ -906,7 +916,7 @@ mod tests {
         let link = dir.join("link.jsonl");
         symlink(&path, &link).unwrap();
         assert_eq!(snapshot_offset(&link), None);
-        assert!(read_backfill_events(HarnessKind::Pi, "pi-1", &link, 0).is_empty());
+        assert!(read_backfill_events(HarnessKind::Pi, "pi-1", &link, 0, Vec::new()).is_empty());
 
         // Byte cap: when delta exceeds cap, reads from tail and skips partial first line cleanly.
         let line1 = serde_json::to_string(&json!({
@@ -923,13 +933,57 @@ mod tests {
         .unwrap();
         fs::write(&path, format!("{line1}\n{line2}\n")).unwrap();
         let cap = (line2.len() + 10) as u64;
-        let capped = read_backfill_events_with_cap(HarnessKind::Pi, "pi-1", &path, 0, cap);
+        let capped = read_backfill_events_with_cap(HarnessKind::Pi, "pi-1", &path, 0, cap, Vec::new());
         assert_eq!(capped.len(), 1);
         assert!(matches!(
             &capped[0],
             RelayEvent::UserMessage { message_id, .. } if message_id == "m-2"
         ));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Lines as Claude Code 2.1.358 writes them: the result's structured part is `toolUseResult`.
+    #[test]
+    fn backfills_the_plan_from_claude_task_tools() {
+        let dir = temp_dir("claude-tasks");
+        let path = dir.join("transcript.jsonl");
+        let call = |id: &str, name: &str, input: Value| {
+            json!({ "type": "assistant", "message": { "content": [
+                { "type": "tool_use", "id": id, "name": name, "input": input }] } })
+        };
+        let result = |id: &str, result: Value| {
+            json!({ "type": "user", "toolUseResult": result, "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": id, "content": "ok" }] } })
+        };
+        write_jsonl(
+            &path,
+            &[
+                call("t1", "TaskCreate", json!({ "subject": "Write tests", "activeForm": "Writing tests" })),
+                result("t1", json!({ "task": { "id": "1", "subject": "Write tests" } })),
+                call("t2", "TaskUpdate", json!({ "taskId": "1", "status": "completed" })),
+                result("t2", json!({ "success": true, "taskId": "1", "updatedFields": ["status"],
+                    "statusChange": { "from": "pending", "to": "completed" } })),
+            ],
+        );
+        let plans: Vec<_> = read_backfill_events(HarnessKind::ClaudeCode, "cc-1", &path, 0, Vec::new())
+            .into_iter()
+            .filter_map(|e| match e {
+                RelayEvent::TodoUpdate { items, .. } => Some(items),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(plans.len(), 2, "{plans:?}");
+        assert_eq!((plans[1][0].content.as_str(), plans[1][0].status.as_str()), ("Write tests", "completed"));
+        assert_eq!(plans[1][0].active_form.as_deref(), Some("Writing tests"));
+
+        // Read from past the create, the update still finds the step in the plan it is given.
+        let create_len = fs::read_to_string(&path).unwrap().lines().take(2).map(|l| l.len() as u64 + 1).sum();
+        let later = read_backfill_events(HarnessKind::ClaudeCode, "cc-1", &path, create_len, plans[0].clone());
+        assert!(
+            matches!(later.last(), Some(RelayEvent::TodoUpdate { items, .. }) if *items == plans[1]),
+            "{later:?}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

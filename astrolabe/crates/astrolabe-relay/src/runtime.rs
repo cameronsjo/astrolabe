@@ -4,6 +4,7 @@ use crate::adapters::{
     pi_dialog_timeout_ms, pi_rpc_args, unshown_form_reply,
 };
 use crate::approvals::ApprovalBinding;
+use crate::claude_tasks::ClaudeTasks;
 use crate::codex_app;
 use crate::event_log::{EventBus, EventLog, emit_event};
 use crate::pool::{WarmPool, WarmProcess};
@@ -658,6 +659,9 @@ struct LineProcessor {
     /// this stream). Codex resends the whole diff on every change, so it is held and emitted
     /// once, when the turn or the child ends.
     held_turn_diffs: Vec<(String, RelayEvent)>,
+    /// The plan a Claude child keeps with its task tools. Started from the plan last logged at
+    /// the child's first frame, when a backfill before it has been logged too.
+    claude_tasks: Option<ClaudeTasks>,
 }
 
 impl LineProcessor {
@@ -940,7 +944,7 @@ impl LineProcessor {
         // A subagent's stream (Claude's parent_tool_use_id) is not
         // what the session's own agent last said.
         let own_text = !has_parent_tool_use_id(&frame);
-        let normalized = match self.harness {
+        let mut normalized = match self.harness {
             HarnessKind::Pi => normalize_pi_frame(&self.sid, "default", false, &frame),
             HarnessKind::ClaudeCode => normalize_claude_frame(&self.sid, "default", false, &frame),
             HarnessKind::Codex => {
@@ -948,6 +952,15 @@ impl LineProcessor {
             }
             HarnessKind::Acp => acp::normalize_acp_frame(&self.sid, "default", false, &frame),
         };
+        if self.harness == HarnessKind::ClaudeCode {
+            let tasks = self.claude_tasks.get_or_insert_with(|| {
+                let log = self.event_log.as_ref().map(|l| l.lock().unwrap_or_else(|p| p.into_inner()));
+                ClaudeTasks::new(log.map(|l| l.last_plan(&self.sid)).unwrap_or_default())
+            });
+            if let Some(items) = tasks.observe(&frame) {
+                normalized.push(RelayEvent::TodoUpdate { session_id: self.sid.clone(), items });
+            }
+        }
         if self.harness == HarnessKind::Codex
             && frame.get("method").and_then(Value::as_str) == Some("turn/diff/updated")
         {
@@ -1670,6 +1683,7 @@ impl SessionRuntime {
             acp_after_turn_end: false,
             last_reported_remote_id: None,
             held_turn_diffs: Vec::new(),
+            claude_tasks: None,
         };
         tokio::spawn(async move {
             let mut reader = child_stdout.lines();
@@ -1855,6 +1869,7 @@ impl SessionRuntime {
             acp_after_turn_end: false,
             last_reported_remote_id: None,
             held_turn_diffs: Vec::new(),
+            claude_tasks: None,
         };
 
         tokio::spawn(async move {
@@ -2708,6 +2723,7 @@ mod from_state_dir_tests {
             acp_after_turn_end: false,
             last_reported_remote_id: None,
             held_turn_diffs: Vec::new(),
+            claude_tasks: None,
         };
 
         // Invalid thread id must be ignored.
@@ -2800,6 +2816,7 @@ mod from_state_dir_tests {
             acp_after_turn_end: false,
             last_reported_remote_id: None,
             held_turn_diffs: Vec::new(),
+            claude_tasks: None,
         };
 
         // Failed steer error must keep error delta, suppress TurnEnd & Idle, and remove id.
@@ -2867,6 +2884,7 @@ mod from_state_dir_tests {
             acp_after_turn_end: false,
             last_reported_remote_id: None,
             held_turn_diffs: Vec::new(),
+            claude_tasks: None,
         };
         (proc, stdin_rx, notice_rx)
     }
@@ -3072,6 +3090,7 @@ mod from_state_dir_tests {
             acp_after_turn_end: false,
             last_reported_remote_id: None,
             held_turn_diffs: Vec::new(),
+            claude_tasks: None,
         };
 
         let chunk = |text: &str| {
@@ -3150,6 +3169,7 @@ mod from_state_dir_tests {
             acp_after_turn_end: false,
             last_reported_remote_id: None,
             held_turn_diffs: Vec::new(),
+            claude_tasks: None,
         };
         acp_proc.handle_line(&json!({ "jsonrpc": "2.0", "id": 2, "result": {} }).to_string());
         assert_eq!(
@@ -3187,6 +3207,7 @@ mod from_state_dir_tests {
             acp_after_turn_end: false,
             last_reported_remote_id: None,
             held_turn_diffs: Vec::new(),
+            claude_tasks: None,
         };
         err_proc.handle_line(
             &json!({ "jsonrpc": "2.0", "id": 2, "error": { "code": -32000, "message": "not found" } })
@@ -3217,6 +3238,7 @@ mod from_state_dir_tests {
             acp_after_turn_end: false,
             last_reported_remote_id: None,
             held_turn_diffs: Vec::new(),
+            claude_tasks: None,
         };
         cx_proc.handle_line(
             &json!({
@@ -3280,6 +3302,7 @@ mod from_state_dir_tests {
             acp_after_turn_end: false,
             last_reported_remote_id: None,
             held_turn_diffs: Vec::new(),
+            claude_tasks: None,
         };
         proc.handle_line(
             &json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "acp-live-1" } })
@@ -3586,6 +3609,84 @@ for line in sys.stdin:
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Frames as Claude Code 2.1.358 sends them with its task tools on.
+    #[test]
+    fn claude_task_tools_keep_the_plan_across_a_new_child() {
+        let dir = crate::start_policy::test_base().join(format!("claude-tasks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = Arc::new(Mutex::new(EventLog::open(dir.join("events.jsonl")).unwrap()));
+        let child = || {
+            let (notice_tx, _) = mpsc::unbounded_channel();
+            let (stdin_tx, _) = mpsc::unbounded_channel::<QueuedLine>();
+            LineProcessor {
+                harness: HarnessKind::ClaudeCode,
+                sid: "cc-plan".into(),
+                cwd_str: "/w".into(),
+                generation: 1,
+                events_tx: EventBus::new(64),
+                event_log: Some(Arc::clone(&log)),
+                fallback_seq: Arc::new(AtomicU64::new(0)),
+                notice_tx,
+                rpc: Arc::new(Mutex::new(RpcSessionState::default())),
+                stdin_tx,
+                turn_seq: 1,
+                last_text: String::new(),
+                fresh_message: false,
+                acp_after_turn_end: false,
+                last_reported_remote_id: None,
+                held_turn_diffs: Vec::new(),
+                claude_tasks: None,
+            }
+        };
+        let run = |proc: &mut LineProcessor, name: &str, input: Value, result: Value| {
+            for frame in [
+                json!({ "type": "assistant", "message": { "content": [
+                    { "type": "tool_use", "id": "tu_1", "name": name, "input": input }] } }),
+                json!({ "type": "user", "tool_use_result": result, "message": { "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": "tu_1", "content": "ok" }] } }),
+            ] {
+                proc.handle_line(&frame.to_string());
+            }
+        };
+        let plans = || -> Vec<Vec<(String, String)>> {
+            log.lock()
+                .unwrap()
+                .replay_since("cc-plan", 0)
+                .into_iter()
+                .filter_map(|e| match e.event {
+                    RelayEvent::TodoUpdate { items, .. } => {
+                        Some(items.into_iter().map(|t| (t.content, t.status)).collect())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let step = |content: &str, status: &str| (content.to_string(), status.to_string());
+
+        let mut first = child();
+        run(&mut first, "TaskCreate", json!({ "subject": "Write tests", "description": "d" }),
+            json!({ "task": { "id": "1", "subject": "Write tests", "description": "d" } }));
+        run(&mut first, "TaskUpdate", json!({ "taskId": "1", "status": "in_progress" }),
+            json!({ "success": true, "taskId": "1", "updatedFields": ["status"],
+                    "statusChange": { "from": "pending", "to": "in_progress" } }));
+        assert_eq!(
+            plans(),
+            [vec![step("Write tests", "pending")], vec![step("Write tests", "in_progress")]]
+        );
+
+        // The next child resumes the conversation, which still has task 1.
+        let mut second = child();
+        run(&mut second, "TaskCreate", json!({ "subject": "Ship it", "description": "d" }),
+            json!({ "task": { "id": "2", "subject": "Ship it", "description": "d" } }));
+        assert_eq!(
+            plans().last().unwrap(),
+            &[step("Write tests", "in_progress"), step("Ship it", "pending")]
+        );
+
+        drop((first, second));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A stand-in for `claude-agent-acp`, which starts in Auto when the Claude settings name no
     /// mode: what it is asked, and the mode it is in at the time, go to a file.
     #[tokio::test]
@@ -3759,6 +3860,7 @@ for line in sys.stdin:
             acp_after_turn_end: false,
             last_reported_remote_id: None,
             held_turn_diffs: Vec::new(),
+            claude_tasks: None,
         };
         let mut sent = || stdin.try_recv().ok().map(|l| serde_json::from_str::<Value>(&l.line).unwrap());
 

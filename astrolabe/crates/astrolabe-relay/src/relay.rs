@@ -1491,8 +1491,13 @@ pub async fn handoff_to_ui(
         {
             let harness = sess.harness;
             let sid = session_id.to_string();
+            let plan = lock(state)
+                .event_log
+                .as_ref()
+                .map(|l| l.lock().unwrap_or_else(|p| p.into_inner()).last_plan(&sid))
+                .unwrap_or_default();
             let events = tokio::task::spawn_blocking(move || {
-                backfill::read_backfill_events(harness, &sid, &transcript_path, since_offset)
+                backfill::read_backfill_events(harness, &sid, &transcript_path, since_offset, plan)
             })
             .await
             .unwrap_or_default();

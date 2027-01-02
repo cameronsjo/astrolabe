@@ -1,5 +1,5 @@
 pub use astrolabe_protocol::LoggedEvent;
-use astrolabe_protocol::RelayEvent;
+use astrolabe_protocol::{RelayEvent, TodoItem};
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -217,6 +217,8 @@ pub struct EventLog {
     base_offset: usize,
     /// Per-session logical indices into `entries` (sorted by ascending `seq`).
     by_session: HashMap<String, VecDeque<usize>>,
+    /// Each session's last plan, kept past the eviction of its event from `entries`.
+    plans: HashMap<String, Vec<TodoItem>>,
     /// Persistent buffered append handle, opened lazily on first append and reset on rewrite.
     writer: Option<BufWriter<File>>,
     /// When the oldest delta still in the append buffer was appended ([`batches`]).
@@ -295,6 +297,7 @@ impl EventLog {
         let mut tail: VecDeque<String> = VecDeque::new();
         let mut max_seq = 0u64;
         let mut scan = StaleScan::default();
+        let mut plans = HashMap::new();
         if path.exists() {
             // The log holds approval records and tool input; keep it owner-only even if an
             // earlier build created it with the default umask.
@@ -315,8 +318,12 @@ impl EventLog {
                     scan.stale_bytes += line.len() as u64 + 1;
                     continue;
                 }
-                if tail.len() == max_entries {
-                    tail.pop_front();
+                if tail.len() == max_entries
+                    && let Some(old) = tail.pop_front()
+                    && old.contains("\"todo.update\"")
+                    && let Ok(entry) = serde_json::from_str::<LoggedEvent>(&old)
+                {
+                    Self::note_plan(&mut plans, &entry);
                 }
                 tail.push_back(line);
             }
@@ -326,6 +333,9 @@ impl EventLog {
             .filter_map(|line| serde_json::from_str::<LoggedEvent>(line).ok())
             .collect();
         drop(tail);
+        for entry in &entries {
+            Self::note_plan(&mut plans, entry);
+        }
 
         let by_session = build_session_index(&entries, 0);
         let mut log = Self {
@@ -335,6 +345,7 @@ impl EventLog {
             entries,
             base_offset: 0,
             by_session,
+            plans,
             writer: None,
             unflushed_since: None,
             unflushed_seq: 0,
@@ -512,6 +523,7 @@ impl EventLog {
         } else {
             self.unflushed_since = None;
         }
+        Self::note_plan(&mut self.plans, &entry);
         let logical_idx = self.base_offset + self.entries.len();
         self.by_session
             .entry(entry.session_id.clone())
@@ -576,6 +588,17 @@ impl EventLog {
             .skip(start)
             .map(|&logical| self.entries[logical - base].clone())
             .collect()
+    }
+
+    /// The plan `session_id` last reported (`todo.update`); empty when it reported none.
+    pub fn last_plan(&self, session_id: &str) -> Vec<TodoItem> {
+        self.plans.get(session_id).cloned().unwrap_or_default()
+    }
+
+    fn note_plan(plans: &mut HashMap<String, Vec<TodoItem>>, entry: &LoggedEvent) {
+        if let RelayEvent::TodoUpdate { items, .. } = &entry.event {
+            plans.insert(entry.session_id.clone(), items.clone());
+        }
     }
 
     /// Computes a [`ReplayWindow`] for `session_id` starting after `last_seq`.
@@ -1297,6 +1320,35 @@ mod tests {
         let mut log = EventLog::open(&path).unwrap();
         assert_eq!(log.append("cc-1", turn_end("cc-1")).unwrap().seq, 2 + UNCLEAN_SEQ_SKIP + 1);
         assert_eq!(log.replay_window("cc-1", 3).needs_reseed, Some("unclean_restart"));
+        drop(log);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plan_outlives_its_event_in_memory() {
+        let dir = std::env::temp_dir().join(format!("astrolabe-last-plan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("events.jsonl");
+        let plan = |content: &str| {
+            vec![TodoItem { id: Some("1".into()), content: content.into(), status: "pending".into(), active_form: None }]
+        };
+        let report = |log: &mut EventLog, items: Vec<TodoItem>| {
+            log.append("cc-1", RelayEvent::TodoUpdate { session_id: "cc-1".into(), items }).unwrap();
+        };
+        let mut log = EventLog::open_with_max_entries(&path, 2).unwrap();
+        report(&mut log, plan("first"));
+        report(&mut log, plan("last"));
+        for _ in 0..5 {
+            let other = RelayEvent::TurnEnd { session_id: "cc-2".into(), duration_ms: None, cost_usd: None, is_error: false };
+            log.append("cc-2", other).unwrap();
+        }
+        assert!(log.replay_since("cc-1", 0).is_empty(), "evicted");
+        assert_eq!(log.last_plan("cc-1"), plan("last"));
+        drop(log);
+
+        let log = EventLog::open_with_max_entries(&path, 2).unwrap();
+        assert_eq!(log.last_plan("cc-1"), plan("last"));
+        assert!(log.last_plan("cc-2").is_empty());
         drop(log);
         let _ = fs::remove_dir_all(&dir);
     }
