@@ -7,13 +7,15 @@
 // a file says it its own way, Claude rewords it (`claude -p` with no tools), and you see it before Save.
 //
 // Open it from the palette ("Skill X-ray"), or with `tab.new` or `pane.split {mod: "astrolabe-xray",
-// props: {folder?, skill?}}`: `folder` is the project, `skill` a skill's name or its file in the project.
+// props: {folder?, skill?, also?, indexer?}}`: `folder` is the project, `skill` a skill's name or its file
+// in the project, `also` extra absolute folder(s) for skill_index.py, `indexer` an explicit skill_index.py path.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle, Textarea, TextareaState } from "gpui-base";
-import { checking, focused, props, readTextFile, run, settings, spaces, terminals, theme, writeTextFile } from "herdr";
+import { checking, focused, home, props, readTextFile, run, settings, spaces, terminals, theme, writeTextFile } from "herdr";
 import {
-  HOW, REWORD_ARGV, agreed, applied, changedWords, editOf, filesOf, findSkills, flat, lead, leftAlone, parseScan, parseSkills, placesOf, plural,
-  readReword, rewordInput, shown, standing, stateOf, tooLong, unseen, unsettle, visible, waiting, withEdit,
+  HOW, REWORD_ARGV, agreed, applied, buildIndexerArgv, changedWords, editOf, filesOf, findSkills, flat, indexerCandidates, lead, leftAlone,
+  parseAlso, parseScan, parseSkills, placesOf, plural, readReword, rewordInput, shown, standing, stateOf, tooLong, unseen, unsettle, visible,
+  waiting, withEdit,
 } from "./xray.js";
 import { SCAN_PY } from "./scan.js";
 import { action, actions, commands, failure, load, plain, reach } from "astrolabe/actions.js";
@@ -24,6 +26,7 @@ import { TEXT, RADIUS, lift, sink, quiet, widthFits } from "astrolabe/tokens.js"
 const CUTS = Object.freeze({ beside: 720 });
 const ABSOLUTE = /^\//;
 const NO_PYTHON = "Skill X-ray needs Python 3 on this computer.";
+const FIND_INDEXER_PY = "import os,stat,sys\nfl=os.O_RDONLY|getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_NONBLOCK',0)\nfor p in sys.argv[1:]:\n try:\n  if not stat.S_ISREG(os.lstat(p).st_mode):\n   continue\n  fd=os.open(p,fl)\n  try:\n   if stat.S_ISREG(os.fstat(fd).st_mode):\n    sys.stdout.write(p)\n    break\n  finally:\n   os.close(fd)\n except OSError:\n  pass";
 const DOC = /\.md$/; // the Doc pane reads these; a test or script shows its place alone
 const CODE_LINES = 8; // of a code block, before it is clicked
 const SHOWN = 300; // skills in the list
@@ -34,6 +37,10 @@ export default class SkillXray extends View {
     this.list = rows(cx, (id) => this.items(id));
     commands(cx, (text, cx) => this.list.hear(text, cx));
     const p = props() ?? {}, here = focused(), space = spaces().find((s) => s.id === here?.space), beside = terminals().find((x) => x.address === here?.terminal);
+    this.rawProps = p;
+    this.userHome = home() ?? "";
+    this.also = parseAlso(p.also);
+    this.indexer = null; this.indexerRoot = null;
     this.folder = [p.folder, beside?.cwd, space?.folder].find((f) => typeof f === "string" && ABSOLUTE.test(f))?.replace(/\/+$/, "") ?? "";
     this.wanted = typeof p.skill === "string" && p.skill ? p.skill : null;
     this.skills = null; this.root = this.folder; this.skill = null; this.scan = null;
@@ -62,10 +69,34 @@ export default class SkillXray extends View {
     this.box?.release?.(); this.box = null; this.boxFor = null;
   }
 
+  async resolveIndexer(go) {
+    if (this.indexerRoot === this.root) return this.indexer;
+    const candidates = indexerCandidates(this.root, this.rawProps, this.userHome);
+    let found = null;
+    if (candidates.length) {
+      const out = await go.exec("python3", ["-I", "-c", FIND_INDEXER_PY, ...candidates], { timeout: 5000 }).catch(() => null);
+      go.check();
+      const hit = out?.code === 0 ? out.stdout.trim() : "";
+      if (hit && candidates.includes(hit)) found = hit;
+    }
+    this.indexerRoot = this.root;
+    this.indexer = found;
+    return found;
+  }
+
   async python(go, args, says) {
-    try { return (await go.must("python3", ["-I", "-c", SCAN_PY, ...args], {}, says)).stdout; } catch (e) {
+    const indexer = await this.resolveIndexer(go);
+    const argv = buildIndexerArgv(indexer, SCAN_PY, args, this.also);
+    try { return (await go.must("python3", argv, {}, says)).stdout; } catch (e) {
+      go.check();
       if (String(e?.message ?? "").includes("cannot run ")) throw failure(NO_PYTHON, String(e.message));
-      throw e;
+      if (!indexer) throw e;
+      this.indexer = null;
+      this.indexerRoot = this.root;
+      try { return (await go.must("python3", buildIndexerArgv(null, SCAN_PY, args, []), {}, says)).stdout; } catch (e2) {
+        if (String(e2?.message ?? "").includes("cannot run ")) throw failure(NO_PYTHON, String(e2.message));
+        throw e2;
+      }
     }
   }
 
@@ -334,9 +365,11 @@ export default class SkillXray extends View {
     const fits = widthFits((this.width ?? 1000) / zoom, CUTS, this.fits), bar = this.bar(t), line = this.saves.line(t);
     if (this.width) this.fits = fits;
     const blocks = this.scan.blocks.filter((b) => !this.only || b.id === this.at || editOf(this.edits, this.scan.path, b.from) || placesOf(this.scan, b.id).length);
+    const engine = this.indexer ? "skill_index.py" : "embedded scan";
+    const extra = this.indexer && this.also.length ? ` · +${plural(this.also.length, "extra folder")}` : "";
     const doc = this.list.area(v_flex().id("xray-doc")).track_scroll(this.scroll).flex_1().min_w(0).min_h(0).overflow_y_scrollbar().p(8).gap(4)
       .children(blocks.flatMap((b) => (fits.beside || b.id !== this.at ? [this.line(t, b)] : [this.line(t, b), div().id("xray-under").flex_none().p(8).child(this.ties(t))])))
-      .child(div().flex_none().p(8).text_size(TEXT.meta).text_color(t.dim).child(`Compared with ${plural(this.scan.files - 1, "other file")} that steer an agent, and the project's tests and scripts.`));
+      .child(div().id("xray-footer").flex_none().p(8).text_size(TEXT.meta).text_color(t.dim).tooltip(this.indexer ?? "Embedded scan.js fallback").child(`Compared with ${plural(this.scan.files - 1, "other file")} that steer an agent, and the project's tests and scripts (${engine}${extra}).`));
     return root.children(bar ? [bar] : []).children(line ? [div().flex_none().px(16).py(8).child(line)] : [])
       .child(fits.beside ? h_flex().flex_1().min_h(0).items_start().child(doc.h_full())
         .child(div().id("xray-side").w(380).h_full().flex_none().border_l(1).border_color(t.border).overflow_y_scrollbar().track_scroll(this.side).p(16).child(this.ties(t))) : doc);

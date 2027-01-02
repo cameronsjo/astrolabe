@@ -1,7 +1,8 @@
 // FORK(astrolabe-xray): Skill X-ray. Its rules (xray.js), the scan (scan.js) run for real on a small made-up
 // project, and the pane used from start to finish on it: edit, update, reword, save, and scan again.
 import { test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inlineForkImports } from "./inline-fork-imports.ts";
@@ -10,6 +11,8 @@ import * as xray from "../../defaults/mods/astrolabe-xray/xray.js";
 
 const dir = new URL("../../defaults/mods/astrolabe-xray/", import.meta.url);
 const fixture = new URL("./ui-smoke-fixtures/xray.py", import.meta.url).pathname;
+const CADENCE_INDEXER = "/Users/cameron/Projects/cadence-ecosystem/cadence/plugins/cadence/lsp/skill_index.py";
+const hasCadenceIndexer = existsSync(CADENCE_INDEXER);
 const SKILL = "plugins/desk/skills/wrap-up/SKILL.md", SMALL = "Small jobs skip the plan and go straight to a **pull request**.\nBigger jobs need a plan the person has read.";
 const windows = process.platform === "win32"; // the scan runs on a Mac or Linux
 let root = "";
@@ -188,7 +191,7 @@ test("xray: a save fits only the text it was made for, and keeps the file's line
 // ---- the pane, on the real project ----
 
 const THEME = { name: "t", background: "#111111", surface: "#222222", raised: "#2a2a2a", selected: "#333344", foreground: "#eeeeee", dim: "#888888", muted: "#999999", border: "#333333", hover: "#222222", accent: "#4488ff", blocked: "#ff8888", done: "#88ff88", working: "#8888ff", solid: "#ffffff", solid_foreground: "#000000" };
-async function pane(claude: (stdin: string) => any = () => "", p: any = { skill: "wrap-up" }) {
+async function pane(claude: (stdin: string) => any = () => "", p: any = { skill: "wrap-up" }, homeDir = "") {
   const source = (await inlineForkImports(await readFile(new URL("main.js", dir), "utf8"), dir)).replace(/^import .*;.*$/gm, "").replace(/^import \{[^}]*\} from "[^"]+";/gm, "").replace("export default class", "class");
   const seen: string[] = [], ids: string[] = [], clicks = new Map<string, any>(), ran: any[] = [], boxes: any[] = [];
   const el = (): any => {
@@ -215,7 +218,7 @@ async function pane(claude: (stdin: string) => any = () => "", p: any = { skill:
   const env: Record<string, unknown> = {
     ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, InputState: { new: state }, TextareaState: { new: state }, Input: { new: el }, Textarea: { new: el },
     rowSpot: el, View: class {}, div: el, svg: el, v_flex: el, h_flex: el, checking: () => false, copyId: () => 1, nextCommand: () => new Promise(() => {}), exec, execStoppable: (c: string, a: string[], o: any) => Object.assign(exec(c, a, o), { cancel() {} }),
-    focused: () => null, spaces: () => [], terminals: () => [], props: () => ({ folder: root, ...p }), settings: () => ({ zoom: 1, font_family: "Mono" }), shared: () => null, theme: () => THEME, run: (c: string, a: any) => { ran.push([c, a]); },
+    focused: () => null, home: () => homeDir, spaces: () => [], terminals: () => [], props: () => ({ folder: root, ...p }), settings: () => ({ zoom: 1, font_family: "Mono" }), shared: () => null, theme: () => THEME, run: (c: string, a: any) => { ran.push([c, a]); },
     readTextFile: async (f: string) => readFile(f, "utf8").catch(() => null), writeTextFile: async (f: string, t: string, was: any) => { if (await readFile(f, "utf8") !== was) throw new Error("stale"); await writeFile(f, t); },
   };
   const Pane = new Function(...Object.keys(env), `${source}; return SkillXray;`)(...Object.values(env));
@@ -352,4 +355,149 @@ test.skipIf(windows)("xray pane: another skill can't be opened over unsaved edit
   none.draw();
   expect(none.seen).toContain("No skills in this project.");
   await rm(bare, { recursive: true });
+});
+
+// ---- skill_index.py lookup, argv, integration, and fallback ----
+
+test("xray: parseAlso validates, trims, strips trailing slashes, and deduplicates", () => {
+  expect(xray.parseAlso(undefined)).toEqual([]);
+  expect(xray.parseAlso(null)).toEqual([]);
+  expect(xray.parseAlso("")).toEqual([]);
+  expect(xray.parseAlso("relative/path")).toEqual([]);
+  expect(xray.parseAlso("/")).toEqual([]);
+  expect(xray.parseAlso("/repo/a\0bad")).toEqual([]);
+  expect(xray.parseAlso("/repo/a\nbad")).toEqual([]);
+  expect(xray.parseAlso("  /repo/extra///  ")).toEqual(["/repo/extra"]);
+  expect(xray.parseAlso(["/repo/a", "/repo/a/", "rel", "", 42, null, "/repo/b\r", " /repo/b// "])).toEqual(["/repo/a", "/repo/b"]);
+});
+
+test("xray: indexerCandidates orders and validates candidate paths", () => {
+  expect(xray.indexerCandidates("/wing/", { indexer: "/opt/custom/skill_index.py" }, "/home/u/")).toEqual([
+    "/opt/custom/skill_index.py",
+    "/wing/plugins/cadence/lsp/skill_index.py",
+    "/wing/cadence/plugins/cadence/lsp/skill_index.py",
+    "/home/u/.claude/plugins/marketplaces/workbench/plugins/cadence/lsp/skill_index.py",
+    "/home/u/.claude-alt/plugins/marketplaces/workbench/plugins/cadence/lsp/skill_index.py",
+  ]);
+  for (const bad of ["skill_index.py", "/tmp/skill_index.sh", "/tmp/bad\0.py", "/tmp/bad\n.py", 123, null]) {
+    expect(xray.indexerCandidates("/repo", { indexer: bad }, "")).toEqual([
+      "/repo/plugins/cadence/lsp/skill_index.py",
+      "/repo/cadence/plugins/cadence/lsp/skill_index.py",
+    ]);
+  }
+  // Duplicates are removed while keeping the earliest position.
+  expect(xray.indexerCandidates("/repo", { indexer: "/repo/plugins/cadence/lsp/skill_index.py" }, "")).toEqual([
+    "/repo/plugins/cadence/lsp/skill_index.py",
+    "/repo/cadence/plugins/cadence/lsp/skill_index.py",
+  ]);
+  expect(xray.indexerCandidates("relative", {}, "relative")).toEqual([]);
+});
+
+test("xray: buildIndexerArgv switches cleanly between skill_index.py and embedded scan", () => {
+  expect(xray.buildIndexerArgv("/p/skill_index.py", SCAN_PY, ["scan", "/r", "s/SKILL.md"], ["/a", "/b"])).toEqual([
+    "-I", "-B", "/p/skill_index.py", "scan", "/r", "s/SKILL.md", "--also=/a", "--also=/b",
+  ]);
+  expect(xray.buildIndexerArgv("/p/skill_index.py", SCAN_PY, ["skills", "/r"])).toEqual([
+    "-I", "-B", "/p/skill_index.py", "skills", "/r",
+  ]);
+  expect(xray.buildIndexerArgv(null, SCAN_PY, ["scan", "/r", "s/SKILL.md"], ["/a"])).toEqual([
+    "-I", "-c", SCAN_PY, "scan", "/r", "s/SKILL.md",
+  ]);
+});
+
+async function runIndexer(args: string[]) {
+  const argv = xray.buildIndexerArgv(CADENCE_INDEXER, SCAN_PY, args, []);
+  const p = Bun.spawn(["python3", ...argv], { stdout: "pipe", stderr: "pipe" });
+  const out = await new Response(p.stdout).text();
+  const code = await p.exited;
+  expect(code).toBe(0);
+  return out;
+}
+
+test.skipIf(windows || !hasCadenceIndexer)("xray: skill_index.py matches fixture schema, exact ties, and accounts for the 0.25 vs 0.42 floor", async () => {
+  expect(xray.parseSkills(await runIndexer(["skills", root]))!.map((s: any) => s.name)).toEqual(["plan-first", "size-the-job", "wrap-up"]);
+  expect(xray.parseScan(await runIndexer(["scan", root, "../../../etc/hosts.md"])).error).toBe("no-skill");
+
+  const s = xray.parseScan(await runIndexer(["scan", root, SKILL]));
+  expect(s.error).toBeUndefined();
+  expect(s.files).toBe(5);
+  expect(ties(s, "Small jobs")).toEqual([["same", "skill", "size-the-job"], ["copy", "skill", "plan-first"]]);
+  expect(ties(s, "- Run the checks")).toEqual([["copy", "rule", "git"]]);
+  expect(ties(s, "## Before you stop")).toEqual([["link", "skill", "plan-first"]]);
+  // skill_index.py also attaches section-cited files to `name:` because the cite holds `desk:wrap-up`.
+  expect(ties(s, "name:")).toEqual([["link", "skill", "plan-first"], ["link", "skill", "size-the-job"]]);
+  expect([ties(s, "license:"), ties(s, "End with")]).toEqual([[], []]);
+  expect(s.places.some((p: any) => p.path.startsWith("docs/plans"))).toBe(false);
+
+  // Lower TF-IDF floor (0.25 vs scan.js's 0.42) keeps exact matches and adds copy guesses strictly in [0.25, 0.42).
+  const savePlaces = xray.placesOf(s, block(s, "- Save every").id);
+  expect(savePlaces.filter((p: any) => p.how !== "copy").map((p: any) => [p.how, p.kind, p.who])).toEqual([["same", "agent", "closer"]]);
+  const saveExtra = savePlaces.filter((p: any) => p.how === "copy");
+  expect(saveExtra.every((p: any) => p.score >= 0.25 && p.score < 0.42)).toBe(true);
+
+  const mergePlaces = xray.placesOf(s, block(s, "- Never merge").id);
+  expect(mergePlaces.filter((p: any) => p.how !== "copy").map((p: any) => [p.how, p.kind, p.who])).toEqual([["same", "rule", "git"], ["check", "test", "test_wrap_up.py"]]);
+  const mergeExtra = mergePlaces.filter((p: any) => p.how === "copy");
+  expect(mergeExtra.every((p: any) => p.score >= 0.25 && p.score < 0.42)).toBe(true);
+});
+
+test.skipIf(windows || !hasCadenceIndexer)("xray: skill_index.py --also picks up a cross-repo rule copy", async () => {
+  const extra = await mkdtemp(join(tmpdir(), "xray-also-"));
+  try {
+    await mkdir(join(extra, "rules"), { recursive: true });
+    await writeFile(join(extra, "rules/guard.md"), "# Extra guard\n\nNever merge your own pull request, even a small one.\n");
+    const argv = xray.buildIndexerArgv(CADENCE_INDEXER, SCAN_PY, ["scan", root, SKILL], [extra]);
+    const proc = Bun.spawn(["python3", ...argv], { stdout: "pipe", stderr: "pipe" });
+    const out = await new Response(proc.stdout).text();
+    expect(await proc.exited).toBe(0);
+    const s = xray.parseScan(out);
+    const mergePlaces = xray.placesOf(s, block(s, "- Never merge").id);
+    expect(mergePlaces.some((p: any) => p.how === "same" && p.path.endsWith("rules/guard.md"))).toBe(true);
+  } finally {
+    await rm(extra, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(windows || !hasCadenceIndexer)("xray pane: uses props.indexer with props.also and caches the resolved path", async () => {
+  const extra = await mkdtemp(join(tmpdir(), "xray-pane-also-"));
+  try {
+    await mkdir(join(extra, "rules"), { recursive: true });
+    await writeFile(join(extra, "rules/guard.md"), "# Extra guard\n\nNever merge your own pull request, even a small one.\n");
+    const p = await pane(undefined, { skill: "wrap-up", indexer: CADENCE_INDEXER, also: [extra] });
+    await p.until(() => p.view.scan !== null);
+    p.draw();
+    expect(p.view.indexer).toBe(CADENCE_INDEXER);
+    const mergePlaces = xray.placesOf(p.view.scan, block(p.view.scan, "- Never merge").id);
+    expect(mergePlaces.some((x: any) => x.how === "same" && x.path.endsWith("rules/guard.md"))).toBe(true);
+    const footer = p.seen.find((x) => x.startsWith("Compared with "));
+    expect(footer).toContain("skill_index.py");
+    expect(footer).toContain("+1 extra folder");
+    const indexerCalls = p.ran.filter((r) => r[0] === "python3" && r[1][1] === "-B" && r[1][2] === CADENCE_INDEXER);
+    expect(indexerCalls).toHaveLength(2); // skills + scan
+    expect(indexerCalls[1][1]).toContain(`--also=${extra}`);
+  } finally {
+    await rm(extra, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(windows)("xray pane: rejects symlink indexer and falls back to embedded scan on missing or broken indexer", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "xray-bad-idx-"));
+  try {
+    const linkPath = join(scratch, "symlink_index.py");
+    const brokenPath = join(scratch, "broken_index.py");
+    await writeFile(brokenPath, "def broken(:\n");
+    await symlink(hasCadenceIndexer ? CADENCE_INDEXER : brokenPath, linkPath);
+
+    for (const bad of [join(scratch, "missing.py"), linkPath, brokenPath]) {
+      const p = await pane(undefined, { skill: "wrap-up", indexer: bad });
+      await p.until(() => p.view.scan !== null);
+      p.draw();
+      expect(p.view.indexer).toBeNull();
+      expect(ties(p.view.scan, "Small jobs")).toEqual([["same", "skill", "size-the-job"], ["copy", "skill", "plan-first"]]);
+      const footer = p.seen.find((x) => x.startsWith("Compared with "));
+      expect(footer).toContain("embedded scan");
+    }
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 });
