@@ -1,8 +1,25 @@
 //! FORK(astrolabe-session): Plan and Files tabs.
 
 use super::*;
+use crate::fork::astrolabe_session::store::PlanState;
 use super::tools::render_diff_preview;
 use crate::fork::look::{icon, Icon, StepAt};
+
+/// The Plan tab's facts: a name and what it is, drawn on one line. What the agent reported is shown
+/// like its other labels (`vis`), so a hidden character can't make a folder or a mode read as another.
+fn session_facts(plan: &PlanState) -> [(&'static str, String); 8] {
+    let reported = |v: &Option<String>, none: &str| v.as_deref().map_or_else(|| none.to_owned(), vis);
+    [
+        ("State", vis(&plan.state)),
+        ("Harness", reported(&plan.harness, "—")),
+        ("Model", reported(&plan.model, "—")),
+        ("Effort", reported(&plan.effort, "—")),
+        ("Permissions", reported(&plan.permission_mode, "manual")),
+        ("CWD", reported(&plan.cwd, "—")),
+        ("Tokens", format!("in {} · out {} · cache {}", plan.input_tokens, plan.output_tokens, plan.cache_read_tokens)),
+        ("Cost", plan.cost_usd.map(|c| format!("${c:.4}")).unwrap_or_else(|| "—".into())),
+    ]
+}
 
 impl SessionView {
     // --- Plan & Files tabs ---
@@ -16,18 +33,7 @@ impl SessionView {
         let accent = crate::settings::color("accent");
 
         let plan = &self.store.plan;
-        let facts: Vec<(&str, String)> = [
-            ("State", plan.state.clone()),
-            ("Harness", plan.harness.clone().unwrap_or_else(|| "—".into())),
-            ("Model", plan.model.clone().unwrap_or_else(|| "—".into())),
-            ("Effort", plan.effort.clone().unwrap_or_else(|| "—".into())),
-            ("Permissions", plan.permission_mode.clone().unwrap_or_else(|| "manual".into())),
-            ("CWD", plan.cwd.clone().unwrap_or_else(|| "—".into())),
-            ("Tokens", format!("in {} · out {} · cache {}", plan.input_tokens, plan.output_tokens, plan.cache_read_tokens)),
-            ("Cost", plan.cost_usd.map(|c| format!("${c:.4}")).unwrap_or_else(|| "—".into())),
-        ]
-        .into_iter()
-        .collect();
+        let facts = session_facts(plan);
 
         let mut root = div()
             .id("as-plan-scroll")
@@ -175,4 +181,19 @@ impl SessionView {
         root
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_plan_tab_shows_hidden_characters_in_what_the_agent_reported() {
+        let odd = || Some("a\u{202e}b".to_owned());
+        let plan = PlanState { state: "a\u{202e}b".into(), harness: odd(), model: odd(), effort: odd(), permission_mode: odd(), cwd: odd(), ..Default::default() };
+        let facts = session_facts(&plan);
+        assert!(facts.iter().all(|(_, v)| !v.contains('\u{202e}')), "{facts:?}");
+        assert_eq!(facts.iter().filter(|(_, v)| v == "a\\u{202e}b").count(), 6);
+        assert_eq!(session_facts(&PlanState { cwd: Some("/tmp/app".into()), ..Default::default() })[5], ("CWD", "/tmp/app".into()));
+    }
 }
