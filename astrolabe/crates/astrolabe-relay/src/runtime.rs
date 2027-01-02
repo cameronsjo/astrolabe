@@ -3496,4 +3496,81 @@ for line in sys.stdin:
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Frames as Claude Code 2.1.358 sends them with its task tools on.
+    #[test]
+    fn claude_task_tools_keep_the_plan_across_a_new_child() {
+        let dir = crate::start_policy::test_base().join(format!("claude-tasks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = Arc::new(Mutex::new(EventLog::open(dir.join("events.jsonl")).unwrap()));
+        let child = || {
+            let (notice_tx, _) = mpsc::unbounded_channel();
+            let (stdin_tx, _) = mpsc::unbounded_channel::<QueuedLine>();
+            LineProcessor {
+                harness: HarnessKind::ClaudeCode,
+                sid: "cc-plan".into(),
+                cwd_str: "/w".into(),
+                generation: 1,
+                events_tx: EventBus::new(64),
+                event_log: Some(Arc::clone(&log)),
+                fallback_seq: Arc::new(AtomicU64::new(0)),
+                notice_tx,
+                rpc: Arc::new(Mutex::new(RpcSessionState::default())),
+                stdin_tx,
+                turn_seq: 1,
+                last_text: String::new(),
+                fresh_message: false,
+                acp_after_turn_end: false,
+                last_reported_remote_id: None,
+                held_turn_diffs: Vec::new(),
+            }
+        };
+        let run = |proc: &mut LineProcessor, name: &str, input: Value, result: Value| {
+            for frame in [
+                json!({ "type": "assistant", "message": { "content": [
+                    { "type": "tool_use", "id": "tu_1", "name": name, "input": input }] } }),
+                json!({ "type": "user", "tool_use_result": result, "message": { "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": "tu_1", "content": "ok" }] } }),
+            ] {
+                proc.handle_line(&frame.to_string());
+            }
+        };
+        let plans = || -> Vec<Vec<(String, String)>> {
+            log.lock()
+                .unwrap()
+                .replay_since("cc-plan", 0)
+                .into_iter()
+                .filter_map(|e| match e.event {
+                    RelayEvent::TodoUpdate { items, .. } => {
+                        Some(items.into_iter().map(|t| (t.content, t.status)).collect())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let step = |content: &str, status: &str| (content.to_string(), status.to_string());
+
+        let mut first = child();
+        run(&mut first, "TaskCreate", json!({ "subject": "Write tests", "description": "d" }),
+            json!({ "task": { "id": "1", "subject": "Write tests", "description": "d" } }));
+        run(&mut first, "TaskUpdate", json!({ "taskId": "1", "status": "in_progress" }),
+            json!({ "success": true, "taskId": "1", "updatedFields": ["status"],
+                    "statusChange": { "from": "pending", "to": "in_progress" } }));
+        assert_eq!(
+            plans(),
+            [vec![step("Write tests", "pending")], vec![step("Write tests", "in_progress")]]
+        );
+
+        // The next child resumes the conversation, which still has task 1.
+        let mut second = child();
+        run(&mut second, "TaskCreate", json!({ "subject": "Ship it", "description": "d" }),
+            json!({ "task": { "id": "2", "subject": "Ship it", "description": "d" } }));
+        assert_eq!(
+            plans().last().unwrap(),
+            &[step("Write tests", "in_progress"), step("Ship it", "pending")]
+        );
+
+        drop((first, second));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

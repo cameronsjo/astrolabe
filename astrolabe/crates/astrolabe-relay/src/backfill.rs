@@ -932,4 +932,40 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    /// Lines as Claude Code 2.1.358 writes them: the result's structured part is `toolUseResult`.
+    #[test]
+    fn backfills_the_plan_from_claude_task_tools() {
+        let dir = temp_dir("claude-tasks");
+        let path = dir.join("transcript.jsonl");
+        let call = |id: &str, name: &str, input: Value| {
+            json!({ "type": "assistant", "message": { "content": [
+                { "type": "tool_use", "id": id, "name": name, "input": input }] } })
+        };
+        let result = |id: &str, result: Value| {
+            json!({ "type": "user", "toolUseResult": result, "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": id, "content": "ok" }] } })
+        };
+        write_jsonl(
+            &path,
+            &[
+                call("t1", "TaskCreate", json!({ "subject": "Write tests", "activeForm": "Writing tests" })),
+                result("t1", json!({ "task": { "id": "1", "subject": "Write tests" } })),
+                call("t2", "TaskUpdate", json!({ "taskId": "1", "status": "completed" })),
+                result("t2", json!({ "success": true, "taskId": "1", "updatedFields": ["status"],
+                    "statusChange": { "from": "pending", "to": "completed" } })),
+            ],
+        );
+        let plans: Vec<_> = read_backfill_events(HarnessKind::ClaudeCode, "cc-1", &path, 0)
+            .into_iter()
+            .filter_map(|e| match e {
+                RelayEvent::TodoUpdate { items, .. } => Some(items),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(plans.len(), 2, "{plans:?}");
+        assert_eq!((plans[1][0].content.as_str(), plans[1][0].status.as_str()), ("Write tests", "completed"));
+        assert_eq!(plans[1][0].active_form.as_deref(), Some("Writing tests"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
