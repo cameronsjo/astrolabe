@@ -181,7 +181,13 @@ for sha in $shas; do
       --notes "latest.json for the app's built-in updater (fork builds): the newest browser-<sha> build that passed CI. Moved by scripts/fork/app-latest; do not edit by hand." ||
       { echo "app-latest: could not create $latest_tag" >&2; exit 1; }
   fi
-  gh release upload "$latest_tag" "$work/latest.json" -R "$REPO" --clobber || { echo "app-latest: upload failed" >&2; exit 1; }
+  # --clobber deletes the old latest.json first, so an upload that fails can leave
+  # none, and every later run then stops at the check above. Try again before giving up.
+  for try in 1 2 3 4; do
+    gh release upload "$latest_tag" "$work/latest.json" -R "$REPO" --clobber && break
+    [[ $try -lt 4 ]] || { echo "app-latest: upload failed; $latest_tag may hold no latest.json now" >&2; exit 1; }
+    sleep "${ASTROLABE_LATEST_WAIT:-15}"
+  done
   echo "app-latest: now $version (${sha:0:8})"
   exit "$bad"
 done

@@ -90,7 +90,10 @@ case $2 in
     mkdir -p "$out" && cp "$FIX/rel/$tag/$pat" "$out/" ;;
   create) mkdir -p "$FIX/rel/$3" "$FIX/api"
     printf '{"id": 1, "draft": false, "assets": [{"name": "latest.json"}]}' > "$FIX/api/repos_${REPO.replace("/", "_")}_releases_tags_$3.json" ;;
-  upload) mkdir -p "$FIX/rel/$3" && cp "$4" "$FIX/rel/$3/" ;;
+  upload) if [ "$(grep -c '^release upload' "$FIX/calls")" -le "\${UPLOAD_FAILS:-0}" ]; then
+      rm -f "$FIX/rel/$3/latest.json"; echo "HTTP 500" >&2; exit 1 # as --clobber: the old file goes first
+    fi
+    mkdir -p "$FIX/rel/$3" && cp "$4" "$FIX/rel/$3/" ;;
   *) exit 3 ;;
 esac
 `;
@@ -281,6 +284,26 @@ test.skipIf(skip)("a latest.json it cannot read is an error, never 'holds nothin
   expect(run({ API_DOWN: "1" }).out).toContain("did not answer");
   api(`repos/${REPO}/releases/tags/app-latest`, { id: 1, draft: false, assets: [] });
   expect(run().out).toContain("could not read app-latest's latest.json");
+});
+
+test.skipIf(skip)("an upload that fails after the old latest.json went is tried again", () => {
+  master(SHA);
+  ready();
+  holds("0.1.21-fork-000400");
+  const r = run({ UPLOAD_FAILS: "2", ASTROLABE_LATEST_WAIT: "0" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("now 0.1.21-fork-000412");
+  expect(r.latest).toEqual(manifest("0.1.21-fork-000412"));
+});
+
+test.skipIf(skip)("an upload that keeps failing ends the run with an error", () => {
+  master(SHA);
+  ready();
+  holds("0.1.21-fork-000400");
+  const r = run({ UPLOAD_FAILS: "99", ASTROLABE_LATEST_WAIT: "0" });
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("upload failed");
+  expect(calls().match(/^release upload/gm)).toHaveLength(4);
 });
 
 test.skipIf(skip)("a newest build that fails a check is skipped, an older one moves it, and the run still fails", () => {
