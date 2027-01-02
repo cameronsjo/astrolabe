@@ -717,6 +717,10 @@ impl LineProcessor {
         };
         self.refuse_unhandled_request(&frame);
         let mut suppress_turn_end = false;
+        // A session whose start mode is not confirmed has had no prompt, so the agent may have
+        // nothing saved to load: its id is reported only once the mode is.
+        let mut identity_waits = false;
+        let mut confirmed_id = None;
         if self.harness == HarnessKind::Codex {
             let flush_prompts = {
                 let mut rpc = self.rpc.lock().unwrap_or_else(|p| p.into_inner());
@@ -845,6 +849,7 @@ impl LineProcessor {
                     }
                 }
                 let mut out = Vec::new();
+                let unconfirmed = rpc.unconfirmed_mode.is_some();
                 if let Some(refusal) = start_mode_step(&mut rpc, &frame, &mut out) {
                     crate::relay_log!(
                         "[astrolabe-relay] ACP agent did not take the start mode; stopping it. SessionId: {}, Answer: {}",
@@ -852,6 +857,10 @@ impl LineProcessor {
                         crate::relay::log_text(&frame.to_string().chars().take(512).collect::<String>())
                     );
                     frame = refusal;
+                }
+                identity_waits = rpc.unconfirmed_mode.is_some();
+                if unconfirmed && !identity_waits {
+                    confirmed_id = rpc.remote_session_id.clone();
                 }
                 if let Some(acp_sid) = rpc.remote_session_id.clone().filter(|_| rpc.unconfirmed_mode.is_none()) {
                     while let Some((text, _)) = rpc.pending_prompts.pop_front() {
@@ -874,7 +883,11 @@ impl LineProcessor {
                 }
             }
         }
-        if let Some(identity) = harness_identity(self.harness, &frame) {
+        let identity = confirmed_id
+            .map(|id| HarnessIdentity { harness_session_id: Some(id), session_file: None, model: None })
+            .or_else(|| harness_identity(self.harness, &frame))
+            .filter(|_| !identity_waits);
+        if let Some(identity) = identity {
             let remote_id_unchanged = identity.harness_session_id.is_some()
                 && identity.harness_session_id == self.last_reported_remote_id
                 && identity.session_file.is_none()
@@ -3690,6 +3703,9 @@ for line in sys.stdin:
                         if kind == "error" && delta.contains("asks before it acts"))
                 });
                 assert!(said, "{tag}: the chat does not say why it stopped");
+                // So the next prompt opens a new session, not one the agent never saved.
+                let row = handles.state.lock().unwrap().sessions.get(&sid).cloned().unwrap();
+                assert_eq!(row.harness_session_id, None, "{tag}");
             }
 
             let opened = asked(if resume.is_some() { "session/load" } else { "session/new" }).unwrap();
@@ -3697,7 +3713,10 @@ for line in sys.stdin:
                 opened["msg"]["params"]["_meta"]["claudeCode"]["options"],
                 json!({
                     "allowDangerouslySkipPermissions": false,
-                    "settings": { "permissions": { "disableBypassPermissionsMode": "disable" } },
+                    "settings": { "permissions": {
+                        "disableBypassPermissionsMode": "disable",
+                        "disableAutoMode": "disable",
+                    } },
                 }),
                 "{tag}"
             );
@@ -3708,5 +3727,65 @@ for line in sys.stdin:
             task.abort();
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prompts_and_the_session_id_wait_for_the_start_mode() {
+        let prompt = |text: &str| ClientCommand::PromptSend {
+            session_id: "acp-m".into(),
+            text: text.into(),
+            behavior: None,
+        };
+        let (notice_tx, mut notices) = mpsc::unbounded_channel();
+        let (stdin_tx, mut stdin) = mpsc::unbounded_channel::<QueuedLine>();
+        let rpc = Arc::new(Mutex::new(RpcSessionState {
+            unconfirmed_mode: Some("default"),
+            ..RpcSessionState::default()
+        }));
+        let mut proc = LineProcessor {
+            harness: HarnessKind::Acp,
+            sid: "acp-m".into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx: EventBus::new(16),
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx,
+            rpc: Arc::clone(&rpc),
+            stdin_tx,
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
+        };
+        let mut sent = || stdin.try_recv().ok().map(|l| serde_json::from_str::<Value>(&l.line).unwrap());
+
+        assert_eq!(encode_rpc_command(HarnessKind::Acp, &prompt("one"), &mut rpc.lock().unwrap()), None);
+        proc.handle_line(&json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "r-1" } }).to_string());
+        let asked = sent().unwrap();
+        assert_eq!((&asked["method"], &asked["params"]["modeId"]), (&json!("session/set_mode"), &json!("default")));
+        assert_eq!(sent(), None, "the prompt waits");
+        assert_eq!(encode_rpc_command(HarnessKind::Acp, &prompt("two"), &mut rpc.lock().unwrap()), None);
+        assert!(notices.try_recv().is_err(), "the id waits");
+
+        proc.handle_line(&json!({ "jsonrpc": "2.0", "id": 3, "result": {} }).to_string());
+        for text in ["one", "two"] {
+            assert_eq!(sent().unwrap()["params"]["prompt"][0]["text"], text);
+        }
+        assert!(matches!(
+            notices.try_recv(),
+            Ok(RuntimeNotice::Identity { identity, .. }) if identity.harness_session_id.as_deref() == Some("r-1")
+        ));
+    }
+
+    #[test]
+    fn only_claude_acp_has_a_start_mode() {
+        for preset in acp::ACP_PRESETS {
+            let claude = preset.name == "claude-acp";
+            assert_eq!(preset.start_mode.is_some(), claude, "{}", preset.name);
+            assert_eq!(preset.session_meta().is_some(), claude, "{}", preset.name);
+        }
     }
 }

@@ -26,7 +26,7 @@ The relay never executes caller-supplied executable paths or hardcoded home dire
 
 `codex-acp` is untested: it has not been exercised live.
 
-`claude-acp` always starts in `default`, the mode that asks: the relay sets it with `session/set_mode` after `session/new` and `session/load`, holds the first prompt until the adapter confirms it, and stops the session if it doesn't. Skipping permissions is turned off in `_meta`. Every other preset starts in its agent's own mode.
+`claude-acp` always starts in `default`, the mode that asks: the relay sets it with `session/set_mode` after `session/new` and `session/load`, holds the first prompt until the adapter confirms it, and stops the session if it doesn't. Auto and skipping permissions are turned off in `_meta`. Every other preset starts in its agent's own mode.
 
 ## Streaming & Event Mapping
 

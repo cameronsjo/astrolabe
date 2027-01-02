@@ -37,11 +37,14 @@ impl AcpPresetSpec {
     /// The `_meta` of this preset's `session/new` and `session/load`. For `claude-acp`, the
     /// lock on skipping permissions that every direct Claude child gets on its command line:
     /// the adapter reads Claude Code options from here, and without it offers
-    /// `bypassPermissions` as a mode.
+    /// `bypassPermissions` as a mode. Auto is off too: the adapter picks it before the relay can
+    /// set a mode, and a resumed Claude may act on its own before then.
     pub fn session_meta(&self) -> Option<Value> {
         (self.name == CLAUDE_ACP).then(|| {
-            let settings: Value = serde_json::from_str(crate::start_policy::CLAUDE_START_SETTINGS)
-                .expect("the start settings are valid JSON");
+            let mut settings: Value =
+                serde_json::from_str(crate::start_policy::CLAUDE_START_SETTINGS)
+                    .expect("the start settings are valid JSON");
+            settings["permissions"]["disableAutoMode"] = "disable".into();
             json!({ "claudeCode": { "options": {
                 "allowDangerouslySkipPermissions": false,
                 "settings": settings,
