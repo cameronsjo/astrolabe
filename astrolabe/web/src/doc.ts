@@ -258,6 +258,11 @@ function mountDocApp(): void {
       if (!resp.ok) return { error: `error ${resp.status}` };
       return { sha256: ((await resp.json()) as FileApiPayload).sha256 };
     },
+    read: async () => {
+      const resp = await fetch(`/doc/api/files?path=${encodeURIComponent(docPath)}`, { signal: AbortSignal.timeout(30_000) });
+      if (!resp.ok) throw new Error(`error ${resp.status}`);
+      return (await resp.json()) as FileApiPayload;
+    },
     status: setStatus,
   });
 
