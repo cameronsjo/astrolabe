@@ -4,7 +4,7 @@
 // a layout without the Astrolabe menus, which has no Home: both keep upstream's row.
 
 import { div, image, svg } from "gpui-kit";
-import { layout, run } from "herdr";
+import { layout, run, shared } from "herdr";
 import { look } from "astrolabe/parts.js";
 import { RADIUS, dim, dimMore, liftText, sink } from "astrolabe/tokens.js";
 
@@ -15,14 +15,19 @@ export function homeMark(t) {
     .child(image("mods/astrolabe-agents/logo.svg").w(32).h(32));
 }
 
-// The footer's Settings button, with the sidebar's view button before it on the look: there the agents
-// list has no header to hold its Projects / State picker (astrolabe-agents main.js).
+// The footer's Settings button, with the sidebar's own buttons before it on the look: there the agents
+// list has no header to hold its Projects / State picker (astrolabe-agents main.js). FORK(pane-rows): one opens
+// or folds every tab's panes, and by state one shows or hides the project names. "astrolabe.sidebar" says which are on.
 export function withView(t, settings) {
   if (!homeMark(t)) return settings;
-  return div().flex().flex_none().items_center().gap(4)
-    .child(div().id("sheet-view").size(26).flex_none().flex().items_center().justify_center().rounded(RADIUS.control)
-      .text_color(t.dim).cursor_pointer().hover(liftText(t)).active(sink).tooltip("Group agents by project or by state")
-      .on_click(() => run("astrolabe-agents.view", {}))
-      .child(svg("mods/workspace-chrome/layers.svg").size(15).flex_none()))
+  const now = shared("astrolabe.sidebar") ?? {};
+  const button = (id, icon, says, command, on = false) => div().id(id).size(24).flex_none().flex().items_center().justify_center().rounded(RADIUS.control)
+    .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).cursor_pointer().hover(liftText(t)).active(sink).tooltip(says).accessibility_label(says)
+    .on_click(() => run(command, {}))
+    .child(svg(`mods/workspace-chrome/${icon}.svg`).size(15).flex_none());
+  return div().flex().flex_none().items_center().gap(2)
+    .child(button("sheet-panes", "panel-right", now.panes ? "Fold every tab's panes" : "Show every tab's panes", "astrolabe-agents.panes", now.panes === true))
+    .when(now.view === "state", (el) => el.child(button("sheet-names", "folder", now.names ? "Hide project names" : "Show project names", "astrolabe-agents.names", now.names === true)))
+    .child(button("sheet-view", "layers", "Group agents by project or by state", "astrolabe-agents.view"))
     .child(settings);
 }

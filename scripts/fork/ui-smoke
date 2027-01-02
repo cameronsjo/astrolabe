@@ -594,7 +594,9 @@ step settings-search - type "size"
 app "do" overlay.close '{"id":"settings"}' >/dev/null 2>&1 || true
 close_overlays
 # FORK(move): the Move pane dialog for a split pane: New tab and New space pinned over the tabs, grouped by space.
-step terminal-beside pane.split '{"direction":"right","argv":["bash"]}'  # FORK(terminal-rows): a terminal in an agent's tab has a row under it
+step terminal-beside pane.split '{"direction":"right","argv":["bash"]}'  # FORK(pane-rows): a terminal in an agent's tab is counted on its row
+step sidebar-panes astrolabe-agents.panes                                      # FORK(pane-rows): every tab's panes listed, as the footer's button opens them
+setup astrolabe-agents.panes
 step move-pane mod.open '{"name":"move-pane"}'
 close_overlays
 # FORK(fill-tab): the same split pane filling its tab, then the tab's panes back with their buttons.
@@ -764,8 +766,14 @@ step toast-long-name tab.new "{\"name\":\"Studio v2 done-check\",\"folder\":\"$a
 
 # FORK(astrolabe-theme): the second theme pair, dark then light, on the same busy window.
 step astrolabe-dark app.theme '{"name":"astrolabe-dark"}'
+step astrolabe-dark-panes astrolabe-agents.panes                                 # FORK(pane-rows): every tab's panes under its agents
+setup astrolabe-agents.panes
 setup astrolabe-agents.view                                                      # the sidebar By state, as the footer's button switches it
-step astrolabe-dark-terminals tab.new "{\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"tail\",\"-f\",\"/dev/null\"]}"  # FORK(terminal-rows): the sidebar By state, the Terminals list under the agents
+step astrolabe-dark-other-tabs tab.new "{\"folder\":\"$beta\",\"focus\":false,\"argv\":[\"tail\",\"-f\",\"/dev/null\"]}"  # FORK(pane-rows): the sidebar By state, Other tabs folded under the agents
+step astrolabe-dark-state-panes astrolabe-agents.panes                           # FORK(pane-rows): by state with every pane, Other tabs open
+step astrolabe-dark-state-no-names astrolabe-agents.names                        # FORK(pane-rows): the same without project names
+setup astrolabe-agents.names
+setup astrolabe-agents.panes
 setup astrolabe-agents.view
 setup astrolabe-agents.fold
 step astrolabe-dark-strip - move 300 158 26 158                                  # FORK(sidebar-strip): the collapsed sidebar, and its first mark's name card over the pane beside it
