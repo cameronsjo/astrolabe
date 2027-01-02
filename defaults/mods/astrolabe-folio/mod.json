@@ -1,5 +1,5 @@
 {
   "place": "none",
-  "title": "Folio",
-  "palette": [{ "title": "Open Folio shelf", "command": "tab.new", "args": { "mod": "astrolabe-folio" }, "words": "study folio deliverables briefs notes artifacts shelf" }]
+  "title": "Results",
+  "palette": [{ "title": "Open Results", "command": "tab.new", "args": { "mod": "astrolabe-folio" }, "words": "study folio deliverables briefs tables diagrams notes artifacts shelf finished" }]
 }

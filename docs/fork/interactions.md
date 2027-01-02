@@ -114,6 +114,16 @@ draws no header of its own over them. A mod that imports `headRow` from the kit 
 | 5 s | The time it has run. Stop, on a pane that is loading. |
 | The limit | It stops itself, says so, and offers Try again. |
 
+## Names
+
+The name of a pane, a button or a palette row says what you find there or what it does, in a word a new person knows.
+
+- Name the thing or the job: "Results", "Diagram", "Guard test". No made-up names, and no theme (a studio, a shelf, a scene).
+- If the name needs a line to explain it, use the words from that line.
+- Look for the word on screen first. "Helper" is an agent's own sub-agent and "layout" is the whole window's look, so neither can name something else.
+- Use the same name everywhere it shows: tab row, pane header, palette, Settings, messages and this folder's pages.
+- A rename changes what is read, not what is stored: folders, command ids, option keys, saved files and MCP server names stay. The old word goes in the `words` of the palette row, so typing it still finds the pane.
+
 ## Words
 
 - **Failed:** one plain sentence. The raw output goes behind Details, never in the sentence.

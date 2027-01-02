@@ -86,7 +86,7 @@ export default class Studio extends View {
   }
 
   async relist(cx) {
-    try { this.boards = await listBoards(io, this.folder); this.trouble = null; } catch (e) { this.boards ??= []; this.trouble = `The boards folder can't be read: ${tidy(String(e?.message ?? e), 160)}`; }
+    try { this.boards = await listBoards(io, this.folder); this.trouble = null; } catch (e) { this.boards ??= []; this.trouble = `The diagrams folder can't be read: ${tidy(String(e?.message ?? e), 160)}`; }
     cx.notify();
   }
 
@@ -187,7 +187,7 @@ export default class Studio extends View {
     if (keep) {
       this.commitName();
       const made = takeHint(this.board, hint);
-      if (!made) { this.trouble = "This board is full, so the suggestion can't go on it."; cx.notify(); return; }
+      if (!made) { this.trouble = "This diagram is full, so the suggestion can't go on it."; cx.notify(); return; }
       this.edit(made.board, cx);
       this.sel = null;
       kept = made.id;
@@ -265,14 +265,14 @@ export default class Studio extends View {
     if (this.starting) { this.said = { text: `Claude is still starting on ${this.starting.name}. Try again in a moment.`, error: false }; cx.notify(); return; }
     this.commitName();
     const open = this.open, name = `${tidy(this.node(id)?.label, 28) || id}`, space = focused()?.space ?? null, before = new Set(agents().map((a) => a.address));
-    if (spaces().find((s) => s.id === space)?.machine) { this.said = { text: "This space is on another computer, and an agent there can't read this board.", error: false }; cx.notify(); return; }
+    if (spaces().find((s) => s.id === space)?.machine) { this.said = { text: "This space is on another computer, and an agent there can't read this diagram.", error: false }; cx.notify(); return; }
     this.starting = { file: open.file, id, name }; this.said = null;
     cx.notify();
     cx.spawn(async (cx) => {
       let why = null;
       try {
         await open.saving;
-        if (open.unsaved || open.problem || open.disk === null) throw new Error("the board isn't saved yet");
+        if (open.unsaved || open.problem || open.disk === null) throw new Error("the diagram isn't saved yet");
         run("tab.new", { ...(space ? { space } : {}), ...(this.folder0 ? { folder: this.folder0 } : {}), name, argv: ["claude"], task: startText(open.path, open.file, id), focus: false });
         let made = null, on = null;
         for (let i = 0; i < 40 && !made; i++) {
@@ -306,7 +306,7 @@ export default class Studio extends View {
         await open.saving;
         const now = agentAt(agents(), agent.terminal);
         const no = sendRefusal(now);
-        if (open.unsaved || open.problem || open.disk === null) why = "the board isn't saved yet";
+        if (open.unsaved || open.problem || open.disk === null) why = "the diagram isn't saved yet";
         else if (no) why = no.replace(/\.$/, "");
         else if (!sameAgent(agent, now)) why = `${agent.name} changed since you pressed. Try again`;
         else { const out = await hc(["send", agent.terminal, sendText(open.path, open.file)]); if (out.code !== 0) why = tidy(out.stderr || out.stdout, 160) || "the agent didn't take it"; }
@@ -336,12 +336,12 @@ export default class Studio extends View {
     cx.spawn(async (cx) => {
       if (!(await this.leave(cx))) return;
       await this.relist(cx); // another pane or an agent may have taken the name
-      const taken = new Set(this.boards.map((b) => b.file)), n = this.boards.filter((b) => /^New board(?: \d+)?$/.test(b.title)).length;
-      const title = n ? `New board ${n + 1}` : "New board", file = boardId(title, taken);
+      const taken = new Set(this.boards.map((b) => b.file)), n = this.boards.filter((b) => /^New diagram(?: \d+)?$/.test(b.title)).length;
+      const title = n ? `New diagram ${n + 1}` : "New diagram", file = boardId(title, taken);
       try {
         await writeTextFile(`${this.folder}/${file}.json`, boardText(newBoard(file, title)), null);
       } catch (e) {
-        this.trouble = `The board wasn't made: ${tidy(String(e?.message ?? e), 160)}`;
+        this.trouble = `The diagram wasn't made: ${tidy(String(e?.message ?? e), 160)}`;
         cx.notify();
         return;
       }
@@ -477,7 +477,7 @@ export default class Studio extends View {
     const spot = at ?? (next ? { x: next.x + (next.w ?? 1), y: next.y } : freeCell(this.board, middle.x, middle.y));
     const made = addPart(this.board, part, spot, next ? from : null);
     this.menu = null;
-    if (!made) { this.trouble = `A board holds ${LIMITS.nodes} parts at most.`; cx.notify(); return; }
+    if (!made) { this.trouble = `A diagram holds ${LIMITS.nodes} parts at most.`; cx.notify(); return; }
     this.edit(made.board, cx);
     this.pick(made.id);
     this.view = reveal(this.view, this.node(made.id), size.width, size.height);
@@ -664,7 +664,7 @@ export default class Studio extends View {
       if (!to) { this.pick(g.id); this.offer("flow", { from: g.id, at: cellAt(bx, by) }, cx); return; }
       const made = addLink(this.board, g.id, to);
       if (made) { this.edit(made.board, cx); this.pick(made.id); }
-      else if (this.board.links.length >= LIMITS.links) this.trouble = `A board holds ${LIMITS.links} wires at most.`;
+      else if (this.board.links.length >= LIMITS.links) this.trouble = `A diagram holds ${LIMITS.links} wires at most.`;
     }
     cx.notify();
   }
@@ -716,7 +716,7 @@ export default class Studio extends View {
     const ids = this.untidy(), { width, height } = this.stage(), made = tidied(this.board, ids, width, height);
     const say = (text) => { this.said = { text, error: false, refused: true }; cx.notify(); };
     if (made.error === "apart") return say("No two of these sit together in one box, so there is nothing to tidy.");
-    if (made.error) return say(ids ? "There is no room here to tidy these, so nothing changed." : "This board can't be tidied, so nothing changed.");
+    if (made.error) return say(ids ? "There is no room here to tidy these, so nothing changed." : "This diagram can't be tidied, so nothing changed.");
     if (made.board === this.board) return say("Already tidy.");
     this.edit(made.board, cx);
     if (!ids) this.view = null; // a new picture of the whole board, so all of it shows
@@ -786,13 +786,13 @@ export default class Studio extends View {
   // The one thing to say over the board, the most pressing first.
   note() {
     const open = this.open;
-    if (open?.clash != null) return { text: "This board changed on disk while you edited it.", error: true, actions: [{ id: "mine", label: "Keep mine", onClick: () => open.keepMine() }, { id: "theirs", label: "Use the new one", onClick: () => { const done = open.useTheirs(); this.unkeep(); return done; } }] };
+    if (open?.clash != null) return { text: "This diagram changed on disk while you edited it.", error: true, actions: [{ id: "mine", label: "Keep mine", onClick: () => open.keepMine() }, { id: "theirs", label: "Use the new one", onClick: () => { const done = open.useTheirs(); this.unkeep(); return done; } }] };
     if (open?.failed) return { text: `Not saved: ${open.failed}`, error: true, actions: [{ id: "again", label: "Try again", onClick: () => open.save() }, ...(open.disk ? [{ id: "saved", label: "Use the saved one", onClick: () => { const done = open.useTheirs(); this.unkeep(); return done; } }] : [])] };
     if (open?.board && open.problem) return { text: `Showing the last good copy: ${open.problem}.`, error: true, actions: [] };
     if (this.trouble) return { text: this.trouble, error: true, actions: [{ id: "ok", label: "OK", onClick: (cx) => { this.trouble = null; cx.notify(); } }] };
     if (this.said) return { ...this.said, actions: [{ id: "ok", label: "OK", onClick: (cx) => { this.said = null; cx.notify(); } }] };
     const lost = this.board ? unplaced(this.board) : 0;
-    return lost ? { text: `${lost} ${lost === 1 ? "part has" : "parts have"} no place on the board and can't be shown.`, error: false, actions: [] } : null;
+    return lost ? { text: `${lost} ${lost === 1 ? "part has" : "parts have"} no place on the diagram and can't be shown.`, error: false, actions: [] } : null;
   }
 
   card(t, roomy, hue, crew) {
@@ -836,11 +836,11 @@ export default class Studio extends View {
   hueOf(t) { const colors = shared("space.colors"); return (space) => spaceHue(t, space, colors) ?? look(t)?.hues[0] ?? t.accent; }
 
   empty(t) {
-    if (this.reading) return quiet(div, t, { id: "studio-reading", title: "Reading your boards…" });
-    const make = { label: "New board", onClick: (cx) => this.create(cx) };
+    if (this.reading) return quiet(div, t, { id: "studio-reading", title: "Reading your diagrams…" });
+    const make = { label: "New diagram", onClick: (cx) => this.create(cx) };
     if (this.trouble) return quiet(div, t, { id: "studio-trouble", error: true, title: this.trouble, action: make });
-    if (this.open?.problem) return quiet(div, t, { id: "studio-problem", error: true, title: "This board can't open", hint: `${this.open.file}.json: ${this.open.problem}.`, action: make });
-    return quiet(div, t, { id: "studio-first", title: "Draw how the work goes", hint: "A board is parts and the wires between them. Each one is a file that Claude can read too.", action: make });
+    if (this.open?.problem) return quiet(div, t, { id: "studio-problem", error: true, title: "This diagram can't open", hint: `${this.open.file}.json: ${this.open.problem}.`, action: make });
+    return quiet(div, t, { id: "studio-first", title: "Draw how the work goes", hint: "A diagram is parts and the wires between them. Each one is a file that Claude can read too.", action: make });
   }
 
   render(_cx) {
@@ -850,7 +850,7 @@ export default class Studio extends View {
     const place = focused()?.space, hue = spaceHue(t, place, shared("space.colors")) ?? look(t)?.hues[0] ?? t.accent;
     const g = this.gesture, view = this.now(), agent = board && this.beside(), crew = board && this.live ? this.crew() : null;
     const root = v_flex().id("astrolabe-studio").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body);
-    const title = board ? tidy(board.board.title, LIMITS.title) || this.open.file : this.open?.file ?? "Studio";
+    const title = board ? tidy(board.board.title, LIMITS.title) || this.open.file : this.open?.file ?? "Diagram";
     root.child(head(t, { title, open: this.menu === "boards", undo: !this.live && (this.open?.past.length ?? 0) > 0, tidy: board && !this.live && board.nodes.length > 1 ? (this.untidy() ? "Tidy these" : "Tidy up") : null, fit: board ? this.view !== null : null,
       start: crew && this.startButton(crew, !roomy),
       send: board && agent ? { label: this.sending ? "Sending…" : this.live && !roomy ? "Send" : `Send to ${agent.brand}`, busy: this.sending, onClick: (cx) => this.send(cx) } : null,

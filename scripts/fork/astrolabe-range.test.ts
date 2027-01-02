@@ -1,4 +1,4 @@
-// FORK(astrolabe-range): Guard Range. Its rules (range.js), the replay (replay.js) run for real against a
+// FORK(astrolabe-range): Guard test. Its rules (range.js), the replay (replay.js) run for real against a
 // stand-in for the guards, and the pane drawn on stand-ins that keep what is drawn.
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { chmod, mkdtemp, readFile, rm, writeFile, mkdir, readdir } from "node:fs/promises";
@@ -214,7 +214,7 @@ const answer = (args: string[]) => (args[0] === "sessions" ? LIST : args[1] === 
 test("range pane: it opens on the newest session, at the stop that looks most like a mistake", async () => {
   const p = await pane(new Map(), answer);
   p.draw();
-  for (const w of ["Guard Range", "2 commands stopped", "Login fix: 4 commands, 0 tips, 2 ran untouched.", "This throws away work that isn't committed.", "Run git stash first.", "Command 3 of 4"]) expect(p.seen).toContain(w);
+  for (const w of ["Guard test", "2 commands stopped", "Login fix: 4 commands, 0 tips, 2 ran untouched.", "This throws away work that isn't committed.", "Run git stash first.", "Command 3 of 4"]) expect(p.seen).toContain(w);
   expect(p.seen.join(" ")).toContain("Is this stop a mistake?");
   expect(p.ids.filter((i) => /^range-tick-/.test(i))).toHaveLength(4);
   p.clicks.get("range-tick-0")({}, p.cx); p.draw();

@@ -58,9 +58,9 @@ const LISTS = ["nodes", "links", "questions", "statuses"];
 export function readBoard(text) {
   let raw;
   try { raw = JSON.parse(text); } catch { return { error: "it isn't valid JSON" }; }
-  if (!isObject(raw) || !isObject(raw.board)) return { error: "it isn't a Studio board" };
-  if (raw.schema !== 1) return { error: `it is written for another version of Studio (${tidy(typeof raw.schema === "object" ? "" : String(raw.schema), 12) || "none"})` };
-  if (!isId(raw.board.id)) return { error: "its board has no usable id" };
+  if (!isObject(raw) || !isObject(raw.board)) return { error: "it isn't a diagram file" };
+  if (raw.schema !== 1) return { error: `it is written in another version of the format (${tidy(typeof raw.schema === "object" ? "" : String(raw.schema), 12) || "none"})` };
+  if (!isId(raw.board.id)) return { error: "it has no usable id" };
   const board = { ...raw };
   for (const list of LISTS) {
     if (raw[list] === undefined) board[list] = [];
@@ -156,8 +156,8 @@ export function copyParts(board, ids) {
 export function pasteParts(board, raw, at = null, random = Math.random) {
   const made = core.pasteParts(board, raw, (_list, kind, taken) => freshId(kind ?? "wire", taken, random), { at });
   if (!made.error) return made;
-  if (made.error === "nothing-to-paste") return { error: "There are no Studio parts to paste. Copy some first." };
-  if (made.error === "over-limit") return { error: `A board holds ${LIMITS.nodes} parts and ${LIMITS.links} wires at most.` };
+  if (made.error === "nothing-to-paste") return { error: "There are no diagram parts to paste. Copy some first." };
+  if (made.error === "over-limit") return { error: `A diagram holds ${LIMITS.nodes} parts and ${LIMITS.links} wires at most.` };
   return { error: "There is no room for them near there." };
 }
 

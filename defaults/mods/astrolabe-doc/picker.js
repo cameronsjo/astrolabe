@@ -82,7 +82,7 @@ export function sections({ docs, wrote, folio = [], read, query, all, folder }) 
     for (const d of docs) by.set(d.where, [...(by.get(d.where) ?? []), d]);
     return [...by].sort(([a], [b]) => (a === folder ? -1 : b === folder ? 1 : a < b ? -1 : 1)).map(([head, docs]) => ({ head, docs }));
   }
-  const top = [{ head: "This session wrote", docs: wrote }, { head: "From Folio", docs: folio.slice(0, FOLIO) }, { head: "You read lately", docs: read }].filter((s) => s.docs.length);
+  const top = [{ head: "This session wrote", docs: wrote }, { head: "From Results", docs: folio.slice(0, FOLIO) }, { head: "You read lately", docs: read }].filter((s) => s.docs.length);
   const seen = new Set(top.flatMap((s) => s.docs.map((d) => d.file)));
   const rest = docs.filter((d) => !seen.has(d.file)).slice(0, Math.max(4, 12 - seen.size));
   return [...top, ...(rest.length ? [{ head: top.length ? "Changed lately" : "Newest first", docs: rest }] : [])];
@@ -256,7 +256,7 @@ export class Picker {
           .on_click((_e, cx) => { this.all = !this.all; this.at = 0; this.scroll.scroll_to_item(0); cx.notify(); })
           .child(this.all ? "Back to the latest" : `All ${count} docs, by folder`)))
         .when(this.folio.length > 0 && !this.query.trim(), (el) => el.child(h_flex().id("doc-pick-folio").h(24).px(8).gap(8).items_center().rounded(RADIUS.control).cursor_pointer().text_color(t.foreground).hover(lift(t)).active(sink)
-          .on_click(() => run("pane.split", { direction: "right", mod: "astrolabe-folio" })).child("All of Folio")))
+          .on_click(() => run("pane.split", { direction: "right", mod: "astrolabe-folio" })).child("All results")))
         .child(div().flex_1())
         .when(wide, (el) => el.child(key("↑")).child(key("↓")).child(key("Return"))));
   }

@@ -568,6 +568,11 @@ sleep "$settle"
 step palette-chat-folders - type chat
 step palette-chat-agents - key Return
 close_overlays
+# A pane's old name still finds it: "scene" lists the pane setups.
+setup app.palette
+sleep "$settle"
+step palette-old-word - type scene
+close_overlays
 for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"extra $i\"]}"; done
 step tab-overflow                                                              # the last tab shown: a fade on the left, "N tabs"
 # CAM-2811: a tab in the middle of the overflowing row, so both ends fade.

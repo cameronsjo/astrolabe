@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# FORK(astrolabe-range): what the Guard Range pane reads, written under a made-up Claude Code folder:
+# FORK(astrolabe-range): what the Guard test pane reads, written under a made-up Claude Code folder:
 # three old sessions with commands, and a plugin whose hooks name the stand-in guards.
 #
 #   range.py <claude config folder> <project folder>

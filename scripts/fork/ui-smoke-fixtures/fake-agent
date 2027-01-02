@@ -12,7 +12,7 @@
 # `--screen=<file>` prints that file in place of the stand-in's own lines (scripts/fork/readme-shots).
 # It prints a few lines and waits. With `-p` it answers the Doc pane's "Claude's picks" instead: each
 # paragraph's last sentence first, and that sentence's opening words to make bold.
-# With `mcp` it is a Claude Code that has no servers, for Folio's Connect page.
+# With `mcp` it is a Claude Code that has no servers, for the Results pane's Connect page.
 import os, re, subprocess, sys, time
 if sys.argv[1:2] == ["mcp"]:
     sys.exit(f'No MCP server named "{sys.argv[3]}".')

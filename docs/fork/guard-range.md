@@ -1,10 +1,10 @@
-# Guard Range
+# Guard test
 
 Replay an old Claude Code session against today's Cadence guards. See what would stop, say which stops were wrong, and get a list to fix the guards from.
 
 ## Try it in five minutes
 
-1. Press the palette key (`⇧⌘P`) and type **Guard Range**.
+1. Press the palette key (`⇧⌘P`) and type **Guard test**.
 2. It opens your newest session in this project, at the stop that looks most like a mistake: a guard stops it today, and it ran fine back then.
 3. Press **Good call** or **Bad call**. It moves to the next one.
 4. Press **Make a fix list**. The bad calls open as a doc beside the pane, by guard, ready to hand to an agent.

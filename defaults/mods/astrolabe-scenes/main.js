@@ -49,12 +49,12 @@ export default class Scenes extends View {
     if (name === "open") return void this.show("choose");
     const scene = now.scenes[now.at];
     if (name !== "name" && name !== "remove") return;
-    if (!scene) return void notify({ title: "No scene is shown here", body: "Choose one first: Scenes: choose one.", level: "info" });
+    if (!scene) return void notify({ title: "No pane setup is shown here", body: "Choose one first: Pane setups: choose one.", level: "info" });
     if (name === "name") {
-      openOverlay({ mod: "prompt", kind: "dialog", width: 380, props: { title: "rename scene", value: scene.name, command: { name: "scene.name", args: { index: String(now.at + 1), tab: now.tab } } } });
+      openOverlay({ mod: "prompt", kind: "dialog", width: 380, props: { title: "rename pane setup", value: scene.name, command: { name: "scene.name", args: { index: String(now.at + 1), tab: now.tab } } } });
       return;
     }
-    if (now.scenes.length < 2) return void notify({ title: `${scene.name} is this project's only scene`, body: "Add another before removing it.", level: "info" });
+    if (now.scenes.length < 2) return void notify({ title: `${scene.name} is this project's only pane setup`, body: "Add another before removing it.", level: "info" });
     run("scene.remove", { index: now.at + 1, tab: now.tab });
     notify({ title: `Removed ${scene.name}`, body: "The panes stay as they are.", level: "info", timeout: 8000, verb: "Undo", action: { name: "scene.back", args: { tab: now.tab } } });
   }
@@ -119,7 +119,7 @@ export default class Scenes extends View {
   }
 
   review(card, t, now) {
-    const name = now.scenes[now.at]?.name ?? "This scene";
+    const name = now.scenes[now.at]?.name ?? "This setup";
     const act = (id, label, command, solid) => div().id(id).flex_none().h(28).px(12).flex().items_center().rounded(RADIUS.control)
       .bg(solid ? t.solid : t.raised).text_size(TEXT.meta).font_medium().text_color(solid ? t.solid_foreground : t.foreground).cursor_pointer()
       .hover(solid ? dim : lift(t)).active(solid ? dimMore : sink)
@@ -132,7 +132,7 @@ export default class Scenes extends View {
     return card.child(h_flex().gap(8).items_center()
       .child(div().pr(8).text_size(TEXT.body).font_medium().text_color(t.foreground).child(`${name} changed`))
       .child(act("scene-keep", "Keep it", "scene.keep", true))
-      .child(act("scene-new", "New scene", "scene.new"))
+      .child(act("scene-new", "New setup", "scene.new"))
       .child(act("scene-back", "Put it back", "scene.back"))
       .child(this.x(t)));
   }

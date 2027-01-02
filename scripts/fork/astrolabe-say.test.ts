@@ -17,7 +17,7 @@ test("sentences: what each one asks for", () => {
     ["Open the diff for login fix", { do: "pane", pane: "diff", who: "t1" }], ["show me what changed", { do: "pane", pane: "diff" }],
     ["open the browser", { do: "pane", pane: "web" }], ["Open a terminal", { do: "pane", pane: "terminal" }],
     ["show me rate limits", { do: "show", who: "t2" }], ["login", { do: "show", who: "t1" }], ["Go to docs site", { do: "project", project: "s2" }],
-    ["Switch to review", { do: "scene", scene: "Review" }], ["build", { do: "scene", scene: "Build" }], ["show the write scene", { do: "scene", scene: "Write" }],
+    ["Switch to review", { do: "scene", scene: "Review" }], ["build", { do: "scene", scene: "Build" }], ["show the write scene", { do: "scene", scene: "Write" }], ["show the review setup", { do: "scene", scene: "Review" }],
     ["Tell release notes main", { do: "tell", who: "t3", words: "main" }], ["tell release notes to tag it from Main", { do: "tell", who: "t3", words: "tag it from Main" }],
     ["tell it to try again", { do: "tell", it: true, words: "try again" }], ["tell release notes", { do: "tell", who: "t3", words: "" }],
     ["Start an agent on web to fix the slow settings page", { do: "start", harness: null, project: "s1", brief: "Fix the slow settings page" }],

@@ -3728,7 +3728,8 @@ impl AppWindow {
     }
 
     fn command_error(&mut self, name: &str, error: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = json!({"kind":"toast", "notification":{"title":format!("{name} failed"),"body":error,"level":"error"}});
+        // FORK(scenes): `said` gives a scene its name on screen.
+        let spec = json!({"kind":"toast", "notification":{"title":format!("{} failed", crate::fork::scenes::said(name)),"body":error,"level":"error"}});
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 

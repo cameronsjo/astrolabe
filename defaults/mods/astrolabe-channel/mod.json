@@ -2,7 +2,7 @@
   "place": "none",
   "title": "Astrolabe Channel",
   "commands": [
-    { "command": "astrolabe.init_channel", "title": "Astrolabe: Initialize Space channel", "words": "astrolabe space channel coordinator init" },
+    { "command": "astrolabe.init_channel", "title": "Create astrolabe-channel.json in this space", "words": "astrolabe space channel coordinator initialize" },
     { "command": "astrolabe.open_url_safe", "title": "Astrolabe: Open agent URL safely", "words": "astrolabe url browser agent safe" }
   ]
 }

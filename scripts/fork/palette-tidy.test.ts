@@ -369,7 +369,7 @@ test("a project's rows carry its color, matches are violet, and the list never c
 
 // FORK(palette-chats): Tab, as the app sends it: an action of the palette's own.
 const tab = (view: any) => view.render().calls.on_action[1]({}, cx);
-const STUDY = "Study chat: can use Folio and open panes";
+const STUDY = "Results chat: can add to Results and open panes";
 const chatRows = (view: any) => view.rows().map((r: any) => [r.head, r.e.title, r.e.meta, r.tag]);
 
 test("Tab on a project lists who to chat with there: its own agent first, then careful ones, then the study agents that are here", () => {
@@ -383,7 +383,7 @@ test("Tab on a project lists who to chat with there: its own agent first, then c
     [STUDY, "Antigravity", "Asks when it decides to", ""], [STUDY, "Claude", "Asks when it decides to", ""], [STUDY, "Pi", "No permission control", ""],
   ]);
   const drawn = textOf(view.render());
-  expect(drawn).toEqual(expect.arrayContaining(["Chat in alpha", "Not installed: Gemini, OpenCode, Codex for Study", "start", "back"]));
+  expect(drawn).toEqual(expect.arrayContaining(["Chat in alpha", "Not installed: Gemini, OpenCode, Codex for Results", "start", "back"]));
   expect(drawn).not.toContain("chat with…");
   const starts = view.rows().map((r: any) => { view.until = 0; tidy.choose(view, r, false, cx); return ran.at(-1); });
   const folder = "~/src/alpha";
@@ -465,7 +465,7 @@ test("typing chat lists the open folders first; Return lists the agents, then st
     expect(ran).toEqual([]);
     expect(view.rows().map((r: any) => [r.head, r.e.title, r.e.meta])).toEqual([
       ["Chat", "Claude Code", "Asks first"], ["Chat", "Codex", "Read-only"],
-      ["Study chat: can use Folio and open panes", "Antigravity", "Asks when it decides to"],
+      ["Results chat: can add to Results and open panes", "Antigravity", "Asks when it decides to"],
     ]);
     expect(textOf(view.render())).toContain("Chat in notes (~/notes)");
     // A held Return or a double-click on the folder starts nothing.
@@ -551,14 +551,14 @@ test("a held Return starts nothing however slowly it repeats, nor does a double 
   } finally { Date.now = real; }
 });
 
-test("Folio opens the palette on the open folders, for the agents that can use it alone", () => {
+test("Results opens the palette on the open folders, for the agents that can use it alone", () => {
   spacesNow = () => [{ id: "s1", name: "alpha", active: true, folder: "/Users/me/src/alpha", machine: null, tabs: [] }];
   asking = { start: "study" };
   try {
     const view = new Palette();
     view.init({}, { ...cx, focus_handle: () => ({}), timer: { after() {} }, spawn() {}, bind_keys() {} });
     view.input = { value: () => view.query, set_value: (v: string) => { view.query = v; }, focus() {} };
-    expect(view.rows().map((r: any) => [r.head, r.e.title])).toEqual([["Start a Study chat in", "alpha"], ["Start a Study chat in", "Projects"]]);
+    expect(view.rows().map((r: any) => [r.head, r.e.title])).toEqual([["Start a Results chat in", "alpha"], ["Start a Results chat in", "Projects"]]);
     tidy.choose(view, view.rows()[0], false, cx); // a Return typed elsewhere as it opened
     expect(titles(view)).toEqual(["alpha", "Projects"]);
     view.query = "alp";
@@ -566,14 +566,14 @@ test("Folio opens the palette on the open folders, for the agents that can use i
     view.until = 0;
     tidy.choose(view, view.rows()[0], false, cx);
     expect(titles(view)).toEqual(["Antigravity"]);
-    expect(textOf(view.render())).toContain("Study chat in alpha (~/src/alpha)");
+    expect(textOf(view.render())).toContain("Results chat in alpha (~/src/alpha)");
     // None here: it says which would do.
     view.with.found = { installed: [] };
-    expect(textOf(view.render()).join(" ")).toContain("No agent here can use Folio yet. Install one of: Antigravity, ");
+    expect(textOf(view.render()).join(" ")).toContain("No agent here can use Results yet. Install one of: Antigravity, ");
     key(view, "backspace");
-    expect(view.rows()[0].head).toBe("Start a Study chat in");
+    expect(view.rows()[0].head).toBe("Start a Results chat in");
     key(view, "backspace"); // nothing behind it
-    expect(view.rows()[0].head).toBe("Start a Study chat in");
+    expect(view.rows()[0].head).toBe("Start a Results chat in");
   } finally { spacesNow = null; asking = {}; }
 });
 
@@ -583,7 +583,7 @@ test("what a mod writes as the last direction picked can't reach a chat list, an
   expect(fork.withPicked([])).toEqual([]);
   sharedState["fork.palette.picked"] = { id: 'pane.split:{"direction":"right"}', family: "pane.split:family", at: Date.now() };
   expect(fork.withPicked([])).toEqual(['pane.split:{"direction":"right"}']);
-  for (const group of ["Start a Study chat in", "Start a Study chat in\u200b", "Go\ufe0f to"]) expect(tidy.arrange([{ name: "x.y", args: {}, modArgs: {}, id: "x", title: "notes", group, words: "" }])[0].sub, group).toBe("Mods");
+  for (const group of ["Start a Results chat in", "Start a Results chat in\u200b", "Go\ufe0f to"]) expect(tidy.arrange([{ name: "x.y", args: {}, modArgs: {}, id: "x", title: "notes", group, words: "" }])[0].sub, group).toBe("Mods");
 });
 
 test("a folder to chat in is one the app knows, on this computer, never the home folder", async () => {
@@ -632,4 +632,14 @@ test("the study agents are the ones session.start allows", async () => {
   const { PRESETS } = new Function("shared", `${(await read("defaults/frame/palette/chats.js")).replace(/^import .*$/gm, "").replace(/^export /gm, "")}\nreturn { PRESETS };`)(() => null);
   const rust = /SAFE_ACP_PRESETS: &\[&str\] = &\[([^\]]*)\]/.exec(await read("src/fork/astrolabe.rs"))![1];
   expect(PRESETS.map(([p]: string[]) => p).sort()).toEqual([...rust.matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort());
+});
+
+test("commands the app names by their id read as plain words, and the old word finds them", () => {
+  const entry = (name: string) => ({ name, args: {}, id: `${name}:{}`, title: name, group: "Scene", words: "" });
+  const rows = tidy.arrange(["scene.keep", "scene.new", "scene.back", "scene.name", "held.reopen", "session.flip", "pane.stop"].map(entry));
+  expect(rows.map((e: any) => [e.title, e.sub])).toEqual([
+    ["Save changes to this pane setup", "Tab"], ["Save as a new pane setup", "Tab"], ["Undo the last pane setup change", "Tab"],
+    ["Reopen a closed space or tab", "Space"], ["Switch this agent between terminal and chat", "Agent"], ["Stop what this pane is doing", "Pane"],
+  ]); // scene.name needs a name: "Pane setups: rename this one" asks for it
+  expect(rows.filter((e: any) => /\bscene\b/.test(e.words)).length).toBe(3);
 });

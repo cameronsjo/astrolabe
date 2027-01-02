@@ -1,4 +1,4 @@
-// FORK(astrolabe-xray): Skill X-ray. A skill, line by line, each with how many other places rely on it.
+// FORK(astrolabe-xray): Skill editor. A skill, line by line, each with how many other places rely on it.
 // Pick a line and they are listed: files with the same words, files that say it their own way, tests that
 // look for its words, and links to its heading. Change the line and the ones it leaves behind are marked;
 // each can be updated, edited by hand or left. Nothing is written until Save, which writes them together.
@@ -6,7 +6,7 @@
 // scan.js finds the places (it only reads). Update puts your words where a file had the same ones; where
 // a file says it its own way, Claude rewords it (`claude -p` with no tools), and you see it before Save.
 //
-// Open it from the palette ("Skill X-ray"), or with `tab.new` or `pane.split {mod: "astrolabe-xray",
+// Open it from the palette ("Skill editor"), or with `tab.new` or `pane.split {mod: "astrolabe-xray",
 // props: {folder?, skill?}}`: `folder` is the project, `skill` a skill's name or its file in the project.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle, Textarea, TextareaState } from "gpui-base";
@@ -23,7 +23,7 @@ import { TEXT, RADIUS, lift, sink, quiet, widthFits } from "astrolabe/tokens.js"
 
 const CUTS = Object.freeze({ beside: 720 });
 const ABSOLUTE = /^\//;
-const NO_PYTHON = "Skill X-ray needs Python 3 on this computer.";
+const NO_PYTHON = "Skill editor needs Python 3 on this computer.";
 const DOC = /\.md$/; // the Doc pane reads these; a test or script shows its place alone
 const CODE_LINES = 8; // of a code block, before it is clicked
 const SHOWN = 300; // skills in the list
@@ -212,7 +212,7 @@ export default class SkillXray extends View {
 
   rows(t) {
     const s = this.skill, changed = this.edits.size > 0;
-    const head = headRow(t, "xray-head").children(paneName(t, "Skill X-ray", s?.name ?? "", s ? s.plugin ?? s.path : null, s?.path));
+    const head = headRow(t, "xray-head").children(paneName(t, "Skill editor", s?.name ?? "", s ? s.plugin ?? s.path : null, s?.path));
     if (!this.skills?.length) return [head];
     const skills = reach(toolButton(t, "xray-pick", false).tooltip("Another skill").on_click((_e, cx) => { this.picking = true; cx.notify(); }), t, "xray-pick", "Skills…", true);
     if (!this.picking && !this.scan) return [head, toolRow(t, "xray-bar").child(skills)];
@@ -320,7 +320,7 @@ export default class SkillXray extends View {
   }
 
   empty(t) {
-    if (this.skills && !this.skills.length) return quiet(div, t, { id: "xray-none", title: this.folder ? "No skills in this project." : "Open this from a project.", hint: this.folder ? `Skill X-ray looks for SKILL.md files under ${this.root}.` : "Skill X-ray reads the project of the space you open it from." });
+    if (this.skills && !this.skills.length) return quiet(div, t, { id: "xray-none", title: this.folder ? "No skills in this project." : "Open this from a project.", hint: this.folder ? `Skill editor looks for SKILL.md files under ${this.root}.` : "Skill editor reads the project of the space you open it from." });
     return (this.skills ? this.scans : this.reads).pane(t) ?? div();
   }
 

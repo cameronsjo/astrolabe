@@ -7,7 +7,7 @@
 // branch, the open pull request) sit out, and the pane says which.
 //
 // Calls are kept in `<app home>/astrolabe/range/calls.json`, the list in `fix-list.md` beside it.
-// Open it from the palette ("Guard Range"), or with `tab.new` or `pane.split {mod: "astrolabe-range",
+// Open it from the palette ("Guard test"), or with `tab.new` or `pane.split {mod: "astrolabe-range",
 // props: {folder?, session?}}`: `folder` puts that project's sessions first, `session` is a file to open.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
@@ -27,7 +27,7 @@ const CUTS = Object.freeze({ beside: 760, chips: 480 });
 const ABSOLUTE = /^\//;
 const CHIPS = 3; // the newest sessions, one press away
 const BAR = { stop: 44, ask: 32, tip: 26, none: 8 };
-const NO_PYTHON = "Guard Range needs Python 3 on this computer.";
+const NO_PYTHON = "Guard test needs Python 3 on this computer.";
 
 export default class GuardRange extends View {
   init(_props, cx) {
@@ -148,7 +148,7 @@ export default class GuardRange extends View {
   // The two rows at the top: which session, then the newest ones, the full list and the fix list.
   rows(t) {
     const s = this.session, all = this.sessions ?? [], bad = badCalls(this.calls).length;
-    const head = headRow(t, "range-head").children(paneName(t, "Guard Range", s ? s.name : "", s?.folder ? base(s.folder) : null, s?.folder));
+    const head = headRow(t, "range-head").children(paneName(t, "Guard test", s ? s.name : "", s?.folder ? base(s.folder) : null, s?.folder));
     if (!all.length && !s) return [head];
     const chips = all.slice(0, this.fits?.chips === false ? CHIPS - 1 : CHIPS);
     if (s && !chips.includes(s)) chips[Math.max(0, chips.length - 1)] = s;
@@ -239,7 +239,7 @@ export default class GuardRange extends View {
 
   empty(t) {
     if (this.sessions && !this.session) {
-      return quiet(div, t, { id: "range-none", title: "No old sessions here yet.", hint: "Guard Range replays Claude Code sessions that ran commands. They show up here on their own.", action: { label: "Look again", onClick: (cx) => this.reads.start(cx) } });
+      return quiet(div, t, { id: "range-none", title: "No old sessions here yet.", hint: "Guard test replays Claude Code sessions that ran commands. They show up here on their own.", action: { label: "Look again", onClick: (cx) => this.reads.start(cx) } });
     }
     return (this.sessions ? this.replaying : this.reads).pane(t) ?? div();
   }

@@ -133,7 +133,7 @@ export function parse(said, { people = [], projects = [], scenes = [] } = {}) {
   if (nth) return { do: "nth", at: NTH[nth[1]] };
 
   const what = text.replace(LEAD, ""), asked = plain(what);
-  const scene = scenes.find((s) => plain(s) && [plain(s), `${plain(s)} scene`, `scene ${plain(s)}`].includes(asked));
+  const scene = scenes.find((s) => plain(s) && [plain(s), `${plain(s)} setup`, `${plain(s)} pane setup`, `${plain(s)} scene`, `scene ${plain(s)}`].includes(asked));
   if (scene) return { do: "scene", scene };
 
   // A name comes out first, so an agent called "docs cleanup" isn't a request for the doc.

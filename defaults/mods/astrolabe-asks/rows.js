@@ -449,7 +449,7 @@ export function scriptView(detail, worker, name = detail?.item?.name) {
 // Skip, for a waiting item only. The dashboard's u brings it back.
 export function skipArgv(view) {
   if (!view?.pending || !DESK_NAME.test(String(view.name ?? ""))) return null;
-  return ["desk", "skip", view.name, "--reason", "Skipped from the Asks panel", "--json"];
+  return ["desk", "skip", view.name, "--reason", "Skipped from Needs you in Astrolabe", "--json"];
 }
 
 // The agent that staged it, only when it is live and not waiting on a prompt: focus on a

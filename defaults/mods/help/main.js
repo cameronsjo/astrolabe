@@ -64,7 +64,7 @@ function formatShortcut(keys, mac) {
 function label(action) {
   if (action.startsWith("send:")) return "type " + JSON.stringify(action.slice(5));
   const [name, arg] = action.split(":");
-  const words = name.replace(/[._]/g, " ");
+  const words = name.replace(/^scene\b/, "pane setup").replace(/[._]/g, " "); // FORK(scenes): its name on screen
   return arg ? `${words} ${arg}` : words;
 }
 

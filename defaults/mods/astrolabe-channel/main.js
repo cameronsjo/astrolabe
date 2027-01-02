@@ -187,18 +187,18 @@ export default class AstrolabeChannel extends View {
     if (command === "astrolabe.init_channel") {
       const active = spaces().find((s) => s.active);
       if (!active || !active.folder) {
-        notify({ title: "Astrolabe Channel", body: "Active Space has no local folder." });
+        notify({ title: "Channel file", body: "This space has no folder on this computer." });
         return;
       }
       const channelPath = `${active.folder}/astrolabe-channel.json`;
       const existing = await readTextFile(channelPath);
       if (existing) {
-        notify({ title: "Astrolabe Channel", body: `Channel already initialized at ${channelPath}` });
+        notify({ title: "Channel file", body: `It is already there: ${channelPath}` });
         return;
       }
       const doc = defaultChannel(active.id, active.name, active.folder);
       await writeTextFile(channelPath, `${JSON.stringify(doc, null, 2)}\n`, null);
-      notify({ title: "Astrolabe Channel", body: `Initialized ${channelPath}` });
+      notify({ title: "Channel file", body: `Created ${channelPath}` });
       return;
     }
 

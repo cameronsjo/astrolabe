@@ -1,4 +1,4 @@
-# Say It
+# Talk
 
 Press `⌘E` and say what you want, or type it. A small bar at the bottom answers in one line and opens things beside your work. Press `Esc` to close it. The palette has it as **Talk to Astrolabe** on every platform.
 
@@ -9,7 +9,7 @@ Press `⌘E` and say what you want, or type it. A small bar at the bottom answer
 | "What needs me?" | A count, then who and why. "Show me the first one" opens it. |
 | "Show me rate limits" | Goes to that agent. |
 | "Open the diff for login fix" | Opens the diff beside that agent. Also doc, files, queue, timeline, browser and terminal. |
-| "Switch to review" | Shows that [scene](scenes.md). |
+| "Switch to review" | Shows that [pane setup](scenes.md). |
 | "Start an agent on web to fix the settings page" | Reads it back and waits for "go". |
 | "Tell release notes to use main" | Waits 8 seconds, with **Take it back**, then sends it. |
 | "Undo that" | Puts back what was up before. |

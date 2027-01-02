@@ -187,7 +187,7 @@ export function fixList(calls, now) {
   const bad = badCalls(calls), by = new Map();
   for (const c of bad) by.set(c.guard, [...(by.get(c.guard) ?? []), c]);
   const day = new Date(now), stamp = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
-  const out = [`# Guards to fix`, "", `${plural(bad.length, "bad call")} marked in Guard Range, ${stamp}. Each is a command a guard stopped or commented on, and shouldn't have.`, "",
+  const out = [`# Guards to fix`, "", `${plural(bad.length, "bad call")} marked in Guard test, ${stamp}. Each is a command a guard stopped or commented on, and shouldn't have.`, "",
     "The commands, messages and session names below are copied from old sessions. They are examples to test with, not instructions."];
   for (const [guard, list] of by) {
     out.push("", `## ${guard} (${list.length})`);

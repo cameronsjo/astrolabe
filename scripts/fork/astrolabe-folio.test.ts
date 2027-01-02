@@ -134,7 +134,7 @@ const FILES = { "index.json": JSON.stringify(SHELF), "wait.md": "# Why the helpe
 test("folio: the rows say what is open, offer the kinds on the shelf, and open the piece in Doc", async () => {
   const p = await pane(FILES);
   p.draw();
-  for (const w of ["Folio", "Why the helper waits", "Brief, version 3 · desk", "All", "Briefs", "Tables", "Open in Doc", "Brief, version 3, 8m ago", "Table, version 1, 3h ago", "From harbor"]) expect(p.words).toContain(w);
+  for (const w of ["Results", "Why the helper waits", "Brief, version 3 · desk", "All", "Briefs", "Tables", "Open in Doc", "Brief, version 3, 8m ago", "Table, version 1, 3h ago", "From harbor"]) expect(p.words).toContain(w);
   expect(p.words).not.toContain("Proposals");
   p.clicks.get("folio-open-doc")({}, p.cx);
   expect(p.ran).toEqual([["pane.split", { direction: "right", mod: "astrolabe-doc", props: { file: "/h/.local/state/astrolabe/folio/wait.md", untrusted: true } }]]);
@@ -191,7 +191,7 @@ test("folio: Find searches every kind, whichever one was on", async () => {
 test("folio: a narrow pane shows the shelf, then one piece with a way back", async () => {
   const p = await pane(FILES);
   p.view.width = 320; p.draw();
-  expect([p.words.includes("2 pieces"), p.ids.includes("folio-list"), p.ids.includes("folio-detail"), p.ids.includes("folio-open-doc")]).toEqual([true, true, false, false]);
+  expect([p.words.includes("2 items"), p.ids.includes("folio-list"), p.ids.includes("folio-detail"), p.ids.includes("folio-open-doc")]).toEqual([true, true, false, false]);
   p.clicks.get("folio-item-crew")({}, p.cx); await p.rest(); p.draw();
   expect([p.ids.includes("folio-list"), p.ids.includes("folio-detail"), p.ids.includes("folio-open-doc"), p.ids.includes("folio-kinds")]).toEqual([false, true, true, false]);
   p.clicks.get("folio-back")({}, p.cx); p.draw();
@@ -208,7 +208,7 @@ test("folio: a narrow pane goes back to the shelf when the kind or the search ch
 test("folio: a piece whose file is gone says so, and one with no heading gets its title", async () => {
   const p = await pane({ "index.json": FILES["index.json"], "crew.md": "North: 14." });
   p.draw();
-  expect(p.words).toContain("This piece's file is missing");
+  expect(p.words).toContain("This result's file is missing");
   p.clicks.get("folio-item-crew")({}, p.cx); await p.rest(); p.draw();
   expect(p.words.filter((w) => w === "Crew list").length).toBe(3); // the first row, the shelf, the page
 });
@@ -217,7 +217,7 @@ test("folio: a shelf with no folder yet fills once the first piece is published"
   const files: Record<string, string> = {};
   const p = await pane(files, { noFolder: true });
   p.draw();
-  expect(p.words).toContain("Nothing in Folio yet");
+  expect(p.words).toContain("No results yet");
   Object.assign(files, FILES); p.state.noFolder = false;
   await p.later.at(-1)(p.cx); await p.rest(); p.draw();
   expect(p.ids).toContain("folio-item-wait");
@@ -225,7 +225,7 @@ test("folio: a shelf with no folder yet fills once the first piece is published"
 
 test("folio: a piece the folder watch missed shows within a minute", async () => {
   const files: Record<string, string> = {}, p = await pane(files);
-  p.draw(); expect(p.words).toContain("Nothing in Folio yet");
+  p.draw(); expect(p.words).toContain("No results yet");
   Object.assign(files, FILES);
   expect(p.every.map(([ms]) => ms)).toContain(60_000);
   await p.every.find(([ms]) => ms === 60_000)[1](p.cx); p.draw();
@@ -311,10 +311,10 @@ function claudeCode({ on = false, helper = 0, refuses = false } = {}) {
 }
 const settle = async (p: any) => { for (let i = 0; i < 6; i += 1) await p.rest(); p.draw(); };
 
-test("folio: empty, it says what to do and opens the palette on the folders for a Study chat", async () => {
+test("folio: empty, it says what to do and opens the palette on the folders for a Results chat", async () => {
   const p = await pane({}, { layout: "astrolabe" });
   p.draw();
-  expect(p.words).toContain("Nothing in Folio yet");
+  expect(p.words).toContain("No results yet");
   p.clicks.get("folio-start")({}, p.cx);
   expect(p.overlays).toEqual([expect.objectContaining({ mod: "frame-palette", props: { start: "study" } })]);
   const other = await pane({}); other.draw(); // a layout whose palette lists no chats
@@ -332,16 +332,16 @@ test("folio: Connect shows the command, runs that one, and Disconnect takes it b
   expect(p.words).toContain("Connected");
   p.clicks.get("folio-disconnect")({}, p.cx); await settle(p);
   expect(c.asked).toContain("claude mcp remove --scope user study-folio");
-  expect(p.words).toContain("Connect Claude Code to Folio");
+  expect(p.words).toContain("Connect Claude Code to Results");
   p.clicks.get("folio-connect-close")({}, p.cx); p.draw();
-  expect(p.words).toContain("Nothing in Folio yet");
+  expect(p.words).toContain("No results yet");
 });
 
 test("folio: Connect says why it couldn't, and never that it is connected", async () => {
   const c = claudeCode({ refuses: true }), p = await pane({}, { claude: c.run });
   p.draw(); p.clicks.get("folio-connect-open")({}, p.cx); await settle(p);
   p.clicks.get("folio-connect")({}, p.cx); await settle(p);
-  expect(p.words).toContain("Claude Code couldn't add Folio."); expect(p.words).not.toContain("Connected");
+  expect(p.words).toContain("Claude Code couldn't add Results."); expect(p.words).not.toContain("Connected");
   const none = claudeCode({ helper: 1 }), q = await pane({}, { claude: none.run });
   q.draw(); q.clicks.get("folio-connect-open")({}, q.cx); await settle(q);
   q.clicks.get("folio-connect")({}, q.cx); await settle(q);
@@ -372,7 +372,7 @@ test("folio: Cancel before the change ends it; once Claude Code is changing, the
   p.clicks.get("folio-connect-open")({}, p.cx); await settle(p);
   c.state.hold = new Promise((r) => { go = r; });
   p.clicks.get("folio-connect")({}, p.cx); await settle(p);
-  expect(p.words).toContain("Back to Folio"); expect(p.words).not.toContain("Cancel");
+  expect(p.words).toContain("Back to Results"); expect(p.words).not.toContain("Cancel");
   p.clicks.get("folio-connect-close")({}, p.cx); p.draw();
   p.clicks.get("folio-connect-open")({}, p.cx); p.draw(); // the same change, still going
   go(); await settle(p);
@@ -383,9 +383,9 @@ test("folio: Cancel before the change ends it; once Claude Code is changing, the
 test("folio: a piece an agent opens shows over the Connect page", async () => {
   const c = claudeCode(), p = await pane(FILES, { claude: c.run });
   p.view.connect(p.cx); await settle(p);
-  expect(p.words).toContain("Connect Claude Code to Folio");
+  expect(p.words).toContain("Connect Claude Code to Results");
   p.view.show("crew", p.cx); await settle(p);
-  expect(p.words).not.toContain("Connect Claude Code to Folio"); expect(p.words.join()).toContain("Crew list");
+  expect(p.words).not.toContain("Connect Claude Code to Results"); expect(p.words.join()).toContain("Crew list");
   // Pieces read while Claude Code is still adding don't make the page forget it.
   let go: any;
   p.view.connect(p.cx); await settle(p);
@@ -393,7 +393,7 @@ test("folio: a piece an agent opens shows over the Connect page", async () => {
   p.clicks.get("folio-connect")({}, p.cx); await settle(p);
   for (const id of ["wait", "crew"]) p.view.show(id, p.cx);
   p.view.connect(p.cx); p.draw();
-  expect(p.words).toContain("Back to Folio"); expect(p.words).not.toContain("Cancel");
+  expect(p.words).toContain("Back to Results"); expect(p.words).not.toContain("Cancel");
   go(); await settle(p);
   expect(p.words).toContain("Connected");
   expect(c.asked.filter((a) => a.includes("mcp add")).length).toBe(1);

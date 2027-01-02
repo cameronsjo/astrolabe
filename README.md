@@ -52,9 +52,9 @@ The screenshots are the real app with made-up projects. They show the Astrolabe 
 
 ### Draw how the work moves
 
-![A Studio board in Live, with one agent working and one waiting for an answer](docs/fork/images/studio.webp)
+![A diagram in Live, with one agent working and one waiting for an answer](docs/fork/images/studio.webp)
 
-**Studio** is a board of parts and wires you draw. **Live** shows which agent is on which part, and which one waits for you.
+**Diagram** is where you draw parts and the wires between them. **Live** shows which agent is on which part, and which one waits for you.
 
 ### And the rest
 

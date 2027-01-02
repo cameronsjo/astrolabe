@@ -126,7 +126,7 @@ fn tab_in_the_palette_lists_a_projects_chats_and_return_starts_one(cx: &mut Test
     assert!(tree.contains("chat with…"), "{tree}");
     context.simulate_keystrokes("tab");
     let tree = settle(&mut context);
-    for want in ["Chat in app", "Antigravity", "Gemini", "Not installed: Claude for Study, Pi for Study, OpenCode, Codex for Study"] {
+    for want in ["Chat in app", "Antigravity", "Gemini", "Not installed: Claude for Results, Pi for Results, OpenCode, Codex for Results"] {
         assert!(tree.contains(want), "missing {want:?}: {tree}");
     }
     // Backspace goes back to what was typed.

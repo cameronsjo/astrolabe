@@ -1838,3 +1838,29 @@ Added 2026-12-29. Letting the phone app in to a Mac took a command to copy acros
 - `qr.js` draws the code, so there is no new dependency.
 - **What the phone reads after** (2026-12-30, `asks.rs`): `astrolabe-ctl phone asks` lists the approvals and questions the relay holds, by the rules this app counts them by, because herdr-core doesn't know them and the phone would say all clear. It reads `state.json` and nothing else; the relay still takes an answer from this app alone.
 - Pins: `phone.rs`'s and `asks.rs`'s tests, `scripts/fork/astrolabe-phone.test.ts`. ui-smoke: `phone-code`.
+
+## Plain names on screen
+
+Added 2026-12-31, from Cameron: "just use plain english names". Eight names said nothing about what they open. The rule for new ones is in [interactions.md](interactions.md#names).
+
+| Was | Is now | Mod or command, unchanged |
+|---|---|---|
+| Studio (and its "boards") | Diagram | `astrolabe-studio`, `chip_studio` |
+| Folio (and its "shelf") | Results | `astrolabe-folio`, `chip_folio`, the `study-folio` server |
+| Study chat | Results chat | `session.start` with `harness: "acp"`, `acp-study.json` |
+| Guard Range | Guard test | `astrolabe-range` |
+| Skill X-ray | Skill editor | `astrolabe-xray` |
+| Scenes | Pane setups | `astrolabe-scenes`, `scene.*`, the shared value `astrolabe.scenes` |
+| Initialize Space channel | Create astrolabe-channel.json in this space | `astrolabe.init_channel` |
+| "the Asks panel", in a skipped script's reason | Needs you in Astrolabe | `astrolabe-asks` |
+
+- Only words a person reads changed, so saved diagrams, results, pane setups, keys and settings keep working. Older sections here keep the first names.
+- Rejected: "Helper chat" for Study chat, because a helper is already an agent's own sub-agent here; "Layouts" for Scenes, because a layout is already the whole window's look.
+- The palette still finds a pane by its old word (`words` in each `mod.json`), and Talk still takes "the review scene". Diagram has no palette row, as before: it opens from the tab row.
+- Results already had a kind called Diagram, for one an agent made. It keeps the word: both are diagrams.
+- A new pane setup is called after its panes, so `mod_word` (`src/fork/scenes.rs`) has the new names too. One saved before keeps its name.
+- Two words were made from command ids: the shortcuts list ("scene show 1") and the title of a failed command ("scene.show failed"). Seams: one line in `defaults/mods/help/main.js`, one in `src/window.rs` (`command_error`).
+- `study-folio`'s tool descriptions say Results as well as Study Folio, so an agent told to "put it in Results" finds the tool.
+- The palette listed `scene.*`, `held.reopen`, `session.flip` and `pane.stop` by their ids turned around ("Back scene", "Reopen held"). They have names in `tidy.js` now. `scene.name` is left out there: it needs a name, which "Pane setups: rename this one" asks for.
+- Tabs opened before this keep the name they were given ("Guard Range") until they are closed.
+- Pins: the tests of each pane, `scripts/fork/palette-tidy.test.ts` and `scripts/fork/plain-names.test.ts`, which fails when an old name is back in a word on screen.
