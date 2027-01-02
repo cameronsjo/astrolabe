@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { createMarkdownEditorState, findMatchesInText, findStateField, setFindQuery } from "../src/doc.ts";
+import { lineEnding } from "../src/save.ts";
 import {
   formatToolPreview,
   formatWidgetPill,
@@ -20,37 +18,14 @@ import {
   textfoldStateField,
 } from "../src/textfold-extension.ts";
 
-function collectMarkdownFiles(rootDir: string, limit: number): string[] {
-  const out: string[] = [];
-  const walk = (dir: string) => {
-    if (out.length >= limit || !existsSync(dir)) return;
-    for (const entry of readdirSync(dir)) {
-      if (out.length >= limit) return;
-      if (entry === "node_modules" || entry === ".git" || entry === "target") continue;
-      const full = join(dir, entry);
-      let st;
-      try {
-        st = statSync(full);
-      } catch {
-        continue;
-      }
-      if (st.isDirectory()) walk(full);
-      else if (st.isFile() && entry.endsWith(".md")) out.push(full);
-    }
-  };
-  walk(rootDir);
-  return out;
-}
-
-test("CodeMirror 6 lossless round-trip preserves exact bytes across 20 real Estate/repo markdown files even under textfold level switches", () => {
-  const estateDir = join(homedir(), "Projects", "the-estate");
-  const fallbackDir = join(homedir(), "Projects", "astrolabe");
+test("a file goes through the editor unchanged, in its own line endings, whatever the fold levels show", () => {
   const files = [
-    ...collectMarkdownFiles(estateDir, 20),
-    ...collectMarkdownFiles(fallbackDir, 20),
-  ].slice(0, 20);
-
-  expect(files.length).toBeGreaterThanOrEqual(3);
+    "",
+    "no newline at the end",
+    "# Title\n\n- item\n  - `code` & _nuance_\n\n\n```ts\nconst a = 1;\t// tab\n```\n",
+    "---\ntitle: caf\u00e9 \u{1f600}\n---\n\ntrailing spaces  \n",
+    "# Windows\r\n\r\nline\r\n",
+  ];
 
   const sampleFold = parseTextfoldDocument({
     sections: [
@@ -69,17 +44,17 @@ test("CodeMirror 6 lossless round-trip preserves exact bytes across 20 real Esta
   });
   expect(sampleFold).not.toBeNull();
 
-  for (const file of files) {
-    const raw = readFileSync(file, "utf8");
+  for (const raw of files) {
+    const text = () => state.doc.sliceString(0, undefined, lineEnding(raw));
     let state = createMarkdownEditorState(raw);
-    expect(state.doc.toString()).toBe(raw);
+    expect(text()).toBe(raw);
 
     // Apply textfold document + level switching effects: canonical markdown bytes MUST remain untouched.
     state = state.update({ effects: setTextfoldDoc.of(sampleFold) }).state;
     state = state.update({ effects: setSectionLevel.of({ sectionId: "s1", level: "takeaway" }) }).state;
     state = state.update({ effects: setAllLevels.of("brief") }).state;
     expect(state.field(textfoldStateField).sectionLevels.s1).toBe("brief");
-    expect(state.doc.toString()).toBe(raw);
+    expect(text()).toBe(raw);
   }
 });
 
@@ -112,6 +87,8 @@ test("session SPA builds lastSeq replay WebSocket URLs and unwraps logged envelo
 test("session helpers infer harness labels and format compact tool previews", () => {
   expect(inferHarnessLabel("pi-live")).toBe("Pi");
   expect(inferHarnessLabel("claude-42")).toBe("Claude Code");
+  expect(inferHarnessLabel("cc-5e6f7a8b")).toBe("Claude Code");
+  expect(inferHarnessLabel("cx-5e6f7a8b")).toBe("Codex");
   expect(inferHarnessLabel("custom-1", "codex")).toBe("Codex");
   expect(inferHarnessLabel("ses_99")).toBe("Astrolabe");
 
@@ -145,6 +122,10 @@ test("doc find-in-doc highlights matches with wrap-around navigation and leaves 
     { from: 24, to: 29 },
     { from: 31, to: 36 },
   ]);
+
+  // "İ" is longer in lower case: matches after it stay where they are in the document.
+  expect(findMatchesInText("\u0130zmir \u0130 end", "end")).toEqual([{ from: 8, to: 11 }]);
+  expect(findMatchesInText("\u0130zmir", "izmir")).toEqual([{ from: 0, to: 5 }]);
 
   let state = createMarkdownEditorState(sample);
   state = state.update({ effects: setFindQuery.of({ query: "alpha", activeIndex: 0 }) }).state;

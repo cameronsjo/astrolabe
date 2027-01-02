@@ -26,10 +26,11 @@ export function inferHarnessLabel(sessionId: string, harness?: string): string {
   if (raw === "codex") return "Codex";
   if (raw) return raw.charAt(0).toUpperCase() + raw.slice(1);
 
+  // The relay makes `pi-`, `cc-` (Claude Code) and `cx-` (Codex) ids.
   const id = sessionId.toLowerCase();
   if (id === "pi" || id.startsWith("pi-") || id.startsWith("pi_")) return "Pi";
-  if (id === "claude" || id.startsWith("claude-") || id.startsWith("claude_")) return "Claude Code";
-  if (id === "codex" || id.startsWith("codex-") || id.startsWith("codex_")) return "Codex";
+  if (id.startsWith("cc-") || id === "claude" || id.startsWith("claude-") || id.startsWith("claude_")) return "Claude Code";
+  if (id.startsWith("cx-") || id === "codex" || id.startsWith("codex-") || id.startsWith("codex_")) return "Codex";
   return "Astrolabe";
 }
 

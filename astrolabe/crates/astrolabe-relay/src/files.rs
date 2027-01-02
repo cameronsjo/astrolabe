@@ -2,6 +2,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileError {
@@ -134,6 +136,39 @@ pub fn read_file_checked(path: &Path, allowed_roots: &[PathBuf]) -> Result<FileS
     })
 }
 
+/// Held from the SHA-256 check to the rename, so two saves of one file can't both pass the check.
+/// Each HTTP save runs on its own blocking thread. Another program's write can still land in between.
+static WRITES: Mutex<()> = Mutex::new(());
+
+/// Puts `bytes` at `target` through a file of its own beside it, which is gone again on any error.
+fn replace_file(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = target
+        .parent()
+        .ok_or_else(|| std::io::Error::other("missing parent dir"))?;
+    let (tmp, mut file) = loop {
+        let tmp = parent.join(format!(
+            ".astrolabe-doc-{}-{}.tmp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        // `create_new` follows no link and takes over no file, such as one a killed relay left.
+        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    };
+    let done = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&tmp, target));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
 /// Atomically write a file within `allowed_roots` with SHA-256 CAS and instruction-file write confirmation.
 pub fn write_file_cas(
     path: &Path,
@@ -149,6 +184,12 @@ pub fn write_file_cas(
             resolved.display().to_string(),
         ));
     }
+
+    // Reading a pipe or a device can wait for ever, and every other save would wait with it.
+    if fs::symlink_metadata(&resolved).is_ok_and(|m| !m.is_file()) {
+        return Err(FileError::Io(format!("not a regular file: {}", resolved.display())));
+    }
+    let _writing = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
 
     // Verify CAS against current on-disk content (opened with O_NOFOLLOW).
     match open_nofollow_read(&resolved) {
@@ -180,24 +221,7 @@ pub fn write_file_cas(
         Err(e) => return Err(e),
     }
 
-    let parent = resolved
-        .parent()
-        .ok_or_else(|| FileError::Io("missing parent dir".into()))?;
-    let tmp = parent.join(format!(
-        ".astrolabe-doc-{}.tmp",
-        std::process::id()
-    ));
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&tmp)
-        .map_err(|e| FileError::Io(e.to_string()))?;
-    f.write_all(new_content.as_bytes())
-        .map_err(|e| FileError::Io(e.to_string()))?;
-    f.sync_all().map_err(|e| FileError::Io(e.to_string()))?;
-    fs::rename(&tmp, &resolved).map_err(|e| FileError::Io(e.to_string()))?;
+    replace_file(&resolved, new_content.as_bytes()).map_err(|e| FileError::Io(e.to_string()))?;
 
     let sha256 = sha256_hex(new_content.as_bytes());
     Ok(FileSnapshot {
@@ -263,5 +287,95 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    /// A fresh folder of this test's own, as the only allowed root.
+    fn scratch(tag: &str) -> (PathBuf, Vec<PathBuf>) {
+        let dir = std::env::temp_dir().join(format!("astrolabe-files-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        (dir.clone(), vec![dir])
+    }
+
+    fn leftovers(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".astrolabe-doc-"))
+            .collect()
+    }
+
+    #[test]
+    fn saves_at_once_in_one_folder_each_keep_their_own_text() {
+        let (dir, roots) = scratch("beside");
+        for round in 0..20 {
+            let gate = std::sync::Barrier::new(8);
+            std::thread::scope(|s| {
+                for n in 0..8 {
+                    let (dir, roots, gate) = (&dir, &roots, &gate);
+                    s.spawn(move || {
+                        let text = format!("doc {n} round {round}\n").repeat(2000);
+                        gate.wait();
+                        write_file_cas(&dir.join(format!("{n}.md")), &text, None, false, roots).unwrap();
+                    });
+                }
+            });
+            for n in 0..8 {
+                let want = format!("doc {n} round {round}\n").repeat(2000);
+                assert!(fs::read_to_string(dir.join(format!("{n}.md"))).unwrap() == want, "{n}.md holds another save's text");
+            }
+        }
+        assert_eq!(leftovers(&dir), Vec::<String>::new());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn of_saves_at_once_from_one_version_only_the_first_lands() {
+        let (dir, roots) = scratch("same");
+        let doc = dir.join("note.md");
+        for _ in 0..20 {
+            fs::write(&doc, "start").unwrap();
+            let start = sha256_hex(b"start");
+            let gate = std::sync::Barrier::new(8);
+            let results: Vec<_> = std::thread::scope(|s| {
+                let saves: Vec<_> = (0..8)
+                    .map(|n| {
+                        let (doc, roots, gate, start) = (&doc, &roots, &gate, &start);
+                        s.spawn(move || {
+                            gate.wait();
+                            write_file_cas(doc, &format!("save {n}"), Some(start), false, roots)
+                        })
+                    })
+                    .collect();
+                saves.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            let landed: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+            assert_eq!(landed.len(), 1, "{results:?}");
+            assert_eq!(fs::read_to_string(&doc).unwrap(), landed[0].content);
+            assert!(results.iter().all(|r| matches!(r, Ok(_) | Err(FileError::StaleCas { .. }))), "{results:?}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_over_a_pipe_is_refused_and_holds_up_no_other() {
+        let (dir, roots) = scratch("pipe");
+        let pipe = dir.join("pipe.md");
+        let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: `name` is a valid C string for the whole call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(matches!(write_file_cas(&pipe, "text", None, false, &roots), Err(FileError::Io(_))));
+        write_file_cas(&dir.join("note.md"), "text", None, false, &roots).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_that_fails_leaves_no_file_behind() {
+        let (dir, _) = scratch("failed");
+        let target = dir.join("folder");
+        fs::create_dir_all(target.join("full")).unwrap();
+        assert!(replace_file(&target, b"text").is_err());
+        assert_eq!(leftovers(&dir), Vec::<String>::new());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
