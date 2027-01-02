@@ -406,20 +406,27 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(t.elapsed() >= hold, "landed before the hold was over");
-        // Held posts in a row wait out the first hold only.
+        // Held posts in a row wait out the first hold only: one lands while they keep coming.
         let t = Instant::now();
-        for n in 0..10 {
-            w.post_parts_held(vec![Part::Owned(format!("held {n}").into_bytes())], hold);
+        let mut posts = 0;
+        while fs::read_to_string(&path).unwrap() == "idle" {
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "the first hold was extended"
+            );
+            w.post_parts_held(
+                vec![Part::Owned(format!("held {posts}").into_bytes())],
+                hold,
+            );
+            posts += 1;
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(t.elapsed() >= hold * 3 / 2);
-        let mid = fs::read_to_string(&path).unwrap();
-        assert!(
-            mid != "idle" && mid != "held 9",
-            "the first hold was extended: {mid}"
-        );
+        assert!(t.elapsed() >= hold, "landed before the hold was over");
         assert!(w.flush(Duration::from_secs(5)));
-        assert_eq!(fs::read_to_string(&path).unwrap(), "held 9");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("held {}", posts - 1)
+        );
         // A flush ends a hold.
         let t = Instant::now();
         w.post_parts_held(vec![Part::Static(b"exited")], Duration::from_secs(30));
