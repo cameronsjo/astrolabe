@@ -4,6 +4,7 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, EditorState, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
+import { createSaver, lineEnding } from "./save.ts";
 import {
   parseTextfoldDocument,
   setAllLevels,
@@ -31,11 +32,14 @@ export interface FindState {
   matches: readonly FindMatch[];
 }
 
+// "İ" is the one character whose lower case is longer, which would move every match after it.
+const lowered = (text: string): string => text.replace(/\u0130/g, "i").toLowerCase();
+
 /** Case-insensitive substring search returning document byte/char offsets. */
 export function findMatchesInText(text: string, query: string): FindMatch[] {
   if (!query) return [];
-  const needle = query.toLowerCase();
-  const haystack = text.toLowerCase();
+  const needle = lowered(query);
+  const haystack = lowered(text);
   const out: FindMatch[] = [];
   let start = 0;
   while (start <= haystack.length - needle.length) {
@@ -133,7 +137,7 @@ function mountDocApp(): void {
   if (!root || root.dataset.pane !== "doc") return;
 
   const docPath = root.dataset.docPath || "";
-  let currentSha256 = "";
+  let eol: "\r\n" | "\n" = "\n";
   let isInstructionFile = false;
   let focusMode = false;
   let typewriterMode = false;
@@ -239,39 +243,31 @@ function mountDocApp(): void {
   saveBtn.className = "btn primary";
   saveBtn.textContent = "Save";
 
+  const saver = createSaver({
+    content: () => view?.state.doc.sliceString(0, undefined, eol) ?? "",
+    send: async (content, expectedSha256) => {
+      const resp = await fetch("/doc/api/files", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        // An instruction file was confirmed in saveFile.
+        body: JSON.stringify({ path: docPath, content, expectedSha256, confirmInstructionWrite: isInstructionFile }),
+      });
+      if (resp.status === 409) return { error: "conflict" };
+      if (!resp.ok) return { error: `error ${resp.status}` };
+      return { sha256: ((await resp.json()) as FileApiPayload).sha256 };
+    },
+    status: setStatus,
+  });
+
   const saveFile = async (): Promise<void> => {
     if (!view || !docPath) return;
-    let confirmInstructionWrite = false;
-    if (isInstructionFile) {
-      confirmInstructionWrite = window.confirm(
-        `You are modifying an agent instruction file (${docPath}). Confirm write?`,
-      );
-      if (!confirmInstructionWrite) return;
-    }
-
-    setStatus("warn", "saving");
-    const resp = await fetch("/doc/api/files", {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        path: docPath,
-        content: view.state.doc.toString(),
-        expectedSha256: currentSha256,
-        confirmInstructionWrite,
-      }),
-    });
-
-    if (resp.status === 409) {
-      setStatus("err", "conflict");
+    if (
+      isInstructionFile &&
+      !window.confirm(`You are modifying an agent instruction file (${docPath}). Confirm write?`)
+    ) {
       return;
     }
-    if (!resp.ok) {
-      setStatus("err", `error ${resp.status}`);
-      return;
-    }
-    const updated = (await resp.json()) as FileApiPayload;
-    currentSha256 = updated.sha256;
-    setStatus("ok", "saved");
+    await saver.save();
   };
 
   saveBtn.addEventListener("click", () => void saveFile());
@@ -442,7 +438,8 @@ function mountDocApp(): void {
         return;
       }
       const data = (await res.json()) as FileApiPayload;
-      currentSha256 = data.sha256;
+      saver.opened(data.sha256);
+      eol = lineEnding(data.content);
       isInstructionFile = data.isInstructionFile;
       setStatus("ok", isInstructionFile ? "instruction" : "saved");
 
