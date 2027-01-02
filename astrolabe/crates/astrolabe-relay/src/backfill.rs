@@ -976,6 +976,14 @@ mod tests {
         assert_eq!(plans.len(), 2, "{plans:?}");
         assert_eq!((plans[1][0].content.as_str(), plans[1][0].status.as_str()), ("Write tests", "completed"));
         assert_eq!(plans[1][0].active_form.as_deref(), Some("Writing tests"));
+
+        // Read from past the create, the update still finds the step in the plan it is given.
+        let create_len = fs::read_to_string(&path).unwrap().lines().take(2).map(|l| l.len() as u64 + 1).sum();
+        let later = read_backfill_events(HarnessKind::ClaudeCode, "cc-1", &path, create_len, plans[0].clone());
+        assert!(
+            matches!(later.last(), Some(RelayEvent::TodoUpdate { items, .. }) if *items == plans[1]),
+            "{later:?}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

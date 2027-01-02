@@ -30,10 +30,17 @@ impl ClaudeTasks {
     /// Reads a stream frame or a transcript line. Returns the whole plan when it changed.
     ///
     /// Only a call whose result says it worked counts. Claude Code sends a subagent's results
-    /// without the structured part, so its changes show with the next `TaskList`.
+    /// without the structured part, so its changes show with the main agent's next `TaskList`.
     pub fn observe(&mut self, frame: &Value) -> Option<Vec<TodoItem>> {
+        let typ = frame.get("type")?.as_str()?;
+        // `/clear`: a new conversation, whose task ids start again at 1. Said even with no step
+        // here, since the plan on screen may be `TodoWrite`'s.
+        if typ == "conversation_reset" {
+            *self = Self::default();
+            return Some(Vec::new());
+        }
         let blocks = frame.pointer("/message/content")?.as_array()?;
-        match frame.get("type")?.as_str()? {
+        match typ {
             "assistant" => {
                 for block in blocks {
                     let name = text(block, "name").unwrap_or_default();
@@ -65,17 +72,17 @@ impl ClaudeTasks {
     }
 
     fn create(&mut self, input: &Value, task: &Value) -> Option<()> {
-        let (id, content) = (text(task, "id")?, text(task, "subject")?);
-        // Ids are never reused in a conversation, so after `/clear` they start again at 1.
-        if self.steps.iter().any(|s| s.id.as_ref() == Some(&id)) {
-            self.steps.clear();
-        }
-        self.steps.push(TodoItem {
-            id: Some(id),
-            content,
+        let step = TodoItem {
+            id: Some(text(task, "id")?),
+            content: text(task, "subject")?,
             status: "pending".into(),
             active_form: active_form(input),
-        });
+        };
+        // Known already when a transcript is read again from its start.
+        match self.steps.iter_mut().find(|s| s.id == step.id) {
+            Some(known) => *known = step,
+            None => self.steps.push(step),
+        }
         Some(())
     }
 
@@ -85,14 +92,20 @@ impl ClaudeTasks {
         }
         let id = text(result, "taskId")?;
         let at = self.steps.iter().position(|s| s.id.as_ref() == Some(&id))?;
-        let status = result.pointer("/statusChange/to").and_then(Value::as_str);
-        if status == Some("deleted") {
+        // The result leaves the change out when the step had that status already, as after a
+        // subagent set it.
+        let status = result
+            .pointer("/statusChange/to")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .or_else(|| text(input, "status"));
+        if status.as_deref() == Some("deleted") {
             self.steps.remove(at);
             return Some(());
         }
         let step = &mut self.steps[at];
         if let Some(status) = status {
-            step.status = status.into();
+            step.status = status;
         }
         if let Some(subject) = text(input, "subject") {
             step.content = subject;
@@ -185,8 +198,23 @@ mod tests {
         assert_eq!(t.steps[0].active_form.as_deref(), Some("Testing"));
         assert_eq!(run(&mut t, "TaskList", json!({}), listed), None, "nothing changed");
 
-        // `/clear` starts the ids again.
-        assert_eq!(create(&mut t, "1", "New").unwrap(), ["1:New:pending"]);
+        // A subagent set the status first, so the result names no change.
+        let same = json!({ "success": true, "taskId": "3", "updatedFields": [] });
+        assert_eq!(
+            run(&mut t, "TaskUpdate", json!({ "taskId": "3", "status": "completed" }), same).unwrap(),
+            ["1:Test it:completed", "3:Sub:completed"]
+        );
+    }
+
+    #[test]
+    fn clear_empties_the_plan_and_starts_the_ids_again() {
+        let mut t = ClaudeTasks::default();
+        create(&mut t, "1", "Old 1");
+        create(&mut t, "2", "Old 2");
+        update(&mut t, json!({ "taskId": "1" }), "deleted");
+        assert_eq!(t.observe(&json!({ "type": "conversation_reset", "trigger": "clear" })), Some(vec![]));
+        assert_eq!(create(&mut t, "1", "New 1").unwrap(), ["1:New 1:pending"]);
+        assert_eq!(create(&mut t, "2", "New 2").unwrap(), ["1:New 1:pending", "2:New 2:pending"]);
     }
 
     #[test]
