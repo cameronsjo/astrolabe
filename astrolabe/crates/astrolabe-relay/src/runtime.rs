@@ -124,6 +124,13 @@ pub struct RpcSessionState {
     /// Optional four-block `<study-context>` preamble prepended once on the first
     /// `session/prompt` of a fresh ACP session (`session/new`). Always `None` on `session/load`.
     pub pending_study_preamble: Option<String>,
+    /// The ACP preset's start mode ([`acp::AcpPresetSpec::start_mode`]) until the agent confirms
+    /// it. Prompts wait in `pending_prompts` while this is set.
+    pub unconfirmed_mode: Option<&'static str>,
+    /// The mode the agent last said it is in, while `unconfirmed_mode` is set.
+    pub reported_mode: Option<String>,
+    /// The agent did not take the start mode: its child is stopped.
+    pub start_refused: bool,
     pub next_id: u64,
 }
 
@@ -137,6 +144,9 @@ impl Default for RpcSessionState {
             pending_prompts: VecDeque::new(),
             non_turn_request_ids: HashSet::new(),
             pending_study_preamble: None,
+            unconfirmed_mode: None,
+            reported_mode: None,
+            start_refused: false,
             next_id: 10,
         }
     }
@@ -181,7 +191,11 @@ pub fn encode_rpc_command(
             Some(codex_app::turn_interrupt_request(id, &thread_id, &turn_id))
         }
         (HarnessKind::Acp, ClientCommand::PromptSend { text, behavior, .. }) => {
-            let Some(acp_sid) = rpc.remote_session_id.clone() else {
+            let Some(acp_sid) = rpc
+                .remote_session_id
+                .clone()
+                .filter(|_| rpc.unconfirmed_mode.is_none())
+            else {
                 rpc.pending_prompts
                     .push_back((text.clone(), behavior.clone()));
                 return None;
@@ -196,6 +210,43 @@ pub fn encode_rpc_command(
         (HarnessKind::Acp, ClientCommand::TurnAbort { .. }) => {
             let acp_sid = rpc.remote_session_id.clone()?;
             Some(acp::session_cancel_notification(&acp_sid))
+        }
+        _ => None,
+    }
+}
+
+/// Takes an ACP session through its preset's start mode: asks for the mode once the session is
+/// open (`id=2` answered), and clears `unconfirmed_mode` when the agent confirms it. When the
+/// agent refuses, or says it is in another mode, returns the error frame to handle in place of
+/// its answer; the waiting prompts are dropped and the child is to be stopped.
+fn start_mode_step(rpc: &mut RpcSessionState, frame: &Value, out: &mut Vec<String>) -> Option<Value> {
+    let mode = rpc.unconfirmed_mode?;
+    if let Some(reported) = acp::reported_mode(frame) {
+        rpc.reported_mode = Some(reported.to_string());
+        return None;
+    }
+    if frame.get("method").is_some() {
+        return None;
+    }
+    let answered = frame.get("result").is_some();
+    match frame.get("id").and_then(Value::as_u64) {
+        Some(2) if answered => {
+            let acp_sid = rpc.remote_session_id.as_deref()?;
+            out.push(acp::set_mode_request(acp::SET_MODE_ID, acp_sid, mode));
+            rpc.reported_mode = None;
+            None
+        }
+        Some(acp::SET_MODE_ID) => {
+            if answered && rpc.reported_mode.as_deref().is_none_or(|m| m == mode) {
+                rpc.unconfirmed_mode = None;
+                return None;
+            }
+            rpc.pending_prompts.clear();
+            rpc.start_refused = true;
+            Some(json!({ "jsonrpc": "2.0", "id": acp::SET_MODE_ID, "error": {
+                "code": -32000,
+                "message": "The agent would not start in the mode that asks before it acts, so Astrolabe stopped it before sending it anything.",
+            }}))
         }
         _ => None,
     }
@@ -642,6 +693,11 @@ impl LineProcessor {
         }
     }
 
+    /// The child would not take its start mode, so it must not run on.
+    fn start_refused(&self) -> bool {
+        self.rpc.lock().unwrap_or_else(|p| p.into_inner()).start_refused
+    }
+
     /// Emits the diff held for `turn_id`, or every held diff when it is `None`.
     fn flush_turn_diffs(&mut self, turn_id: Option<&str>) {
         let (flush, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_turn_diffs)
@@ -660,11 +716,15 @@ impl LineProcessor {
     }
 
     fn handle_line(&mut self, line: &str) {
-        let Ok(frame) = serde_json::from_str::<Value>(line.trim()) else {
+        let Ok(mut frame) = serde_json::from_str::<Value>(line.trim()) else {
             return;
         };
         self.refuse_unhandled_request(&frame);
         let mut suppress_turn_end = false;
+        // A session whose start mode is not confirmed has had no prompt, so the agent may have
+        // nothing saved to load: its id is reported only once the mode is.
+        let mut identity_waits = false;
+        let mut confirmed_id = None;
         if self.harness == HarnessKind::Codex {
             let flush_prompts = {
                 let mut rpc = self.rpc.lock().unwrap_or_else(|p| p.into_inner());
@@ -793,7 +853,20 @@ impl LineProcessor {
                     }
                 }
                 let mut out = Vec::new();
-                if let Some(acp_sid) = rpc.remote_session_id.clone() {
+                let unconfirmed = rpc.unconfirmed_mode.is_some();
+                if let Some(refusal) = start_mode_step(&mut rpc, &frame, &mut out) {
+                    crate::relay_log!(
+                        "[astrolabe-relay] ACP agent did not take the start mode; stopping it. SessionId: {}, Answer: {}",
+                        self.sid,
+                        crate::relay::log_text(&frame.to_string().chars().take(512).collect::<String>())
+                    );
+                    frame = refusal;
+                }
+                identity_waits = rpc.unconfirmed_mode.is_some();
+                if unconfirmed && !identity_waits {
+                    confirmed_id = rpc.remote_session_id.clone();
+                }
+                if let Some(acp_sid) = rpc.remote_session_id.clone().filter(|_| rpc.unconfirmed_mode.is_none()) {
                     while let Some((text, _)) = rpc.pending_prompts.pop_front() {
                         let id = rpc.alloc_id();
                         let prompt_text = match rpc.pending_study_preamble.take() {
@@ -814,7 +887,11 @@ impl LineProcessor {
                 }
             }
         }
-        if let Some(identity) = harness_identity(self.harness, &frame) {
+        let identity = confirmed_id
+            .map(|id| HarnessIdentity { harness_session_id: Some(id), session_file: None, model: None })
+            .or_else(|| harness_identity(self.harness, &frame))
+            .filter(|_| !identity_waits);
+        if let Some(identity) = identity {
             let remote_id_unchanged = identity.harness_session_id.is_some()
                 && identity.harness_session_id == self.last_reported_remote_id
                 && identity.session_file.is_none()
@@ -1576,10 +1653,15 @@ impl SessionRuntime {
             (Vec::new(), None)
         };
 
+        // Checked with the plan above, so a preset that does not resolve never gets here.
+        let acp_preset = (harness == HarnessKind::Acp)
+            .then(|| acp::resolve_preset(plan.preset.as_deref()))
+            .and_then(Result::ok);
         let fallback_seq_clone = Arc::clone(&fallback_seq);
         let rpc_state = Arc::new(Mutex::new(RpcSessionState {
             pending_resume_id: rpc_resume_id.clone(),
             pending_study_preamble: acp_preamble,
+            unconfirmed_mode: acp_preset.and_then(|p| p.start_mode),
             ..RpcSessionState::default()
         }));
         let rpc_for_reader = Arc::clone(&rpc_state);
@@ -1610,7 +1692,12 @@ impl SessionRuntime {
                     _ = &mut kill_rx => break,
                     line_res = reader.next_line() => {
                         match line_res {
-                            Ok(Some(line)) => processor.handle_line(&line),
+                            Ok(Some(line)) => {
+                                processor.handle_line(&line);
+                                if processor.start_refused() {
+                                    break;
+                                }
+                            }
                             Ok(None) => {
                                 crate::relay_log!("[astrolabe-relay] session {sid} child stdout closed");
                                 break;
@@ -1696,14 +1783,16 @@ impl SessionRuntime {
         // ACP v1 handshake: initialize -> session/new|session/load.
         if harness == HarnessKind::Acp {
             let _ = stdin_tx.send(QueuedLine::fire_and_forget(acp::initialize_request(1)));
+            let meta = acp_preset.and_then(|p| p.session_meta());
             let sess_req = match rpc_resume_id.as_deref() {
                 Some(acp_sid) => acp::session_load_request_with_mcp(
                     2,
                     acp_sid,
                     &cwd,
                     &acp_mcp_servers,
+                    meta,
                 ),
-                None => acp::session_new_request_with_mcp(2, &cwd, &acp_mcp_servers),
+                None => acp::session_new_request_with_mcp(2, &cwd, &acp_mcp_servers, meta),
             };
             let _ = stdin_tx.send(QueuedLine::fire_and_forget(sess_req));
         }
@@ -3596,5 +3685,209 @@ for line in sys.stdin:
 
         drop((first, second));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stand-in for `claude-agent-acp`, which starts in Auto when the Claude settings name no
+    /// mode: what it is asked, and the mode it is in at the time, go to a file.
+    #[tokio::test]
+    async fn claude_acp_gets_no_prompt_before_it_is_in_the_asking_mode() {
+        use std::time::{Duration, Instant};
+
+        const AGENT: &str = r#"
+import json, sys
+capture, tag = sys.argv[1:3]
+mode = "auto"
+def send(**frame):
+    print(json.dumps({"jsonrpc": "2.0", **frame}), flush=True)
+for line in sys.stdin:
+    msg = json.loads(line)
+    with open(capture, "a") as f:
+        f.write(json.dumps({"tag": tag, "mode": mode, "msg": msg}) + "\n")
+    mid, method = msg.get("id"), msg.get("method")
+    if method == "initialize":
+        send(id=mid, result={"protocolVersion": 1})
+    elif method == "session/new":
+        send(id=mid, result={"sessionId": "remote-" + tag, "modes": {"currentModeId": mode}})
+    elif method == "session/load":
+        send(id=mid, result={"modes": {"currentModeId": mode}})
+    elif method == "session/set_mode" and tag == "refuses":
+        send(id=mid, error={"code": -32602, "message": "Mode default is not available"})
+    elif method == "session/set_mode":
+        mode = "acceptEdits" if tag == "drifts" else msg["params"]["modeId"]
+        send(method="session/update", params={"sessionId": "remote-" + tag, "update":
+            {"sessionUpdate": "current_mode_update", "currentModeId": mode}})
+        send(id=mid, result={})
+    elif method == "session/prompt":
+        send(id=mid, result={"stopReason": "end_turn"})
+"#;
+
+        let dir = crate::start_policy::test_base().join(format!(
+            "claude-acp-mode-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let capture = dir.join("capture.jsonl");
+        let handles = crate::relay::start(crate::relay::RelayConfig {
+            state_dir: dir.clone(),
+            port: 0,
+            approver_policy: crate::peer_auth::ApproverPolicy::herdr_gui(),
+            approval_ttl_override: None,
+            harness_bins: HarnessBins::default(),
+            default_cwd: dir.clone(),
+            allowed_roots: vec![dir.clone()],
+            spawn_approval_ticker: false,
+            warm_pi_pool: false,
+            bind_session_sock: false,
+        })
+        .unwrap();
+
+        for (tag, resume, starts) in [
+            ("new", None, true),
+            ("loads", Some("remote-loads"), true),
+            ("refuses", None, false),
+            ("drifts", None, false),
+        ] {
+            let sid = format!("acp-{tag}");
+            let runtime = {
+                let mut st = handles.state.lock().unwrap();
+                let mut tracked =
+                    crate::sessions::TrackedSession::new(&sid, HarnessKind::Acp, dir.clone());
+                tracked.preset = Some("claude-acp".into());
+                tracked.harness_session_id = resume.map(String::from);
+                st.sessions.register(tracked);
+                st.runtime.lock().unwrap().set_acp_test_cmd(
+                    PathBuf::from("python3"),
+                    vec![
+                        "-c".into(),
+                        AGENT.into(),
+                        capture.to_string_lossy().into_owned(),
+                        tag.into(),
+                    ],
+                );
+                Arc::clone(&st.runtime)
+            };
+            crate::relay::handle_client_command(
+                &handles.state,
+                ClientCommand::PromptSend {
+                    session_id: sid.clone(),
+                    text: "go".into(),
+                    behavior: None,
+                },
+            )
+            .await;
+
+            let asked = |method: &str| -> Option<Value> {
+                std::fs::read_to_string(&capture)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                    .find(|v| v["tag"] == tag && v["msg"]["method"] == method)
+            };
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while asked("session/prompt").is_none() && runtime.lock().unwrap().is_live(&sid) {
+                assert!(Instant::now() < deadline, "{tag}: neither prompted nor stopped");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+
+            let prompted = asked("session/prompt");
+            if starts {
+                assert_eq!(prompted.expect(tag)["mode"], "default", "{tag}");
+            } else {
+                assert_eq!(prompted, None, "{tag}");
+                let log = handles.state.lock().unwrap().event_log.clone().unwrap();
+                let said = log.lock().unwrap().replay_since(&sid, 0).into_iter().any(|e| {
+                    matches!(e.event, RelayEvent::TurnDelta { kind, delta, .. }
+                        if kind == "error" && delta.contains("asks before it acts"))
+                });
+                assert!(said, "{tag}: the chat does not say why it stopped");
+                // So the next prompt opens a new session, not one the agent never saved.
+                let row = handles.state.lock().unwrap().sessions.get(&sid).cloned().unwrap();
+                assert_eq!(row.harness_session_id, None, "{tag}");
+            }
+
+            let opened = asked(if resume.is_some() { "session/load" } else { "session/new" }).unwrap();
+            assert_eq!(
+                opened["msg"]["params"]["_meta"]["claudeCode"]["options"],
+                json!({
+                    "allowDangerouslySkipPermissions": false,
+                    "settings": { "permissions": {
+                        "disableBypassPermissionsMode": "disable",
+                        "disableAutoMode": "disable",
+                    } },
+                }),
+                "{tag}"
+            );
+        }
+
+        let _ = handles.state.lock().unwrap().runtime.lock().unwrap().kill_all();
+        for task in handles.tasks {
+            task.abort();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prompts_and_the_session_id_wait_for_the_start_mode() {
+        let prompt = |text: &str| ClientCommand::PromptSend {
+            session_id: "acp-m".into(),
+            text: text.into(),
+            behavior: None,
+        };
+        let (notice_tx, mut notices) = mpsc::unbounded_channel();
+        let (stdin_tx, mut stdin) = mpsc::unbounded_channel::<QueuedLine>();
+        let rpc = Arc::new(Mutex::new(RpcSessionState {
+            unconfirmed_mode: Some("default"),
+            ..RpcSessionState::default()
+        }));
+        let mut proc = LineProcessor {
+            harness: HarnessKind::Acp,
+            sid: "acp-m".into(),
+            cwd_str: "/w".into(),
+            generation: 1,
+            events_tx: EventBus::new(16),
+            event_log: None,
+            fallback_seq: Arc::new(AtomicU64::new(0)),
+            notice_tx,
+            rpc: Arc::clone(&rpc),
+            stdin_tx,
+            turn_seq: 1,
+            last_text: String::new(),
+            fresh_message: false,
+            acp_after_turn_end: false,
+            last_reported_remote_id: None,
+            held_turn_diffs: Vec::new(),
+            claude_tasks: None,
+        };
+        let mut sent = || stdin.try_recv().ok().map(|l| serde_json::from_str::<Value>(&l.line).unwrap());
+
+        assert_eq!(encode_rpc_command(HarnessKind::Acp, &prompt("one"), &mut rpc.lock().unwrap()), None);
+        proc.handle_line(&json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "r-1" } }).to_string());
+        let asked = sent().unwrap();
+        assert_eq!((&asked["method"], &asked["params"]["modeId"]), (&json!("session/set_mode"), &json!("default")));
+        assert_eq!(sent(), None, "the prompt waits");
+        assert_eq!(encode_rpc_command(HarnessKind::Acp, &prompt("two"), &mut rpc.lock().unwrap()), None);
+        assert!(notices.try_recv().is_err(), "the id waits");
+
+        proc.handle_line(&json!({ "jsonrpc": "2.0", "id": 3, "result": {} }).to_string());
+        for text in ["one", "two"] {
+            assert_eq!(sent().unwrap()["params"]["prompt"][0]["text"], text);
+        }
+        assert!(matches!(
+            notices.try_recv(),
+            Ok(RuntimeNotice::Identity { identity, .. }) if identity.harness_session_id.as_deref() == Some("r-1")
+        ));
+    }
+
+    #[test]
+    fn only_claude_acp_has_a_start_mode() {
+        for preset in acp::ACP_PRESETS {
+            let claude = preset.name == "claude-acp";
+            assert_eq!(preset.start_mode.is_some(), claude, "{}", preset.name);
+            assert_eq!(preset.session_meta().is_some(), claude, "{}", preset.name);
+        }
     }
 }

@@ -15,6 +15,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Fixed
 
+- A `claude-acp` session started in Auto mode when the Claude settings named no mode, so Claude could write files and run commands without asking. The relay now sets the asking mode before the first prompt, tells the adapter never to skip permissions, and stops a session whose agent won't take that mode.
 - A Pi extension's `input` or `editor` dialog, or a Claude Code connector's request for a form or a web page (MCP elicitation), was never answered, which hung the turn with nothing on screen. The relay now cancels or declines it at once and says so in the chat with a `form_declined` notice.
 - A Claude Code session's plan stayed empty when Claude tracked its steps with `TaskCreate`, `TaskUpdate` and `TaskList`, which replaced `TodoWrite`. The relay now builds the plan from those too, live and in turns read back from a terminal session, and empties it on `/clear`. Newer models have none of these tools unless they are turned on, and then there is no plan to show.
 - Changing the effort of a Claude Code session did nothing: the relay sent a `set_effort` request Claude Code does not have. It now sends `apply_flag_settings`.

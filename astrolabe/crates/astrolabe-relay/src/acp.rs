@@ -3,7 +3,9 @@
 //! Security boundary:
 //! - Presets resolve strictly from a fixed table of executable names searched on `PATH`;
 //!   no caller-supplied binary path or shell string is ever executed.
-//! - `permission_mode` is refused for ACP sessions (`start_policy.rs`).
+//! - `permission_mode` is refused for ACP sessions (`start_policy.rs`). The `claude-acp` preset
+//!   has a mode of its own ([`AcpPresetSpec::start_mode`]): no prompt is sent until the agent
+//!   confirms it, and a session whose agent does not is stopped.
 //! - `session/request_permission` requests enter the relay's `ApprovalQueue` carrying `cwd`
 //!   (requiring `shown` v3 on Approve). Only options with ACP kind `allow_once` resolve to
 //!   allow; every Deny, timeout, child exit, hang-up, or unknown option id fails closed with
@@ -26,7 +28,33 @@ pub struct AcpPresetSpec {
     pub name: &'static str,
     pub bin: &'static str,
     pub args: &'static [&'static str],
+    /// The mode the relay sets, and waits to see confirmed, before the session's first prompt.
+    /// `None`: the agent's own start mode stands.
+    pub start_mode: Option<&'static str>,
 }
+
+impl AcpPresetSpec {
+    /// The `_meta` of this preset's `session/new` and `session/load`. For `claude-acp`, the
+    /// lock on skipping permissions that every direct Claude child gets on its command line:
+    /// the adapter reads Claude Code options from here, and without it offers
+    /// `bypassPermissions` as a mode. Auto is off too: the adapter picks it before the relay can
+    /// set a mode, and a resumed Claude may act on its own before then.
+    pub fn session_meta(&self) -> Option<Value> {
+        (self.name == CLAUDE_ACP).then(|| {
+            let mut settings: Value =
+                serde_json::from_str(crate::start_policy::CLAUDE_START_SETTINGS)
+                    .expect("the start settings are valid JSON");
+            settings["permissions"]["disableAutoMode"] = "disable".into();
+            json!({ "claudeCode": { "options": {
+                "allowDangerouslySkipPermissions": false,
+                "settings": settings,
+            }}})
+        })
+    }
+}
+
+/// The preset that runs Claude Code through its ACP adapter.
+pub const CLAUDE_ACP: &str = "claude-acp";
 
 /// Fixed preset allowlist searched on `PATH` (never hardcoded absolute home paths).
 pub const ACP_PRESETS: &[AcpPresetSpec] = &[
@@ -34,31 +62,38 @@ pub const ACP_PRESETS: &[AcpPresetSpec] = &[
         name: "agy",
         bin: "agy",
         args: &["acp", "--stdio"],
+        start_mode: None,
     },
     AcpPresetSpec {
         name: "gemini",
         bin: "gemini",
         args: &["--acp"],
+        start_mode: None,
     },
     AcpPresetSpec {
-        name: "claude-acp",
+        name: CLAUDE_ACP,
         bin: "claude-agent-acp",
         args: &[],
+        // Without a mode the adapter starts in Auto, where Claude acts without asking.
+        start_mode: Some(crate::start_policy::CLAUDE_DEFAULT_MODE),
     },
     AcpPresetSpec {
         name: "codex-acp",
         bin: "codex-acp",
         args: &[],
+        start_mode: None,
     },
     AcpPresetSpec {
         name: "pi-acp",
         bin: "pi-acp",
         args: &[],
+        start_mode: None,
     },
     AcpPresetSpec {
         name: "opencode",
         bin: "opencode",
         args: &["acp"],
+        start_mode: None,
     },
 ];
 
@@ -164,12 +199,26 @@ pub fn initialize_request(id: u64) -> String {
 
 /// Builds the ACP v1 `session/new` JSON-RPC request with an empty `mcpServers` list.
 pub fn session_new_request(id: u64, cwd: &Path) -> String {
-    session_new_request_with_mcp(id, cwd, &[])
+    session_new_request_with_mcp(id, cwd, &[], None)
 }
 
-/// Builds the ACP v1 `session/new` JSON-RPC request carrying host-injected `mcpServers`.
-pub fn session_new_request_with_mcp(id: u64, cwd: &Path, mcp_servers: &[Value]) -> String {
-    json!({
+/// Adds `_meta` to a request's `params`, when there is one.
+fn with_meta(mut request: Value, meta: Option<Value>) -> String {
+    if let Some(meta) = meta {
+        request["params"]["_meta"] = meta;
+    }
+    request.to_string()
+}
+
+/// Builds the ACP v1 `session/new` JSON-RPC request carrying host-injected `mcpServers` and
+/// the preset's `_meta` ([`AcpPresetSpec::session_meta`]).
+pub fn session_new_request_with_mcp(
+    id: u64,
+    cwd: &Path,
+    mcp_servers: &[Value],
+    meta: Option<Value>,
+) -> String {
+    let request = json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": "session/new",
@@ -177,25 +226,26 @@ pub fn session_new_request_with_mcp(id: u64, cwd: &Path, mcp_servers: &[Value]) 
             "cwd": cwd.to_string_lossy(),
             "mcpServers": mcp_servers,
         }
-    })
-    .to_string()
+    });
+    with_meta(request, meta)
 }
 
 /// Builds the ACP v1 `session/load` JSON-RPC request for resuming a persisted session
 /// with an empty `mcpServers` list.
 pub fn session_load_request(id: u64, acp_session_id: &str, cwd: &Path) -> String {
-    session_load_request_with_mcp(id, acp_session_id, cwd, &[])
+    session_load_request_with_mcp(id, acp_session_id, cwd, &[], None)
 }
 
 /// Builds the ACP v1 `session/load` JSON-RPC request for resuming a persisted session
-/// carrying host-injected `mcpServers`.
+/// carrying host-injected `mcpServers` and the preset's `_meta` ([`AcpPresetSpec::session_meta`]).
 pub fn session_load_request_with_mcp(
     id: u64,
     acp_session_id: &str,
     cwd: &Path,
     mcp_servers: &[Value],
+    meta: Option<Value>,
 ) -> String {
-    json!({
+    let request = json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": "session/load",
@@ -204,8 +254,32 @@ pub fn session_load_request_with_mcp(
             "cwd": cwd.to_string_lossy(),
             "mcpServers": mcp_servers,
         }
+    });
+    with_meta(request, meta)
+}
+
+/// Request id of the [`set_mode_request`] sent once the session is open.
+pub const SET_MODE_ID: u64 = 3;
+
+/// Builds the ACP v1 `session/set_mode` JSON-RPC request.
+pub fn set_mode_request(id: u64, acp_session_id: &str, mode: &str) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "session/set_mode",
+        "params": {
+            "sessionId": acp_session_id,
+            "modeId": mode,
+        }
     })
     .to_string()
+}
+
+/// The mode an agent says its session is in now (`current_mode_update`).
+pub fn reported_mode(frame: &Value) -> Option<&str> {
+    let update = frame.pointer("/params/update")?;
+    (update.get("sessionUpdate")?.as_str()? == "current_mode_update")
+        .then(|| update.get("currentModeId")?.as_str())?
 }
 
 /// Builds the ACP v1 `session/prompt` JSON-RPC request.
@@ -1052,7 +1126,7 @@ for line in sys.stdin:
             "env": [{"name": "STUDY_ROLE", "value": "desk"}],
         })];
         let new_with_mcp: Value =
-            serde_json::from_str(&session_new_request_with_mcp(2, Path::new("/w"), &injected))
+            serde_json::from_str(&session_new_request_with_mcp(2, Path::new("/w"), &injected, None))
                 .unwrap();
         assert_eq!(new_with_mcp["params"]["mcpServers"], json!(injected));
         let load_with_mcp: Value = serde_json::from_str(&session_load_request_with_mcp(
@@ -1060,6 +1134,7 @@ for line in sys.stdin:
             "acp-sess-1",
             Path::new("/w"),
             &injected,
+            None,
         ))
         .unwrap();
         assert_eq!(load_with_mcp["params"]["mcpServers"], json!(injected));
