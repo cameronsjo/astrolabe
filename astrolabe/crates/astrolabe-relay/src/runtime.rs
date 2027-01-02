@@ -3496,4 +3496,141 @@ for line in sys.stdin:
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A stand-in for `claude-agent-acp`, which starts in Auto when the Claude settings name no
+    /// mode: what it is asked, and the mode it is in at the time, go to a file.
+    #[tokio::test]
+    async fn claude_acp_gets_no_prompt_before_it_is_in_the_asking_mode() {
+        use std::time::{Duration, Instant};
+
+        const AGENT: &str = r#"
+import json, sys
+capture, tag = sys.argv[1:3]
+mode = "auto"
+def send(**frame):
+    print(json.dumps({"jsonrpc": "2.0", **frame}), flush=True)
+for line in sys.stdin:
+    msg = json.loads(line)
+    with open(capture, "a") as f:
+        f.write(json.dumps({"tag": tag, "mode": mode, "msg": msg}) + "\n")
+    mid, method = msg.get("id"), msg.get("method")
+    if method == "initialize":
+        send(id=mid, result={"protocolVersion": 1})
+    elif method == "session/new":
+        send(id=mid, result={"sessionId": "remote-" + tag, "modes": {"currentModeId": mode}})
+    elif method == "session/load":
+        send(id=mid, result={"modes": {"currentModeId": mode}})
+    elif method == "session/set_mode" and tag == "refuses":
+        send(id=mid, error={"code": -32602, "message": "Mode default is not available"})
+    elif method == "session/set_mode":
+        mode = "acceptEdits" if tag == "drifts" else msg["params"]["modeId"]
+        send(method="session/update", params={"sessionId": "remote-" + tag, "update":
+            {"sessionUpdate": "current_mode_update", "currentModeId": mode}})
+        send(id=mid, result={})
+    elif method == "session/prompt":
+        send(id=mid, result={"stopReason": "end_turn"})
+"#;
+
+        let dir = crate::start_policy::test_base().join(format!(
+            "claude-acp-mode-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let capture = dir.join("capture.jsonl");
+        let handles = crate::relay::start(crate::relay::RelayConfig {
+            state_dir: dir.clone(),
+            port: 0,
+            approver_policy: crate::peer_auth::ApproverPolicy::herdr_gui(),
+            approval_ttl_override: None,
+            harness_bins: HarnessBins::default(),
+            default_cwd: dir.clone(),
+            allowed_roots: vec![dir.clone()],
+            spawn_approval_ticker: false,
+            warm_pi_pool: false,
+            bind_session_sock: false,
+        })
+        .unwrap();
+
+        for (tag, resume, starts) in [
+            ("new", None, true),
+            ("loads", Some("remote-loads"), true),
+            ("refuses", None, false),
+            ("drifts", None, false),
+        ] {
+            let sid = format!("acp-{tag}");
+            let runtime = {
+                let mut st = handles.state.lock().unwrap();
+                let mut tracked =
+                    crate::sessions::TrackedSession::new(&sid, HarnessKind::Acp, dir.clone());
+                tracked.preset = Some("claude-acp".into());
+                tracked.harness_session_id = resume.map(String::from);
+                st.sessions.register(tracked);
+                st.runtime.lock().unwrap().set_acp_test_cmd(
+                    PathBuf::from("python3"),
+                    vec![
+                        "-c".into(),
+                        AGENT.into(),
+                        capture.to_string_lossy().into_owned(),
+                        tag.into(),
+                    ],
+                );
+                Arc::clone(&st.runtime)
+            };
+            crate::relay::handle_client_command(
+                &handles.state,
+                ClientCommand::PromptSend {
+                    session_id: sid.clone(),
+                    text: "go".into(),
+                    behavior: None,
+                },
+            )
+            .await;
+
+            let asked = |method: &str| -> Option<Value> {
+                std::fs::read_to_string(&capture)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                    .find(|v| v["tag"] == tag && v["msg"]["method"] == method)
+            };
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while asked("session/prompt").is_none() && runtime.lock().unwrap().is_live(&sid) {
+                assert!(Instant::now() < deadline, "{tag}: neither prompted nor stopped");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+
+            let prompted = asked("session/prompt");
+            if starts {
+                assert_eq!(prompted.expect(tag)["mode"], "default", "{tag}");
+            } else {
+                assert_eq!(prompted, None, "{tag}");
+                let log = handles.state.lock().unwrap().event_log.clone().unwrap();
+                let said = log.lock().unwrap().replay_since(&sid, 0).into_iter().any(|e| {
+                    matches!(e.event, RelayEvent::TurnDelta { kind, delta, .. }
+                        if kind == "error" && delta.contains("asks before it acts"))
+                });
+                assert!(said, "{tag}: the chat does not say why it stopped");
+            }
+
+            let opened = asked(if resume.is_some() { "session/load" } else { "session/new" }).unwrap();
+            assert_eq!(
+                opened["msg"]["params"]["_meta"]["claudeCode"]["options"],
+                json!({
+                    "allowDangerouslySkipPermissions": false,
+                    "settings": { "permissions": { "disableBypassPermissionsMode": "disable" } },
+                }),
+                "{tag}"
+            );
+        }
+
+        let _ = handles.state.lock().unwrap().runtime.lock().unwrap().kill_all();
+        for task in handles.tasks {
+            task.abort();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
