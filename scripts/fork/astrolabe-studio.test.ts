@@ -884,7 +884,9 @@ test("board: copied parts come back as new ones with their wires; text from else
   expect(new Set(made.board.nodes.map((n: any) => n.id)).size).toBe(7);
   expect(made.board.links).toHaveLength(5);
   expect(spot(nodeOf(made.board, made.ids[0]))).toEqual([0, 2, 0, 0]);
-  expect(B.boardProblem?.(made.board) ?? null).toBeNull();
+  // The board still opens once it is saved: every id is usable and none is there twice.
+  const opened = B.readBoard(B.boardText(made.board));
+  expect([opened.error, opened.board?.nodes.length]).toEqual([undefined, 7]);
   expect(B.pasteParts(b, B.copyParts(b, ["idea"]).text, { x: 3, y: 1 }, seeded()).board.nodes.at(-1)).not.toMatchObject({ x: 3, y: 1 });
   for (const junk of ["", "hello", "{}", '{"format":"cadence-studio-parts"}', '{"format":"cadence-studio-parts","nodes":[{"id":"a","data":{"kind":"../x","label":"a","x":0,"y":0}}]}']) expect(B.pasteParts(b, junk).error).toBeString();
   const odd = B.pasteParts(b, JSON.stringify({ format: "cadence-studio-parts", nodes: [{ id: "a", data: { kind: "step", label: "A", state: "nope", x: 9, y: 9, run: "rm" } }], links: [{ data: { from: "a", to: "merge" } }] }), null, seeded());

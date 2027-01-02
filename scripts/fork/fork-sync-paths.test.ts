@@ -30,6 +30,10 @@ beforeAll(() => {
   // `pulls/7` is the PR's live state (what the rules read); anything else lists files or PRs.
   writeFileSync(join(dir, "bin/gh"), `#!/bin/bash\necho "$*" >> "${dir}/gh.log"\ncase "$*" in\n  "api repos/cameronsjo/herdr-app/pulls/7") [ -n "$STUB_PR_FAIL" ] && exit 1; printf '%s\\n' "$STUB_PR" ;;\n  *) printf '%s\\n' "$STUB_FILES" ;;\nesac\n`);
   chmodSync(join(dir, "bin/gh"), 0o755);
+  // The App's key, which every report() signs with.
+  const g = spawnSync("openssl", ["genrsa", "-out", join(dir, "test-key.pem"), "2048"], { encoding: "utf8" });
+  expect(g.status, g.stderr).toBe(0);
+  spawnSync("openssl", ["rsa", "-in", join(dir, "test-key.pem"), "-pubout", "-out", join(dir, "test-key.pub")]);
 });
 afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
@@ -295,9 +299,6 @@ esac`);
 }
 
 test.skipIf(skip)("the App marks sync-paths in progress on the PR head first, then completes that check run with the rules' outcome", () => {
-  const g = spawnSync("openssl", ["genrsa", "-out", join(dir, "test-key.pem"), "2048"], { encoding: "utf8" });
-  expect(g.status, g.stderr).toBe(0);
-  spawnSync("openssl", ["rsa", "-in", join(dir, "test-key.pem"), "-pubout", "-out", join(dir, "test-key.pub")]);
   for (const [outcome, want] of [["success", "success"], ["failure", "failure"], ["cancelled", "failure"]]) {
     const r = report(outcome);
     expect(r.markCode, r.out).toBe(0);
