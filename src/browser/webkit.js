@@ -440,8 +440,9 @@
       try { if ("err" in got) throw got.err; let v = got.ok; const doc = homeDoc(p); if (p.awaitPromise) v = await v; return { result: remote(v, p.returnByValue, doc, p.objectGroup) }; } catch (e) { return exc(e, p.objectGroup); }
     },
     callFunctionOn: async (p, got) => {
-      // With no group of its own, a result joins the group of the object it was called on.
-      const group = p.objectGroup ?? objs.get(+String(p.objectId).slice(2))?.group;
+      // With no group of its own, a result joins the group of the object it was called on. A node ("n:") is in none.
+      const on = String(p.objectId);
+      const group = p.objectGroup ?? (on.startsWith("o:") ? objs.get(+on.slice(2))?.group : undefined);
       try {
         if ("err" in got) throw got.err;
         const fn = got.ok;

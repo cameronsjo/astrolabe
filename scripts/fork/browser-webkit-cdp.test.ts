@@ -621,7 +621,12 @@ describe("webkit.js same-origin frames (#231)", () => {
     const inner = (await cdp.callFunctionOn({ objectId: console }, { ok: function (this: { a: number[] }) { return this.a; } })).result.objectId;
     const thrown = (await cdp.callFunctionOn({ objectId: kept, objectGroup: "console" }, { ok: function () { throw new Error("no"); } })).result.objectId;
     expect(await Promise.all([console, kept, loose, inner, thrown].map(held))).toEqual([true, true, true, true, true]);
+    // A node is in no group, though its number is also that of an object in one.
+    const onNode: string[] = [];
+    for (const n of cdp.getFullAXTree().nodes) onNode.push((await cdp.callFunctionOn({ objectId: `n:${n[0]}` }, { ok: () => ({}) })).result.objectId);
+    expect(onNode.length).toBeGreaterThan(0);
     cdp.releaseObjectGroup({ objectGroup: "console" });
+    expect(await Promise.all(onNode.map(held))).toEqual(onNode.map(() => true));
     expect(await Promise.all([console, kept, loose, inner, thrown].map(held))).toEqual([false, true, true, false, false]);
     cdp.releaseObjectGroup({});
     expect(await Promise.all([kept, loose].map(held))).toEqual([false, false]);
