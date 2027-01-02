@@ -14,7 +14,7 @@ Open a skill and see, line by line, which other places rely on it. Change a line
    - **Leave it** takes it off the count.
 5. Press **Save**. Every file is written together. **Undo** drops it all; nothing is on disk until Save.
 
-It needs Python 3. Rewording needs Claude Code signed in, and counts toward your usage like any message.
+It needs Python 3. When cadence's `skill_index.py` is present, Skill X-ray uses it automatically; otherwise it falls back to its built-in scanner (`scan.js`). Rewording needs Claude Code signed in, and counts toward your usage like any message.
 
 ## The four kinds of place
 
@@ -35,15 +35,35 @@ What a change shows is the file's own text, links and marks included. A characte
 
 - **Compared:** skills and their reference files, agents, commands, rules, hooks, `CLAUDE.md`, `AGENTS.md` and READMEs in the project, plus words that its tests and scripts hold.
 - **Left out:** plans, research, archives, changelogs, and files that say at the top that a program generated them.
-- **Not seen:** other repositories. A guard's message in another repository that repeats a rule won't show.
+- **Not seen:** other repositories, unless `skill_index.py` is active and you pass them in `props.also`.
 
-"Says it too" is a guess from shared words, with rare words counting most. It can miss a rule told in quite different words, and now and then it shows two lines that only sound alike.
+## Scanner pickup and props
+
+Skill X-ray runs the first regular, non-symlink `.py` file it finds in this order, caching the choice for the project root:
+
+1. `props.indexer` (only an absolute path ending in `.py`, with no control characters)
+2. `<root>/plugins/cadence/lsp/skill_index.py`
+3. `<root>/cadence/plugins/cadence/lsp/skill_index.py` (wing roots such as `cadence-ecosystem`)
+4. `<home>/.claude/plugins/marketplaces/workbench/plugins/cadence/lsp/skill_index.py`
+5. `<home>/.claude-alt/plugins/marketplaces/workbench/plugins/cadence/lsp/skill_index.py`
+
+If none exists or the chosen file fails to run, it falls back to the embedded `scan.js` scanner. The footer at the bottom of the skill view shows which engine ran (`skill_index.py` or `embedded scan`).
+
+| Prop | What it does |
+|---|---|
+| `folder` | Project directory to open |
+| `skill` | Skill name or path inside the project |
+| `also` | Optional absolute folder path (or array of paths) passed to `skill_index.py` as `--also=<folder>` for cross-repo rule copies; ignored by `scan.js` |
+| `indexer` | Optional explicit absolute `.py` path to try before the default `skill_index.py` locations |
+
+"Says it too" is a guess from shared words, with rare words counting most. It can miss a rule told in quite different words, and now and then it shows two lines that only sound alike. `skill_index.py` compares blocks (including fenced code blocks) at a `0.25` TF-IDF floor; the embedded `scan.js` fallback compares sentences at a `0.42` floor, so `skill_index.py` can surface a few lower-confidence guesses that `scan.js` filters out.
 
 ## Where things are
 
 | What | Where |
 |---|---|
-| The scan, a Python program with no packages | `defaults/mods/astrolabe-xray/scan.js` |
-| How close two sentences must be | `NEAR` in `scan.js` |
+| Embedded fallback scan, a Python program with no packages | `defaults/mods/astrolabe-xray/scan.js` |
+| How close two sentences must be in the fallback | `NEAR` in `scan.js` |
+| External indexer (`skill_index.py`) lookup and argv helpers | `defaults/mods/astrolabe-xray/xray.js` |
 | The rules for updating and saving | `defaults/mods/astrolabe-xray/xray.js` |
 | Tests | `scripts/fork/astrolabe-xray.test.ts` |

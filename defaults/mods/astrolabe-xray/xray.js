@@ -34,6 +34,58 @@ export function parseScan(text) {
   return { ...got, places: got.places.filter((p) => HOW[p?.how]).map((p, i) => ({ ...p, id: i })) };
 }
 
+// ---- external skill_index.py lookup and argv ----
+
+const CONTROL_CHAR = /[\u0000-\u001f\u007f]/;
+const INDEXER_REL = "plugins/cadence/lsp/skill_index.py";
+
+function cleanAbsDir(input) {
+  if (typeof input !== "string" || CONTROL_CHAR.test(input)) return "";
+  const trimmed = input.trim();
+  if (!trimmed.startsWith("/")) return "";
+  return trimmed.replace(/\/+$/, "");
+}
+
+// Normalize optional `props.also` (string | string[]) into validated, deduplicated absolute folder paths.
+export function parseAlso(input) {
+  const list = typeof input === "string" ? [input] : Array.isArray(input) ? input : [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of list) {
+    const dir = cleanAbsDir(raw);
+    if (!dir || seen.has(dir)) continue;
+    seen.add(dir);
+    out.push(dir);
+  }
+  return out;
+}
+
+// Ordered candidate absolute `.py` paths for cadence's skill_index.py.
+export function indexerCandidates(root, props, home) {
+  const out = [];
+  const seen = new Set();
+  const push = (p) => { if (p && !seen.has(p)) { seen.add(p); out.push(p); } };
+  const custom = props?.indexer;
+  if (typeof custom === "string" && custom.startsWith("/") && custom.endsWith(".py") && !CONTROL_CHAR.test(custom)) push(custom);
+  const r = cleanAbsDir(root);
+  if (r) {
+    push(`${r}/${INDEXER_REL}`);
+    push(`${r}/cadence/${INDEXER_REL}`);
+  }
+  const h = cleanAbsDir(home);
+  if (h) {
+    push(`${h}/.claude/plugins/marketplaces/workbench/${INDEXER_REL}`);
+    push(`${h}/.claude-alt/plugins/marketplaces/workbench/${INDEXER_REL}`);
+  }
+  return out;
+}
+
+// Build python3 argv: external skill_index.py (with --also= flags) or embedded scan.js fallback.
+export function buildIndexerArgv(indexer, scanPy, cmdArgs, also = []) {
+  if (indexer) return ["-I", "-B", indexer, ...cmdArgs, ...also.map((d) => `--also=${d}`)];
+  return ["-I", "-c", scanPy, ...cmdArgs];
+}
+
 // Skills whose name, plugin or words match every word typed.
 export function findSkills(skills, query) {
   const want = query.toLowerCase().split(/\s+/).filter(Boolean);
