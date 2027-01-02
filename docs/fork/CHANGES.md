@@ -1485,6 +1485,7 @@ Added 2026-12-27. Every merge puts up to five jobs in line for a macOS machine (
 - A run you start again by hand is kept. `scripts/fork/drop-waiting-builds --dry-run` prints what it would do (needs `REPO` and a `gh` login).
 - Cost: a skipped-over commit has no build of its own to go back to, and its Linux and Windows tests on `master` may be cut short. They passed on the PR.
 - `scripts/fork/app-latest` now looks at the newest 10 builds that passed, not at `master`'s newest 10 commits. One merge lists its whole branch's commits, so ten were often two or three merges: on 2026-12-27 builds 561 and 562 passed everything and were never offered.
+- `scripts/fork/app-latest` tries its upload up to four times (2027-01-02). `--clobber` deletes the old `latest.json` first, so on 2026-12-30 one HTTP 500 left the feed empty and every later run stopped.
 - Tests: `scripts/fork/mac-queue.test.ts`. Seam: the `FORK(release)` comment in `ci.yml`.
 
 ## PRs don't wait on macOS (`FORK(ci-macos)`)
