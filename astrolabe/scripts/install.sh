@@ -288,9 +288,10 @@ restart_relay() {
 # Replaces the trio together. $1 is the source directory and $2 a suffix on each source name
 # (empty for a build, .prev for a rollback). Each is staged beside its target first; each rename
 # is atomic, and if one fails the ones already moved are put back, so the trio never mixes. A
-# failure that leaves the old trio in place also drops the hold this run set.
+# failure that leaves the old trio in place also drops the hold this run set. With "keep" as $3 the
+# replaced trio becomes .prev, only once the new one is in, so a failure leaves .prev as it was.
 place_bins() {
-  local dir src_dir="$1" suffix="$2" b moved=() m restored=1
+  local dir src_dir="$1" suffix="$2" keep="${3:-}" b moved=() m restored=1
   dir="$(bin_dir)"
   for b in "${BINS[@]}"; do
     if ! { cp "$src_dir/$b$suffix" "$dir/.$b.new.$$" && chmod 755 "$dir/.$b.new.$$"; }; then
@@ -326,11 +327,19 @@ place_bins() {
     drop_new_hold
     die "installing $b failed; the trio was put back"
   done
+  # Every older .prev goes first: stopped halfway, this leaves one missing, which a rollback
+  # refuses, never two builds mixed. A binary that was not installed has no .prev.
+  if [ "$keep" = keep ]; then
+    for b in "${BINS[@]}"; do rm -f "$dir/$b.prev"; done
+    for b in "${BINS[@]}"; do
+      [ ! -e "$dir/.$b.old.$$" ] || mv -f "$dir/.$b.old.$$" "$dir/$b.prev" || log "keeping $b.prev failed; there is no build to roll back to"
+    done
+  fi
   for b in "${BINS[@]}"; do rm -f "$dir/.$b.old.$$"; log "installed $dir/$b"; done
 }
 
 do_install() {
-  local force="$1" agent root dir b changed=0 extra=""
+  local force="$1" agent root dir b changed=0 keep="" extra=""
   require_tools cargo pgrep shasum perl
   root="$(repo_root)"
   dir="$(bin_dir)"
@@ -355,22 +364,15 @@ do_install() {
       changed=1
     fi
   done
-  # .prev is a trio: when any binary changes, back up all three, so rollback restores a trio that
-  # ran together; one that is not installed has no previous version, so its old .prev goes.
-  # Re-installing the same build keeps the existing trio as the real previous version.
+  # .prev is a trio: when any binary changes, all three are kept, so rollback restores a trio that
+  # ran together. Re-installing the same build keeps the existing trio as the real previous version.
   if [ "$changed" -eq 0 ]; then
     log "build unchanged; keeping the existing .prev trio"
   elif [ -e "$dir/astrolabe-relay" ] || [ -e "$dir/astrolabe-ctl" ] || [ -e "$dir/astrolabe-hook" ]; then
-    for b in "${BINS[@]}"; do
-      if [ -e "$dir/$b" ]; then
-        cp -p "$dir/$b" "$dir/$b.prev"
-      else
-        rm -f "$dir/$b.prev"
-      fi
-    done
+    keep=keep
   fi
   set_hold installed
-  place_bins "$root/target/release" ""
+  place_bins "$root/target/release" "" "$keep"
   record installed "$(workspace_version)" "dev install${extra:+ $extra}"
   release_install_lock
   restart_relay "$agent"
