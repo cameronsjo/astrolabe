@@ -16,13 +16,17 @@ import { look } from "astrolabe/parts.js"; // FORK(astrolabe-parts)
 import { TEXT, RADIUS, liftText, sink } from "astrolabe/tokens.js";
 
 // The list of changes (changeLines' answer): removed lines in red over added ones in green, the
-// unchanged ones folded. `rest` says where to read what didn't fit.
-export function changeRows(t, { lines, more }, rest) {
+// unchanged ones folded. `rest` says where to read what didn't fit. `act(n)`, when given, is what can
+// be done with change `n` (from 0), drawn under it; a change cut short by the end of the list has none.
+export function changeRows(t, { lines, more }, rest, act = null) {
   const quietLine = (id, text) => div().id(id).flex_none().px(8).py(4).text_size(TEXT.meta).text_color(t.dim).child(text);
-  const out = lines.map((l) => (l.kind === "fold" ? quietLine(l.id, `${l.count} line${l.count === 1 ? "" : "s"} unchanged`)
+  const changed = (l) => l?.kind === "removed" || l?.kind === "added";
+  let n = 0;
+  const row = (l) => (l.kind === "fold" ? quietLine(l.id, `${l.count} line${l.count === 1 ? "" : "s"} unchanged`)
     : div().id(l.id).flex_none().px(8).py(2).rounded(RADIUS.mark).text_color(l.kind === "same" ? t.muted : t.foreground)
       .when(l.kind === "removed", (el) => el.bg(t.ansi1 + "22").text_color(t.ansi1).line_through()).when(l.kind === "added", (el) => el.bg(t.ansi2 + "22"))
-      .child(l.text.trim() ? l.text : " ")));
+      .child(l.text.trim() ? l.text : " "));
+  const out = lines.flatMap((l, i) => (act && changed(l) && !changed(lines[i + 1]) && !(more && i === lines.length - 1) ? [row(l), act(n++)] : [row(l)]));
   if (more) out.push(quietLine("doc-change-more", `More changed than fits here: ${rest}`));
   return out;
 }
@@ -172,9 +176,11 @@ export class Marks {
   listing() { return this.showing && this.current(); }
 
   // The text the marks are about, not one that arrived under the button.
-  markRead(cx) {
-    if (!this.diff) return;
-    const { text, of } = this.diff, now = asRead(text);
+  markRead(cx) { if (this.diff) this.takeAsRead(this.diff.text, cx); }
+
+  // Counts `read` as the text last read. The marks go on from what is on screen now.
+  takeAsRead(read, cx) {
+    const { text, of } = this.diff, now = asRead(read);
     this.runs++;
     this.read = now;
     this.view.others?.changed.delete(this.file);
@@ -252,6 +258,6 @@ export class Marks {
   changes(t) {
     if (!this.listing()) return null;
     return v_flex().id("doc-changes").flex_1().min_w(0).min_h(0).px({ narrow: 16, medium: 24, wide: 32 }[this.view.layout]).py(16).gap(2).text_size(this.view.look().size).overflow_y_scrollbar()
-      .children(changeRows(t, this.list(), "read the doc for the rest."));
+      .children(changeRows(t, this.list(), "read the doc for the rest.", this.view.draft?.acts(t) ?? null));
   }
 }

@@ -201,8 +201,13 @@ function cells(row) {
 
 const HARD = /(?: {2}|\\)$/; // a line that ends in a hard break
 const hard = (block) => block.lines.some((l, i) => i < block.lines.length - 1 && HARD.test(l));
+export const wordCount = (text) => countWords(text);
 const bodyOf = (block) => block.lines.join("\n").slice(block.lead.length);
 const unquoted = (block) => block.lines.map((l) => l.replace(/^\s*>\s?/, "")).join("\n");
+
+// The running words of a doc, in order: each heading, quote, and paragraph or item as { kind, start, text }.
+export const prose = (markdown) => blocksOf(markdown).filter(({ kind }) => kind === "text" || kind === "heading" || kind === "quote")
+  .map((block) => ({ kind: block.kind, start: block.start + block.lead.length, text: bodyOf(block) }));
 
 // The column a list item's own text starts at, where markdown looks for what is nested in it. A task's box is part of
 // that text, and so is all but one of five spaces or more.
