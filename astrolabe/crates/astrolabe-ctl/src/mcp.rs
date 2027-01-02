@@ -595,8 +595,14 @@ fn call_folio_publish(state_dir: &Path, args: &Value) -> Result<Value, String> {
     };
 
     let dir = ensure_folio_dir(state_dir)?;
+    // A record that can't be read is refused like the index below: written over, it would start
+    // again as version 1, made now.
     let existing = open_private_regular_read(&dir.join(format!("{id}.json")), MAX_RECORD_BYTES)?
-        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok());
+        .map(|raw| {
+            serde_json::from_slice::<serde_json::Map<String, Value>>(&raw)
+                .map_err(|e| format!("corrupt folio record for {id:?}: {e}; nothing was published, use another id"))
+        })
+        .transpose()?;
     let (version, created_at_ms) = match existing {
         Some(prev) => (
             prev.get("version")
@@ -1679,6 +1685,23 @@ mod tests {
         let err = call_folio_publish(&dir, &json!({"id":"keep","title":"Keep","body":"x"}))
             .unwrap_err();
         assert!(err.contains("corrupt") || err.contains("index"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folio_publish_refuses_a_corrupt_record_and_changes_nothing() {
+        let dir = temp_dir("corrupt-record");
+        call_folio_publish(&dir, &json!({"id":"keep","title":"Keep","body":"first"})).unwrap();
+        let fdir = dir.join("folio");
+        let index = fs::read(fdir.join("index.json")).unwrap();
+        for bad in ["{\"version\": 4, \"createdAt", "", "[]"] {
+            fs::write(fdir.join("keep.json"), bad).unwrap();
+            let err = call_folio_publish(&dir, &json!({"id":"keep","title":"Keep","body":"second"})).unwrap_err();
+            assert!(err.contains("corrupt folio record for \"keep\""), "{err}");
+            assert_eq!(fs::read_to_string(fdir.join("keep.json")).unwrap(), bad);
+            assert_eq!(fs::read_to_string(fdir.join("keep.md")).unwrap(), "first");
+            assert_eq!(fs::read(fdir.join("index.json")).unwrap(), index);
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
