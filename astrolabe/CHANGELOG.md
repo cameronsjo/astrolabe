@@ -6,6 +6,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Added
 
+- `astrolabe-ctl phone asks`: tells the Astrolabe app on a phone which approvals and questions the relay is holding, so its Needs you matches the Mac's. It only reads; answering stays on the Mac.
 - `astrolabe-ctl phone code`, `phone wait`, `phone accept` and `phone forget`: let the Astrolabe app on a phone in to this Mac by scanning a code. The code holds a throwaway SSH key that sshd ties to `phone accept`; it works once, for five minutes, from a tailnet address, and only while `phone wait` runs.
 - The relay can list Claude Code's questions (`AskUserQuestion`) in `state.json` `forms` with their choices, and `answer_form` on `operator.sock` sends back what was picked or typed. A skipped or expired question tells Claude to use its best judgment. An app without the question card shows such a form but can't answer it, so update the app and the relay together.
 - `system.notice` carries `hook` (`event`, `failed`, `exitCode`) for a Claude Code hook, and the message of an `api_retry` notice says which attempt it is.
@@ -14,6 +15,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Fixed
 
+- A `claude-acp` session started in Auto mode when the Claude settings named no mode, so Claude could write files and run commands without asking. The relay now sets the asking mode before the first prompt, tells the adapter never to skip permissions, and stops a session whose agent won't take that mode.
 - A Pi extension's `input` or `editor` dialog, or a Claude Code connector's request for a form or a web page (MCP elicitation), was never answered, which hung the turn with nothing on screen. The relay now cancels or declines it at once and says so in the chat with a `form_declined` notice.
 - Changing the effort of a Claude Code session did nothing: the relay sent a `set_effort` request Claude Code does not have. It now sends `apply_flag_settings`.
 - A changed permission mode was never confirmed to the app. The relay now reads Claude Code's own `status` line, and a change Claude Code refuses gives a `setting_refused` notice. A refused change to a stricter mode still holds for the next child.
@@ -67,6 +69,7 @@ All notable changes to Astrolabe are recorded here. The format follows [Keep a C
 
 ### Changed
 
+- The relay starts faster with a large `events.jsonl`: opening it reads only each line's `seq` and `tsMs`, parses in full just the newest 50,000 it keeps in memory, and rewrites the file only once lines older than 30 days are more than a quarter of it (or over 64 MiB), not on nearly every start. About 0.66 s instead of 2.5 s for a million lines on a busy Linux box. The rewrite copies each kept line byte for byte from the file, so every line from the last 30 days stays on disk, `approval.resolved` records included. Lines this build cannot read now survive a rewrite instead of being dropped, and up to a quarter of the file may be older than 30 days between rewrites.
 - The relay keeps its idle warm `pi --mode rpc` process only once it has a Pi session: a `harness: pi` row in `sessions.json` at start, or the first Pi spawn. Before, every relay start (and every 10 minutes after, as the warm process expired) spawned one, also for people who never use Pi. The first Pi session after a fresh install, or after the registry lost its Pi rows, starts cold as before; the warm process is ready for the next one.
 - `astrolabe-ctl mcp --role panes`: `panes_open_folio` (`view: "folio"`) now writes a private monotonic `<state dir>/folio/open.json` (`{id, seq}`) and focuses an already-open `astrolabe-folio` pane in the active tab instead of splitting a duplicate pane (`CAM-3692`).
 - New Study ACP sessions now enable the built-in `study-folio` and `study-panes` connectors by default when `acp-study.json` is missing or omits `builtin_connectors`; set `"builtin_connectors": []` to opt out. Invalid or untrusted policy files fail closed with all connectors disabled (`CAM-3690`).

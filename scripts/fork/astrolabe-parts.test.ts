@@ -31,7 +31,8 @@ test("look: the app's mark opens Home beside upstream's search field, only on a 
   const src = inlineTokens(await readFile(new URL("sheet-side/look-fork.js", mods), "utf8")).replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
   const ran: string[] = [];
   let shown: any = { terminal_menu: "astrolabe-menu" };
-  const { homeMark, withView } = new Function("div", "svg", "image", "run", "layout", `${src}\nreturn { homeMark, withView };`)(() => el("div"), (p: string) => el(p), (p: string) => el(p), (c: string) => { ran.push(c); }, () => shown);
+  let sidebar: any;
+  const { homeMark, withView } = new Function("div", "svg", "image", "run", "layout", "shared", `${src}\nreturn { homeMark, withView };`)(() => el("div"), (p: string) => el(p), (p: string) => el(p), (c: string) => { ran.push(c); }, () => shown, (k: string) => (k === "astrolabe.sidebar" ? sidebar : undefined));
   expect(homeMark({ foreground: "#fff" })).toBeNull();
   const skin = { foreground: "#fff", needs: "#1", needs_fill: "#2", needs_ink: "#3", hue1: "#4", hue2: "#5", hue3: "#6" };
   for (shown of [null, {}]) expect(homeMark(skin)).toBeNull(); // the Default layout
@@ -43,8 +44,13 @@ test("look: the app's mark opens Home beside upstream's search field, only on a 
   // The footer's Settings button gets the view button beside it on the look only.
   const settings = el("settings");
   expect(withView(skin, settings)).not.toBe(settings);
-  flat((withView(skin, settings) as any).node).flatMap((n: any) => n.calls ?? []).find((c: any[]) => c[0] === "on_click")![1]();
-  expect(ran.at(-1)).toBe("astrolabe-agents.view");
+  // FORK(pane-rows): so do the panes' button and, by state, the project names'. Each runs one command, in this order.
+  const press = () => { ran.length = 0; for (const c of flat((withView(skin, settings) as any).node).flatMap((n: any) => n.calls ?? [])) if (c[0] === "on_click") c[1](); return ran.map((c) => c.replace("astrolabe-agents.", "")); };
+  expect(press()).toEqual(["panes", "view"]);
+  sidebar = { view: "projects", names: true, panes: true };
+  expect(press()).toEqual(["panes", "view"]);
+  sidebar = { view: "state", names: false, panes: false };
+  expect(press()).toEqual(["panes", "names", "view"]);
   shown = null;
   expect(withView(skin, settings)).toBe(settings);
 });

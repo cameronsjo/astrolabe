@@ -3,6 +3,8 @@
   "title": "Agents",
   "commands": [
     { "command": "astrolabe-agents.view", "title": "Astrolabe: Group agents by project or by state", "words": "sidebar view projects state switch grouping" },
+    { "command": "astrolabe-agents.panes", "title": "Astrolabe: Show or fold every tab's panes in the sidebar", "words": "sidebar panes shells terminals browsers list all collapse expand" },
+    { "command": "astrolabe-agents.names", "title": "Astrolabe: Show or hide project names by state", "words": "sidebar state project names toggle" },
     { "command": "astrolabe-agents.fold", "title": "Astrolabe: Collapse or expand the sidebar", "words": "sidebar fold strip narrow toggle hide show" }
   ]
 }
