@@ -185,6 +185,10 @@ pub fn write_file_cas(
         ));
     }
 
+    // Reading a pipe or a device can wait for ever, and every other save would wait with it.
+    if fs::symlink_metadata(&resolved).is_ok_and(|m| !m.is_file()) {
+        return Err(FileError::Io(format!("not a regular file: {}", resolved.display())));
+    }
     let _writing = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
 
     // Verify CAS against current on-disk content (opened with O_NOFOLLOW).
@@ -350,6 +354,18 @@ mod tests {
             assert_eq!(fs::read_to_string(&doc).unwrap(), landed[0].content);
             assert!(results.iter().all(|r| matches!(r, Ok(_) | Err(FileError::StaleCas { .. }))), "{results:?}");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_over_a_pipe_is_refused_and_holds_up_no_other() {
+        let (dir, roots) = scratch("pipe");
+        let pipe = dir.join("pipe.md");
+        let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: `name` is a valid C string for the whole call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(matches!(write_file_cas(&pipe, "text", None, false, &roots), Err(FileError::Io(_))));
+        write_file_cas(&dir.join("note.md"), "text", None, false, &roots).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 

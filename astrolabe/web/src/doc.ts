@@ -251,6 +251,8 @@ function mountDocApp(): void {
         headers: { "content-type": "application/json" },
         // An instruction file was confirmed in saveFile.
         body: JSON.stringify({ path: docPath, content, expectedSha256, confirmInstructionWrite: isInstructionFile }),
+        // The next save waits for this one, so one that gets no answer has to end.
+        signal: AbortSignal.timeout(30_000),
       });
       if (resp.status === 409) return { error: "conflict" };
       if (!resp.ok) return { error: `error ${resp.status}` };
