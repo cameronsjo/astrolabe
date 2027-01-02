@@ -1,5 +1,5 @@
 pub use astrolabe_protocol::LoggedEvent;
-use astrolabe_protocol::RelayEvent;
+use astrolabe_protocol::{RelayEvent, TodoItem};
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -576,6 +576,19 @@ impl EventLog {
             .skip(start)
             .map(|&logical| self.entries[logical - base].clone())
             .collect()
+    }
+
+    /// The plan `session_id` last reported (`todo.update`); empty when it reported none.
+    pub fn last_plan(&self, session_id: &str) -> Vec<TodoItem> {
+        self.by_session
+            .get(session_id)
+            .into_iter()
+            .flat_map(|indices| indices.iter().rev())
+            .find_map(|&logical| match &self.entries[logical - self.base_offset].event {
+                RelayEvent::TodoUpdate { items, .. } => Some(items.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
     }
 
     /// Computes a [`ReplayWindow`] for `session_id` starting after `last_seq`.

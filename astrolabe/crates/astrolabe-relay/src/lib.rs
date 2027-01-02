@@ -3,6 +3,7 @@ pub mod adapters;
 pub mod approvals;
 pub mod auth;
 pub mod backfill;
+pub mod claude_tasks;
 pub mod codex_app;
 pub mod egress;
 pub mod error;
