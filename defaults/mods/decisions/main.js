@@ -482,7 +482,7 @@ export default class Decisions extends View {
   }
 
   block(t, text) {
-    return div().w_full().p(8).rounded(RADIUS.control).bg(t.raised).font_family(settings().font ?? "JetBrains Mono").text_size(TEXT.mono)
+    return div().w_full().p(8).rounded(RADIUS.control).bg(t.raised).font_family(settings().font_family ?? "JetBrains Mono").text_size(TEXT.mono)
       .line_height("16px").overflow_hidden().child(text);
   }
 

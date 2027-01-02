@@ -533,7 +533,8 @@ export default class Projects extends View {
     try { argv = startArgv(p); } catch (e) { return fail(`${String(e?.message ?? e)}. Nothing started.`); }
     const cwd = (panes() ?? []).find((x) => x.terminal === c.terminal)?.cwd ?? null;
     const [mine, theirs] = await Promise.all([probeFolder(cwd), probeFolder(expandHome(p.folder, this.homeDir))]);
-    if (mine.timeout || theirs.timeout) return fail("checking its folder timed out. Nothing started; try again.");
+    const unread = mine.unread ?? theirs.unread;
+    if (unread) return fail(unread);
     const { start, projects } = covering([p], mine.probe, [theirs.probe]);
     if (!projects.length) return fail(`it is working in ${clip(cwd ?? "an unknown folder", 200)}, which is not a project folder or another checkout of its repo. Nothing started.`);
     if (c.plan && !(await planFound(start, c.plan))) return fail(`${c.plan} is not a file inside ${clip(start, 200)}. Nothing started.`);
@@ -574,7 +575,8 @@ export default class Projects extends View {
     try { argv = startArgv(p); } catch (e) { return fail(`${String(e?.message ?? e)}. Nothing started.`); }
     const cwd = (panes() ?? []).find((x) => x.terminal === c.terminal)?.cwd ?? null;
     const [mine, theirs] = await Promise.all([probeFolder(cwd), probeFolder(expandHome(p.folder, this.homeDir))]);
-    if (mine.timeout || theirs.timeout) return fail("checking its folder timed out. Nothing started; try again.");
+    const unread = mine.unread ?? theirs.unread;
+    if (unread) return fail(unread);
     const { start, projects } = covering([p], mine.probe, [theirs.probe]);
     if (!projects.length) return fail(`the agent you were in is working in ${clip(cwd ?? "an unknown folder", 200)}, which is not ${p.name}'s folder or another checkout of its repo. Nothing started.`);
     run("tab.new", { space: a.space, folder: start, name: "Captured thought", argv, task: captureMessage(thought, a.app) });
@@ -672,7 +674,7 @@ export default class Projects extends View {
     const records = listedProjects(shared(KEY));
     const cwd = (panes() ?? []).find((x) => x.terminal === this.terminal)?.cwd ?? null;
     const [mine, ...theirs] = await probeMany([cwd, ...records.map((r) => expandHome(r.folder, homeDir))]);
-    if (mine.timeout) { this.problem = `Can't hand off ${who}: checking its folder timed out. Nothing started; try again.`; return; }
+    if (mine.unread) { this.problem = `Can't hand off ${who}: ${mine.unread}`; return; }
     if (!mine.probe) { this.problem = `Can't hand off ${who}: it is working in ${clip(cwd ?? "an unknown folder", 200)}, which is not a project folder or another checkout of its repo. Nothing started.`; return; }
     this.cover = covering(records, mine.probe, theirs.map((x) => x.probe ?? null));
   }
@@ -944,16 +946,17 @@ function agentName(a, sp) {
 }
 
 // The folder probe for an absolute folder: {probe} (null when it isn't a readable
-// folder), or {timeout: true} when it could not be answered.
+// folder), or {unread} when it could not be answered: why, as the end of the message.
 async function probeFolder(folder) {
   if (typeof folder !== "string" || !folder.startsWith("/")) return { probe: null };
   try {
     const r = await exec("/bin/sh", ["-c", FOLDER_PROBE, "sh", folder], { timeout: PROBE_MS });
     if (r.code === 3) return { probe: null };
-    if (r.code !== 0) return { timeout: true };
+    if (r.code === 4) return { unread: "your home folder can't be read, so its folder can't be checked. Nothing started." };
+    if (r.code !== 0) return { unread: `checking its folder failed (exit ${r.code}). Nothing started.` };
     return { probe: probeOf(r.stdout) };
   } catch {
-    return { timeout: true };
+    return { unread: "checking its folder timed out. Nothing started; try again." };
   }
 }
 
