@@ -265,18 +265,17 @@ impl AppWindow {
                 }
                 match result {
                     Ok(started) => {
-                        let target = if this.model.space(&space_id).is_some() {
-                            Some(space_id)
-                        } else {
-                            None
-                        };
-                        match this.new_mod_tab(
-                            target,
-                            "",
-                            "astrolabe-session".into(),
-                            json!({ "session": started.session_id }),
-                            true,
-                        ) {
+                        let opened = space_for_chat(&this.model, &space_id, this.default_placement_space())
+                            .and_then(|space| {
+                                this.new_mod_tab(
+                                    Some(space),
+                                    "",
+                                    "astrolabe-session".into(),
+                                    json!({ "session": started.session_id }),
+                                    true,
+                                )
+                            });
+                        match opened {
                             Ok(_) => {
                                 this.sync(window, cx);
                                 this.flush_documents(false, window, cx);
@@ -582,48 +581,17 @@ pub(super) fn add_pane_session(entry: Option<&mut Value>, content: Option<&Conte
     }
 }
 
-#[cfg(test)]
-fn open_started_session_in_model(
-    model: &mut crate::model::Model,
-    target_space: Option<&str>,
-    started: &crate::fork::astrolabe::StartedSession,
-) -> Result<Value, String> {
-    if !crate::fork::astrolabe_session::is_valid_session_id(&started.session_id) {
-        return Err("session.start: invalid session id".into());
-    }
-    let space = target_space
-        .filter(|id| model.space(id).is_some())
-        .map(str::to_owned)
-        .or_else(|| model.active_space().map(|s| s.id.clone()))
-        .ok_or_else(|| "session.start: no space yet".to_owned())?;
-    let machine = model.space(&space).and_then(|s| s.machine.clone());
-    if machine.is_some() {
-        return Err(
-            "session.start: cannot start a local Astrolabe session in a remote space".into(),
-        );
-    }
-    let tab_id = model.fresh_id_on("tb", machine.as_deref());
-    let pane_id = model.fresh_id_on("p", machine.as_deref());
-    let tab = crate::model::Tab::with_pane(
-        &tab_id,
-        "",
-        crate::layout::Node::block(
-            pane_id.clone(),
-            Content::Mod {
-                name: "astrolabe-session".into(),
-                props: json!({ "session": started.session_id }),
-            },
-        ),
-    );
-    model.add_tab(&space, tab);
-    model.active = Some(space.clone());
-    Ok(json!({
-        "ok": true,
-        "session": started.session_id,
-        "space": space,
-        "tab": tab_id,
-        "pane": pane_id,
-    }))
+/// Where a started session's Chat tab goes: the space it was asked for, or, when that one closed
+/// while the relay started it, the space in use, or any other. Never one on another machine: the
+/// session runs on this one.
+fn space_for_chat(model: &crate::model::Model, asked: &str, in_use: Option<String>) -> Result<String, String> {
+    let here = |id: &str| model.space(id).is_some_and(|s| s.machine.is_none());
+    [Some(asked.to_owned()), in_use]
+        .into_iter()
+        .flatten()
+        .find(|id| here(id))
+        .or_else(|| model.spaces.iter().find(|s| s.machine.is_none()).map(|s| s.id.clone()))
+        .ok_or_else(|| "the chat started, but its space closed and no other space on this machine is open. Open one, then pick the chat in the sidebar".to_owned())
 }
 
 #[cfg(test)]
@@ -948,55 +916,22 @@ mod tests {
     }
 
     #[test]
-    fn open_started_session_in_model_rejects_remote_space() {
+    fn a_started_chat_never_opens_in_another_machines_space() {
         let mut model = crate::model::Model::default();
-        model.add_space(
-            "rem/sp1",
-            "app",
-            "/srv/app",
-            crate::model::Tab::new("rem/tb1", "main", "rem/p1", "rem/term-1"),
-        );
-        model.spaces[0].machine = Some("rem".into());
-        let started = crate::fork::astrolabe::StartedSession {
-            session_id: "cc-100".into(),
-            harness: Some("claude-code".into()),
-            cwd: Some("/tmp/app".into()),
+        let add = |model: &mut crate::model::Model, id: &str, machine: Option<&str>| {
+            model.add_space(id, "app", "/tmp/app", crate::model::Tab::new(&format!("{id}-tab"), "main", &format!("{id}-pane"), "term"));
+            model.spaces.iter_mut().find(|s| s.id == id).unwrap().machine = machine.map(str::to_owned);
         };
-        let err = super::open_started_session_in_model(&mut model, Some("rem/sp1"), &started)
-            .unwrap_err();
-        assert!(err.contains("remote space"), "{err}");
-    }
-
-    #[test]
-    fn open_started_session_in_model_opens_chat_tab_with_session_prop() {
-        let mut model = crate::model::Model::default();
-        model.add_space(
-            "sp1",
-            "app",
-            "/tmp/app",
-            crate::model::Tab::new("tb1", "main", "p1", "term-1"),
-        );
-        let started = crate::fork::astrolabe::StartedSession {
-            session_id: "cc-99".into(),
-            harness: Some("claude-code".into()),
-            cwd: Some("/tmp/app".into()),
-        };
-        let reply = super::open_started_session_in_model(&mut model, Some("sp1"), &started).unwrap();
-        assert_eq!(reply["ok"], true);
-        assert_eq!(reply["session"], "cc-99");
-        let tab_id = reply["tab"].as_str().unwrap();
-        let pane_id = reply["pane"].as_str().unwrap();
-        let tab = model.tab(tab_id).expect("new tab");
-        let node = tab.root.find(pane_id).expect("new pane");
-        match &node.kind {
-            crate::layout::Kind::Block {
-                content: Content::Mod { name, props },
-            } => {
-                assert_eq!(name, "astrolabe-session");
-                assert_eq!(props, &json!({ "session": "cc-99" }));
-            }
-            other => panic!("expected astrolabe-session mod pane, got {other:?}"),
-        }
+        add(&mut model, "rem/sp1", Some("rem"));
+        let space = |model: &crate::model::Model, in_use: &str| super::space_for_chat(model, "asked", Some(in_use.to_owned()));
+        // Its space closed during the start, and the one in use is on another machine.
+        assert!(space(&model, "rem/sp1").unwrap_err().contains("no other space on this machine"));
+        add(&mut model, "sp2", None);
+        assert_eq!(space(&model, "rem/sp1").unwrap(), "sp2");
+        add(&mut model, "sp3", None);
+        assert_eq!(space(&model, "sp3").unwrap(), "sp3");
+        add(&mut model, "asked", None);
+        assert_eq!(space(&model, "sp3").unwrap(), "asked");
     }
 
     #[test]
