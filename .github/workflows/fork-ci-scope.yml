@@ -1,0 +1,81 @@
+# FORK(ci-scope): says whether a PR can change what ci.yml's platform tests or
+# the UI smoke run would say. Both call it. A PR that touches only fork docs,
+# fork scripts, the relay's workspace or fork workflows builds the same app from
+# the same sources, so its tests would repeat master's. Fork-only file.
+#
+# It fails toward running: a push, an API error, an empty or long file list, or
+# one path this file doesn't know answers "true", and a caller that gets no
+# answer runs too. The paths left out below because the app's tests or its
+# screenshots read them are pinned by scripts/fork/fork-ci-scope.test.ts, which
+# searches the sources for every file they name.
+name: fork-ci-scope
+
+on:
+  workflow_call:
+    outputs:
+      app:
+        description: "false when nothing the app is built from or tested with changed"
+        value: ${{ jobs.scope.outputs.app }}
+      ui:
+        description: "false when, besides, nothing the smoke run uses changed"
+        value: ${{ jobs.scope.outputs.ui }}
+
+permissions:
+  contents: read
+
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.scope.outputs.app }}
+      ui: ${{ steps.scope.outputs.ui }}
+    steps:
+      - name: Decide what this change can affect
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          everything() { printf 'app=true\nui=true\n' >> "$GITHUB_OUTPUT"; echo "$1: everything runs"; exit 0; }
+          [[ $EVENT == pull_request ]] || everything "not a pull request"
+          # One JSON pair a line: the name, and the old name of a moved file (moving a file out is a change to it).
+          files=$(gh api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate --jq '.[] | [.filename, .previous_filename] | tojson') || everything "the file list could not be read"
+          printf '%s\n' "$files" | python3 -c '
+          import json, sys
+
+          def app_safe(path):
+              # Read by the Rust tests (include_str!) or by scripts/docs.ts; and this file itself.
+              if path in ("scripts/fork/app-latest", ".github/workflows/fork-mac-build.yml", ".github/workflows/fork-ci-scope.yml", "README.md", "CHANGELOG.md"):
+                  return False
+              if path.startswith("astrolabe/tests/fixtures/"):
+                  return False
+              if path.startswith(("docs/fork/", ".claude/", "scripts/fork/", "astrolabe/", ".github/workflows/fork-")):
+                  return True
+              return "/" not in path and path.endswith(".md")
+
+          def ui_safe(path):
+              if path.startswith("scripts/fork/ui-smoke") or path in (
+                  ".github/workflows/fork-ui-smoke.yml",
+                  "scripts/fork/readme-shots", "docs/fork/attention.md",
+              ):
+                  return False
+              return app_safe(path)
+
+          try:
+              pairs = [json.loads(line) for line in sys.stdin.read().splitlines() if line.strip()]
+              paths = [p for name, old in pairs for p in (name, old) if p is not None]
+              known = 0 < len(pairs) < 299 and all(name for name, old in pairs) and all(isinstance(p, str) and p for p in paths)
+          except Exception:
+              known = False
+          if known:
+              for p in paths:
+                  if not app_safe(p):
+                      print("runs for", p, file=sys.stderr)
+                      break
+          print("app=" + str(not (known and all(map(app_safe, paths)))).lower())
+          print("ui=" + str(not (known and all(map(ui_safe, paths)))).lower())
+          ' | tee -a "$GITHUB_OUTPUT"

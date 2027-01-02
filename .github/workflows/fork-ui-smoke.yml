@@ -28,7 +28,13 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  # FORK(ci-scope): a PR that can't change a pixel (nothing the app or this run uses) takes no shots.
+  scope:
+    uses: ./.github/workflows/fork-ci-scope.yml
+
   shots:
+    needs: [scope]
+    if: ${{ !cancelled() && needs.scope.outputs.ui != 'false' }}
     # 24.04 for Weston 13 (`--backend=headless --xwayland`, as scripts/sandbox runs it).
     runs-on: ubuntu-24.04
     timeout-minutes: 60

@@ -1410,6 +1410,17 @@ Added 2026-12-18 (Cameron: multi-select sidebar rows to move them to a new space
 - Joining's Rust is `join` and `apart` in `src/fork/arrange.rs` and `fork_join` in `src/window/fork_arrange.rs`; `relabel_space` in `fork_spaces.rs` shares its label writing with it. No new seam: `tab.arrange` gained the optional `from` in `src/commands.rs`. Pins: `arrange.rs`'s tests, `join_apart` in `fork_arrange.rs`, `a_row_dragged_onto_a_project_moves_its_tab`, `scripts/fork-mods.test.ts`, and the ui-smoke steps `tab-joined` and `tab-apart`.
 - Tests: `a_row_dragged_onto_a_project_moves_its_tab` in `src/mods/render_tests/fork_sidebar_tree.rs` drags in a real window; the `tab-batch` and ⌘/⇧-click tests in `scripts/fork-mods.test.ts`, which also allows the new shared key and overlay in astrolabe-agents; `scripts/fork/astrolabe-tokens.test.ts` lists the new mod. ui-smoke steps `sidebar-picked`, `picked-by-state`, `picks-menu`, `move-tabs`, `picks-end`, `tab-menu`, `tab-menu-spaces`, `rename-row` and `renamed-row`.
 
+## PRs that can't change the app skip its tests (`FORK(ci-scope)`)
+
+Added 2026-12-25. About one PR run in eight touches only fork docs, fork scripts, the relay's workspace or fork workflows. The app it builds is master's, yet it ran the whole Rust matrix (Linux, macOS and Windows) and the UI smoke run. `.github/workflows/fork-ci-scope.yml` lists the PR's files and answers two questions, and `ci.yml` and `fork-ui-smoke.yml` call it first:
+
+- `app=false`: nothing the app is built from or tested with changed. `ci.yml` skips `platform-tests`; the dependency check still runs, and the required `test` check still reports. It passes without the platform tests only when the scope job itself passed and answered `false`.
+- `ui=false`: besides, nothing the smoke run uses changed (its script, its fixtures, the docs it opens). No shots are taken and no comment is posted.
+
+Everything else runs: a push to master, an API error, no answer, an unknown path, 299 files or more. Some files under the safe folders are read by the app's tests, so they count as the app: `scripts/fork/app-latest`, `.github/workflows/fork-mac-build.yml` and `astrolabe/tests/fixtures/`. `scripts/fork/fork-ci-scope.test.ts` searches the Rust sources for every included file and fails when a new one sits where the filter would skip it.
+
+- Seams: `ci.yml`, the `scope` job, two lines on `platform-tests` and the `test` job's step.
+
 ## Command cheat sheet (`FORK(cheatsheet)`)
 
 Added 2026-12-13 (Linear CAM-3026, which is its plan; no separate plan file). `defaults/AGENTS.md` is 125 KB, and `src/SKILL.md` told agents to read it first, so every window-control task paid its tokens. `scripts/docs.ts` now also generates `defaults/COMMANDS.md` (under the 8,192-byte cap) from the same command table as `docs/commands.md`: a few lines on calling actions, then one line per action (name, arguments with `*` for required, the first sentence of its description), with **ENDS TERMINALS** on the actions whose description says they end terminals. `write_workspace` writes it as `COMMANDS.md` beside `AGENTS.md` on every start, so it sits where agents already look and always matches the running build. The skill sends everyday window control to it and keeps AGENTS.md for mods, layouts, keys and settings.

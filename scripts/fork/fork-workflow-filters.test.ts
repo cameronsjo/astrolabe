@@ -200,7 +200,8 @@ test("ci.yml: a PR leaves the macOS leg out, master runs all three platforms", (
   ]);
   expect(pr).toEqual(push.filter((p: { platform: string }) => p.platform !== "macos-aarch64"));
   // The required check keeps its name and still needs every platform that ran.
-  expect(CI_YML).toContain("  test:\n    needs: [platform-tests, dependencies]\n");
+  // FORK(ci-scope): and `scope`, whose answer is the only thing that lets it pass without them.
+  expect(CI_YML).toContain("  test:\n    needs: [scope, platform-tests, dependencies]\n");
 });
 
 test("fork-mods.yml wires changes output to the full fork-mods matrix", () => {
