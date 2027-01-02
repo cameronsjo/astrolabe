@@ -1,0 +1,395 @@
+{
+  "version": 1,
+  "revision": 7,
+  "projectId": "prj_alpha",
+  "threadId": "thr_demo_1",
+  "space": "eng",
+  "activePath": "astrolabe/crates/astrolabe-relay/src/relay.rs",
+  "model": "claude-sonnet-4-2026",
+  "preset": "acp",
+  "profile": "home",
+  "nowMs": 1767369600000,
+  "capabilities": {
+    "firstPromptPrefix": true,
+    "systemPromptAppend": false,
+    "mcpContextRole": true,
+    "reloadOnChange": false,
+    "availableCapabilities": [
+      "read_files",
+      "run_command"
+    ]
+  },
+  "operatorProfile": "Lead with the outcome. Keep diffs minimal and verified.",
+  "spaceCharter": "Engineering room: verify every change before claiming completion.",
+  "instructionLayer": {
+    "projectId": "prj_alpha",
+    "operatorNote": "astrolabe-protocol stays pure with zero I/O.",
+    "pinnedFiles": [
+      {
+        "path": "AGENTS.md",
+        "digest": "sha256:8e0ad9c0a5a6ef117f879e5524177f8918ae205ba52a450e491c10419a32aa2e",
+        "pinnedAtMs": 1767000000000,
+        "pinnedBy": "operator"
+      },
+      {
+        "path": "AGENTS_STALE.md",
+        "digest": "sha256:603f00c18c31ad1c4ea00b6bf623e35e6089c161d003042e665af2ca62e662e8",
+        "pinnedAtMs": 1767000000000,
+        "pinnedBy": "operator"
+      }
+    ]
+  },
+  "observedFiles": [
+    {
+      "path": "AGENTS.md",
+      "digest": "sha256:8e0ad9c0a5a6ef117f879e5524177f8918ae205ba52a450e491c10419a32aa2e",
+      "content": "Always keep relay writes atomic and mode 0600.\n"
+    },
+    {
+      "path": "AGENTS_STALE.md",
+      "digest": "sha256:4d03a99d5e731f3d8797e4e8fe849122498fb08ee4c6b647e9258bf821af7f9c",
+      "content": "Modified AGENTS instructions on disk.\n"
+    }
+  ],
+  "memoryRecords": [
+    {
+      "version": 1,
+      "id": "mem_relay_atomic",
+      "projectId": "prj_alpha",
+      "scope": {
+        "paths": [
+          "astrolabe/crates/astrolabe-relay/**"
+        ],
+        "space": null
+      },
+      "kind": "constraint",
+      "key": "relay-writes-atomic",
+      "text": "Relay state writes must use atomic replace and O_NOFOLLOW.",
+      "status": "active",
+      "priority": "high",
+      "author": {
+        "type": "operator",
+        "sessionId": null,
+        "messageSeq": null
+      },
+      "evidence": [
+        {
+          "threadId": "thr_demo_0",
+          "messageId": "msg_1",
+          "digest": "sha256:cf8b77133f84945acb907ccf6fa7dd48992bfbe9ee40332ac0c14269484bd13c"
+        }
+      ],
+      "supersedes": [],
+      "updatedAtMs": 1767300000000,
+      "expiresAtMs": null,
+      "reviewAfterMs": null,
+      "workAllowed": true,
+      "digest": "sha256:feb11717cd671d082582282918a9e91325e834fa7f08551d634aa222e1604e4f"
+    },
+    {
+      "version": 1,
+      "id": "mem_home_only",
+      "projectId": "prj_alpha",
+      "scope": {
+        "paths": [],
+        "space": "eng"
+      },
+      "kind": "preference",
+      "key": "home-lab-tip",
+      "text": "Use local dev fixtures before pushing to personal remote.",
+      "status": "active",
+      "priority": "normal",
+      "author": {
+        "type": "operator",
+        "sessionId": null,
+        "messageSeq": null
+      },
+      "evidence": [],
+      "supersedes": [],
+      "updatedAtMs": 1767200000000,
+      "expiresAtMs": null,
+      "reviewAfterMs": null,
+      "workAllowed": false,
+      "digest": "sha256:e74788fbc83d141bd7554e4a0c2bed130022e7e3ba518912e461a6f7cf425356"
+    },
+    {
+      "version": 1,
+      "id": "mem_other_project",
+      "projectId": "prj_beta",
+      "scope": {
+        "paths": [],
+        "space": null
+      },
+      "kind": "convention",
+      "key": "beta-only",
+      "text": "Belongs strictly to project beta.",
+      "status": "active",
+      "priority": "high",
+      "author": {
+        "type": "operator",
+        "sessionId": null,
+        "messageSeq": null
+      },
+      "evidence": [],
+      "supersedes": [],
+      "updatedAtMs": 1767350000000,
+      "expiresAtMs": null,
+      "reviewAfterMs": null,
+      "workAllowed": true,
+      "digest": "sha256:c901054eb5a0c283d38d416093cd9bcd55cd0ee232fdfccc36f6510abe05bb34"
+    },
+    {
+      "version": 1,
+      "id": "mem_conflict_a",
+      "projectId": "prj_alpha",
+      "scope": {
+        "paths": [],
+        "space": null
+      },
+      "kind": "decision",
+      "key": "retry-policy",
+      "text": "Retry failed writes once.",
+      "status": "active",
+      "priority": "normal",
+      "author": {
+        "type": "operator",
+        "sessionId": null,
+        "messageSeq": null
+      },
+      "evidence": [],
+      "supersedes": [],
+      "updatedAtMs": 1767250000000,
+      "expiresAtMs": null,
+      "reviewAfterMs": null,
+      "workAllowed": true,
+      "digest": "sha256:7213d966472e3726005d766f10bc70cce3d4ad34e69d3a1d839893303f8f1532"
+    },
+    {
+      "version": 1,
+      "id": "mem_conflict_b",
+      "projectId": "prj_alpha",
+      "scope": {
+        "paths": [],
+        "space": null
+      },
+      "kind": "decision",
+      "key": "retry-policy",
+      "text": "Retry failed writes three times.",
+      "status": "active",
+      "priority": "normal",
+      "author": {
+        "type": "operator",
+        "sessionId": null,
+        "messageSeq": null
+      },
+      "evidence": [],
+      "supersedes": [],
+      "updatedAtMs": 1767260000000,
+      "expiresAtMs": null,
+      "reviewAfterMs": null,
+      "workAllowed": true,
+      "digest": "sha256:760e81182d472bae9b502ef12b8182aa569364a1316950515506b20834f7d024"
+    },
+    {
+      "version": 1,
+      "id": "mem_expired",
+      "projectId": "prj_alpha",
+      "scope": {
+        "paths": [],
+        "space": null
+      },
+      "kind": "warning",
+      "key": "temp-freeze",
+      "text": "Temporary freeze expired yesterday.",
+      "status": "active",
+      "priority": "high",
+      "author": {
+        "type": "operator",
+        "sessionId": null,
+        "messageSeq": null
+      },
+      "evidence": [],
+      "supersedes": [],
+      "updatedAtMs": 1767000000000,
+      "expiresAtMs": 1767369599999,
+      "reviewAfterMs": null,
+      "workAllowed": true,
+      "digest": "sha256:32b7ab2acf404e8215b477e8e9d21a428f8f8e36b51900df1374969c0c61b0c6"
+    },
+    {
+      "version": 1,
+      "id": "mem_proposed",
+      "projectId": "prj_alpha",
+      "scope": {
+        "paths": [],
+        "space": null
+      },
+      "kind": "convention",
+      "key": "agent-proposal",
+      "text": "Agent-proposed note awaiting operator acceptance.",
+      "status": "proposed",
+      "priority": "normal",
+      "author": {
+        "type": "agent",
+        "sessionId": "cc-1234",
+        "messageSeq": 12
+      },
+      "evidence": [],
+      "supersedes": [],
+      "updatedAtMs": 1767360000000,
+      "expiresAtMs": null,
+      "reviewAfterMs": null,
+      "workAllowed": true,
+      "digest": "sha256:6c13401ec9e4b5d07c3f21a7b7273f47bc38c2fad54aa94633fc1c56c40c64fd"
+    },
+    {
+      "version": 1,
+      "id": "mem_forgotten",
+      "projectId": "prj_alpha",
+      "scope": {
+        "paths": [],
+        "space": null
+      },
+      "kind": "preference",
+      "key": "old-pref",
+      "text": "Forgotten preference must never compile.",
+      "status": "forgotten",
+      "priority": "low",
+      "author": {
+        "type": "operator",
+        "sessionId": null,
+        "messageSeq": null
+      },
+      "evidence": [],
+      "supersedes": [],
+      "updatedAtMs": 1767100000000,
+      "expiresAtMs": null,
+      "reviewAfterMs": null,
+      "workAllowed": true,
+      "digest": "sha256:6492416efa5bcdbff7de4e254f3bb880f6b4284cd7c5977203b25ceff9e75abf"
+    },
+    {
+      "version": 99,
+      "id": "mem_unknown_ver",
+      "projectId": "prj_alpha",
+      "scope": {
+        "paths": [],
+        "space": null
+      },
+      "kind": "warning",
+      "key": "future-schema",
+      "text": "Unknown schema version must fail closed.",
+      "status": "active",
+      "priority": "high",
+      "author": {
+        "type": "operator",
+        "sessionId": null,
+        "messageSeq": null
+      },
+      "evidence": [],
+      "supersedes": [],
+      "updatedAtMs": 1767369000000,
+      "expiresAtMs": null,
+      "reviewAfterMs": null,
+      "workAllowed": true,
+      "digest": "sha256:c95f6c367c3ba7fb3d4f37d8fbbdf4fca63d84e35d77d51bdcadabe7ae64a08e"
+    }
+  ],
+  "skills": [
+    {
+      "version": 1,
+      "id": "skill_review_plan",
+      "projectId": "prj_alpha",
+      "slug": "review-a-plan",
+      "title": "Review a plan",
+      "description": "Audit a plan for missing probes and security invariants.",
+      "whenToUse": "When asked to review an implementation plan.",
+      "activation": "manual",
+      "workAllowed": true,
+      "requires": [
+        "read_files"
+      ],
+      "inputs": [
+        {
+          "name": "target",
+          "required": true,
+          "description": "Plan path"
+        }
+      ],
+      "body": "Review {{target}} for probes, failure modes, and rollback.",
+      "files": [],
+      "versionTag": "1.0.0",
+      "digest": "sha256:0523f2e2c6a32bb0b8ad3fa5092fe66e0bb474a1c9eaddb92726a9cf19e3a839"
+    },
+    {
+      "version": 1,
+      "id": "skill_review_plan",
+      "projectId": "prj_alpha",
+      "slug": "review-a-plan",
+      "title": "Review a plan",
+      "description": "Audit a plan for missing probes, caps, and security invariants.",
+      "whenToUse": "When asked to review an implementation plan.",
+      "activation": "confirm",
+      "workAllowed": true,
+      "requires": [
+        "read_files",
+        "run_command"
+      ],
+      "inputs": [
+        {
+          "name": "target",
+          "required": true,
+          "description": "Plan path"
+        }
+      ],
+      "body": "Review {{target}} and verify referenced commands.",
+      "files": [],
+      "versionTag": "1.1.0",
+      "digest": "sha256:f229f00a54c7832a205b2e531958a0b281b649a9173c567f095f5f4414f6c662"
+    },
+    {
+      "version": 1,
+      "id": "skill_review_plan",
+      "projectId": "prj_alpha",
+      "slug": "review-a-plan",
+      "title": "Review a plan",
+      "description": "Read-only plan audit with open activation.",
+      "whenToUse": "When asked to review an implementation plan.",
+      "activation": "open",
+      "workAllowed": true,
+      "requires": [
+        "read_files"
+      ],
+      "inputs": [
+        {
+          "name": "target",
+          "required": true,
+          "description": "Plan path"
+        }
+      ],
+      "body": "Audit {{target}} read-only for determinism and trust boundaries.",
+      "files": [],
+      "versionTag": "2.0.0",
+      "digest": "sha256:ba7de62d97220f53b3765065ce4e2864b329035cb5d81781ed049531d1c1ff5a"
+    }
+  ],
+  "skillActivations": [
+    {
+      "threadId": "thr_demo_1",
+      "skillId": "skill_review_plan",
+      "digest": "sha256:ba7de62d97220f53b3765065ce4e2864b329035cb5d81781ed049531d1c1ff5a",
+      "inputs": {
+        "target": "docs/fork/plans/2026-12-28-astrolabe-memory-skills.md"
+      },
+      "activatedBy": "operator",
+      "activatedAtMs": 1767369500000,
+      "state": "active"
+    }
+  ],
+  "modelShims": {
+    "claude": "Generic Claude shim.",
+    "claude-sonnet": "Prefer concise tool batches and run cargo test with --no-fail-fast."
+  },
+  "legacy": null,
+  "untrustedBlocks": []
+}
