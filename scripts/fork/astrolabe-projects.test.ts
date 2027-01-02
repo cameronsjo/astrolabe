@@ -1228,6 +1228,11 @@ test("projects: handoff refuses a target outside the folder's projects, a missin
   expect(missing.notes).toEqual(["Can't hand off claude: docs/nope.md is not a file inside /h/app. Nothing started."]);
   const slow = await run(ok, { exec: async () => { throw new Error("timed out"); } });
   expect(slow.notes).toEqual(["Can't hand off claude: checking its folder timed out. Nothing started; try again."]);
+  // The check gave its own answer, so it isn't said to have timed out.
+  const noHome = await run(ok, { exec: async () => ({ code: 4, stdout: "", stderr: "" }) });
+  expect(noHome.notes).toEqual(["Can't hand off claude: your home folder can't be read, so its folder can't be checked. Nothing started."]);
+  const broken = await run(ok, { exec: async () => ({ code: 127, stdout: "", stderr: "" }) });
+  expect(broken.notes).toEqual(["Can't hand off claude: checking its folder failed (exit 127). Nothing started."]);
   const gone = await run((a) => ok(a).replace(":t1:", ":t9:"));
   expect(gone.notes).toEqual(["Can't hand off t9: it has closed. Nothing started."]);
   const win = await run(ok, { window: () => ({ platform: "windows" }) });
@@ -1236,7 +1241,7 @@ test("projects: handoff refuses a target outside the folder's projects, a missin
     const r = await run(bad);
     expect(r.notes).toEqual(["Can't hand off: the command is not one the hand-off dialog sends. Nothing started."]);
   }
-  for (const r of [outside, tmp, missing, slow, gone, win]) expect(r.calls).toEqual([]);
+  for (const r of [outside, tmp, missing, slow, noHome, broken, gone, win]) expect(r.calls).toEqual([]);
 });
 
 // The dialog copy, with a recorded InputState.

@@ -478,7 +478,7 @@ export default class Asks extends View {
   }
 
   script(t) {
-    const mono = settings()?.font ?? "JetBrains Mono";
+    const mono = settings()?.font_family ?? "JetBrains Mono";
     const list = this.scripts();
     const v = this.view;
     const move = (d, cx) => {
