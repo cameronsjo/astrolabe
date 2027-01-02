@@ -73,6 +73,7 @@ done
 exec 8>&-
 cat > "$T/stubs/mv" <<EOF
 #!/bin/bash
+case "\$*" in *.new.*) ;; *) exec /bin/mv "\$@" ;; esac
 [ -f "$T/state/install-hold" ] && echo held >> "$T/seen"
 perl -e 'use Fcntl ":flock"; open(my \$f, ">>", \$ARGV[0]) or exit 0; flock(\$f, LOCK_EX | LOCK_NB) or exit 1' "$T/state/install.lock" || echo locked >> "$T/seen"
 if [ -e "$T/break" ]; then case "\$*" in *.new.*/astrolabe-ctl) exit 1 ;; esac; fi
@@ -80,12 +81,14 @@ exec /bin/mv "\$@"
 EOF
 chmod +x "$T/stubs/mv"
 bins() { local b; for b in relay ctl hook; do shasum "$T/bin/astrolabe-$b"; done; }
+prevs() { local b; for b in relay ctl hook; do tag "$T/bin/astrolabe-$b.prev"; done; }
 for verb in install rollback; do
   # The second rename fails: the trio is put back, and a hold this run set goes again.
-  before="$(bins)"
+  before="$(bins)"; prev="$(prevs)"
   : > "$T/break"; rm -f "$T/state/install-hold"
   fails "a failed rename" "$verb"
   [ "$(bins)" = "$before" ] || { echo "FAIL: $verb left a mixed trio"; exit 1; }
+  [ "$(prevs)" = "$prev" ] || { echo "FAIL: a failed $verb changed .prev"; exit 1; }
   [ ! -e "$T/state/install-hold" ] || { echo "FAIL: a failed $verb left its new hold"; exit 1; }
   echo x > "$T/state/install-hold"; fails "a failed rename under a hold" "$verb"
   [ -e "$T/state/install-hold" ] || { echo "FAIL: a failed $verb dropped a hold it did not set"; exit 1; }
@@ -95,6 +98,18 @@ for verb in install rollback; do
   if locked; then echo "FAIL: $verb left install.lock taken"; exit 1; fi
 done
 rm "$T/stubs/mv"
+# A copy of the installed trio that fails halfway (a full disk) leaves the installed trio and .prev alone.
+cat > "$T/stubs/cp" <<'EOF'
+#!/bin/bash
+case "${!#}" in */astrolabe-ctl.prev | */.astrolabe-ctl.old.*) exit 1 ;; esac
+exec /bin/cp "$@"
+EOF
+chmod +x "$T/stubs/cp"
+mk r7 c7 h7; before="$(bins)"; prev="$(prevs)"
+fails "a failed copy" install
+[ "$(bins)" = "$before" ] || { echo "FAIL: a failed copy changed the installed trio"; exit 1; }
+[ "$(prevs)" = "$prev" ] || { echo "FAIL: a failed copy left a mixed .prev: $(prevs | tr '\n' ' ')"; exit 1; }
+rm "$T/stubs/cp"
 # The relay the restart starts must not inherit the lock: this ctl leaves a child behind.
 printf '#!/bin/sh\n# ctl child\n[ "$1" = status ] && { sleep 5 >/dev/null 2>&1 & }\necho ok\n' > "$T/root/target/release/astrolabe-ctl"
 run install
