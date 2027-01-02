@@ -88,7 +88,8 @@
   };
 
   // `doc`: the document whose code gave `v`; `scopeDoc` runs its functions there.
-  const remote = (v, byValue, doc = document) => {
+  // `group`: the caller's objectGroup, for `releaseObjectGroup`.
+  const remote = (v, byValue, doc = document, group = undefined) => {
     const t = typeof v;
     if (v === undefined) return { type: "undefined" };
     if (v === null) return { type: "object", subtype: "null", value: null };
@@ -97,7 +98,7 @@
     if (t === "bigint") return { type: t, unserializableValue: v + "n" };
     if (byValue) { let value; try { value = JSON.parse(JSON.stringify(v)); } catch (_) {} return { type: t === "function" ? "function" : "object", value }; }
     if (isNode(v)) return { type: "object", subtype: "node", className: v.constructor.name, description: descr(v), objectId: "n:" + idOf(v) };
-    const k = nextObj++; objs.set(k, { v, doc: new WeakRef(doc) });
+    const k = nextObj++; objs.set(k, { v, doc: new WeakRef(doc), group });
     const sub = Array.isArray(v) ? "array" : v instanceof Error ? "error" : undefined;
     return { type: t === "function" ? "function" : "object", subtype: sub, className: v.constructor?.name, description: v instanceof Error ? v.name + ": " + v.message : (v.constructor?.name || "Object"), objectId: "o:" + k };
   };
@@ -110,7 +111,7 @@
     if (typeof s === "string" && /^-?\d+n$/.test(s)) return BigInt(s.slice(0, -1));
     throw new Error("Couldn't parse value object in call argument");
   };
-  const exc = (e) => ({ result: remote(e, false), exceptionDetails: { exceptionId: 1, text: "Uncaught", lineNumber: 0, columnNumber: 0,
+  const exc = (e, group) => ({ result: remote(e, false, document, group), exceptionDetails: { exceptionId: 1, text: "Uncaught", lineNumber: 0, columnNumber: 0,
     exception: { type: "object", subtype: "error", className: e?.name || "Error", description: e instanceof Error ? e.name + ": " + e.message : String(e) } } });
 
   // --- accessibility tree (a small HTML-AAM/accname subset; Chromium role names) ---
@@ -436,9 +437,12 @@
     // agent's expression or function in the call's own script, which WebKit
     // compiles itself, and hands over what it gave: { ok: value } or { err: thrown }.
     evaluate: async (p, got) => {
-      try { if ("err" in got) throw got.err; let v = got.ok; const doc = homeDoc(p); if (p.awaitPromise) v = await v; return { result: remote(v, p.returnByValue, doc) }; } catch (e) { return exc(e); }
+      try { if ("err" in got) throw got.err; let v = got.ok; const doc = homeDoc(p); if (p.awaitPromise) v = await v; return { result: remote(v, p.returnByValue, doc, p.objectGroup) }; } catch (e) { return exc(e, p.objectGroup); }
     },
     callFunctionOn: async (p, got) => {
+      // With no group of its own, a result joins the group of the object it was called on. A node ("n:") is in none.
+      const on = String(p.objectId);
+      const group = p.objectGroup ?? (on.startsWith("o:") ? objs.get(+on.slice(2))?.group : undefined);
       try {
         if ("err" in got) throw got.err;
         const fn = got.ok;
@@ -447,10 +451,15 @@
         const self = p.objectId ? fromOid(p.objectId) : undefined;
         const args = (p.arguments || []).map((a) => a.objectId ? fromOid(a.objectId) : "unserializableValue" in a ? unserializable(a.unserializableValue) : a.value);
         let v = fn.apply(self, args); if (p.awaitPromise) v = await v;
-        return { result: remote(v, p.returnByValue, doc) };
-      } catch (e) { return exc(e); }
+        return { result: remote(v, p.returnByValue, doc, group) };
+      } catch (e) { return exc(e, group); }
     },
     releaseObject: (p) => { if (typeof p.objectId === "string" && p.objectId.startsWith("o:")) objs.delete(+p.objectId.slice(2)); return {}; },
-    releaseObjectGroup: () => { objs.clear(); return {}; },
+    // With no group named, every object goes: webkit.rs asks that when an agent leaves.
+    releaseObjectGroup: (p) => {
+      if (typeof p.objectGroup !== "string") objs.clear();
+      else for (const [k, o] of objs) if (o.group === p.objectGroup) objs.delete(k);
+      return {};
+    },
   };
 })();

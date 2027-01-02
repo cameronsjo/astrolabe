@@ -608,4 +608,27 @@ describe("webkit.js same-origin frames (#231)", () => {
     expect(next.id).not.toBe(context.id);
     expect(cdp.scope({ contextId: next.id })).toBe(second.defaultView);
   });
+
+  test("releasing a group frees that group's objects only, and with no group named, all of them", async () => {
+    const { cdp } = page();
+    const made = async (objectGroup?: string) => (await cdp.evaluate({ objectGroup }, { ok: { a: [1] } })).result.objectId;
+    const held = async (objectId: string) => {
+      const r = await cdp.callFunctionOn({ objectId, returnByValue: true }, { ok: function () { return true; } });
+      return !r.exceptionDetails;
+    };
+    const [console, kept, loose] = [await made("console"), await made("mine"), await made()];
+    // What a function gives for a grouped object is in that group; what it throws is too.
+    const inner = (await cdp.callFunctionOn({ objectId: console }, { ok: function (this: { a: number[] }) { return this.a; } })).result.objectId;
+    const thrown = (await cdp.callFunctionOn({ objectId: kept, objectGroup: "console" }, { ok: function () { throw new Error("no"); } })).result.objectId;
+    expect(await Promise.all([console, kept, loose, inner, thrown].map(held))).toEqual([true, true, true, true, true]);
+    // A node is in no group, though its number is also that of an object in one.
+    const onNode: string[] = [];
+    for (const n of cdp.getFullAXTree().nodes) onNode.push((await cdp.callFunctionOn({ objectId: `n:${n[0]}` }, { ok: () => ({}) })).result.objectId);
+    expect(onNode.length).toBeGreaterThan(0);
+    cdp.releaseObjectGroup({ objectGroup: "console" });
+    expect(await Promise.all(onNode.map(held))).toEqual(onNode.map(() => true));
+    expect(await Promise.all([console, kept, loose, inner, thrown].map(held))).toEqual([false, true, true, false, false]);
+    cdp.releaseObjectGroup({});
+    expect(await Promise.all([kept, loose].map(held))).toEqual([false, false]);
+  });
 });

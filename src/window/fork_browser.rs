@@ -1072,9 +1072,7 @@ impl AppWindow {
                             }
                             return;
                         }
-                        let _ = this.set_agent_access(&b, true, crate::browser::Source::PaneControl);
-                        this.publish(cx);
-                        cx.notify();
+                        this.allow_agent(&b, window, cx);
                         return;
                     }
                     let _ = this.set_agent_access(&b, false, crate::browser::Source::PaneControl);
@@ -1083,6 +1081,21 @@ impl AppWindow {
                 })),
             )
             .into_any_element()
+    }
+
+    /// "Allow agent", where Settings doesn't ask for the dialog: access goes on at once, or a toast
+    /// says why it can't (the pane holds a local file, say).
+    fn allow_agent(&mut self, browser: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(e) = self.set_agent_access(browser, true, crate::browser::Source::PaneControl) {
+            self.agent_access_error(&e, window, cx);
+        }
+        self.publish(cx);
+        cx.notify();
+    }
+
+    fn agent_access_error(&mut self, error: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let spec = json!({"kind":"toast", "notification":{"title":"agent access","body":error,"level":"error"}});
+        self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
     /// "Allow agent…": the native macOS dialog asking whether agents may
@@ -1094,8 +1107,7 @@ impl AppWindow {
             Ok(ask) => ask,
             Err(e) => {
                 tracing::info!("browser: no agent access dialog for {}: {e}", crate::browser::log_safe(browser));
-                let spec = json!({"kind":"toast", "notification":{"title":"agent access","body":e,"level":"error"}});
-                self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+                self.agent_access_error(&e, window, cx);
                 return;
             }
         };
@@ -1103,8 +1115,7 @@ impl AppWindow {
             let reply = crate::browser::confirm(&ask);
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Err(e) = this.fork.browsers.answer(&ask, reply) {
-                    let spec = json!({"kind":"toast", "notification":{"title":"agent access","body":e,"level":"error"}});
-                    this.open_overlay(mods::new_overlay_id(), spec, window, cx);
+                    this.agent_access_error(&e, window, cx);
                 }
                 this.publish(cx);
                 cx.notify();

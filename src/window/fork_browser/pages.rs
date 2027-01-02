@@ -663,6 +663,12 @@ mod tests {
             assert!(r["error"].as_str().is_some_and(|e| e.contains("holds one page")), "{r}");
             assert_eq!(this.pages_of("p1").map(|p: Pages| p.list().len()), Some(1));
 
+            // "Allow agent" that is refused says why, like the dialog's Allow.
+            let toasts = |this: &AppWindow| this.overlays.iter().filter(|o| o.kind == crate::window::OverlayKind::Toast).count();
+            let before = toasts(this);
+            this.allow_agent("nope", window, cx);
+            assert_eq!(toasts(this), before + 1);
+
             // FORK(browser-profiles): the profile menu's New tab, a page right of this one in the chosen profile.
             const WORK: &str = "0F6B1C52-1111-4A6E-9A53-6D6A3C1E0A01";
             let secret = "https://one.test/a?code=1";
