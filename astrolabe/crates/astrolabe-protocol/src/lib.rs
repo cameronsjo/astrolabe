@@ -1,5 +1,21 @@
+pub mod context;
 pub mod desk;
 pub mod study_store;
+
+pub use context::{
+    ActivationState, BlockKind, CONTEXT_SCHEMA_VERSION, CONTEXT_TRUST_BOUNDARY_NOTE,
+    CompileRequest, CompiledBlock, CompiledContext, ContextCapabilities, ContextValidationError,
+    ExcludedItem, ExclusionReason, InstructionLayer, LegacyStudyInputs, MAX_CONTEXT_NOTE_BYTES,
+    MAX_MEMORY_BYTES, MAX_MEMORY_RECORDS, MAX_MEMORY_TEXT_BYTES, MAX_MODEL_SHIM_BYTES,
+    MAX_OPERATOR_PROFILE_BYTES, MAX_PROJECT_INSTRUCTIONS_BYTES, MAX_SCOPE_GLOB_BYTES,
+    MAX_SCOPE_GLOBS, MAX_SKILL_DESCRIPTION_BYTES, MAX_SKILLS_BYTES, MAX_SPACE_CHARTER_BYTES,
+    MAX_TOTAL_ENVELOPE_BYTES, MemoryAuthor, MemoryAuthorType, MemoryEvidence, MemoryKind,
+    MemoryPriority, MemoryRecord, MemoryScope, MemoryStatus, ObservedInstructionFile,
+    PinnedInstructionFile, SkillActivation, SkillActivationMode, SkillFileRef, SkillInput,
+    SkillManifest, UntrustedBlock, compile_context, compile_context_detailed,
+    contains_secret_shape, glob_matches, sha256_prefixed, validate_relative_slug,
+    validate_scope_glob, validate_scope_globs,
+};
 
 pub use desk::{
     DIGEST_VERSION_V1, DeskActionAttributes, DeskEvaluation, DeskItemKind, DeskItemStatus,
